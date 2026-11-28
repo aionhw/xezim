@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Warn when an instance leaves a port out of its connection list; an input
+  left out reads z and an output left out drives nothing. `.p()`, an empty
+  positional slot, `.*` and an omitted input with a default are not reported
+  (§23.3.2, aionhw/xezim-core#313).
+
 - Reclaim metadata and dense storage under deleted associative rows, and
   trace class associative keys using the instantiated key type
   (§7.8.5, §7.9.2, §8.7, #1667).
