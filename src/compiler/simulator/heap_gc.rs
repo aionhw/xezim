@@ -254,6 +254,8 @@ macro_rules! class_metadata_fields {
             LocalCollShapes => local_coll_shapes; keys,
             LocalCollElems => local_coll_elems; keys,
             ActiveUnionTag => active_union_tag; keys,
+            TaggedUnionStrings => tagged_union_strings; keys,
+            MixedLocalTwoState => mixed_local_two_state; keys,
             RandRanges => rand_ranges; keys,
             RandElemRanges => rand_elem_ranges; keys,
             StaticStructHolders => static_struct_holders; keys,
