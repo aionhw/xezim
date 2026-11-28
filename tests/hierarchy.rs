@@ -167,6 +167,8 @@ mod nonansi_wildcard_placeholders;
 mod nonzero_lsb_port_select;
 #[path = "hierarchy/null_ports_lib_defines_nowarn.rs"]
 mod null_ports_lib_defines_nowarn;
+#[path = "hierarchy/omitted_port_warning.rs"]
+mod omitted_port_warning;
 #[path = "hierarchy/package_scoped_vars_and_methods.rs"]
 mod package_scoped_vars_and_methods;
 #[path = "hierarchy/packed_port_formal_type.rs"]
