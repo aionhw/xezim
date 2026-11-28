@@ -290,6 +290,11 @@ struct ClassInfo {
     types: HashMap<String, Ty>,
     methods: HashMap<String, Rc<Sig>>,
     params: Vec<ClassParam>,
+    /// Other member names: constraints, covergroups, nested classes,
+    /// parameters and enum literals declared in the class scope.
+    others: HashSet<String>,
+    /// Holds a member this pass cannot name (a ranged enum literal).
+    open: bool,
 }
 
 #[derive(Clone)]
@@ -352,6 +357,9 @@ struct Ck<'a> {
     owner: String,
     stack: Vec<Layer<'a>>,
     cur_class: Option<String>,
+    /// Inside an out-of-block method body (`function c::f`), where `this`
+    /// is of class `c`, not of `cur_class`.
+    scoped_body: bool,
     ret: Option<Ty>,
     /// Inside an automatic task or function (§6.21).
     auto_ctx: bool,
@@ -394,6 +402,7 @@ impl<'a> Ck<'a> {
             owner: owner.to_string(),
             stack,
             cur_class: None,
+            scoped_body: false,
             ret: None,
             auto_ctx: false,
             default_auto: false,
@@ -1024,9 +1033,28 @@ impl<'a> Ck<'a> {
         }
         let mut props = HashMap::default();
         let mut methods = HashMap::default();
+        let mut others = HashSet::default();
+        let mut open = false;
+        for it in &c.items {
+            match it {
+                ClassItem::Constraint(k) => {
+                    others.insert(k.name.name.clone());
+                }
+                ClassItem::Covergroup(g) => {
+                    others.insert(g.name.name.clone());
+                }
+                ClassItem::Class(n) => {
+                    others.insert(n.name.name.clone());
+                }
+                ClassItem::Parameter(pd) => others.extend(param_names(pd)),
+                ClassItem::Typedef(td) => open |= enum_literals(&td.data_type, &mut others),
+                _ => {}
+            }
+        }
         for it in &c.items {
             match it {
                 ClassItem::Property(p) => {
+                    open |= enum_literals(&p.data_type, &mut others);
                     let t = self.resolve(&p.data_type);
                     for d in &p.declarators {
                         props.insert(d.name.name.clone(), with_dims(t.clone(), &d.dimensions));
@@ -1056,6 +1084,8 @@ impl<'a> Ck<'a> {
             props,
             types,
             methods,
+            others,
+            open,
             params: c
                 .params
                 .iter()
@@ -1224,6 +1254,41 @@ impl<'a> Ck<'a> {
             }
         }
         None
+    }
+
+    /// §8.4, §8.6: a member reached through a handle of class `class` must be
+    /// declared in the class or a base class, or be a built-in method
+    /// (§18.6–§18.8, §18.13). False when any of the chain is not visible,
+    /// parameterized, an interface class or holds a member this pass cannot
+    /// name.
+    fn class_lacks_member(&self, class: &str, member: &str) -> bool {
+        const BUILTIN: &[&str] = &[
+            "new",
+            "randomize",
+            "pre_randomize",
+            "post_randomize",
+            "srandom",
+            "get_randstate",
+            "set_randstate",
+            "rand_mode",
+            "constraint_mode",
+        ];
+        if BUILTIN.contains(&member) {
+            return false;
+        }
+        let Some(chain) = self.chain(class) else {
+            return false;
+        };
+        if chain.iter().any(|ci| ci.interface || ci.open) {
+            return false;
+        }
+        !chain.iter().any(|ci| {
+            ci.props.contains_key(member)
+                || ci.methods.contains_key(member)
+                || ci.types.contains_key(member)
+                || ci.others.contains(member)
+                || ci.params.iter().any(|p| p.name == member)
+        })
     }
 
     // ---- expressions -------------------------------------------------------
@@ -1563,44 +1628,69 @@ impl<'a> Ck<'a> {
 
     // ---- checks ------------------------------------------------------------
 
-    /// §7.2: `s.m` names a member of struct `s`.
+    /// §7.2: `s.m` names a member of struct `s`; §8.4, §8.6: `h.m` names a
+    /// member of the class of handle `h`.
     fn check_struct_members(&mut self, e: &Expression) {
-        let mut missing: Vec<(String, Span)> = Vec::new();
+        let mut missing: Vec<(String, Option<Rc<str>>, Span)> = Vec::new();
         visit_expr(e, &mut |x| {
             if self.check_parenthesized_field(x) {
                 return;
             }
             let (base, members): (Ty, Vec<&xezim_core::ast::Identifier>) = match &x.kind {
+                ExprKind::MemberAccess { expr, .. }
+                    if self.scoped_body && matches!(expr.kind, ExprKind::This) =>
+                {
+                    return;
+                }
                 ExprKind::MemberAccess { expr, member } => (self.ty_of(expr), vec![member]),
                 ExprKind::Ident(h)
-                    if h.root.is_none()
-                        && h.path.len() > 1
-                        && h.path[0].selects.is_empty()
-                        && h.path[0].name.name != "this" =>
+                    if h.root.is_none() && h.path.len() > 1 && h.path[0].selects.is_empty() =>
                 {
-                    match self.lookup_var(&h.path[0].name.name) {
-                        Some(t) => (t, h.path[1..].iter().map(|s| &s.name).collect()),
-                        None => return,
-                    }
+                    let base = if h.path[0].name.name == "this" {
+                        match &self.cur_class {
+                            Some(c) if !self.scoped_body => Ty::Class(c.as_str().into()),
+                            _ => return,
+                        }
+                    } else {
+                        match self.lookup_var(&h.path[0].name.name) {
+                            Some(t) => t,
+                            None => return,
+                        }
+                    };
+                    (base, h.path[1..].iter().map(|s| &s.name).collect())
                 }
                 _ => return,
             };
             let mut t = base;
             for m in members {
+                // §18.8: `s.rand_mode()` is the built-in method of a random
+                // struct variable, not a member of the struct.
                 if let Ty::Struct(st) = &t
+                    && m.name != "rand_mode"
                     && !st.members.iter().any(|(n, _)| *n == m.name)
                 {
-                    missing.push((m.name.clone(), m.span));
+                    missing.push((m.name.clone(), None, m.span));
+                    return;
+                }
+                if let Ty::Class(c) = &t
+                    && self.class_lacks_member(c, &m.name)
+                {
+                    missing.push((m.name.clone(), Some(c.clone()), m.span));
                     return;
                 }
                 t = self.member_ty(t, &m.name);
             }
         });
-        for (m, span) in missing {
-            self.report(
-                span,
-                format!("'{m}' is not a member of the struct or union (IEEE 1800-2017 §7.2)"),
-            );
+        for (m, class, span) in missing {
+            let msg = match class {
+                Some(c) => format!(
+                    "'{m}' is not a member of class '{c}' or its base classes (IEEE 1800-2017 §8.4, §8.6)"
+                ),
+                None => {
+                    format!("'{m}' is not a member of the struct or union (IEEE 1800-2017 §7.2)")
+                }
+            };
+            self.report(span, msg);
         }
     }
 
@@ -2616,6 +2706,7 @@ impl<'a> Ck<'a> {
         match &s.kind {
             StatementKind::Expr(e) => {
                 self.check_const_selects(e);
+                self.check_struct_members(e);
                 self.walk_value(e, false)
             }
             StatementKind::BlockingAssign { lvalue, rvalue } => {
@@ -2794,6 +2885,7 @@ impl<'a> Ck<'a> {
     fn walk_function(&mut self, f: &FunctionDeclaration) {
         let saved_auto = self.auto_ctx;
         self.auto_ctx = self.subroutine_is_auto(f.lifetime);
+        let saved_scoped = std::mem::replace(&mut self.scoped_body, !f.name.scopes.is_empty());
         self.push();
         self.check_const_dims(&f.name.name.name, &f.return_type, &[]);
         let rt = self.resolve(&f.return_type);
@@ -2813,12 +2905,14 @@ impl<'a> Ck<'a> {
         }
         self.ret = saved;
         self.pop();
+        self.scoped_body = saved_scoped;
         self.auto_ctx = saved_auto;
     }
 
     fn walk_task(&mut self, t: &TaskDeclaration) {
         let saved_auto = self.auto_ctx;
         self.auto_ctx = self.subroutine_is_auto(t.lifetime);
+        let saved_scoped = std::mem::replace(&mut self.scoped_body, !t.name.scopes.is_empty());
         self.push();
         self.walk_ports(&t.ports);
         let saved = self.ret.take();
@@ -2827,6 +2921,7 @@ impl<'a> Ck<'a> {
         }
         self.ret = saved;
         self.pop();
+        self.scoped_body = saved_scoped;
         self.auto_ctx = saved_auto;
     }
 
@@ -3635,6 +3730,34 @@ fn package_member_names(items: &[PackageItem]) -> Option<HashSet<String>> {
 }
 
 /// Call `f` on `e` and every sub-expression of it.
+/// Names a class-scope parameter declaration declares.
+fn param_names(pd: &ParameterDeclaration) -> Vec<String> {
+    match &pd.kind {
+        ParameterKind::Data { assignments, .. } => {
+            assignments.iter().map(|a| a.name.name.clone()).collect()
+        }
+        ParameterKind::Type { assignments } => {
+            assignments.iter().map(|a| a.name.name.clone()).collect()
+        }
+    }
+}
+
+/// §6.19: add the enum literals `dt` declares (also inside struct members)
+/// to `out`; true when one is ranged (`A[2]` names `A0`, `A1`).
+fn enum_literals(dt: &DataType, out: &mut HashSet<String>) -> bool {
+    match dt {
+        DataType::Enum(et) => {
+            out.extend(et.members.iter().map(|m| m.name.name.clone()));
+            et.members.iter().any(|m| m.range.is_some())
+        }
+        DataType::Struct(su) => su
+            .members
+            .iter()
+            .fold(false, |open, m| enum_literals(&m.data_type, out) | open),
+        _ => false,
+    }
+}
+
 pub(crate) fn visit_expr<'e>(e: &'e Expression, f: &mut dyn FnMut(&'e Expression)) {
     f(e);
     match &e.kind {
