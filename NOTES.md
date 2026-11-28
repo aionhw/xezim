@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Reject a member that the class of a handle does not declare, even where the
+  code never runs (`if (0) c.nope();`). Built-in methods and classes whose base
+  chain is not fully visible or is parameterized are not checked
+  (§8.4, §8.6, #1697).
+
 - Reclaim metadata and dense storage under deleted associative rows, and
   trace class associative keys using the instantiated key type
   (§7.8.5, §7.9.2, §8.7, #1667).
