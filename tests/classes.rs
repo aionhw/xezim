@@ -1430,3 +1430,5 @@ mod inherited_packed_typedef_cousins;
 mod indexed_compare_dispatch;
 #[path = "classes/static_collection_member_scope.rs"]
 mod static_collection_member_scope;
+#[path = "classes/undeclared_class_member.rs"]
+mod undeclared_class_member;
