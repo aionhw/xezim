@@ -6395,6 +6395,7 @@ impl Simulator {
                 match a {
                     Some(e) => {
                         let mut ids = Vec::new();
+                        let mut names = Vec::new();
                         self.collect_sva_signal_ids(&e, &mut ids);
                         ids.extend(cells.iter().flat_map(|(_, c)| c.iter().copied()));
                         ids.sort_unstable();
@@ -6403,15 +6404,17 @@ impl Simulator {
                         // §16.5.1: an element of an unpacked array has no
                         // "signal id" through collect_sva_signal_ids, but its
                         // Preponed sample lives at the cell's id in
-                        // `sva_preponed`. Collect the cell ids too (sva_cells
-                        // resolves `mem[k]` to its cell id) so install_preponed
-                        // swaps in the Preponed values during the eval below,
-                        // immune to any in-slot writes to that cell.
-                        self.sva_cells(&e, &mut ids);
+                        // `sva_preponed` (or in `sva_preponed_names` for
+                        // dynamic arrays, queues, and associative arrays).
+                        self.sva_cells_with_names(&e, &mut ids, &mut names);
                         ids.sort_unstable();
                         ids.dedup();
+                        names.sort_unstable();
+                        names.dedup();
                         let saved = self.install_preponed(&ids);
+                        let saved_names = self.install_preponed_names(&names);
                         let v = self.eval_expr(&e);
+                        self.restore_preponed_names(saved_names);
                         self.restore_preponed(saved);
                         self.restore_preponed(index_saved);
                         v

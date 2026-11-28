@@ -409,6 +409,7 @@ impl Simulator {
             ModuleAssocElemWidths => module.assoc_elem_widths,
             ModuleVarDeclTypes => module.var_decl_types,
             DynamicAssocDims => dynamic_assoc_dims,
+            AssocTables => assoc_tables,
         );
     }
 
