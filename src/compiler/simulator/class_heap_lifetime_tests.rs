@@ -800,3 +800,113 @@ endmodule
         "an inherited specialization lost its element object"
     );
 }
+
+/// §7.8, §8.7 (#1667): the key lookup of a call-local or object-owned
+/// associative array leaves nothing behind once the call or object is gone.
+#[test]
+fn key_lookups_of_runtime_owned_arrays_are_not_memoized() {
+    let source = r#"
+class Holder;
+  int a[int];
+  function new(int n); a[n] = n; endfunction
+  function int count(); return a.num(); endfunction
+endclass
+module top;
+  int total;
+  task automatic churn(int k);
+    int la[int];
+    string ls[string];
+    Holder h = new(k);
+    la[k] = k;
+    ls["a"] = "b";
+    total += la.num() + ls.num() + h.count();
+    if (!la.exists(k) || la.first(k) != 1) $fatal(1, "local keys");
+  endtask
+  int fixed[int];
+  initial begin
+    fixed[3] = 1;
+    for (int k = 0; k < 200; k++) churn(k);
+    if (total != 600 || fixed.num() != 1) $fatal(1, "counts %0d", total);
+    $display("KEYS_PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let sim = crate::simulate(source, 100).expect("key lookup fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("KEYS_PASS")));
+    let cache = sim.assoc_static_keys_cache.borrow();
+    assert!(
+        !cache
+            .keys()
+            .any(|prefix| super::heap_gc::StorageOwner::of(prefix).is_some()),
+        "{:?}",
+        cache.keys().take(4).collect::<Vec<_>>()
+    );
+    assert!(cache.len() < 8, "{} memoized prefixes", cache.len());
+}
+
+/// §8.7 (#1667): handles are never reused, so the object table drops the
+/// pages whose objects were all reclaimed instead of growing with the run.
+#[test]
+fn object_table_drops_pages_of_reclaimed_objects() {
+    if super::heap_gc::class_gc_mode() == super::heap_gc::ClassGcMode::Off {
+        return;
+    }
+    let sim = crate::simulate(
+        r#"
+        class Item; int v; function new(int n); v = n; endfunction endclass
+        module top;
+          Item current, kept;
+          initial begin
+            for (int n = 0; n < 120000; n++) begin
+              current = new(n);
+              if (n == 5000) kept = current;
+              if (n % 100 == 0) #1;
+            end
+            if (kept.v != 5000 || current.v != 119999) $fatal(1, "retained object lost");
+            $display("PAGES_PASS");
+            $finish;
+          end
+        endmodule
+    "#,
+        100_000,
+    )
+    .expect("page fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("PAGES_PASS")));
+    assert!(sim.class_gc_runs > 1, "no collection ran");
+    assert!(sim.heap.len() > 120_000);
+    let pages = sim.heap.resident_pages();
+    assert!(pages < 60, "{pages} pages resident for {} slots", sim.heap.len());
+}
+
+/// §4.4, §9.3.2 (#1667): a time step that wakes many processes does not
+/// leave its event buffer behind in the wheel slot it used.
+#[test]
+fn busy_time_steps_do_not_keep_their_event_buffers() {
+    let sim = crate::simulate(
+        r#"
+        module top;
+          int sum;
+          initial begin
+            for (int t = 0; t < 40; t++) begin
+              for (int k = 0; k < 300; k++)
+                fork automatic int j = k; begin #1; sum += j & 1; end join_none
+              #1;
+            end
+            #2;
+            if (sum != 40 * 150) $fatal(1, "sum %0d", sum);
+            $display("WHEEL_PASS");
+            $finish;
+          end
+        endmodule
+    "#,
+        1000,
+    )
+    .expect("wheel fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("WHEEL_PASS")));
+    let largest = sim.event_queue.wheel.iter().map(|slot| slot.capacity()).max();
+    assert!(largest.unwrap() <= 64, "slot capacity {largest:?}");
+}
