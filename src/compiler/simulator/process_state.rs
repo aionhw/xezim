@@ -495,6 +495,9 @@ pub(super) struct TimingWheel {
     pub(super) last_pop_front: bool,
 }
 
+/// Largest event buffer an emptied wheel slot keeps for its next use.
+const SLOT_KEEP_CAPACITY: usize = 64;
+
 impl TimingWheel {
     pub(super) fn new() -> Self {
         let mut wheel = Vec::with_capacity(WHEEL_SIZE);
@@ -779,6 +782,12 @@ impl TimingWheel {
         let event = self.wheel[s].pop_front();
         if self.wheel[s].is_empty() {
             self.bitmap_clear(s);
+            // A slot is next used a whole wheel turn later. Keeping the
+            // buffer of a busy time step in each of the slots held
+            // `WHEEL_SIZE` times the busiest step's events (#1667).
+            if self.wheel[s].capacity() > SLOT_KEEP_CAPACITY {
+                self.wheel[s] = EventList::new();
+            }
         }
         self.last_pop_front = false;
         if let Some((pid, _)) = event.as_ref() {

@@ -1172,6 +1172,7 @@ impl Simulator {
                 released += 1;
             }
         }
+        self.heap.release_empty_pages(dead_list);
         released
     }
 }

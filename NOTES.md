@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- The warning for a failed `randomize()` lists the unsatisfiable
+  constraint blocks in source order; the order varied between builds
+  (§18.6.3).
 - Reclaim metadata and dense storage under deleted associative rows, and
   trace class associative keys using the instantiated key type
   (§7.8.5, §7.9.2, §8.7, #1667).
@@ -264,6 +267,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Long runs no longer grow memory with the number of objects, calls and
+  forks they have executed: the class-object table drops the pages whose
+  objects were all reclaimed (about 11 bytes per `new` before), key lookups
+  of call-local and object-owned associative arrays are no longer memoized
+  per name (about 127 bytes per call), and an emptied scheduler time slot
+  releases the event buffer of a busy step (§7.8, §8.7, §9.3.2, #1667).
 - Store sparse collection elements in ordered per-collection buckets. Prefix
   lookups visit matching rows directly, and checkpoint files retain their
   existing layout (§7.8, #1667).

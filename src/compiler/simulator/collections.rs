@@ -2697,6 +2697,15 @@ impl Simulator {
     /// Callers that also need the LIVE half must still consult
     /// `self.signals` (which mutates at runtime) separately.
     pub(super) fn assoc_static_keys(&self, prefix: &str) -> Arc<Vec<Arc<str>>> {
+        // Storage a class object or a call's local declaration owns is named
+        // at run time (`<handle>#...`, `@name#<id>...`), never while the
+        // signal table is built, so it has no fixed keys. Memoizing those
+        // names kept one entry for every object and call of the run (#1667).
+        if super::heap_gc::StorageOwner::of(prefix).is_some() {
+            static EMPTY: std::sync::OnceLock<Arc<Vec<Arc<str>>>> = std::sync::OnceLock::new();
+            debug_assert!(self.signal_name_to_id.names_with_prefix(prefix).is_empty());
+            return Arc::clone(EMPTY.get_or_init(Default::default));
+        }
         if let Some(v) = self.assoc_static_keys_cache.borrow().get(prefix) {
             return Arc::clone(v);
         }
