@@ -36,7 +36,9 @@ pub(super) struct SvFile {
 impl SvFile {
     pub(super) fn new(file: File, path: &str, mode: &str) -> Self {
         let ident = regular_file_ident(&file);
-        let buffered = ident.is_some() && !path.starts_with("/dev/") && !path.starts_with("/proc/");
+        let writable = mode.contains('w') || mode.contains('a') || mode.contains('+');
+        let buffered =
+            writable && ident.is_some() && !path.starts_with("/dev/") && !path.starts_with("/proc/");
         SvFile {
             file,
             buf: Vec::new(),

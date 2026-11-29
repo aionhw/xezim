@@ -5549,6 +5549,8 @@ impl Simulator {
             checkpoint_audit: None,
             file_writes_pending: false,
             file_eof: HashSet::default(),
+            file_errors: HashMap::default(),
+            last_fopen_error: None,
             ungetc_buf: HashMap::default(),
             queues: HashMap::default(),
             static_task_init: HashSet::default(),

@@ -961,6 +961,8 @@ impl Simulator {
         // Open handles of a `$restart` close first.
         self.flush_file_writes();
         self.file_handles.clear();
+        self.file_errors.clear();
+        self.last_fopen_error = None;
         let mut fields: std::collections::VecDeque<_> = file.fields.into();
         with_session(|| -> Result<(), String> {
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;

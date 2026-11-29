@@ -3,28 +3,54 @@
 use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
+use std::io::{self, Read};
+
+const BAD_FILE_DESCRIPTOR: (i32, &str) = (9, "Bad file descriptor");
+
+fn update_file_error<T>(errors: &mut HashMap<i32, (i32, String)>, fd: i32, result: &io::Result<T>) {
+    match result {
+        Ok(_) => {
+            errors.remove(&fd);
+        }
+        Err(e) => {
+            errors.insert(fd, (e.raw_os_error().unwrap_or(5), e.to_string()));
+        }
+    }
+}
 
 /// File input advances only as far as the current directive requires. A
 /// nonmatching byte stays available to subsequent scans and other file reads.
 enum ScanInput<'a> {
     Text(std::iter::Peekable<std::str::Chars<'a>>),
-    File(i32),
+    File(ScanFile),
+}
+
+struct ScanFile {
+    fd: i32,
+    failed: bool,
 }
 
 impl ScanInput<'_> {
     fn take_if(&mut self, sim: &mut Simulator, accept: impl FnOnce(char) -> bool) -> Option<char> {
         match self {
             Self::Text(chars) => chars.next_if(|&c| accept(c)),
-            Self::File(fd) => {
+            Self::File(file) => {
                 let mut byte = [0];
-                if sim.fread_bytes(*fd, &mut byte) == 0 {
+                let fd = file.fd;
+                if file.failed && sim.ungetc_buf.get(&fd).is_some_and(|b| !b.is_empty()) {
+                    file.failed = false;
+                }
+                if sim.fread_bytes(fd, &mut byte) == 0 {
+                    if sim.file_errors.contains_key(&fd) {
+                        file.failed = true;
+                    }
                     return None;
                 }
                 let c = char::from(byte[0]);
                 if accept(c) {
                     Some(c)
                 } else {
-                    sim.ungetc_buf.entry(*fd).or_default().push(byte[0]);
+                    sim.ungetc_buf.entry(fd).or_default().push(byte[0]);
                     None
                 }
             }
@@ -297,39 +323,34 @@ impl Simulator {
         }
     }
 
-    /// Read one line (through '\n', included) from `fd`, honoring the
-    /// ungetc pushback buffer. None at EOF.
-    pub(super) fn sv_read_line(&mut self, fd: i32) -> Option<String> {
-        use std::io::Read;
-        let mut out = String::new();
-        loop {
-            let mut got: Option<u8> = None;
-            if let Some(buf) = self.ungetc_buf.get_mut(&fd) {
-                if let Some(c) = buf.pop() {
-                    got = Some(c);
+    pub(super) fn read_file_byte(&mut self, fd: i32, track_eof: bool) -> Option<u8> {
+        if let Some(c) = self.ungetc_buf.get_mut(&fd).and_then(Vec::pop) {
+            self.file_errors.remove(&fd);
+            return Some(c);
+        }
+        let mut byte = [0];
+        let result = self.file_handles.get_mut(&fd)?.read(&mut byte);
+        match self.file_io_result(fd, result)? {
+            0 => {
+                if track_eof {
+                    self.file_eof.insert(fd);
                 }
+                None
             }
-            if got.is_none() {
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let mut b = [0u8; 1];
-                    if f.read(&mut b).unwrap_or(0) == 1 {
-                        got = Some(b[0]);
-                    } else {
-                        self.file_eof.insert(fd);
-                    }
-                }
-            }
-            match got {
-                Some(c) => {
-                    out.push(c as char);
-                    if c == b'\n' {
-                        break;
-                    }
-                }
-                None => break,
+            _ => Some(byte[0]),
+        }
+    }
+
+    /// Read through the newline, honoring the ungetc pushback buffer.
+    pub(super) fn sv_read_line(&mut self, fd: i32, track_eof: bool) -> Vec<u8> {
+        let mut line = Vec::new();
+        while let Some(c) = self.read_file_byte(fd, track_eof) {
+            line.push(c);
+            if c == b'\n' {
+                break;
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        line
     }
 
     /// §21.3.4 formatted input: match `fmt` against `src`, assigning matched
@@ -488,10 +509,11 @@ impl Simulator {
                 break;
             }
         }
-        if let ScanInput::File(fd) = input {
-            if !completed_conversion && self.file_eof.contains(fd) {
-                return -1;
-            }
+        if let ScanInput::File(file) = input
+            && !completed_conversion
+            && (file.failed || self.file_eof.contains(&file.fd))
+        {
+            return -1;
         }
         assigned as i64
     }
@@ -515,11 +537,9 @@ impl Simulator {
         if !self.file_handles.contains_key(&fd) {
             return -1;
         }
-        self.scan_format(
-            &mut ScanInput::File(fd),
-            &fmt,
-            args.get(2..).unwrap_or_default(),
-        )
+        self.file_errors.remove(&fd);
+        let mut input = ScanInput::File(ScanFile { fd, failed: false });
+        self.scan_format(&mut input, &fmt, args.get(2..).unwrap_or_default())
     }
 
     pub(super) fn eval_file_handle_arg(&mut self, expr: &Expression) -> i32 {
@@ -586,6 +606,7 @@ impl Simulator {
         }
         let path = self.system_string_arg(&args[0]);
         if path.is_empty() {
+            self.last_fopen_error = Some((2, "No such file or directory".into()));
             return Value::zero(32);
         }
         // Buffered output reaches its file before this open can truncate or
@@ -628,7 +649,10 @@ impl Simulator {
         }
         let mut file = match opts.open(path) {
             Ok(f) => sv_file::SvFile::new(f, path, mode),
-            Err(_) => return Value::zero(32),
+            Err(e) => {
+                self.last_fopen_error = Some((e.raw_os_error().unwrap_or(2), e.to_string()));
+                return Value::zero(32);
+            }
         };
         // A second handle on an open file: both write through, so their
         // writes land in program order.
@@ -648,10 +672,11 @@ impl Simulator {
                 Some(b) => {
                     self.file_handles.insert(b as i32, file);
                     self.file_eof.remove(&(b as i32));
+                    self.file_errors.remove(&(b as i32));
                     self.mcd_names.insert(b as i32, path.to_string());
                     Value::from_u64(1u64 << b, 32)
                 }
-                None => Value::zero(32), // too many open MCD channels
+                None => self.file_table_full(),
             }
         } else {
             // Allocate the lowest free FD index >= 3 (0/1/2 are STDIN/STDOUT/
@@ -665,11 +690,50 @@ impl Simulator {
                     let key = (0x8000_0000u32 | i) as i32;
                     self.file_handles.insert(key, file);
                     self.file_eof.remove(&key);
+                    self.file_errors.remove(&key);
                     Value::from_u64(0x8000_0000u64 | i as u64, 32)
                 }
-                None => Value::zero(32),
+                None => self.file_table_full(),
             }
         }
+    }
+
+    fn file_table_full(&mut self) -> Value {
+        self.last_fopen_error = Some((24, "Too many open files".into()));
+        Value::zero(32)
+    }
+
+    /// §21.3.7: status belongs to the most recent I/O operation on this FD.
+    pub(super) fn file_io_result<T>(&mut self, fd: i32, result: io::Result<T>) -> Option<T> {
+        update_file_error(&mut self.file_errors, fd, &result);
+        result.ok()
+    }
+
+    pub(super) fn ferror_impl(&mut self, args: &[Expression]) -> Value {
+        let raw = args
+            .first()
+            .map_or(0, |arg| self.eval_expr(arg).to_u64().unwrap_or(0) as u32);
+        let fd = raw as i32;
+        let status = if raw == 0 {
+            self.last_fopen_error
+                .as_ref()
+                .map_or(BAD_FILE_DESCRIPTOR, |(code, msg)| (*code, msg.as_str()))
+        } else if raw & 0x8000_0000 == 0
+            || (raw > 0x8000_0002 && !self.file_handles.contains_key(&fd))
+        {
+            BAD_FILE_DESCRIPTOR
+        } else {
+            self.file_errors
+                .get(&fd)
+                .map_or((0, ""), |(code, msg)| (*code, msg.as_str()))
+        };
+        let (code, message) = status;
+        if let Some(out) = args.get(1) {
+            self.assign_value(out, &Value::from_string(message));
+        }
+        let mut value = Value::from_u64(code as u32 as u64, 32);
+        value.is_signed = true;
+        value
     }
 
     pub(super) fn close_file_handle(&mut self, args: &[Expression]) -> Value {
@@ -693,6 +757,8 @@ impl Simulator {
             if let Some(mut f) = self.file_handles.remove(&k) {
                 let _ = f.flush();
             }
+            self.file_errors.remove(&k);
+            self.file_eof.remove(&k);
             self.ungetc_buf.remove(&k);
             self.mcd_names.remove(&k);
         }
@@ -753,18 +819,23 @@ impl Simulator {
                 // $write/$display: record for the test harness too.
                 self.record_output(payload.to_string());
                 self.stdout_write(payload);
+                self.file_errors.remove(&(0x8000_0001u32 as i32));
             } else if ku == 0x8000_0002 {
                 // FD STDERR
                 let mut e = std::io::stderr();
-                let _ = e.write_all(&Self::sv_payload_bytes(payload));
-                let _ = e.flush();
+                let write = e.write_all(&Self::sv_payload_bytes(payload));
+                let flush = e.flush();
+                self.file_io_result(k, write.and(flush));
             } else if let Some(f) = self.file_handles.get_mut(&k) {
                 // Byte-exact (Latin-1) so `%c` round-trips every byte value
                 // through a file — see `sv_payload_bytes`.
-                let _ = f.write_all(&Self::sv_payload_bytes(payload));
+                let result = f.write_all(&Self::sv_payload_bytes(payload));
                 self.file_writes_pending |= f.has_pending();
+                self.file_io_result(k, result);
+            } else if ku == 0x8000_0000 {
+                let (code, message) = BAD_FILE_DESCRIPTOR;
+                self.file_errors.insert(k, (code, message.into()));
             }
-            // else: closed/unknown fd (e.g. STDIN) → silently drop.
         }
     }
 
@@ -775,8 +846,9 @@ impl Simulator {
     pub(super) fn flush_channels(&mut self, raw: i32) {
         if raw == 0 {
             // $fflush() / $fflush(0): flush every open file and stdout.
-            for f in self.file_handles.values_mut() {
-                let _ = f.flush();
+            for (&k, f) in &mut self.file_handles {
+                let result = f.flush();
+                update_file_error(&mut self.file_errors, k, &result);
             }
             self.file_writes_pending = false;
             self.flush_stdout();
@@ -787,9 +859,10 @@ impl Simulator {
                     self.flush_stdout();
                 } else if ku == 0x8000_0002 {
                     let mut err = std::io::stderr();
-                    let _ = err.flush();
+                    self.file_io_result(k, err.flush());
                 } else if let Some(f) = self.file_handles.get_mut(&k) {
-                    let _ = f.flush();
+                    let result = f.flush();
+                    self.file_io_result(k, result);
                 }
             }
         }
@@ -799,8 +872,10 @@ impl Simulator {
         if !self.file_writes_pending {
             return;
         }
-        for f in self.file_handles.values_mut() {
-            let _ = f.write_out();
+        for (&fd, f) in &mut self.file_handles {
+            if f.has_pending() {
+                update_file_error(&mut self.file_errors, fd, &f.write_out());
+            }
         }
         self.file_writes_pending = false;
     }
@@ -810,7 +885,6 @@ impl Simulator {
     /// Pending pushback (`$ungetc`, or the unread tail of a partially
     /// matched `$fscanf` line) is consumed first, like C stdio.
     pub(super) fn fread_bytes(&mut self, fd: i32, buf: &mut [u8]) -> usize {
-        use std::io::Read;
         // Pushback first: bytes `$fscanf` returned to the stream (and
         // `$ungetc`'s) must come back before anything the OS file holds —
         // C stdio reads consume ungetc'd characters first. Without this,
@@ -828,6 +902,7 @@ impl Simulator {
             // Data was available, so the end-of-file flag a previous read
             // may have raised no longer holds.
             self.file_eof.remove(&fd);
+            self.file_errors.remove(&fd);
         }
         if got == buf.len() {
             return got; // filled entirely from pushback
@@ -838,16 +913,21 @@ impl Simulator {
         let mut hit_end = false;
         while got < buf.len() {
             match f.read(&mut buf[got..]) {
-                Ok(0) | Err(_) => {
+                Ok(0) => {
                     hit_end = true;
                     break;
                 }
                 Ok(n) => got += n,
+                Err(e) => {
+                    update_file_error(&mut self.file_errors, fd, &Err::<(), _>(e));
+                    return got;
+                }
             }
         }
         if hit_end {
             self.file_eof.insert(fd);
         }
+        self.file_errors.remove(&fd);
         got
     }
 

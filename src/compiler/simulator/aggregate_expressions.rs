@@ -4852,11 +4852,8 @@ impl Simulator {
                 // position. Reporting the raw OS position made a
                 // `$ftell`/`$fseek` round-trip land PAST them.
                 let pushback = self.ungetc_buf.get(&fd).map_or(0, Vec::len) as u64;
-                let pos = self
-                    .file_handles
-                    .get_mut(&fd)
-                    .and_then(|f| f.stream_position().ok())
-                    .unwrap_or(0);
+                let result = self.file_handles.get_mut(&fd).map(|f| f.stream_position());
+                let pos = result.and_then(|r| self.file_io_result(fd, r)).unwrap_or(0);
                 Value::from_u64(pos.saturating_sub(pushback), 32)
             }
             "$fseek" => {
@@ -4879,7 +4876,8 @@ impl Simulator {
                     _ => SeekFrom::Start(off as u64),
                 };
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(from);
+                    let result = f.seek(from);
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     // Seeking discards pushed-back characters (§21.3.4.1
                     // NOTE: "Operations like $fseek might erase any pushed
@@ -4897,7 +4895,8 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(SeekFrom::Start(0));
+                    let result = f.seek(SeekFrom::Start(0));
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     self.ungetc_buf.remove(&fd);
                 }
@@ -4914,6 +4913,7 @@ impl Simulator {
                     .unwrap_or(0);
                 self.ungetc_buf.entry(fd).or_default().push(ch);
                 self.file_eof.remove(&fd);
+                self.file_errors.remove(&fd);
                 Value::from_u64(ch as u64, 32)
             }
             "$fgets" => {
@@ -4921,18 +4921,13 @@ impl Simulator {
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                match self.sv_read_line(fd) {
-                    Some(line) => {
-                        // One char per byte (the text form of a string), so
-                        // the CHAR count is the byte count (§21.3.4.2).
-                        let n = line.chars().count() as u64;
-                        if let Some(dst) = args.first() {
-                            self.assign_value(dst, &Value::from_string(&line));
-                        }
-                        Value::from_u64(n, 32)
-                    }
-                    None => Value::zero(32),
+                let line = self.sv_read_line(fd, true);
+                if !line.is_empty()
+                    && let Some(dst) = args.first()
+                {
+                    self.assign_value(dst, &Self::sv_string_from_bytes(&line));
                 }
+                Value::from_u64(line.len() as u64, 32)
             }
             // §21.3.4.4 binary read; returns bytes read (0 on EOF).
             "$fread" => self.fread_impl(args),
@@ -4950,33 +4945,14 @@ impl Simulator {
                 Value::from_u64(flag as u64, 32)
             }
             "$fgetc" => {
-                use std::io::Read;
                 let fd = args
                     .first()
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                if let Some(buf) = self.ungetc_buf.get_mut(&fd) {
-                    if let Some(c) = buf.pop() {
-                        return Value::from_u64(c as u64, 32);
-                    }
-                }
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let mut b = [0u8; 1];
-                    if f.read(&mut b).unwrap_or(0) == 1 {
-                        return Value::from_u64(b[0] as u64, 32);
-                    }
-                    self.file_eof.insert(fd);
-                }
-                Value::from_u64(u32::MAX as u64, 32)
+                let result = self.read_file_byte(fd, true).map_or(u32::MAX, u32::from);
+                Value::from_u64(result as u64, 32)
             }
-            // §21.3.7 `$ferror(fd, str)`: returns 0 if no error, writes a
-            // description string to the 2nd argument.
-            "$ferror" => {
-                if let Some(out) = args.get(1) {
-                    self.assign_value(out, &Value::from_string("No error"));
-                }
-                Value::zero(32)
-            }
+            "$ferror" => self.ferror_impl(args),
             "$readmemh" => self.read_memory_file(args, 16),
             "$readmemb" => self.read_memory_file(args, 2),
             "$readmemd" => self.read_memory_file(args, 10),

@@ -683,7 +683,8 @@ impl Simulator {
                     _ => SeekFrom::Start(off as u64),
                 };
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(from);
+                    let result = f.seek(from);
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     // Seeking discards pushed-back characters (§21.3.4.1
                     // NOTE: "$fseek might erase any pushed back characters").
@@ -697,7 +698,8 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(SeekFrom::Start(0));
+                    let result = f.seek(SeekFrom::Start(0));
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     self.ungetc_buf.remove(&fd);
                 }
@@ -712,6 +714,7 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 self.ungetc_buf.entry(fd).or_default().push(ch);
+                self.file_errors.remove(&fd);
             }
             // §21.3.4.3 task form: scan and assign, discarding the count.
             // Previously this form had no arm at all and silently did
@@ -720,40 +723,17 @@ impl Simulator {
                 let _ = self.fscanf_impl(args);
             }
             "$fgets" => {
-                // task form: discard return value, just write to the string arg
-                use std::io::Read;
                 let dest = args.first();
                 let fd = args
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                let mut line = Vec::new();
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let mut b = [0u8; 1];
-                    loop {
-                        if let Some(buf) = self.ungetc_buf.get_mut(&fd) {
-                            if let Some(c) = buf.pop() {
-                                if c == b'\n' {
-                                    line.push(c);
-                                    break;
-                                }
-                                line.push(c);
-                                continue;
-                            }
-                        }
-                        match f.read(&mut b) {
-                            Ok(0) => break,
-                            Ok(_) => {
-                                if b[0] == b'\n' {
-                                    line.push(b[0]);
-                                    break;
-                                }
-                                line.push(b[0]);
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                }
+                // The task form assigns even an empty line and leaves EOF alone.
+                let line = if self.file_handles.contains_key(&fd) {
+                    self.sv_read_line(fd, false)
+                } else {
+                    Vec::new()
+                };
                 if let Some(d) = dest {
                     self.assign_value(d, &Self::sv_string_from_bytes(&line));
                 }
@@ -765,10 +745,7 @@ impl Simulator {
             }
             "$feof" => { /* function-only; task form is a no-op */ }
             "$ferror" => {
-                // task form: just write the message string
-                if let Some(out) = args.get(1) {
-                    self.assign_value(out, &Value::from_string("No error"));
-                }
+                let _ = self.ferror_impl(args);
             }
             "$readmemh" => {
                 let _ = self.read_memory_file(args, 16);
