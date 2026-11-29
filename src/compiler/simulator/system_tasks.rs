@@ -1392,8 +1392,6 @@ impl Simulator {
                         });
                         q.sum_wait_removed += wait as i128;
                         q.count_wait_removed += 1;
-                        // longest wait over jobs STILL queued (code 5)
-                        q.longest_wait_queued = q.entries.iter().map(|(_, _, t)| now - *t).max();
                         (job, inform, 0)
                     }
                 }
@@ -1441,14 +1439,8 @@ impl Simulator {
                     }
                     3 => q.max_len_seen as i64, // maximum length
                     4 => q.shortest_wait_ever.unwrap_or(-1), // shortest wait ever
-                    5 => q.longest_wait_queued.unwrap_or_else(|| {
-                        // longest wait, jobs still queued
-                        q.entries
-                            .iter()
-                            .map(|(_, _, t)| now - *t)
-                            .max()
-                            .unwrap_or(-1)
-                    }),
+                    // §20.15.5: measure the remaining jobs at the time of the query.
+                    5 => q.entries.iter().map(|(_, _, t)| now - *t).max().unwrap_or(-1),
                     6 => {
                         if q.count_wait_removed >= 1 {
                             // average wait time
