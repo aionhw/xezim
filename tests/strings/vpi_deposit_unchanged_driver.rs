@@ -173,7 +173,21 @@ fn scratch() -> PathBuf {
     PathBuf::from(String::from_utf8(made.stdout).unwrap().trim_end())
 }
 
+/// How the design reaches the run that loads the library.
+#[derive(Clone, Copy)]
+enum Route {
+    /// Compiled and run by one command, with the library named.
+    Direct,
+    /// Compiled to an image first, with no library named; `true` adds
+    /// `--vpi-net-drivers`. The run of the image names the library.
+    Image(bool),
+}
+
 fn check_deposit(sv: &str, expected: &[&str]) {
+    check_deposit_by(Route::Direct, sv, expected);
+}
+
+fn check_deposit_by(path: Route, sv: &str, expected: &[&str]) {
     let dir = scratch();
     std::fs::write(dir.join("deposit.c"), DEPOSIT_C).unwrap();
     std::fs::write(dir.join("top.sv"), sv).unwrap();
@@ -192,18 +206,28 @@ fn check_deposit(sv: &str, expected: &[&str]) {
         .expect("failed to launch C compiler");
     assert!(built.status.success(), "{built:?}");
 
-    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
-        .args([
-            "--no-cache",
-            "--dpi-lib",
-            "./deposit.so",
-            "-s",
-            "top",
-            "top.sv",
-        ])
-        .current_dir(&dir)
-        .output()
-        .expect("failed to run xezim");
+    let mut run = Command::new(env!("CARGO_BIN_EXE_xezim"));
+    run.args(["--no-cache", "--dpi-lib", "./deposit.so"]);
+    match path {
+        Route::Direct => {
+            run.args(["-s", "top", "top.sv"]);
+        }
+        Route::Image(keep_drivers) => {
+            let mut compile = Command::new(env!("CARGO_BIN_EXE_xezim"));
+            compile.args(["--no-cache", "--compile", "-o", "top.xzc", "-s", "top"]);
+            if keep_drivers {
+                compile.arg("--vpi-net-drivers");
+            }
+            let compiled = compile
+                .arg("top.sv")
+                .current_dir(&dir)
+                .output()
+                .expect("failed to compile the image");
+            assert!(compiled.status.success(), "{compiled:?}");
+            run.arg("top.xzc");
+        }
+    }
+    let out = run.current_dir(&dir).output().expect("failed to run xezim");
     std::fs::remove_dir_all(dir).unwrap();
     let text = format!(
         "{}{}",
@@ -289,5 +313,39 @@ fn continuous_reader_sees_the_deposit() {
     check_deposit(
         CONTINUOUS_READER,
         &["initial 2.75 2.75", "deposited -4.50 -4.50"],
+    );
+}
+
+/// IEEE 1800-2023 §38.34. An image compiled with no library named keeps each
+/// driver's own value on request, and the deposit then holds as it does in a
+/// direct run.
+#[test]
+fn image_compiled_with_net_drivers_holds_a_deposit() {
+    check_deposit_by(
+        Route::Image(true),
+        CONDITIONAL_WIRE,
+        &[
+            "initial 25",
+            "deposited 4a",
+            "unselected input changed 4a",
+            "driver changed 17",
+        ],
+    );
+}
+
+/// Without the request the image has one assignment per driver and no
+/// staging signal (#721): the driver is evaluated again when any of its
+/// inputs changes, and its value replaces the deposit.
+#[test]
+fn image_compiled_without_net_drivers_reevaluates_the_driver() {
+    check_deposit_by(
+        Route::Image(false),
+        CONDITIONAL_WIRE,
+        &[
+            "initial 25",
+            "deposited 4a",
+            "unselected input changed 25",
+            "driver changed 17",
+        ],
     );
 }

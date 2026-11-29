@@ -267,6 +267,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- The post-elaboration value checks keep one parameter table per distinct
+  parameterization of a definition, not one copy per instance (#721).
 - Long runs no longer grow memory with the number of objects, calls and
   forks they have executed: the class-object table drops the pages whose
   objects were all reclaimed (about 11 bytes per `new` before), key lookups
@@ -343,6 +345,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--compile -o` without a DPI or VPI library or C file no longer keeps
+  each net driver's own value in the image; `--vpi-net-drivers` asks for it.
+  That staging is a signal and an assignment more per net driver (24% of the
+  elaborated design on a 27,000-instance test) and matters only when a
+  library loaded with the image deposits on driven nets with
+  `vpi_put_value`. A compile that names a library or C file, and a direct
+  run, stage as before (§38.34, #721, #1382).
 - `--verilog-2005-initializers` schedules module variable declaration
   assignments in `.v` inputs as time-zero procedures (#1545).
 

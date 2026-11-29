@@ -77,7 +77,9 @@ command line or in a `-f` file (`xezim add.c t.sv`): xezim compiles them,
 links them into one cached library and loads it like `--dpi-lib`. A compiled
 artifact (`--compile -o design.xzc`) holds the elaborated design only, so name
 the C files again when running it (`xezim design.xzc add.c`); `--compile`
-warns when it leaves them out. See the
+warns when it leaves them out. An image compiled with no C file and no
+`--dpi-lib` or `--vpi-lib` needs `--vpi-net-drivers` if a library loaded when
+it runs deposits values on driven nets with `vpi_put_value`. See the
 [DPI and VPI guide](dpi-guide.md#c-and-c-sources-in-the-file-list).
 
 ## Cocotb Python testbenches
