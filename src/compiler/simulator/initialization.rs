@@ -4766,6 +4766,8 @@ impl Simulator {
             last_vif_return: None,
             item_alias: None,
             locator_iter: "item".to_string(),
+            with_iter_indices: Vec::new(),
+            chained_locator_temps: Vec::new(),
             dist_picked_once: HashSet::default(),
             dist_geometry_memo: std::cell::RefCell::new(HashMap::default()),
             dist_dealt: Vec::new(),

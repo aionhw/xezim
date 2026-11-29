@@ -702,6 +702,22 @@ impl Simulator {
                 }
             }
         }
+        // Local-stack dotted lookup: e.g. "item.index" or packed-struct iterator
+        // fields ("item.a") inside a with-clause. Checked before the generic
+        // `eval_expr(expr)` + typedef width-guessing fallback so a 2-field
+        // packed struct doesn't collide with an unrelated typedef of the same width.
+        if let ExprKind::Ident(hier) = &expr.kind
+            && hier.path.len() == 1
+            && hier.path[0].selects.is_empty()
+        {
+            let base_name = &hier.path[0].name.name;
+            let dotted = format!("{}.{}", base_name, member.name);
+            if let Some(locals) = self.local_stack.last()
+                && let Some(v) = locals.get(&dotted)
+            {
+                return v.clone();
+            }
+        }
         {
             let base_val = self.eval_expr(expr);
             // §7.2.1/§8.4: an ELEMENT of a fixed rand/class array whose

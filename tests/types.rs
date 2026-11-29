@@ -984,3 +984,9 @@ mod ch07_array_query_legality;
 
 #[path = "types/ch07_packed_mem_2d.rs"]
 mod ch07_packed_mem_2d;
+
+#[path = "types/ch07_array_manip_semantics.rs"]
+mod ch07_array_manip_semantics;
+
+#[path = "types/ch07_array_manip_legality.rs"]
+mod ch07_array_manip_legality;

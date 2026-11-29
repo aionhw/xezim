@@ -673,7 +673,7 @@ impl Simulator {
             self.struct_member_coll_of(arr)
                 .and_then(|(_, dt, _)| layout(&dt))
         } else {
-            None
+            self.coll_elem_decl_type(arr).and_then(|dt| layout(&dt))
         };
         fields.filter(|f| !f.is_empty())
     }
@@ -3713,6 +3713,12 @@ impl Simulator {
                 .and_then(|v| v.to_u64())
                 .unwrap_or(0)
         } else if let Some((lo, hi, _)) = self.module.arrays.get(obj_name) {
+            (hi - lo + 1) as u64
+        } else if let Some(&((lo, hi), _, _)) = self.module.arrays_2d.get(obj_name) {
+            (hi - lo + 1) as u64
+        } else if let Some((dims, _)) = self.module.arrays_nd.get(obj_name)
+            && let Some(&(lo, hi)) = dims.first()
+        {
             (hi - lo + 1) as u64
         } else {
             // A class-property FIXED array (`<handle>#member`) has no

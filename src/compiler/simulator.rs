@@ -1786,6 +1786,12 @@ pub struct Simulator {
     /// dereference through the aliased element path. Defaults to `item` when
     /// the user wrote no explicit iterator.
     locator_iter: String,
+    /// Active §7.12 iterator index bindings `(iter_name, custom_idx_name, current_index, has_index_field)`.
+    #[serde(skip)]
+    with_iter_indices: Vec<(String, Option<String>, Value, bool)>,
+    /// Temporary `@locator#N` collections created for chained §7.12 receivers.
+    #[serde(skip)]
+    chained_locator_temps: Vec<String>,
     /// LRM §18.5.4 dist-pick-once tracking (per-randomize scope). Records
     /// `(handle, prop_name)` pairs for which a weighted `dist` constraint
     /// has already drawn one sample in the current randomize call. The
