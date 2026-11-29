@@ -77,6 +77,8 @@ mod native_string_ops;
 mod nba_last_write_wins_elision;
 #[path = "strings/nested_fork_shared_write.rs"]
 mod nested_fork_shared_write;
+#[path = "strings/nonfinite_zero_pad.rs"]
+mod nonfinite_zero_pad;
 #[path = "strings/nonzero_lsb_part_select_write.rs"]
 mod nonzero_lsb_part_select_write;
 #[path = "strings/output_array_formal_default_writeback.rs"]
