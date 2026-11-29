@@ -149,9 +149,12 @@ endmodule
             "missing warning for {port} in:\n{stderr}"
         );
     }
+    // `u_def()` leaves every port out, so the §23.3.2 omitted-port warning
+    // names these ports too; only the port-kind warning must not.
     for explicit in ["'q'", "'explicit_wire'", "'explicit_var'"] {
+        let kind_warning = format!("port {explicit} omits an explicit net or variable kind");
         assert!(
-            !stderr.contains(explicit),
+            !stderr.contains(&kind_warning),
             "unexpected warning for {explicit}:\n{stderr}"
         );
     }
