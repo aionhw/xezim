@@ -7,13 +7,28 @@ use std::io::{self, Read};
 
 const BAD_FILE_DESCRIPTOR: (i32, &str) = (9, "Bad file descriptor");
 
+/// §21.3.7: the error code and the description `$ferror` reports. The text is
+/// the C library's description (`No such file or directory`), without the
+/// ` (os error N)` that Rust's `Display` appends.
+fn os_error_status(e: &io::Error, default_code: i32) -> (i32, String) {
+    let text = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => {
+            let suffix = format!(" (os error {code})");
+            let trimmed = text.strip_suffix(suffix.as_str()).map(str::to_owned);
+            (code, trimmed.unwrap_or(text))
+        }
+        None => (default_code, text),
+    }
+}
+
 fn update_file_error<T>(errors: &mut HashMap<i32, (i32, String)>, fd: i32, result: &io::Result<T>) {
     match result {
         Ok(_) => {
             errors.remove(&fd);
         }
         Err(e) => {
-            errors.insert(fd, (e.raw_os_error().unwrap_or(5), e.to_string()));
+            errors.insert(fd, os_error_status(e, 5));
         }
     }
 }
@@ -680,7 +695,7 @@ impl Simulator {
         let mut file = match opts.open(path) {
             Ok(f) => sv_file::SvFile::new(f, path, mode),
             Err(e) => {
-                self.last_fopen_error = Some((e.raw_os_error().unwrap_or(2), e.to_string()));
+                self.last_fopen_error = Some(os_error_status(&e, 2));
                 return Value::zero(32);
             }
         };
