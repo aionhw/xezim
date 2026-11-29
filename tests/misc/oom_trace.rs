@@ -289,3 +289,67 @@ fn memory_trace_records_the_class_of_a_failure_without_names() {
     let at = |event: &str| records.iter().position(|r| r["event"] == event).unwrap();
     assert!(at("error") < at("phase_summary"));
 }
+
+/// `XEZIM_OOM_TRACE_REDACT=2` rounds every count to two significant digits
+/// and leaves the memory fields exact.
+#[test]
+fn memory_trace_rounds_counts_when_asked() {
+    let mut leaves = String::new();
+    for i in 0..137 {
+        leaves.push_str(&format!("zq_leaf u{i}(.c(c));\n"));
+    }
+    let top = format!(
+        "module zq_leaf(input logic c); logic [7:0] d; assign d = {{8{{c}}}}; endmodule\nmodule top; logic c; {leaves} initial $finish; endmodule\n"
+    );
+    let dir = std::env::temp_dir().join(format!("xezim_oom_round_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("top.sv"), top).unwrap();
+    let run = |level: &str| {
+        let trace = dir.join(format!("trace{level}.jsonl"));
+        let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .args(["--compile", "--no-cache", "-s", "top"])
+            .arg(dir.join("top.sv"))
+            .env("XEZIM_OOM_TRACE", &trace)
+            .env("XEZIM_OOM_TRACE_REDACT", level)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = std::fs::read_to_string(&trace).unwrap();
+        let records: Vec<serde_json::Value> =
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        (records, text)
+    };
+    let instances_at_end = |records: &[serde_json::Value]| {
+        records
+            .iter()
+            .filter(|r| r["phase"] == "elaboration complete")
+            .find_map(|r| count(r, "instances"))
+            .expect("model checkpoint")
+    };
+    let (exact, _) = run("1");
+    let (rounded, text) = run("2");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(instances_at_end(&exact), 137);
+    assert_eq!(instances_at_end(&rounded), 140);
+    let two_digits = |v: u64| {
+        let mut v = v;
+        while v >= 100 {
+            if v % 10 != 0 {
+                return false;
+            }
+            v /= 10;
+        }
+        true
+    };
+    for record in &rounded {
+        assert_eq!(record["rounded"], true, "{record}");
+        for c in record["counts"].as_array().unwrap() {
+            let value = c[1].as_u64().unwrap();
+            assert!(two_digits(value), "{} = {value} in {record}", c[0]);
+        }
+    }
+    // Memory fields are measurements and stay exact.
+    assert!(rounded.iter().any(|r| r["heap_kib"].as_i64().is_some_and(|v| !two_digits(v as u64))));
+    assert!(!exact.iter().any(|r| r.get("rounded").is_some()));
+    assert!(!text.contains("zq_"), "{text}");
+}

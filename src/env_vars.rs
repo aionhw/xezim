@@ -700,7 +700,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_OOM_TRACE_REDACT",
-        "Memory diagnostics: redact source paths, definition names, instance paths, and byte offsets to opaque per-session IDs (1 enables)",
+        "Memory diagnostics: redact source paths, definition names, instance paths, and byte offsets to opaque per-session IDs (1 enables; 2 also rounds counts to two significant digits)",
     ),
     (
         "XEZIM_OOM_TRACE_SITES",

@@ -140,7 +140,13 @@ With `XEZIM_OOM_TRACE_REDACT=1`, paths, definition names and instance paths
 become `file#N`, `def#N` and `inst#N(d=depth,g=indexed scopes)`, and an
 `error` record keeps only the message text before its first quoted name
 (`unclassified` when that is not plain words). The records above then hold
-numbers and aliases only. `XEZIM_OOM_TRACE_MIN_DELTA_KIB=<N>` drops
+numbers and aliases only, and the heap profiles hold names of xezim's own
+functions. None of it names the design, but the counts are its real sizes
+(signals, instances, binds, parameters). `XEZIM_OOM_TRACE_REDACT=2` also
+rounds every count to two significant digits (389,061 becomes 390,000; a
+count under 100 stays as it is) and marks each record `"rounded": true`.
+Memory and time fields stay exact, since they are the measurement. Error
+messages xezim prints on stderr are not redacted. `XEZIM_OOM_TRACE_MIN_DELTA_KIB=<N>` drops
 per-instance records whose RSS moved less than `N` KiB, which keeps the
 trace of a large design small.
 
