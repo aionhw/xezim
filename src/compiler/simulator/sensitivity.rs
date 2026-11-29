@@ -4640,7 +4640,9 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn resolve_sens_cell(&self, s: &Sensitivity) -> Option<SensitivityId> {
         let name = s.signal_name.as_str();
-        let (id, cell) = match resolve_array_elem_id(name, &self.array_first_id) {
+        let (id, cell) = match resolve_array_elem_id(name, &self.array_first_id)
+            .or_else(|| resolve_nd_array_elem_id(name, &self.array_nd_first_id))
+        {
             Some(id) => (id, false),
             None if s.value_of.is_some() && self.unpacked_dims_of(name) > 0 => (
                 self.array_first_id

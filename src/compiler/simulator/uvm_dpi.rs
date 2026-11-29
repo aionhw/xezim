@@ -1118,7 +1118,9 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(HdlObj::Slot(id));
         }
-        if let Some(id) = resolve_array_elem_id(name, &self.array_first_id) {
+        if let Some(id) = resolve_array_elem_id(name, &self.array_first_id)
+            .or_else(|| resolve_nd_array_elem_id(name, &self.array_nd_first_id))
+        {
             return Some(HdlObj::Slot(id));
         }
         if self.signals.contains_key(name) {

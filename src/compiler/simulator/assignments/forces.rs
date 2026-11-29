@@ -565,6 +565,11 @@ impl Simulator {
             if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
                 return Some((name, Some(id)));
             }
+            // §10.6.2: an element of a 2-D/N-D array kept in packed memory
+            // has no name entry, only a cell in the arena.
+            if let Some(id) = resolve_nd_array_elem_id(&name, &self.array_nd_first_id) {
+                return Some((name, Some(id)));
+            }
             if self.signals.contains_key(&name) {
                 return Some((name, None));
             }

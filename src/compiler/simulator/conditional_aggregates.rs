@@ -1123,6 +1123,7 @@ impl Simulator {
                 // without registered cells retain their map-backed storage.
                 if self.signal_name_to_id.contains_key(name)
                     || resolve_array_elem_id(name, &self.array_first_id).is_some()
+                    || resolve_nd_array_elem_id(name, &self.array_nd_first_id).is_some()
                 {
                     self.set_signal_value_by_name(name, value.clone());
                 } else {
