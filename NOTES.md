@@ -57,6 +57,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   §23.3.3.2, #NNNN).
 - Preserve defining package and class qualifiers for nested typedefs in
   `$typename()` (§20.6.1).
+- Measure `$q_exam` code 5 (longest wait time for jobs still in a stochastic
+  queue) at query time instead of returning a snapshot saved by `$q_remove`
+  (§20.15.5).
 - Reject `vpiStringVal` deposits and forces on `real`, `shortreal`, and
   `realtime` variables and real-typed nets with `vpiError` (§6.12, §38.34).
 - Real coverpoint bin arrays (`bins b[]` and `bins b[N]`) partition ranges by
