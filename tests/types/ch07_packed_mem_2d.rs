@@ -1,12 +1,45 @@
 //! IEEE 1800-2023 §7.4.2, §10.6.2, §21.7: two- and more-dimensional unpacked
-//! arrays held in packed memory (256 cells or more) read, write, force and
-//! dump like arrays with named elements.
+//! arrays held in packed memory read, write, force and dump like arrays with
+//! named elements. `XEZIM_PACKED_MEM_MIN_CELLS=256` puts the arrays of these
+//! tests, which are smaller than the default floor, into packed memory.
 
-use xezim::simulate;
+use std::path::PathBuf;
 
-fn sim_lines(src: &str) -> Vec<String> {
-    let sim = simulate(src, 1000).expect("simulation should succeed");
-    sim.output.iter().map(|o| o.message.clone()).collect()
+fn run_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("xezim_pm2d_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run_packed(dir: &PathBuf, src: &str, extra: &[&str]) -> String {
+    std::fs::write(dir.join("test.sv"), src).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .current_dir(dir)
+        .env("XEZIM_PACKED_MEM_MIN_CELLS", "256")
+        .env("XEZIM_MEM_CENSUS", "1")
+        .arg("--no-cache")
+        .args(extra)
+        .arg("test.sv")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("[PACKED-MEM]"),
+        "no array is in packed memory:\n{stderr}"
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn sim_lines(tag: &str, src: &str) -> Vec<String> {
+    let dir = run_dir(tag);
+    let out = run_packed(&dir, src, &[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    out.lines().map(str::to_string).collect()
 }
 
 fn assert_has(out: &[String], expected: &str) {
@@ -22,6 +55,7 @@ fn assert_has(out: &[String], expected: &str) {
 #[test]
 fn clocked_blocks_address_2d_packed_memory_elements() {
     let out = sim_lines(
+        "clocked",
         r#"
 module top;
   bit [7:0] cube [8][8][8];
@@ -66,6 +100,7 @@ endmodule
 #[test]
 fn force_holds_2d_packed_memory_element() {
     let out = sim_lines(
+        "force",
         r#"
 module top;
   logic [7:0] m1 [300];
@@ -97,8 +132,7 @@ endmodule
 /// 2-D, at the element width, and records its value changes.
 #[test]
 fn vcd_dumps_packed_memory_elements_at_their_width() {
-    let dir = std::env::temp_dir().join(format!("xezim_pm2d_vcd_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = run_dir("vcd");
     let source = r#"
 module top;
   logic [15:0] mem [0:299];
@@ -111,17 +145,7 @@ module top;
   end
 endmodule
 "#;
-    std::fs::write(dir.join("test.sv"), source).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
-        .current_dir(&dir)
-        .args(["--no-cache", "--wave", "test.sv"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_packed(&dir, source, &["--wave"]);
     let text = std::fs::read_to_string(dir.join("w.vcd")).unwrap();
     let code_of = |name: &str, width: u32| -> String {
         let line = text
