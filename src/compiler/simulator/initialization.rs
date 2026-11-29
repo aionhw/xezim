@@ -3208,11 +3208,14 @@ impl Simulator {
             .unwrap_or(257);
         // Arrays with at least this many cells (and eligible plain integral
         // storage) live in `PackedMem` rather than per-cell `Value` + side
-        // tables. `XEZIM_PACKED_MEM_MIN_CELLS` overrides.
+        // tables. `XEZIM_PACKED_MEM_MIN_CELLS` overrides. Compiled blocks
+        // reach a packed cell more slowly than a table cell: admitting from
+        // 256 cells cut the C906 memcpy peak RSS by 30% but cost 10% more
+        // instructions, so the default stays at the large-memory floor.
         let packed_min_cells: usize = std::env::var("XEZIM_PACKED_MEM_MIN_CELLS")
             .ok()
             .and_then(|s| s.parse().ok())
-            .unwrap_or(256);
+            .unwrap_or(100_000);
         // For unnamed (skipped-large-array) elements, we don't push to
         // id_to_name at all. id_to_name ends up shorter than signal_table.
         // Helpers like `name_for_id(id)` synthesize the name on demand

@@ -716,7 +716,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_PACKED_MEM_MIN_CELLS",
-        "Memory: minimum cell count for packed arena storage (default 256)",
+        "Memory: minimum cell count for packed arena storage (default 100000)",
     ),
     (
         "XEZIM_PARALLEL_SERIALIZE",
