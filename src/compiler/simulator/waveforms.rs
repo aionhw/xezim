@@ -490,9 +490,30 @@ impl Simulator {
             })
             .map(|(b, &(_, lo, hi))| (b.as_ref(), lo, hi))
             .collect();
+        // §21.7.2.1: a 2-D/N-D array in packed memory has no element names
+        // either; its elements are dumped like those of a named array.
+        let packed_nd_arrays: Vec<(&str, &[(i64, i64)])> = self
+            .array_nd_first_id
+            .iter()
+            .filter(|&(_, (first, shape))| {
+                packed_mem::is_packed_id(*first)
+                    && shape
+                        .iter()
+                        .try_fold(1usize, |n, &(lo, hi)| {
+                            n.checked_mul((hi - lo + 1).max(0) as usize)
+                        })
+                        .is_some_and(|n| n <= self.large_array_threshold)
+            })
+            .map(|(b, (_, shape))| (b.as_ref(), shape.as_slice()))
+            .collect();
         let mut scope_names: HashSet<&str> = HashSet::default();
         let mut expanded_bases: HashSet<&str> = HashSet::default();
-        for &(base, _, _) in virtual_arrays.iter().chain(packed_arrays.iter()) {
+        for base in virtual_arrays
+            .iter()
+            .chain(packed_arrays.iter())
+            .map(|&(base, _, _)| base)
+            .chain(packed_nd_arrays.iter().map(|&(base, _)| base))
+        {
             let mut cut = 0usize;
             while let Some(p) = base[cut..].find('.') {
                 let end = cut + p;
@@ -609,6 +630,26 @@ impl Simulator {
                 }
             }
         }
+        for &(base, shape) in &packed_nd_arrays {
+            let mut idx: Vec<i64> = shape.iter().map(|&(lo, _)| lo).collect();
+            'cells: loop {
+                let mut name = base.to_string();
+                for i in &idx {
+                    name.push_str(&format!("[{i}]"));
+                }
+                if keep(&name) && !excluded(&name) {
+                    out.push(name);
+                }
+                for d in (0..idx.len()).rev() {
+                    if idx[d] < shape[d].1 {
+                        idx[d] += 1;
+                        continue 'cells;
+                    }
+                    idx[d] = shape[d].0;
+                }
+                break;
+            }
+        }
         out.sort();
         out.dedup();
         out
@@ -650,7 +691,17 @@ impl Simulator {
             return Some(i);
         }
         signal_map::resolve_array_elem_id(name, &self.array_first_id)
+            .or_else(|| signal_map::resolve_nd_array_elem_id(name, &self.array_nd_first_id))
             .filter(|&i| packed_mem::is_packed_id(i))
+    }
+
+    /// The dumped width of `name`: a packed-memory element has no signal
+    /// width under its name, only its cell's.
+    fn dump_name_width(&self, name: &str, id: usize) -> u32 {
+        if packed_mem::is_packed_id(id) {
+            return self.packed.width(id);
+        }
+        self.lookup_signal_width(name).unwrap_or(1)
     }
 
     pub(super) fn dump_signal_width(&self, id: usize) -> u32 {
@@ -1012,7 +1063,7 @@ impl Simulator {
                 Some(i) => i,
                 None => continue,
             };
-            let width = self.lookup_signal_width(name).unwrap_or(1);
+            let width = self.dump_name_width(name, tbl_id);
             let mut kind = self.dump_var_kind(name, tbl_id);
             // Parameters are dumped LRM-compliantly as `$var parameter` — but
             // some waveform viewers shelve those separately and never show
@@ -1860,7 +1911,7 @@ impl Simulator {
             let width = if is_real {
                 64
             } else {
-                self.lookup_signal_width(name).unwrap_or(1)
+                self.dump_name_width(name, own_id)
             };
             // §9.3's type list is *recommended*, not exhaustive. `real` and
             // `event` are producer types beyond it: a real carries a decimal
@@ -2514,8 +2565,8 @@ impl Simulator {
                 Some(&i) => i,
                 _ => continue,
             };
-            let width = self.lookup_signal_width(name).unwrap_or(1);
             let own_id = self.dump_signal_id(name.as_str()).unwrap_or(tbl_id);
+            let width = self.dump_name_width(name, own_id);
             let kind = self.dump_var_kind(name, own_id);
             let signal_type = if kind == VcdVarKind::Real {
                 FstSignalType::real()
