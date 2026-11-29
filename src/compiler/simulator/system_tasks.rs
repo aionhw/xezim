@@ -3555,51 +3555,47 @@ impl Simulator {
                                             result.push_str(&full);
                                         }
                                     }
-                                    'f' | 'F' => {
+                                    'f' | 'F' | 'g' | 'G' | 'e' | 'E' => {
                                         let x = v.to_f64();
-                                        let mut core = Self::nonfinite_float(x, spec == 'F')
-                                            .unwrap_or_else(|| {
-                                                format!("{:.*}", precision.unwrap_or(6), x)
+                                        let upper = matches!(spec, 'F' | 'G' | 'E');
+                                        let mut core = Self::nonfinite_float(x, upper)
+                                            .unwrap_or_else(|| match spec {
+                                                'f' | 'F' => {
+                                                    format!("{:.*}", precision.unwrap_or(6), x)
+                                                }
+                                                'g' | 'G' => {
+                                                    Self::format_g(x, precision.unwrap_or(6), upper)
+                                                }
+                                                // C-style exponent: `1.0e+02`, two
+                                                // exponent digits minimum (§21.2.1.2).
+                                                _ => Self::c_style_exp(
+                                                    x,
+                                                    precision.unwrap_or(6),
+                                                    upper,
+                                                ),
                                             });
-                                        if plus_sign && !core.starts_with('-') {
-                                            core.insert(0, '+');
-                                        }
-                                        result.push_str(&field(core, 0));
-                                    }
-                                    'g' | 'G' => {
                                         // §21.2.1.2: the `+` flag forces a sign
-                                        // on %g just as it does on %f/%d.
-                                        let x = v.to_f64();
-                                        let mut s = Self::nonfinite_float(x, spec == 'G')
-                                            .unwrap_or_else(|| {
-                                                Self::format_g(
-                                                    x,
-                                                    precision.unwrap_or(6),
-                                                    spec == 'G',
-                                                )
-                                            });
-                                        if plus_sign && !s.starts_with('-') {
-                                            s.insert(0, '+');
-                                        }
-                                        result.push_str(&field(s, 0));
-                                    }
-                                    'e' | 'E' => {
-                                        // C-style exponent: `1.0e+02`, two
-                                        // exponent digits minimum (§21.2.1.2).
-                                        // The `+` flag forces a leading sign.
-                                        let x = v.to_f64();
-                                        let mut core = Self::nonfinite_float(x, spec == 'E')
-                                            .unwrap_or_else(|| {
-                                                Self::c_style_exp(
-                                                    x,
-                                                    precision.unwrap_or(6),
-                                                    spec == 'E',
-                                                )
-                                            });
+                                        // on %f/%e/%g just as it does on %d.
                                         if plus_sign && !core.starts_with('-') {
                                             core.insert(0, '+');
                                         }
-                                        result.push_str(&field(core, 0));
+                                        if x.is_finite() {
+                                            result.push_str(&field(core, 0));
+                                        } else {
+                                            // §21.2.1.1 Table 21-2 gives the real
+                                            // specifiers C's formatting, and C ignores
+                                            // the `0` flag for infinity and NaN: the
+                                            // field is padded with spaces, never `0`.
+                                            let w = if has_width { pad_width } else { 0 };
+                                            let pad = " ".repeat(w.saturating_sub(core.len()));
+                                            if left_align {
+                                                result.push_str(&core);
+                                                result.push_str(&pad);
+                                            } else {
+                                                result.push_str(&pad);
+                                                result.push_str(&core);
+                                            }
+                                        }
                                     }
                                     's' | 'S' => {
                                         // A literal takes the same field
