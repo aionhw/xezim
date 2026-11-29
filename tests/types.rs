@@ -981,3 +981,9 @@ mod ch07_array_query_semantics;
 
 #[path = "types/ch07_array_query_legality.rs"]
 mod ch07_array_query_legality;
+
+#[path = "types/ch07_array_manip_semantics.rs"]
+mod ch07_array_manip_semantics;
+
+#[path = "types/ch07_array_manip_legality.rs"]
+mod ch07_array_manip_legality;

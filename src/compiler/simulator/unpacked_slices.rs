@@ -943,39 +943,45 @@ impl Simulator {
     /// (`a[2:4]`, `a[b +: w]`, `a[b -: w]`), or `None` when `e` is no such slice.
     pub(super) fn unpacked_slice_bounds(&mut self, e: &Expression) -> Option<(i64, i64)> {
         let ExprKind::RangeSelect {
-            expr,
             kind,
             left,
             right,
+            ..
         } = &e.kind
         else {
             return None;
         };
-        self.unpacked_operand_elems(e).filter(|el| el.sliced)?;
-        let desc = match kind {
-            RangeKind::Constant => false,
-            _ => {
-                if let ExprKind::Ident(h) = &expr.kind {
-                    let rname = self.resolve_hier_name(h);
-                    self.module
-                        .unpacked_decl_dims
-                        .get(&*rname)
-                        .and_then(|d| d.first())
-                        .is_some_and(|&(l, r)| l >= r)
-                        || self.module.descending_arrays.contains(&*rname)
-                } else {
-                    false
-                }
+        let layout = self.unpacked_operand_layout::<false>(e)?;
+        if !matches!(layout.steps.last(), Some(Step::Range(..)))
+            || layout.steps.len() != layout.dims.len()
+        {
+            return None;
+        }
+        for (d, step) in layout.steps[..layout.steps.len() - 1].iter().enumerate() {
+            let Step::Index(ix) = step else {
+                return None;
+            };
+            let v = self.eval_expr(ix);
+            let i = v.to_index()?;
+            let (l, r) = layout.dims[d];
+            if !(l.min(r)..=l.max(r)).contains(&i) {
+                return None;
             }
+        }
+        let (dl, dr) = layout.dims[layout.steps.len() - 1];
+        let desc = dl >= dr;
+        let konst = |sim: &mut Self, ex: &Expression| -> Option<i64> {
+            let v = sim.eval_expr(ex);
+            if v.has_xz() { None } else { v.to_i64() }
         };
         Some(match kind {
-            RangeKind::Constant => (
-                self.eval_expr(left).to_i64()?,
-                self.eval_expr(right).to_i64()?,
-            ),
+            RangeKind::Constant => (konst(self, left)?, konst(self, right)?),
             RangeKind::IndexedUp => {
-                let b = self.eval_expr(left).to_i64()?;
-                let w = self.eval_expr(right).to_i64()?;
+                let b = konst(self, left)?;
+                let w = konst(self, right)?;
+                if w <= 0 || w > 1 << 20 {
+                    return None;
+                }
                 if desc {
                     (b + w - 1, b)
                 } else {
@@ -983,8 +989,11 @@ impl Simulator {
                 }
             }
             RangeKind::IndexedDown => {
-                let b = self.eval_expr(left).to_i64()?;
-                let w = self.eval_expr(right).to_i64()?;
+                let b = konst(self, left)?;
+                let w = konst(self, right)?;
+                if w <= 0 || w > 1 << 20 {
+                    return None;
+                }
                 if desc {
                     (b, b - w + 1)
                 } else {
