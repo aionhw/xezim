@@ -903,9 +903,13 @@ impl Simulator {
                     .and_then(|i| self.module.covergroups.get(&i.cg_name))
                     .map(|d| d.sample_ports.clone())
                     .unwrap_or_default();
+                // §13.5.3–§13.5.4: resolve named arguments (`.name(expr)`) and
+                // omitted positional slots (`, expr, `) to formal order.
+                let normalized = Self::normalize_call_args(&formals, _args);
+                let args = normalized.as_deref().unwrap_or(_args);
                 let mut frame: HashMap<String, Value> = HashMap::default();
                 for (i, port) in formals.iter().enumerate() {
-                    let mut v = match _args.get(i) {
+                    let mut v = match args.get(i) {
                         Some(a) => self.eval_expr(a),
                         None => match &port.default {
                             Some(d) => self.eval_expr(d),
