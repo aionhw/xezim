@@ -10,6 +10,29 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Warn when the `with` expression of a cross bin names something other than
+  its crossed items, the covergroup's arguments and constants, such as the
+  variable a coverpoint samples; no value tuple that depends on it is
+  selected (§19.5, §19.6.1.2, #1690, contributed by chuanseng-ng).
+- Fold `inside` over constant operands in constant expressions, so a cross
+  bin's `with (cx inside {...})` selects its bin tuples and
+  `if (W inside {...})` is a valid generate condition (§11.2.1, §11.4.13,
+  §19.6.1.2, §27.5, #1690).
+- Reject a member that the class of a handle does not declare, even where the
+  code never runs (`if (0) c.nope();`). Built-in methods and classes whose base
+  chain is not fully visible or is parameterized are not checked
+  (§8.4, §8.6, #1697, contributed by chuanseng-ng).
+- Warn when an instance of a module, interface or program leaves a port out
+  of its connection list. `.p()`, an empty positional slot, `.*` and an
+  omitted input with a default are not reported
+  (§23.3.2, aionhw/xezim-core#313, contributed by chuanseng-ng).
+- Under `` `default_nettype none ``, an ANSI port that gives no net or
+  variable kind (`input clk`, `input logic rst_n`, `logic x`) gets a warning
+  and becomes a `wire` instead of failing to parse. Non-ANSI ports without a
+  net declaration and implicit nets are still errors
+  (§6.10, §22.8, §23.2.2.3, #1658, contributed by Thomasb81).
+- Repeat parser warnings on a run that reuses the design cache; they used to
+  appear only on the run that filled it (§22.8, §23.2.2.3, #1658).
 - The warning for a failed `randomize()` lists the unsatisfiable
   constraint blocks in source order; the order varied between builds
   (§18.6.3).
