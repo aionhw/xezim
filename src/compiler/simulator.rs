@@ -4753,6 +4753,10 @@ pub struct Simulator {
     /// that consumes exactly up to the final newline leaves it clear.
     /// Cleared by `$fseek`/`$rewind`/`$ungetc` (C stdio semantics).
     file_eof: HashSet<i32>,
+    #[serde(skip)]
+    file_errors: HashMap<i32, (i32, String)>,
+    #[serde(skip)]
+    last_fopen_error: Option<(i32, String)>,
     /// Per-fd ungetc pushback buffer (LIFO).
     ungetc_buf: HashMap<i32, Vec<u8>>,
     /// §20.15 stochastic-analysis queues, keyed by q_id. Created by
