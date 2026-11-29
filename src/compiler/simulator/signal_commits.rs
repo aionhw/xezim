@@ -2754,7 +2754,19 @@ impl Simulator {
                 Insn::LoadArrayElem(_, arr, _) | Insn::BlockingAssignArray(arr, ..) => {
                     match arr.as_ref() {
                         super::bytecode::ArrayOperand::Dense { first_id, .. } => {
-                            Some(*first_id as u32)
+                            if is_packed_id(*first_id) {
+                                let pw = self.packed.width(*first_id);
+                                if pw > 64 {
+                                    return Some(format!(
+                                        "wide packed array id{} ({pw} bits) via {}",
+                                        *first_id,
+                                        super::bytecode::insn_opcode_name(insn)
+                                    ));
+                                }
+                                None
+                            } else {
+                                Some(*first_id as u32)
+                            }
                         }
                         _ => None,
                     }
@@ -2881,28 +2893,26 @@ impl Simulator {
     pub(super) fn block_signals_fit_u64(&self, cb: &super::bytecode::CompiledBlock) -> bool {
         use super::bytecode::Insn;
         // §PACKED_MEM pre-pass: cells of a PACKED array live in the arena
-        // above `PACKED_BASE` and have no `signal_table` slot at all, while
-        // the JIT addresses array elements relative to `signal_table`. The
-        // per-signal width test below narrows ids with `as u32`, which
-        // TRUNCATES a packed id (`1<<48 + off` -> `off`) and so silently
-        // aliases a whole RAM onto an unrelated signal — the opposite of the
-        // loud out-of-bounds failure `PACKED_BASE` was chosen to give. Under
-        // `XEZIM_PACKED_MEM=1` that miscompiled every JIT'd SRAM block on the
-        // C906 SoC (a 524288x128 macro among them), so reject such blocks up
-        // front, on EVERY array-bearing opcode.
+        // above `PACKED_BASE`. The JIT and AOT bridges now accept full 64-bit
+        // signal IDs (`u64`) and dispatch `is_packed_id(id)` to `self.packed`,
+        // so packed arrays whose element width fits in `u64` (`<= 64` bits) are
+        // eligible for native compilation; wide (`> 64`-bit) packed arrays and
+        // `BlockingAssignArrayRange` (not lowered in JIT/AOT) still fall back.
         for insn in &cb.instructions {
+            if matches!(insn, Insn::BlockingAssignArrayRange(..)) {
+                return false;
+            }
             let arr = match insn {
                 Insn::LoadArrayElem(_, a, _)
                 | Insn::NbaAssignArray(a, ..)
                 | Insn::BlockingAssignArray(a, ..)
                 | Insn::NbaAssignArrayRange(a, ..)
-                | Insn::BlockingAssignArrayRange(a, ..)
                 | Insn::NbaAssignArrayRead(_, a, ..) => Some(a),
                 _ => None,
             };
             if let Some(a) = arr {
                 if let super::bytecode::ArrayOperand::Dense { first_id, .. } = a.as_ref() {
-                    if is_packed_id(*first_id as usize) {
+                    if is_packed_id(*first_id) && self.packed.width(*first_id) > 64 {
                         return false;
                     }
                 }
@@ -2951,7 +2961,14 @@ impl Simulator {
                 | Insn::BlockingAssignArray(arr, ..)
                 | Insn::NbaAssignArray(arr, ..) => match arr.as_ref() {
                     super::bytecode::ArrayOperand::Dense { first_id, .. } => {
-                        Some(*first_id as u32)
+                        if is_packed_id(*first_id) {
+                            if self.packed.width(*first_id) > 64 {
+                                return false;
+                            }
+                            None
+                        } else {
+                            Some(*first_id as u32)
+                        }
                     }
                     _ => None,
                 },
@@ -3027,11 +3044,17 @@ impl Simulator {
                 match arr.as_ref() {
                     super::bytecode::ArrayOperand::Dense { first_id, .. } => {
                         let f = *first_id;
-                        if f < self.signal_widths.len() && self.signal_widths[f] > 64 {
-                            return false;
-                        }
-                        if self.signal_table.get(f).map(|v| v.is_real).unwrap_or(false) {
-                            return false;
+                        if is_packed_id(f) {
+                            if self.packed.width(f) > 64 {
+                                return false;
+                            }
+                        } else {
+                            if f < self.signal_widths.len() && self.signal_widths[f] > 64 {
+                                return false;
+                            }
+                            if self.signal_table.get(f).map(|v| v.is_real).unwrap_or(false) {
+                                return false;
+                            }
                         }
                     }
                     _ => return false,
@@ -3063,6 +3086,9 @@ impl Simulator {
     /// `block_signals_fit_u64` is the pre-JIT gate that guarantees this.
     #[inline]
     pub(crate) fn jit_load_signal(&self, id: usize) -> u64 {
+        if is_packed_id(id) {
+            return self.packed.raw(id).0;
+        }
         if id >= self.signal_table.len() {
             return 0;
         }
@@ -3160,6 +3186,10 @@ impl Simulator {
     /// JIT bridge: both planes in one call (see `xezim_jit_load_signal2`).
     #[inline]
     pub(crate) fn jit_load_signal2(&self, id: usize) -> (u64, u64) {
+        if is_packed_id(id) {
+            let (v, x, _) = self.packed.raw(id);
+            return (v, x);
+        }
         if id >= self.signal_table.len() {
             return (0, 0);
         }

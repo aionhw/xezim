@@ -55,6 +55,9 @@ impl Simulator {
     #[inline]
     /// JIT bridge: the X/Z plane of a signal (see `xezim_jit_load_signal_xz`).
     pub(crate) fn jit_load_signal_xz(&self, id: usize) -> u64 {
+        if is_packed_id(id) {
+            return self.packed.raw(id).1;
+        }
         if id >= self.signal_table.len() {
             return 0;
         }
@@ -70,6 +73,13 @@ impl Simulator {
         xz_bits: u64,
         width: u32,
     ) {
+        if is_packed_id(id) {
+            let sig_w = self.packed.width(id);
+            let w = if width == 0 { sig_w } else { width };
+            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            self.packed_store(id, val_bits & mask, xz_bits & mask);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -106,6 +116,13 @@ impl Simulator {
     }
 
     pub(crate) fn jit_store_signal(&mut self, id: usize, val_bits: u64, width: u32) {
+        if is_packed_id(id) {
+            let sig_w = self.packed.width(id);
+            let w = if width == 0 { sig_w } else { width };
+            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            self.packed_store(id, val_bits & mask, 0);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -137,6 +154,13 @@ impl Simulator {
         xz_bits: u64,
         width: u32,
     ) {
+        if is_packed_id(id) {
+            let sig_w = self.packed.width(id);
+            let w = if width == 0 { sig_w } else { width };
+            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            self.queue_packed_nba(id, val_bits & mask, xz_bits & mask);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -180,6 +204,13 @@ impl Simulator {
     }
 
     pub(crate) fn jit_schedule_nba(&mut self, id: usize, val_bits: u64, width: u32) {
+        if is_packed_id(id) {
+            let sig_w = self.packed.width(id);
+            let w = if width == 0 { sig_w } else { width };
+            let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+            self.queue_packed_nba(id, val_bits & mask, 0);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -205,6 +236,12 @@ impl Simulator {
     /// the per-call cost (HashMap insert + Vec push) remains.
     #[inline]
     pub(crate) fn jit_schedule_nba_fast(&mut self, id: usize, val_bits: u64) {
+        if is_packed_id(id) {
+            let sig_w = self.packed.width(id);
+            let mask = if sig_w >= 64 { u64::MAX } else { (1u64 << sig_w) - 1 };
+            self.queue_packed_nba(id, val_bits & mask, 0);
+            return;
+        }
         let sig_w = self.signal_widths[id];
         let mut val = Value::from_u64(val_bits, sig_w);
         val.is_signed = self.signal_signed[id];
@@ -229,6 +266,25 @@ impl Simulator {
         val_bits: u64,
         xz_bits: u64,
     ) {
+        if is_packed_id(id) {
+            let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
+            let cell_w = self.packed.width(id);
+            if oob_write_discard(high as i64, low as i64, cell_w) {
+                return;
+            }
+            let high_eff = high.min(cell_w.saturating_sub(1));
+            let (mut cv, mut cx) = match self.packed_nba.iter().find(|(i, _, _)| *i == id) {
+                Some(&(_, v, x)) => (v, x),
+                None => {
+                    let (v, x, _) = self.packed.raw(id);
+                    (v, x)
+                }
+            };
+            cv = splice_bits(cv, val_bits, low, high_eff);
+            cx = splice_bits(cx, xz_bits, low, high_eff);
+            self.queue_packed_nba(id, cv, cx);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -268,6 +324,12 @@ impl Simulator {
     /// JIT bridge: schedule non-blocking assignment to a dynamic bit-index.
     #[inline]
     pub(crate) fn jit_schedule_nba_bit(&mut self, id: usize, idx: usize, v: u64, x: u64) {
+        if is_packed_id(id) {
+            if let Ok(b) = u32::try_from(idx) {
+                self.jit_schedule_nba_range(id, b, b, v & 1, x & 1);
+            }
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }
@@ -301,6 +363,19 @@ impl Simulator {
         val_bits: u64,
         xz_bits: u64,
     ) {
+        if is_packed_id(id) {
+            let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
+            let cell_w = self.packed.width(id);
+            if oob_write_discard(high as i64, low as i64, cell_w) {
+                return;
+            }
+            let high_eff = high.min(cell_w.saturating_sub(1));
+            let (mut cv, mut cx, _) = self.packed.raw(id);
+            cv = splice_bits(cv, val_bits, low, high_eff);
+            cx = splice_bits(cx, xz_bits, low, high_eff);
+            self.packed_store(id, cv, cx);
+            return;
+        }
         if id >= self.signal_table.len() {
             return;
         }

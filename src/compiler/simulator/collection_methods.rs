@@ -5302,6 +5302,512 @@ impl Simulator {
         v
     }
 
+    /// Direct value-based execution for `Insn::CallCollMethod` in bytecode VM.
+    /// Avoids allocating synthetic AST `Expression` literals for `size`, `num`,
+    /// `exists`, `delete` (0 and 1 arg), `first`, `last`, `next`, `prev`, and
+    /// scalar queue `push_back`, `push_front`, `pop_front`, `pop_back`, `insert`.
+    /// Returns `None` when the receiver or element shape requires the full
+    /// expression-based fallback (`eval_builtin_method` / `exec_method_call`).
+    pub(super) fn try_exec_coll_method_values(
+        &mut self,
+        raw_name: &str,
+        mname: &str,
+        base: usize,
+        n_args: usize,
+    ) -> Option<Value> {
+        let bm = BuiltinM::classify(mname);
+        if bm == BuiltinM::Other {
+            return None;
+        }
+        let resolved = self.spec_static_coll_key(raw_name);
+        let obj_name: &str = &resolved;
+        // If `obj_name` is a bare name that could collide with a class handle,
+        // class static, enum, or mailbox/semaphore, defer to the full path.
+        if !obj_name
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, b'#' | b'.' | b'[' | b':'))
+            && !obj_name.starts_with('@')
+        {
+            if self.bare_receiver_is_class_handle(obj_name)
+                || self.module.classes.contains_key(obj_name)
+                || self.var_typedef_types.contains_key(obj_name)
+                || self.module.enum_members.contains_key(obj_name)
+            {
+                return None;
+            }
+        }
+        if matches!(bm, BuiltinM::Num)
+            && let Some(handle) = self.resolve_container_handle(obj_name)
+            && (self.mailboxes.contains_key(&handle) || self.semaphores.contains_key(&handle))
+        {
+            return None;
+        }
+        // Check if `obj_name` is actually a class handle whose class declares a method `mname`.
+        if matches!(
+            bm,
+            BuiltinM::PushBack
+                | BuiltinM::PushFront
+                | BuiltinM::PopFront
+                | BuiltinM::PopBack
+                | BuiltinM::Insert
+                | BuiltinM::Size
+                | BuiltinM::Delete
+                | BuiltinM::First
+                | BuiltinM::Last
+        ) && !obj_name.contains('#')
+        {
+            if let Some(h) = self
+                .get_local_signal_or_static(obj_name)
+                .and_then(|v| v.to_u64())
+                .filter(|&h| h != 0)
+            {
+                if let Some(cn) = self
+                    .heap
+                    .get(h as usize)
+                    .and_then(|o| o.as_ref())
+                    .map(|i| i.class_name.clone())
+                    && self.class_has_method(&cn, mname)
+                {
+                    return None;
+                }
+            }
+        }
+
+        match (bm, n_args) {
+            (BuiltinM::Size | BuiltinM::Len, 0) => {
+                if self.is_associative_array(obj_name) {
+                    return Some(Self::int_count(self.assoc_len(obj_name) as u64));
+                }
+                if let Some(v) = self.signals.get(&Self::name_with_suffix(obj_name, ".size")) {
+                    return Some(Self::int_count(v.to_u64().unwrap_or(0)));
+                }
+                if self.module.dynamic_arrays.contains(obj_name) {
+                    if let Some(v) =
+                        self.get_signal_value_by_name(&Self::name_with_suffix(obj_name, ".size"))
+                    {
+                        return Some(Self::int_count(v.to_u64().unwrap_or(0)));
+                    }
+                    return Some(Self::int_count(0));
+                }
+                if let Some((lo, hi, _)) = self.module.arrays.get(obj_name) {
+                    return Some(Self::int_count((hi - lo + 1) as u64));
+                }
+                if self.class_queue_prop(obj_name) {
+                    return Some(Self::int_count(self.get_queue_size(obj_name)));
+                }
+                None
+            }
+            (BuiltinM::Num, 0) => {
+                if self.is_associative_array(obj_name) {
+                    return Some(Self::int_count(self.assoc_len(obj_name) as u64));
+                }
+                Some(Self::int_count(
+                    self.assoc_top_level_keys_shared(obj_name).len() as u64,
+                ))
+            }
+            (BuiltinM::Exists, 1) => {
+                let kv = self
+                    .vm_regs
+                    .get(base)
+                    .cloned()
+                    .unwrap_or_else(|| Value::zero(32));
+                if self.is_associative_array(obj_name) {
+                    if self.assoc_struct_key_type(obj_name).is_some() {
+                        return None;
+                    }
+                    let Some(key) = self.assoc_key_from_val(obj_name, &kv) else {
+                        return Some(Value::from_u64(0, 1));
+                    };
+                    if self
+                        .assoc_tables
+                        .get(obj_name)
+                        .is_some_and(|t| t.entries.contains_key(&key))
+                    {
+                        return Some(Value::from_u64(1, 1));
+                    }
+                    let elem_name = Self::name_with_key(obj_name, &key.to_canon_string());
+                    if self.signals.contains_key(&elem_name)
+                        || self.signal_name_to_id.contains_key(elem_name.as_str())
+                        || self.module.dynamic_arrays.contains(&elem_name)
+                    {
+                        return Some(Value::from_u64(1, 1));
+                    }
+                    let found = self
+                        .signals
+                        .contains_key(&Self::name_with_suffix(&elem_name, ".size"))
+                        || self
+                            .signals
+                            .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
+                        || self
+                            .signals
+                            .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
+                    return Some(Value::from_u64(found as u64, 1));
+                }
+                let key = self.assoc_key_str(obj_name, &kv);
+                let elem_name = Self::name_with_key(obj_name, &key);
+                if self.signals.contains_key(&elem_name)
+                    || self.signal_name_to_id.contains_key(elem_name.as_str())
+                    || self.module.dynamic_arrays.contains(&elem_name)
+                {
+                    return Some(Value::from_u64(1, 1));
+                }
+                if self
+                    .assoc_elem_decl_type(obj_name)
+                    .is_some_and(|dt| !self.assoc_elem_typedef_is_array(obj_name, dt))
+                    && !self
+                        .coll_shape_at(obj_name)
+                        .is_some_and(|(shape, depth)| shape.dims.get(depth + 1).is_some())
+                {
+                    return Some(Value::from_u64(0, 1));
+                }
+                let found = self
+                    .signals
+                    .contains_key(&Self::name_with_suffix(&elem_name, ".size"))
+                    || self
+                        .signals
+                        .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
+                    || self
+                        .signals
+                        .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
+                Some(Value::from_u64(found as u64, 1))
+            }
+            (BuiltinM::Delete, 0 | 1) => {
+                if n_args == 0
+                    && self.dynamic_assoc_dims.contains_key(obj_name)
+                    && self.module.dynamic_arrays.contains(obj_name)
+                {
+                    self.clear_dynamic_assoc_rows(obj_name, 0);
+                    self.set_queue_size(obj_name, 0);
+                    return Some(Value::zero(32));
+                }
+                if self.is_associative_array(obj_name) {
+                    if n_args == 1 {
+                        if self.assoc_struct_key_type(obj_name).is_some() {
+                            return None;
+                        }
+                        let kv = self
+                            .vm_regs
+                            .get(base)
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(32));
+                        if let Some(key) = self.assoc_key_from_val(obj_name, &kv) {
+                            self.assoc_delete_key(obj_name, &key);
+                        }
+                    } else {
+                        self.assoc_clear(obj_name, false);
+                    }
+                    return Some(Value::zero(32));
+                }
+                if self.module.arrays.contains_key(obj_name)
+                    || self.module.dynamic_arrays.contains(obj_name)
+                    || self.class_queue_prop(obj_name)
+                    || (obj_name.contains("::")
+                        && self
+                            .signals
+                            .contains_key(&Self::name_with_suffix(obj_name, ".size")))
+                {
+                    if n_args == 1 {
+                        let iv = self
+                            .vm_regs
+                            .get(base)
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(32));
+                        let cur_size = self.get_queue_size(obj_name) as usize;
+                        if !iv.has_xz()
+                            && let Some(idx_i) = iv.to_i64()
+                            && idx_i >= 0
+                            && (idx_i as usize) < cur_size
+                        {
+                            let idx = idx_i as usize;
+                            if self.queue_elem_ids.contains_key(obj_name) {
+                                let detached_v = self.queue_elem_value(obj_name, idx_i);
+                                self.qref_track_remove(obj_name, idx, detached_v);
+                            }
+                            if !self.queue_shift_fast(obj_name, idx as u64, cur_size as u64, false)
+                            {
+                                for i in idx..cur_size - 1 {
+                                    self.queue_move_elem(obj_name, (i + 1) as u64, i as u64);
+                                }
+                            }
+                            self.set_queue_size(obj_name, (cur_size - 1) as u64);
+                        }
+                    } else {
+                        if self.queue_elem_ids.contains_key(obj_name) {
+                            self.detach_all_qrefs(obj_name);
+                        }
+                        self.clear_dynamic_assoc_rows(obj_name, 0);
+                        self.set_queue_size(obj_name, 0);
+                    }
+                    return Some(Value::zero(32));
+                }
+                None
+            }
+            (BuiltinM::PopFront, 0) => {
+                let cur_size = self.get_queue_size(obj_name);
+                if cur_size > 0 {
+                    let val = self.queue_elem_value(obj_name, 0);
+                    if self.queue_elem_ids.contains_key(obj_name) {
+                        self.qref_track_remove(obj_name, 0, val.clone());
+                    }
+                    if !self.queue_shift_fast(obj_name, 0, cur_size, false) {
+                        for i in 1..cur_size {
+                            self.queue_move_elem(obj_name, i, i - 1);
+                        }
+                    }
+                    self.set_queue_size(obj_name, cur_size - 1);
+                    return Some(val);
+                }
+                Some(
+                    self.coll_missing_elem_value(obj_name)
+                        .or_else(|| {
+                            self.is_string_collection(obj_name)
+                                .then(|| Value::from_string(""))
+                        })
+                        .unwrap_or_else(|| Value::zero(32)),
+                )
+            }
+            (BuiltinM::PopBack, 0) => {
+                let cur_size = self.get_queue_size(obj_name);
+                if cur_size > 0 {
+                    let val = self.queue_elem_value(obj_name, cur_size as i64 - 1);
+                    if self.queue_elem_ids.contains_key(obj_name) {
+                        self.qref_track_remove(obj_name, (cur_size - 1) as usize, val.clone());
+                    }
+                    self.set_queue_size(obj_name, cur_size - 1);
+                    return Some(val);
+                }
+                Some(
+                    self.coll_missing_elem_value(obj_name)
+                        .or_else(|| {
+                            self.is_string_collection(obj_name)
+                                .then(|| Value::from_string(""))
+                        })
+                        .unwrap_or_else(|| Value::zero(32)),
+                )
+            }
+            (BuiltinM::PushBack | BuiltinM::PushFront, 1) | (BuiltinM::Insert, 2) => {
+                // Only fast-path scalar queue elements (not unpacked structs or nested collections).
+                if self.module.arrays_2d.contains_key(obj_name)
+                    || self.queue_elem_struct(obj_name).is_some()
+                    || (self.has_coll_rows
+                        && self
+                            .coll_shape_at(obj_name)
+                            .is_some_and(|(shape, depth)| depth + 1 < shape.dims.len()))
+                    || (obj_name.ends_with(']') && self.is_declared_row(obj_name))
+                {
+                    return None;
+                }
+                let cur_size = self.get_queue_size(obj_name);
+                let (index, mut val) = if bm == BuiltinM::Insert {
+                    let iv = self
+                        .vm_regs
+                        .get(base)
+                        .cloned()
+                        .unwrap_or_else(|| Value::zero(32));
+                    let idx = match iv.to_u64() {
+                        Some(i)
+                            if !iv.has_xz()
+                                && !(iv.is_signed && iv.to_i64().is_some_and(|v| v < 0))
+                                && i <= cur_size =>
+                        {
+                            i
+                        }
+                        _ => return Some(Value::zero(32)),
+                    };
+                    let v = self
+                        .vm_regs
+                        .get(base + 1)
+                        .cloned()
+                        .unwrap_or_else(|| Value::zero(32));
+                    (idx, v)
+                } else {
+                    let v = self
+                        .vm_regs
+                        .get(base)
+                        .cloned()
+                        .unwrap_or_else(|| Value::zero(32));
+                    let idx = if bm == BuiltinM::PushBack {
+                        cur_size
+                    } else {
+                        0
+                    };
+                    (idx, v)
+                };
+                let full = self
+                    .queue_max_size_for(obj_name)
+                    .is_some_and(|max| cur_size >= u64::from(max));
+                if index > cur_size {
+                    return Some(Value::zero(32));
+                }
+                if !(full && index == cur_size) {
+                    let end = cur_size - u64::from(full);
+                    if val.is_fill && !val.is_real {
+                        if self.coll_elem_is_real(obj_name) {
+                            val = Value::from_f64(val.to_f64());
+                        } else if let Some(&(_, _, w)) = self.module.arrays.get(obj_name)
+                            && w > 0
+                        {
+                            val = val.resize(w);
+                        }
+                    }
+                    let val = self.fit_coll_store_elem(obj_name, val);
+                    if index < end
+                        && (full || !self.queue_shift_fast(obj_name, index, end, true))
+                    {
+                        for i in (index..end).rev() {
+                            self.queue_move_elem(obj_name, i, i + 1);
+                        }
+                    }
+                    let slot = Self::name_with_index(obj_name, index as i64);
+                    self.set_signal_value_by_name(&slot, val);
+                    if self.queue_elem_ids.contains_key(obj_name) {
+                        let final_len = if full { cur_size } else { cur_size + 1 };
+                        self.qref_track_insert(obj_name, index as usize, final_len as usize);
+                    }
+                }
+                self.set_queue_size(obj_name, cur_size + 1);
+                Some(Value::zero(32))
+            }
+            (BuiltinM::First | BuiltinM::Last | BuiltinM::Next | BuiltinM::Prev, 1)
+                if self.is_associative_array(obj_name) =>
+            {
+                if self.assoc_struct_key_type(obj_name).is_some() {
+                    return None;
+                }
+                let index_type = self.assoc_index_width_for(obj_name);
+                let is_str = self.is_string_keyed_array(obj_name);
+                let is_wild = self.is_wildcard_assoc_array(obj_name);
+                let cur_val = self
+                    .vm_regs
+                    .get(base)
+                    .cloned()
+                    .unwrap_or_else(|| Value::zero(32));
+                let arg_w = cur_val.width.max(1);
+                let table_has_keys = self
+                    .assoc_tables
+                    .get(obj_name)
+                    .is_some_and(|t| !t.entries.is_empty());
+                if table_has_keys {
+                    let found_key = if bm == BuiltinM::First {
+                        self.assoc_tables
+                            .get(obj_name)
+                            .and_then(|t| t.entries.keys().next().cloned())
+                    } else if bm == BuiltinM::Last {
+                        self.assoc_tables
+                            .get(obj_name)
+                            .and_then(|t| t.entries.keys().next_back().cloned())
+                    } else {
+                        let Some(cur_key) = self.assoc_key_from_val(obj_name, &cur_val) else {
+                            return Some(Value::zero(32));
+                        };
+                        self.assoc_tables.get(obj_name).and_then(|t| {
+                            use std::ops::Bound;
+                            if bm == BuiltinM::Next {
+                                t.entries
+                                    .range((Bound::Excluded(&cur_key), Bound::Unbounded))
+                                    .next()
+                                    .map(|(k, _)| k.clone())
+                            } else {
+                                t.entries
+                                    .range((Bound::Unbounded, Bound::Excluded(&cur_key)))
+                                    .next_back()
+                                    .map(|(k, _)| k.clone())
+                            }
+                        })
+                    };
+                    if let Some(found) = found_key {
+                        let mut status = 1i64;
+                        if !is_str && !is_wild && index_type.is_some_and(|(kw, _)| arg_w < kw) {
+                            status = -1;
+                        }
+                        let (_, ks) = index_type.unwrap_or((
+                            arg_w,
+                            matches!(
+                                found,
+                                super::assoc_store::AssocKey::Int64(_)
+                                    | super::assoc_store::AssocKey::WideSigned { .. }
+                            ),
+                        ));
+                        let mut new_v = found.to_value(arg_w, ks);
+                        if !is_str {
+                            new_v.is_signed = cur_val.is_signed;
+                        }
+                        if let Some(slot) = self.vm_regs.get_mut(base) {
+                            *slot = new_v;
+                        }
+                        return Some(Self::signed_loop_val(status));
+                    }
+                    return Some(Value::zero(32));
+                }
+                let keys = self.assoc_top_level_keys_shared(obj_name);
+                if keys.is_empty() {
+                    return Some(Value::zero(32));
+                }
+                let wide = index_type.filter(|&(kw, _)| kw > 64 && !is_str);
+                let all_numeric =
+                    wide.is_none() && !is_str && keys.iter().all(|k| k.parse::<i128>().is_ok());
+                let result_key = if bm == BuiltinM::First {
+                    Some(keys[0].clone())
+                } else if bm == BuiltinM::Last {
+                    Some(keys[keys.len() - 1].clone())
+                } else {
+                    let (cur_num, cur_str) = if all_numeric {
+                        (
+                            self.assoc_key_str(obj_name, &cur_val).parse::<i128>().ok(),
+                            String::new(),
+                        )
+                    } else if wide.is_some() {
+                        (None, self.assoc_key_str(obj_name, &cur_val))
+                    } else {
+                        (None, cur_val.to_sv_string())
+                    };
+                    let order = |k: &str| {
+                        if all_numeric {
+                            k.parse::<i128>().ok().cmp(&cur_num)
+                        } else if wide.is_some() {
+                            k.cmp(cur_str.as_str())
+                        } else {
+                            (*decode_name_key(k)).cmp(cur_str.as_str())
+                        }
+                    };
+                    let found = if bm == BuiltinM::Next {
+                        keys.iter().find(|k| order(k).is_gt())
+                    } else {
+                        keys.iter().rev().find(|k| order(k).is_lt())
+                    };
+                    found.cloned()
+                };
+                if let Some(key) = result_key {
+                    let mut status = 1i64;
+                    if (all_numeric || wide.is_some())
+                        && index_type.is_some_and(|(kw, _)| arg_w < kw)
+                    {
+                        status = -1;
+                    }
+                    let new_v = if let Some((kw, _)) = wide {
+                        let mut v = Value::from_str_radix(&key, 16, kw).resize(arg_w);
+                        v.is_signed = cur_val.is_signed;
+                        v
+                    } else if all_numeric {
+                        let key_int = key.parse::<i128>().unwrap_or(0);
+                        let mut v = Value::from_u64(key_int as u64, arg_w);
+                        v.is_signed = cur_val.is_signed;
+                        v
+                    } else {
+                        Self::name_key_value(&key)
+                    };
+                    if let Some(slot) = self.vm_regs.get_mut(base) {
+                        *slot = new_v;
+                    }
+                    return Some(Self::signed_loop_val(status));
+                }
+                Some(Value::zero(32))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn eval_builtin_method(
         &mut self,
         obj_name: &str,

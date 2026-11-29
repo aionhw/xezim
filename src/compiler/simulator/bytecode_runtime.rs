@@ -2426,120 +2426,94 @@ impl Simulator {
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
-                // Value-const actuals + row-2 write-back temps (the
-                // builtin arms read/eval them through the ordinary
-                // expression paths — §7.10.1 queue append, §15.5.5
-                // event keys, string keys — all carried).
-                let callee_class = self
-                    .heap
-                    .get(handle)
-                    .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
-                let (mut args, mut temps) = (Vec::with_capacity(n), false);
-                match callee_class {
-                    Some(cn) => {
-                        let (a, t) = self.vm_args_with_writeback(&cn, method, base, n);
-                        args = a;
-                        temps = t;
-                    }
-                    None => {
-                        for i in 0..n {
-                            let v = self
-                                .vm_regs
-                                .get(base + i)
-                                .cloned()
-                                .unwrap_or_else(|| Value::zero(32));
-                            args.push(self.value_method_arg_expr(&v));
+                let fast_result =
+                    if handle == 0 && *bare == 0 && Self::split_local_coll_marker(member).is_none()
+                    {
+                        Some(Value::zero(32))
+                    } else {
+                        let resolved_store: Option<String> =
+                            if let Some(bare_name) = Self::split_local_coll_marker(member) {
+                                Some(self.local_coll_store(bare_name))
+                            } else if *bare != 0 {
+                                self.instance_assoc_member(member)
+                                    .or_else(|| Some(member.to_string()))
+                            } else {
+                                self.handle_collection_name(handle, member)
+                            };
+                        resolved_store.as_deref().and_then(|store| {
+                            self.try_exec_coll_method_values(store, method, base, n)
+                        })
+                    };
+                if let Some(res) = fast_result {
+                    self.vm_regs[*dest as usize] = res;
+                    self.vm_ret_coll = self.pending_ret_collection.take();
+                    local_count += 1;
+                } else {
+                    // Value-const actuals + row-2 write-back temps (the
+                    // builtin arms read/eval them through the ordinary
+                    // expression paths — §7.10.1 queue append, §15.5.5
+                    // event keys, string keys — all carried).
+                    let callee_class = self
+                        .heap
+                        .get(handle)
+                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
+                    let (mut args, mut temps) = (Vec::with_capacity(n), false);
+                    match callee_class {
+                        Some(cn) => {
+                            let (a, t) = self.vm_args_with_writeback(&cn, method, base, n);
+                            args = a;
+                            temps = t;
+                        }
+                        None => {
+                            for i in 0..n {
+                                let v = self
+                                    .vm_regs
+                                    .get(base + i)
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::zero(32));
+                                args.push(self.value_method_arg_expr(&v));
+                            }
                         }
                     }
+                    let result = if let Some(bare_name) = Self::split_local_coll_marker(member) {
+                        let m: &str = &method;
+                        let store = self.local_coll_store(bare_name);
+                        match self.eval_builtin_method(&store, m, &args) {
+                            Some(v) => v,
+                            None if handle == 0 => Value::zero(32),
+                            None => self.exec_method_call(handle, m, &args),
+                        }
+                    } else if handle == 0 && *bare == 0 {
+                        Value::zero(32)
+                    } else if *bare != 0 {
+                        let m: &str = &method;
+                        match self.instance_assoc_member(member) {
+                            Some(scoped) => match self.eval_builtin_method(&scoped, m, &args) {
+                                Some(v) => v,
+                                None => self.exec_method_call(handle, m, &args),
+                            },
+                            None => match self.eval_builtin_method(member, m, &args) {
+                                Some(v) => v,
+                                None => self.exec_method_call(handle, m, &args),
+                            },
+                        }
+                    } else {
+                        let m: &str = &method;
+                        match self.handle_collection_name(handle, member) {
+                            Some(scoped) => match self.eval_builtin_method(&scoped, m, &args) {
+                                Some(v) => v,
+                                None => self.exec_method_call(handle, m, &args),
+                            },
+                            None => self.exec_method_call(handle, m, &args),
+                        }
+                    };
+                    if temps {
+                        self.vm_drain_arg_temps(base, n);
+                    }
+                    self.vm_regs[*dest as usize] = result;
+                    self.vm_ret_coll = self.pending_ret_collection.take();
+                    local_count += 1;
                 }
-                let result = if let Some(bare_name) = Self::split_local_coll_marker(member) {
-                    // Row 3: a LOCAL collection declared in this body
-                    // (the decl ran as a StmtFallback, registering the
-                    // per-call `@name#id` key in the current frame).
-                    // Resolve the store through the interpreter's own
-                    // rename map — innermost frame first, a same-named
-                    // `this` member is SHADOWED — and dispatch the
-                    // builtin on it. The key contains `#`, so the
-                    // builtin's bare-name rewrites never fire.
-                    let m: &str = &method;
-                    let store = self.local_coll_store(bare_name);
-                    match self.eval_builtin_method(&store, m, &args) {
-                        Some(v) => v,
-                        None if handle == 0 => Value::zero(32),
-                        None => self.exec_method_call(handle, m, &args),
-                    }
-                } else if handle == 0 && *bare == 0 {
-                    // Null DOTTED receiver (`obj.coll.m()` with obj == null):
-                    // the AST funnel falls through to `Value::zero(32)` (no
-                    // storage, no fault). A BARE receiver must NOT take this
-                    // path: in a frame with no `this` (a static method, or an
-                    // instance method dispatched through a class-scope static
-                    // call) the member can still be a STATIC collection of
-                    // the lexical class — `instance_assoc_member` below
-                    // resolves it through `class_context_stack` to the same
-                    // per-spec store the interpreter uses, so a bare
-                    // `q.push_back(v)` / `q.size()` in such frames must reach
-                    // that arm instead of being dropped here (its writes
-                    // silently vanished otherwise).
-                    Value::zero(32)
-                } else if *bare != 0 {
-                    // Bare receiver (`q.size()`): the receiver IS
-                    // `this`. Resolve the member's instance store FIRST
-                    // (`instance_assoc_member`, the same resolution the
-                    // AST funnel's `expr_assoc_name` does for a member
-                    // receiver) and hand the builtin dispatcher the
-                    // SCOPED name. Feeding the dispatcher the bare name
-                    // instead let its §8.10 rewrite consult
-                    // `dyn_name_lookup` first, so a same-named local of
-                    // an ENCLOSING interpreter frame (e.g. UVM report
-                    // hooks all declare `elements[$]`) hijacked the
-                    // member store and answered a foreign snapshot's
-                    // size. Scoped names contain `#`, so the rewrite
-                    // chain is skipped entirely — parity by delegation
-                    // to the exact store the funnel would use,
-                    // including param-bound collections and per-spec
-                    // static keys.
-                    let m: &str = &method;
-                    match self.instance_assoc_member(member) {
-                        Some(scoped) => match self.eval_builtin_method(&scoped, m, &args) {
-                            Some(v) => v,
-                            None => self.exec_method_call(handle, m, &args),
-                        },
-                        // Not a member collection of `this` (unreachable
-                        // for admitted shapes): keep the historic bare
-                        // delegation so behavior never changes for the
-                        // fallback.
-                        None => match self.eval_builtin_method(member, m, &args) {
-                            Some(v) => v,
-                            None => self.exec_method_call(handle, m, &args),
-                        },
-                    }
-                } else {
-                    // Dotted receiver (`obj.coll.meth()`): resolve the
-                    // instance-scoped store `<handle>#coll` exactly like
-                    // the funnel's `expr_assoc_name` receiver arm, then
-                    // dispatch the builtin on it. Scoped names contain
-                    // `#`, so the builtin's bare-name rewrites never
-                    // fire — pure storage ops.
-                    let m: &str = &method;
-                    match self.handle_collection_name(handle, member) {
-                        Some(scoped) => match self.eval_builtin_method(&scoped, m, &args) {
-                            Some(v) => v,
-                            None => self.exec_method_call(handle, m, &args),
-                        },
-                        // Undotted-scoped member (param-bound collection
-                        // the plan set excluded): interpret the call as
-                        // the ordinary funnel would.
-                        None => self.exec_method_call(handle, m, &args),
-                    }
-                };
-                if temps {
-                    self.vm_drain_arg_temps(base, n);
-                }
-                self.vm_regs[*dest as usize] = result;
-                // class-perf collection-return leak guard (see CallMethod).
-                self.vm_ret_coll = self.pending_ret_collection.take();
-                local_count += 1;
             }
             // Step 9b-ii: element READ of a class member collection
             // (`q[i]`, `aa[k]`, `this.aa[k]`, `obj.aa[k]`) inside a

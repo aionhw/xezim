@@ -990,3 +990,6 @@ mod ch07_array_manip_semantics;
 
 #[path = "types/ch07_array_manip_legality.rs"]
 mod ch07_array_manip_legality;
+
+#[path = "types/ch07_bytecode_jit_coverage.rs"]
+mod ch07_bytecode_jit_coverage;

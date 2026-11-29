@@ -114,7 +114,7 @@ impl Simulator {
             self.ts_store_nba(id, v, w);
         } else {
             let mut val = Value::from_inline(v, x, w.max(1));
-            val.is_signed = false;
+            val.is_signed = self.signal_signed.get(id).copied().unwrap_or(false);
             self.ts_store_nba_val(id, val);
         }
     }
@@ -883,23 +883,38 @@ impl Simulator {
                         let w = p.hi.saturating_sub(p.lo) + 1;
                         self.ts_store_nba_xz(p.sig as usize, p.v, p.x, w);
                     }
+                    TsInsn::DropXz { r } => {
+                        let (rv, rx) = (v!(*r), x!(*r));
+                        set!(*r, (rv & !rx, 0));
+                    }
                     // ---- array elements (§7.4.6 / §11.5.1: an x or out-of-range
                     // index reads all-x and writes nothing) ----
                     TsInsn::ElemLoad(op) => {
-                        let ew = self.signal_widths[op.first as usize];
+                        let ew = if op.w > 0 {
+                            op.w
+                        } else if is_packed_id(op.first) {
+                            self.packed.width(op.first)
+                        } else {
+                            self.signal_widths[op.first]
+                        };
                         let i = v!(op.idx) as i64;
                         let p = if x!(op.idx) != 0 || i < op.lo || i > op.hi {
                             (0, xmask(ew))
                         } else {
-                            let eid = op.first as usize + (i - op.lo) as usize;
-                            self.signal_table[eid].raw_bits()
+                            let eid = op.first + (i - op.lo) as usize;
+                            if is_packed_id(eid) {
+                                let (v, x, _) = self.packed.raw(eid);
+                                (v, x)
+                            } else {
+                                self.signal_table[eid].raw_bits()
+                            }
                         };
                         set!(op.s, p);
                     }
                     TsInsn::ElemStore(op) | TsInsn::ElemStoreNba(op) => {
                         let i = v!(op.idx) as i64;
                         if x!(op.idx) == 0 && i >= op.lo && i <= op.hi {
-                            let eid = op.first as usize + (i - op.lo) as usize;
+                            let eid = op.first + (i - op.lo) as usize;
                             let (pv, px) = (v!(op.s) & op.mask, x!(op.s) & op.mask);
                             if matches!(insn, TsInsn::ElemStoreNba(..)) {
                                 self.ts_store_nba_xz(eid, pv, px, op.w);
@@ -914,7 +929,7 @@ impl Simulator {
                         set!(f.dl, (sv, sx));
                         let i = v!(op.idx) as i64;
                         if x!(op.idx) == 0 && i >= op.lo && i <= op.hi {
-                            let eid = op.first as usize + (i - op.lo) as usize;
+                            let eid = op.first + (i - op.lo) as usize;
                             self.ts_store_nba_xz(eid, sv & op.mask, sx & op.mask, op.w);
                         }
                     }
@@ -923,16 +938,33 @@ impl Simulator {
                         let i = iv as i64;
                         if ix != 0 || i < op.lo || i > op.hi {
                             let mut v = Value::new(op.w.max(1));
-                            v.is_signed = false;
+                            v.is_signed = self
+                                .signal_signed
+                                .get(op.dst as usize)
+                                .copied()
+                                .unwrap_or(false);
                             self.ts_store_nba_val(op.dst as usize, v);
                         } else {
-                            let eid = op.first as usize + (i - op.lo) as usize;
+                            let eid = op.first + (i - op.lo) as usize;
                             if matches!(insn, TsInsn::WNbaFromElem(..)) {
-                                let mut v = self.signal_table[eid].clone();
-                                v.is_signed = false;
+                                let mut v = if is_packed_id(eid) {
+                                    self.packed.read(eid)
+                                } else {
+                                    self.signal_table[eid].clone()
+                                };
+                                v.is_signed = self
+                                    .signal_signed
+                                    .get(op.dst as usize)
+                                    .copied()
+                                    .unwrap_or(false);
                                 self.ts_store_nba_val(op.dst as usize, v);
                             } else {
-                                let (ev, ex) = self.signal_table[eid].raw_bits();
+                                let (ev, ex) = if is_packed_id(eid) {
+                                    let (v, x, _) = self.packed.raw(eid);
+                                    (v, x)
+                                } else {
+                                    self.signal_table[eid].raw_bits()
+                                };
                                 let m = xmask(op.w);
                                 self.ts_store_nba_xz(op.dst as usize, ev & m, ex & m, op.w);
                             }
@@ -974,7 +1006,9 @@ impl Simulator {
                     | TsInsn::WRangeStoreNba { .. }
                     | TsInsn::WSigRange { .. }
                     | TsInsn::WRepl { .. }
-                    | TsInsn::WElemLoad(..) => return false,
+                    | TsInsn::WElemLoad(..)
+                    | TsInsn::WElemStore(..)
+                    | TsInsn::WElemStoreNba(..) => return false,
                 }
             }
         }
