@@ -2624,11 +2624,7 @@ impl Simulator {
     /// The storage name select chain `e` reads (`m[1][2]`, `sa[2].x`), its
     /// indices evaluated now; pushes the id of every cell on the way (`p[1]`
     /// for `p[1][2]` of an array of packed vectors; `sa[2]` and `sa[2].x`;
-    /// each cell of a slice).
-    pub(super) fn sva_cells(&mut self, e: &Expression, out: &mut Vec<usize>) -> Option<String> {
-        self.sva_cells_inner(e, out, None)
-    }
-
+    /// each cell of a slice), and its storage name to `out_names`.
     pub(super) fn sva_cells_with_names(
         &mut self,
         e: &Expression,

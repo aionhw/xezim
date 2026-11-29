@@ -2777,28 +2777,6 @@ impl Simulator {
         self.collection_element_class_named(leaf)
     }
 
-    /// §7.9.2: deleting an entry drops its aggregate rows as well as any
-    /// marker cell. Runtime row registrations have the same lifetime.
-    fn delete_assoc_rows(&mut self, array: &str, selected: Option<&str>) {
-        let prefix = Self::name_with_suffix(array, "[");
-        let discard = |key: &str| match selected {
-            Some(row) => key
-                .strip_prefix(row)
-                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['.', '['])),
-            None => key.starts_with(&prefix),
-        };
-        if let Some(owner) = super::heap_gc::StorageOwner::of(array) {
-            self.release_owned_collection_rows(owner, discard);
-        } else {
-            for key in self.signals.keys_with_elem_prefix(&prefix) {
-                if discard(&key) {
-                    self.signals.remove(&key);
-                    self.widths.remove(&key);
-                }
-            }
-        }
-    }
-
     /// The named key type of associative array `arr` in scope: a local's
     /// typedef, else the module-scope table.
     fn scope_assoc_key_type(&self, arr: &str) -> Option<String> {
