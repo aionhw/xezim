@@ -54,6 +54,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Round VPI-forced `shortreal` values to binary32 (§6.12, §38.34).
 - Accept signed exponents in bare real delays on blocking and nonblocking
   assignments (§5.7.2, §9.4.5).
+- Report file I/O errors through `$ferror(fd, str)`, clear `str` on success,
+  and keep read errors distinct from `$feof` (§21.3.1, §21.3.7, §21.3.8).
 - Bounded unpacked structure-array input and output ports register typed
   member signals so `real`, `shortreal`, integral, and four-state member
   updates propagate across module boundaries (§7.2.2, §7.4.2, §7.6,
