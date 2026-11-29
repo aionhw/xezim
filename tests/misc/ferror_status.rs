@@ -218,3 +218,63 @@ endmodule
         ]
     );
 }
+
+/// §21.3.7: `str` gets the C library's description of the error, as
+/// `strerror` spells it, and the code is the `errno` value.
+#[cfg(unix)]
+#[test]
+fn ferror_reports_the_c_library_description() {
+    let dir = RunDir::new();
+    let path = dir
+        .0
+        .to_str()
+        .unwrap()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let source = r#"
+module top;
+  int fd, ec;
+  string msg;
+  reg [639:0] packed_msg;
+  initial begin
+    fd = $fopen("@DIR@/missing/nope", "r");
+    ec = $ferror(fd, msg);
+    $display("open %0d [%s]", ec, msg);
+    ec = $ferror(0, packed_msg);
+    $display("open packed %0d [%0s]", ec, packed_msg);
+    fd = $fopen("@DIR@/output", "w");
+    ec = $fgetc(fd);
+    ec = $ferror(fd, msg);
+    $display("read write-only %0d [%s]", ec, msg);
+    $fclose(fd);
+    fd = $fopen("@DIR@/output", "r");
+    $fwrite(fd, "x");
+    ec = $ferror(fd, msg);
+    $display("write read-only %0d [%s]", ec, msg);
+    $fclose(fd);
+    fd = $fopen("@DIR@", "r");
+    ec = $fgetc(fd);
+    ec = $ferror(fd, msg);
+    $display("read directory %0d [%s]", ec, msg);
+    $fclose(fd);
+  end
+endmodule
+"#
+    .replace("@DIR@", &path);
+    let sim = xezim::simulate(&source, 1000).unwrap();
+    let lines: Vec<_> = sim
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "open 2 [No such file or directory]",
+            "open packed 2 [No such file or directory]",
+            "read write-only 9 [Bad file descriptor]",
+            "write read-only 9 [Bad file descriptor]",
+            "read directory 21 [Is a directory]",
+        ]
+    );
+}
