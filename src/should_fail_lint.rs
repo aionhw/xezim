@@ -838,6 +838,7 @@ struct ConstScope<'a> {
 /// every scope reads by that spelling (§26.3); the two never share a key,
 /// since a stripped key holds no `::`. Copying the constants into the table
 /// of every instance instead held instances x constants entries (#721).
+/// Instances of a definition whose own constants are equal share one view.
 /// A bare top-level key is NOT part of a child's view: the child's own `N`
 /// is registered as `u.N`, and a `$unit` or top-module `N` it could see is
 /// told apart from nothing by the flat table.
@@ -855,16 +856,16 @@ impl InstanceViews {
                 scoped: ParamMap::default(),
             };
         }
-        // Instance path -> (definition, index of its view in `by_def`).
-        let mut slots: HashMap<&str, (&str, usize)> = HashMap::default();
-        for inst in &elab.instances {
-            let views = by_def.entry(inst.def_name.to_string()).or_default();
-            views.push(ParamMap::default());
-            slots.insert(
-                inst.path.as_str(),
-                (inst.def_name.as_str(), views.len() - 1),
-            );
-        }
+        // Instance path -> its position in `elab.instances`.
+        let slots: HashMap<&str, usize> = elab
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(at, inst)| (inst.path.as_str(), at))
+            .collect();
+        // The own constants of each instance, borrowed. A view is copied out
+        // only once per distinct table of a definition below.
+        let mut own: Vec<Vec<(&str, &Value)>> = vec![Vec::new(); elab.instances.len()];
         let mut scoped = ParamMap::default();
         for (key, value) in &elab.parameters {
             if key.contains("::") {
@@ -874,19 +875,46 @@ impl InstanceViews {
             // The longest instance path the key starts with owns it.
             let mut pos = key.len();
             while let Some(dot) = key[..pos].rfind('.') {
-                if let Some(&(def, idx)) = slots.get(&key[..dot]) {
-                    by_def.get_mut(def).expect("views of a definition")[idx]
-                        .insert(key[dot + 1..].to_string(), value.clone());
+                if let Some(&at) = slots.get(&key[..dot]) {
+                    own[at].push((&key[dot + 1..], value));
                     break;
                 }
                 pos = dot;
             }
         }
+        // Instances of one definition with equal constants fold alike: one
+        // view stands for all of them. A design repeats a few
+        // parameterizations over many instances, so this holds what differs
+        // instead of instances x constants entries (#721).
+        let mut known: HashMap<(&str, u64), Vec<usize>> = HashMap::default();
+        for (inst, mut constants) in elab.instances.iter().zip(own) {
+            use std::hash::BuildHasher;
+            constants.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            let hash = xezim_core::hasher::DeterministicState::default().hash_one(&constants);
+            let views = by_def.entry(inst.def_name.to_string()).or_default();
+            let same = known.entry((inst.def_name.as_str(), hash)).or_default();
+            let seen = same.iter().any(|&at| {
+                let view = &views[at];
+                view.len() == constants.len()
+                    && constants
+                        .iter()
+                        .all(|(name, value)| view.get(*name) == Some(*value))
+            });
+            if !seen {
+                same.push(views.len());
+                views.push(
+                    constants
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value.clone()))
+                        .collect(),
+                );
+            }
+        }
         InstanceViews { by_def, scoped }
     }
 
-    /// The own tables of the instances of `def`, empty when it is not
-    /// instantiated.
+    /// The distinct own tables of the instances of `def`, in the order of
+    /// their first instance; empty when it is not instantiated.
     fn of(&self, def: &str) -> &[ParamMap] {
         self.by_def.get(def).map_or(&[], Vec::as_slice)
     }
@@ -6595,5 +6623,45 @@ mod instance_view_tests {
         }
         seen.sort_unstable();
         assert_eq!(seen, (0..25).collect::<Vec<i64>>());
+    }
+
+    /// Instances with equal constants share a view (#721); one with none
+    /// still gives its definition the instance scope.
+    #[test]
+    fn instances_with_equal_constants_share_one_view() {
+        let mut src = String::from(
+            "module leaf #(parameter int N = 1, parameter int W = 8) (); localparam int M = N + W; endmodule\n\
+             module bare (); endmodule\n\
+             module top;\n",
+        );
+        for i in 0..60 {
+            src.push_str(&format!("  leaf #(.N({})) u{i} ();\n  bare b{i} ();\n", i % 3));
+        }
+        src.push_str("  leaf #(.N(0), .W(9)) v ();\nendmodule\n");
+        let (_, elab) = xezim_core::parse_and_elaborate_multi(
+            &[src],
+            Some("top"),
+            &[],
+            &["shared.sv".to_string()],
+            &[],
+        )
+        .expect("elaborate");
+        let views = InstanceViews::build(&elab);
+        let leaves = views.of("leaf");
+        let mut seen: Vec<(i64, i64, i64)> = leaves
+            .iter()
+            .map(|view| {
+                let scope = ConstScope::instance(&elab, view, &views.scoped);
+                let get = |name| scope.param(name).and_then(|v| v.to_i64()).expect("constant");
+                (get("N"), get("W"), get("M"))
+            })
+            .collect();
+        // The order is that of each table's first instance.
+        assert_eq!(seen[..3], [(0, 8, 8), (1, 8, 9), (2, 8, 10)]);
+        seen.sort_unstable();
+        assert_eq!(seen, [(0, 8, 8), (0, 9, 9), (1, 8, 9), (2, 8, 10)]);
+        assert_eq!(views.of("bare").len(), 1);
+        assert!(views.of("bare")[0].is_empty());
+        assert!(views.of("absent").is_empty());
     }
 }
