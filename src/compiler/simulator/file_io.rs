@@ -22,11 +22,18 @@ fn os_error_status(e: &io::Error, default_code: i32) -> (i32, String) {
     }
 }
 
+/// A successful operation clears the descriptor's error. Every byte `$fgetc`
+/// reads and every `$fdisplay` lands here, and the table is almost always
+/// empty, so look before hashing the key.
+fn clear_file_error_in(errors: &mut HashMap<i32, (i32, String)>, fd: i32) {
+    if !errors.is_empty() {
+        errors.remove(&fd);
+    }
+}
+
 fn update_file_error<T>(errors: &mut HashMap<i32, (i32, String)>, fd: i32, result: &io::Result<T>) {
     match result {
-        Ok(_) => {
-            errors.remove(&fd);
-        }
+        Ok(_) => clear_file_error_in(errors, fd),
         Err(e) => {
             errors.insert(fd, os_error_status(e, 5));
         }
@@ -340,7 +347,7 @@ impl Simulator {
 
     pub(super) fn read_file_byte(&mut self, fd: i32, track_eof: bool) -> Option<u8> {
         if let Some(c) = self.ungetc_buf.get_mut(&fd).and_then(Vec::pop) {
-            self.file_errors.remove(&fd);
+            self.clear_file_error(fd);
             return Some(c);
         }
         let mut byte = [0];
@@ -582,7 +589,7 @@ impl Simulator {
         if !self.file_handles.contains_key(&fd) {
             return -1;
         }
-        self.file_errors.remove(&fd);
+        self.clear_file_error(fd);
         let mut input = ScanInput::File(ScanFile { fd, failed: false });
         self.scan_format(&mut input, &fmt, args.get(2..).unwrap_or_default())
     }
@@ -754,6 +761,11 @@ impl Simulator {
         result.ok()
     }
 
+    /// §21.3.7: a successful operation on `fd` leaves no error to report.
+    pub(super) fn clear_file_error(&mut self, fd: i32) {
+        clear_file_error_in(&mut self.file_errors, fd);
+    }
+
     pub(super) fn ferror_impl(&mut self, args: &[Expression]) -> Value {
         let raw = args
             .first()
@@ -864,7 +876,7 @@ impl Simulator {
                 // $write/$display: record for the test harness too.
                 self.record_output(payload.to_string());
                 self.stdout_write(payload);
-                self.file_errors.remove(&(0x8000_0001u32 as i32));
+                self.clear_file_error(0x8000_0001u32 as i32);
             } else if ku == 0x8000_0002 {
                 // FD STDERR
                 let mut e = std::io::stderr();
@@ -947,7 +959,7 @@ impl Simulator {
             // Data was available, so the end-of-file flag a previous read
             // may have raised no longer holds.
             self.file_eof.remove(&fd);
-            self.file_errors.remove(&fd);
+            self.clear_file_error(fd);
         }
         if got == buf.len() {
             return got; // filled entirely from pushback
@@ -972,7 +984,7 @@ impl Simulator {
         if hit_end {
             self.file_eof.insert(fd);
         }
-        self.file_errors.remove(&fd);
+        self.clear_file_error(fd);
         got
     }
 

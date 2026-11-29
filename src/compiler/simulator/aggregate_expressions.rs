@@ -4912,7 +4912,7 @@ impl Simulator {
                     .unwrap_or(0);
                 self.ungetc_buf.entry(fd).or_default().push(ch);
                 self.file_eof.remove(&fd);
-                self.file_errors.remove(&fd);
+                self.clear_file_error(fd);
                 Value::from_u64(ch as u64, 32)
             }
             "$fgets" => {

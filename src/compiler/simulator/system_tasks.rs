@@ -714,7 +714,7 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 self.ungetc_buf.entry(fd).or_default().push(ch);
-                self.file_errors.remove(&fd);
+                self.clear_file_error(fd);
             }
             // §21.3.4.3 task form: scan and assign, discarding the count.
             // Previously this form had no arm at all and silently did
