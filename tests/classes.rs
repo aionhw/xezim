@@ -1434,3 +1434,5 @@ mod indexed_compare_dispatch;
 mod static_collection_member_scope;
 #[path = "classes/undeclared_class_member.rs"]
 mod undeclared_class_member;
+#[path = "classes/review_undeclared_class_member.rs"]
+mod review_undeclared_class_member;
