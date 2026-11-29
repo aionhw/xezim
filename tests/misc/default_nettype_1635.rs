@@ -142,17 +142,18 @@ endmodule
     for port in ["clk", "rst_n", "a", "b", "y"] {
         let needle = format!("port '{port}'");
         assert!(
-            stderr
-                .lines()
-                .any(|line| line.contains("warning:")
-                    && line.contains(&needle)
-                    && line.contains("`default_nettype none")
-                    && line.contains("wire")),
+            stderr.lines().any(|line| line.contains("warning:")
+                && line.contains(&needle)
+                && line.contains("`default_nettype none")
+                && line.contains("wire")),
             "missing warning for {port} in:\n{stderr}"
         );
     }
     for explicit in ["'q'", "'explicit_wire'", "'explicit_var'"] {
-        assert!(!stderr.contains(explicit), "unexpected warning for {explicit}:\n{stderr}");
+        assert!(
+            !stderr.contains(explicit),
+            "unexpected warning for {explicit}:\n{stderr}"
+        );
     }
 
     // Genuine implicit nets inside a module with an ANSI port warning still error.
@@ -285,4 +286,57 @@ module top; target u(); endmodule
         error.contains("ghost") && error.contains("default_nettype none"),
         "{error}"
     );
+}
+
+/// §23.2.2.3: a first ANSI port with only a data type (`logic x`, `[3:0] x`)
+/// is an inout net of the default net type, and interface and program ports
+/// follow the module rules; under `default_nettype none` each is warned
+/// about and becomes a wire. A port that names an interface is not a net.
+#[test]
+fn data_type_only_interface_and_program_ports_warn_under_none() {
+    let dir = std::env::temp_dir().join(format!("xezim_dnt_dtonly_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("tb.sv"),
+        r#"
+interface ifc; logic s; endinterface
+`default_nettype none
+module m1(logic x1);
+endmodule
+module m2([3:0] x2);
+endmodule
+module m3(ifc p3);
+endmodule
+interface i4(input c4);
+endinterface
+program p5(input c5);
+endprogram
+`default_nettype wire
+module tb;
+  wire w1; wire [3:0] w2; logic c = 1'b1;
+  ifc f();
+  m1 u1(.x1(w1)); m2 u2(.x2(w2)); m3 u3(.p3(f)); i4 u4(.c4(c)); p5 u5(.c5(c));
+  initial #1 $display("done %b", u4.c4);
+endmodule
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .current_dir(&dir)
+        .args(["--no-cache", "tb.sv"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains("done 1"), "{stdout}");
+    for port in ["x1", "x2", "c4", "c5"] {
+        let needle = format!("warning: port '{port}' omits an explicit net or variable kind");
+        assert!(
+            stderr.contains(&needle),
+            "missing warning for {port} in:\n{stderr}"
+        );
+    }
+    assert!(!stderr.contains("port 'p3'"), "{stderr}");
 }
