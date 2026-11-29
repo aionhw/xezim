@@ -53,7 +53,10 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: BlockScopeSave::static_hidden keeps each hidden static's position.
 // Per-frame VifAliasFrame, prop_vif_bindings, pending_vif_return, and LoopVarSnapshot replace flat vif keys.
 // Dynamic dependency masks, their controller tables and wide case-selector offsets.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x28";
+// §7.2-§7.10: Simulator::assoc_tables, ::queue_elem_ids, ::detached_qref_vals, ::next_qref_id,
+// ::mixed_local_two_state, ::tagged_union_strings, ::packed_seg_deps / ::packed_seg_dirty /
+// ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x29";
 
 #[derive(Default)]
 struct Session {

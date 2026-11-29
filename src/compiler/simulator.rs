@@ -200,7 +200,9 @@ thread_local! {}
 // Dotted collection methods take the owning object's handle (§7.10, §8.10).
 // Lower flattened collection calls with the receiver class's collection types.
 // Collection counts carry their int result width into compiled expressions.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_318f;
+// §7.2-§7.11: unpacked-structure calls, patterns and equality, folded array queries and 2-D
+// packed-memory elements compile to new instruction sequences.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3190;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -578,7 +580,8 @@ macro_rules! write_sig {
 // Indexed packed-struct write regions and delayed unpacked-array drivers.
 // Timed implicit event controls retain their inferred sensitivity.
 // Continuous assignments lower nested packed concatenations as array elements.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB088";
+// §7.6, §10.3: whole-array, slice and row continuous assignments lower to CombItem::BulkArrayCopy.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB089";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
