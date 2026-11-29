@@ -340,3 +340,38 @@ endmodule
     }
     assert!(!stderr.contains("port 'p3'"), "{stderr}");
 }
+
+/// A design-cache hit skips parsing, so the ANSI port warning under
+/// `default_nettype none` is recorded and printed again on a cached rerun.
+#[test]
+fn a_cached_rerun_repeats_the_ansi_port_warning() {
+    let dir = std::env::temp_dir().join(format!("xezim_dnt_cache_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("tb.sv"),
+        "`default_nettype none\nmodule m(input a); endmodule\n`default_nettype wire\n\
+         module tb; logic a = 1'b1; m u(.a(a)); initial #1 $display(\"done\"); endmodule\n",
+    )
+    .unwrap();
+    let mut errs = Vec::new();
+    for _ in 0..2 {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .current_dir(&dir)
+            .env("XEZIM_CACHE_DIR", dir.join("cache"))
+            .env("XEZIM_ENABLE_CACHE", "1")
+            .arg("tb.sv")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(String::from_utf8_lossy(&out.stdout).contains("done"));
+        errs.push(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    for err in &errs {
+        assert_eq!(err.matches("warning: port 'a' omits").count(), 1, "{err}");
+    }
+}
