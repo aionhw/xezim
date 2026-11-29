@@ -66,6 +66,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `real_interval` and count hits across interval boundaries, and real cross
   `intersect` selectors match overlapping real bins (§19.5.1, §19.6.1, §19.7.1,
   §19.11.1, #NNNN).
+- Bind named arguments (`.name(expr)`) and omitted positional slots in
+  `covergroup::sample()` calls through the subroutine argument normalizer
+  (§19.8.1, §13.5.3, §13.5.4).
 - Accept an instance a bind adds as the scope argument of an
   assertion-control or dump task called from a process or subroutine of a
   sub-instance; it was reported as an undeclared identifier
