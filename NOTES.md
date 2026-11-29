@@ -356,6 +356,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Maintenance**
 
+* The memory trace (`XEZIM_OOM_TRACE`) counts memory with xezim's own
+  allocator wrapper: every record carries the live heap, its peak and the
+  volume allocated, and the phase and definition summaries are exact and
+  need no system call. `XEZIM_OOM_TRACE_SITES=1` samples which functions
+  and call stacks of xezim hold the heap, written at the end of each
+  expansion pass, at each new peak and at finish or failure. A failed run
+  now gets its summaries, and a failed identifier check records what the
+  name is known as elsewhere, as counts (docs/DEBUGGING.md, #721).
 * The largest sources are split into modules by pure moves, so every file
   can be read on GitHub: core `elaborate.rs` (2.9 MB) into `src/elaborate/`,
   the parser's `parse/items.rs`, and the simulator's `bytecode.rs`,
