@@ -697,3 +697,6 @@ mod stringify_macro_chain;
 
 #[path = "misc/default_nettype_1635.rs"]
 mod default_nettype_1635;
+
+#[path = "misc/ferror_status.rs"]
+mod ferror_status;
