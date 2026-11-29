@@ -45,7 +45,6 @@ fn c21_input_output() {
     // Known gap (§21.2.1): `21.2.1M` reference `00000000000000000000000000000011`, xezim `0100000000001001001000011111100111110000000110111000011001101110`
     // Known gap (§21.2.1): `21.2.1T` reference `A|`, xezim `  A|`
     // Known gap (§21.3.5): `21.3.5a` reference `17`, xezim `18`
-    // Known gap (§21.3.7): `21.3.7` reference `ec_nonzero=1`, xezim `ec_nonzero=0`
     // Known gap (§21.3.4): `21.3.4o` reference `-1`, xezim `0`
     // Known gap (§21.4): `21.4e` reference `'{17, 0, 26, 43, 15, 4}`, xezim `'{X, 0, 0}`
     // Known gap (§21.7): `21.7` reference `vcd defs=1 vars>5=0 dumponoff=1 times>2=1`, xezim `vcd defs=1 vars>5=1 dumponoff=1 times>2=1`
@@ -109,6 +108,7 @@ fn c21_input_output() {
             "T|21.3.5c|n",
             "T|21.3.5d|23",
             "T|21.3.1b|0",
+            "T|21.3.7|ec_nonzero=1",
             "T|21.3.1c|mcd=1",
             "T|21.3.1d|to mcd and stdout",
             "T|21.3.1e|lines=5",
@@ -146,7 +146,6 @@ fn c21_input_output() {
             "T|21.2.1M|",
             "T|21.2.1T|",
             "T|21.3.5a|",
-            "T|21.3.7|",
             "T|21.3.4o|",
             "T|21.4e|",
             "T|21.7|",
