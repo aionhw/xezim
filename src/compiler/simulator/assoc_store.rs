@@ -329,10 +329,34 @@ pub(super) struct AssocTable {
 }
 
 impl Simulator {
+    /// Whether any class declares a wildcard-indexed associative property,
+    /// and whether any declares one keyed by an unpacked structure. Every
+    /// key evaluation asks; most designs have neither, so the class walks
+    /// below are skipped. Recomputed when a specialization adds a class.
+    fn class_assoc_key_kinds(&self) -> (bool, bool) {
+        let n = self.module.classes.len();
+        let (seen, wildcard, structure) = self.class_assoc_key_kinds.get();
+        if seen == n {
+            return (wildcard, structure);
+        }
+        let (mut wildcard, mut structure) = (false, false);
+        for cd in self.module.classes.values() {
+            wildcard |=
+                !cd.wildcard_assoc_props.is_empty() || !cd.static_wildcard_assoc_props.is_empty();
+            structure |= !cd.assoc_key_struct_props.is_empty()
+                || !cd.static_assoc_key_struct_props.is_empty();
+        }
+        self.class_assoc_key_kinds.set((n, wildcard, structure));
+        (wildcard, structure)
+    }
+
     /// Whether associative array `name` was declared with the wildcard index `[*]`.
     pub(super) fn is_wildcard_assoc_array(&self, name: &str) -> bool {
         if self.module.wildcard_assoc_arrays.contains(name) {
             return true;
+        }
+        if !self.class_assoc_key_kinds().0 {
+            return false;
         }
         if !name.contains('#') && !name.contains("::") {
             if let Some(Some(ctx)) = self.class_context_stack.last() {
@@ -392,6 +416,9 @@ impl Simulator {
     pub(super) fn assoc_struct_key_type(&self, name: &str) -> Option<DataType> {
         if let Some(dt) = self.module.assoc_key_struct_types.get(name) {
             return Some(dt.clone());
+        }
+        if !self.class_assoc_key_kinds().1 {
+            return None;
         }
         if !name.contains('#') && !name.contains("::") {
             if let Some(Some(ctx)) = self.class_context_stack.last() {
@@ -1306,6 +1333,9 @@ impl Simulator {
             }
         }
         for dropped_id in dropped_ids {
+            if !self.qref_users.contains_key(&dropped_id) {
+                continue;
+            }
             let v = self
                 .get_signal_value_by_name(&format!("{}[{}]", qname, new_size))
                 .unwrap_or_else(|| Value::zero(32));
@@ -1319,6 +1349,7 @@ impl Simulator {
         };
         if idx < ids.len()
             && let Some(id) = ids.remove(idx)
+            && self.qref_users.contains_key(&id)
         {
             self.detached_qref_vals.insert(id, detached_val);
         }
@@ -1329,17 +1360,13 @@ impl Simulator {
             return;
         };
         for (i, id) in ids.into_iter().enumerate() {
+            if !self.qref_users.contains_key(&id) {
+                continue;
+            }
             let v = self
                 .get_signal_value_by_name(&format!("{}[{}]", qname, i))
                 .unwrap_or_else(|| Value::zero(32));
             self.detached_qref_vals.insert(id, v);
-            if !self.qref_users.contains_key(&dropped_id) {
-                continue;
-            }
         }
     }
 }
-            && self.qref_users.contains_key(&id)
-            if !self.qref_users.contains_key(&id) {
-                continue;
-            }

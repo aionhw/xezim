@@ -3463,22 +3463,22 @@ impl Simulator {
         if self.forced_names.contains(name) {
             return;
         }
+        // An associative element by name (`aa[5]`). A queue or dynamic-array
+        // element (`q[3]`, the hot case) is not one: its base is the sequence.
         if name.ends_with(']')
             && let Some((base, rest)) = name.rsplit_once('[')
+            && !base.is_empty()
+            && !self.module.dynamic_arrays.contains(base)
+            && (self.assoc_tables.contains_key(base) || self.is_associative_array(base))
         {
             let canon = &rest[..rest.len() - 1];
-            let is_compound = self
-                .assoc_tables
-                .get(base)
-                .is_some_and(|t| {
-                    t.entries.iter().any(|(k, e)| {
-                        k.to_canon_string() == canon
-                            && matches!(e, super::assoc_store::AssocEntry::Compound(_))
-                    })
-                });
-            if !base.is_empty()
-                && (self.is_associative_array(base) || self.assoc_tables.contains_key(base))
-                && !self.is_associative_array(name)
+            let is_compound = self.assoc_tables.get(base).is_some_and(|t| {
+                t.entries.iter().any(|(k, e)| {
+                    k.to_canon_string() == canon
+                        && matches!(e, super::assoc_store::AssocEntry::Compound(_))
+                })
+            });
+            if !self.is_associative_array(name)
                 && !self.module.dynamic_arrays.contains(name)
                 && !is_compound
                 && self.queue_elem_struct(base).is_none()

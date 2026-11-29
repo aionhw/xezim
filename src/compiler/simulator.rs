@@ -3089,6 +3089,10 @@ pub struct Simulator {
     /// `ref_pins_acquire`), with the element's queue. Only an element some
     /// frame still aliases keeps a value once it leaves its queue.
     qref_users: HashMap<u64, (String, u32)>,
+    /// Whether any class declares a wildcard-indexed or an unpacked
+    /// structure-keyed associative property (§7.8.1, §7.8.5), with the
+    /// class count it was computed for (see `class_assoc_key_kinds`).
+    class_assoc_key_kinds: std::cell::Cell<(usize, bool, bool)>,
     /// Whether the design declares a tagged union anywhere (§7.3.2): 0 not
     /// yet known, 1 no, 2 yes (see `design_has_tagged_unions`).
     tagged_union_presence: std::cell::Cell<u8>,
