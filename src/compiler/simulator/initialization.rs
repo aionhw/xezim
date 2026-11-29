@@ -3320,8 +3320,17 @@ impl Simulator {
             .collect();
         drop(elab_signals);
         let packed_mem = packed_mem_enabled();
+        // A wide (> 64-bit) cell is read and written as a whole `Value`
+        // built from its arena words, which costs more than the table's
+        // stored `Value`; only a large wide memory saves enough to pay for it.
+        const PACKED_WIDE_MIN_CELLS: usize = 100_000;
         let can_pack_array = |base: &str, count: usize, w: u32| -> bool {
-            if !packed_mem || count == 0 || (count < packed_min_cells && count <= large_array_threshold) {
+            let min_cells = if w > 64 {
+                packed_min_cells.max(PACKED_WIDE_MIN_CELLS)
+            } else {
+                packed_min_cells
+            };
+            if !packed_mem || count == 0 || (count < min_cells && count <= large_array_threshold) {
                 return false;
             }
             let ts_base = module.two_state_signals.contains(base);
