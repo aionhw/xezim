@@ -749,6 +749,9 @@ impl Simulator {
                     );
                 }
             }
+            if self.tagged_union_presence.get() == 1 && Self::dt_has_tagged_union(&data_type) {
+                self.tagged_union_presence.set(2);
+            }
             // Reset any prior call's tagged-union tracking for an uninitialized local.
             if d.init.is_none() {
                 class_metadata!(self.active_union_tag, remove(&d.name.name));

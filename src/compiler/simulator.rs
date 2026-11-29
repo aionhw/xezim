@@ -3089,6 +3089,9 @@ pub struct Simulator {
     /// `ref_pins_acquire`), with the element's queue. Only an element some
     /// frame still aliases keeps a value once it leaves its queue.
     qref_users: HashMap<u64, (String, u32)>,
+    /// Whether the design declares a tagged union anywhere (§7.3.2): 0 not
+    /// yet known, 1 no, 2 yes (see `design_has_tagged_unions`).
+    tagged_union_presence: std::cell::Cell<u8>,
     /// §19.7.1 `cg::type_option.<field>` per covergroup TYPE (weight, goal,
     /// comment, strobe, merge_instances), seeded from the body's
     /// `type_option.f = v;` items on first access.

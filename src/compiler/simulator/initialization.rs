@@ -5157,6 +5157,7 @@ impl Simulator {
             ref_redirect_hot: false,
             ref_pin_users: HashMap::default(),
             qref_users: HashMap::default(),
+            tagged_union_presence: std::cell::Cell::new(0),
             cg_type_options: HashMap::default(),
             method_receiver_cache: HashMap::default(),
             hint_key_scratch: std::cell::RefCell::new(String::new()),

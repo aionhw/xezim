@@ -1389,10 +1389,57 @@ impl Simulator {
     }
 
     /// Tagged union `StructUnionType` for a storage name (plain var, `arr[i]`, or `s.u`).
+    /// Whether `dt` is or holds a tagged union (§7.3.2), not following
+    /// typedef names: `design_has_tagged_unions` scans the typedefs too.
+    pub(super) fn dt_has_tagged_union(dt: &DataType) -> bool {
+        match dt {
+            DataType::Struct(su) => {
+                (su.tagged && matches!(su.kind, crate::ast::types::StructUnionKind::Union))
+                    || su
+                        .members
+                        .iter()
+                        .any(|m| Self::dt_has_tagged_union(&m.data_type))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether any tagged union type exists in the design (§7.3.2). Every
+    /// member read, dotted name read and assignment asks whether its
+    /// operand is a tagged union; a design without one skips the type walk.
+    /// A procedural local declared later with such a type sets it too.
+    pub(super) fn design_has_tagged_unions(&self) -> bool {
+        match self.tagged_union_presence.get() {
+            1 => return false,
+            2 => return true,
+            _ => {}
+        }
+        let found = self
+            .module
+            .typedef_types
+            .values()
+            .any(Self::dt_has_tagged_union)
+            || self
+                .module
+                .var_decl_types
+                .values()
+                .any(Self::dt_has_tagged_union)
+            || self
+                .module
+                .classes
+                .values()
+                .any(|c| c.property_types.values().any(Self::dt_has_tagged_union));
+        self.tagged_union_presence.set(if found { 2 } else { 1 });
+        found
+    }
+
     pub(super) fn tagged_union_dt_of_name(
         &self,
         name: &str,
     ) -> Option<(DataType, crate::ast::types::StructUnionType)> {
+        if !self.design_has_tagged_unions() {
+            return None;
+        }
         let bare = name.split('[').next().unwrap_or(name);
         if let Some(dt) = self
             .module
@@ -1421,6 +1468,9 @@ impl Simulator {
         &mut self,
         expr: &Expression,
     ) -> Option<(Option<String>, DataType, crate::ast::types::StructUnionType)> {
+        if !self.design_has_tagged_unions() {
+            return None;
+        }
         let expr = Self::unparen(expr);
         match &expr.kind {
             ExprKind::Ident(h) => {
@@ -1794,6 +1844,9 @@ impl Simulator {
     /// Checked member-chain read rooted at a tagged union (`u.Val`, `arr[i].Val`,
     /// `ip.Jmp.JmpC.addr`, `u.Pair.a`).
     pub(super) fn read_tagged_union_member_chain(&mut self, expr: &Expression) -> Option<Value> {
+        if !self.design_has_tagged_unions() {
+            return None;
+        }
         let mut chain: Vec<String> = Vec::new();
         let mut root_match: Option<(Option<String>, DataType, crate::ast::types::StructUnionType, Expression)> = None;
         let mut cur = Self::unparen(expr);
@@ -1902,6 +1955,9 @@ impl Simulator {
 
     /// Declared bit width of a tagged union member expression (`$bits(u.Val)` -> 8, not 9).
     pub(super) fn tagged_union_member_width_of_expr(&mut self, arg: &Expression) -> Option<u32> {
+        if !self.design_has_tagged_unions() {
+            return None;
+        }
         let mut chain: Vec<String> = Vec::new();
         let mut cur_dt: Option<DataType> = None;
         let mut cur = Self::unparen(arg);

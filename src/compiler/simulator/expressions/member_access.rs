@@ -416,7 +416,7 @@ impl Simulator {
             return v;
         }
         // §7.3.2 tagged-union member read (`t.Valid`, `arr[i].Val`, `ip.Jmp.JmpC.addr`).
-        {
+        if self.design_has_tagged_unions() {
             let full = Expression::new(
                 ExprKind::MemberAccess {
                     expr: expr.clone(),
