@@ -46,6 +46,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Preserve the minus sign on negative zero (`-0.0`) in `%g` / `%G` formatting
   and `string.realtoa()` (§6.16.15, §21.2.1.1, §21.3.3).
+- Pad non-finite real values (`inf`, `-inf`, `nan`) with spaces instead of
+  zeros under the `0` flag in `%f`/`%F`/`%e`/`%E`/`%g`/`%G` formats
+  (§21.2.1.1).
 - Preserve the sign of zero in unary minus on `real`, `shortreal`, and
   `realtime` values (§6.12, §11.4.3).
 - Round VPI-forced `shortreal` values to binary32 (§6.12, §38.34).
