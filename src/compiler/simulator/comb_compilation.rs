@@ -331,6 +331,7 @@ impl Simulator {
         compiler.set_arrays_2d(&self.module.arrays_2d);
         compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
         compiler.set_array_first_id(&self.array_first_id);
+        compiler.set_array_nd_first_id(&self.array_nd_first_id);
         compiler.set_functions(&self.module.functions);
         compiler.set_signal_real(&self.signal_real);
         compiler.set_deferred_callables(
@@ -2108,6 +2109,7 @@ impl Simulator {
                 compiler
                     .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
                 compiler.set_array_first_id(&self.array_first_id);
+                compiler.set_array_nd_first_id(&self.array_nd_first_id);
                 // Without the function table, `compile_pure_call` cannot even
                 // LOOK UP a callee, so any RHS containing a function call
                 // bailed to the AST interpreter (`Expr_Call`) — dragging the
@@ -2202,6 +2204,7 @@ impl Simulator {
                     .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
                 compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                 compiler.set_array_first_id(&self.array_first_id);
+                compiler.set_array_nd_first_id(&self.array_nd_first_id);
                 // Same omission as the single-dest site above: without the
                 // function table a concat-LHS decode assign
                 // (`assign {a,b} = ({N{hit}} & f(w)) | ...`) could never
@@ -3073,6 +3076,7 @@ impl Simulator {
                         &self.module.queue_vars,
                     );
                     compiler.set_array_first_id(&self.array_first_id);
+                    compiler.set_array_nd_first_id(&self.array_nd_first_id);
                     compiler.set_string_signals(&self.module.string_signals);
                     compiler.set_signal_real(&self.signal_real);
                     compiler.set_signal_two_state(&self.signal_two_state);

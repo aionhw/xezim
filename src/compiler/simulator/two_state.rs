@@ -6752,6 +6752,7 @@ impl Simulator {
             compiler.set_arrays_2d(&self.module.arrays_2d);
             compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
             compiler.set_array_first_id(&self.array_first_id);
+            compiler.set_array_nd_first_id(&self.array_nd_first_id);
             compiler.set_string_signals(&self.module.string_signals);
             compiler.set_signal_real(&self.signal_real);
             compiler.set_signal_two_state(&self.signal_two_state);
@@ -7179,6 +7180,7 @@ impl Simulator {
                 compiler
                     .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
                 compiler.set_array_first_id(&self.array_first_id);
+                compiler.set_array_nd_first_id(&self.array_nd_first_id);
                 compiler.set_string_signals(&self.module.string_signals);
                 compiler.set_signal_real(&self.signal_real);
                 compiler.set_signal_two_state(&self.signal_two_state);
@@ -7227,6 +7229,7 @@ impl Simulator {
                 delay_compiler
                     .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
                 delay_compiler.set_array_first_id(&self.array_first_id);
+                delay_compiler.set_array_nd_first_id(&self.array_nd_first_id);
                 delay_compiler.set_string_signals(&self.module.string_signals);
                 delay_compiler.set_signal_real(&self.signal_real);
                 delay_compiler.set_signal_two_state(&self.signal_two_state);

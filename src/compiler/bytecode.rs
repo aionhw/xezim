@@ -712,6 +712,10 @@ pub struct BytecodeCompiler<'a> {
     signal_two_state: Option<&'a [bool]>,
     arrays: &'a HashMap<String, (i64, i64, u32)>,
     array_first_id: Option<&'a HashMap<Arc<str>, (usize, i64, i64)>>,
+    /// First cell id and shape of each 2-D/N-D unpacked array
+    /// (`Simulator::array_nd_first_id`). A packed-memory array has no
+    /// element names in `signal_name_to_id`, only this entry.
+    array_nd_first_id: Option<&'a HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>>,
     widths: &'a dyn SignalWidthLookup,
     pub bail_reason: Option<&'static str>,
     /// When true, unsupported statements emit `StmtFallback` instead of
@@ -1332,6 +1336,7 @@ impl<'a> BytecodeCompiler<'a> {
             signal_two_state: None,
             arrays,
             array_first_id: None,
+            array_nd_first_id: None,
             widths,
             bail_reason: None,
             allow_ast_fallback: false,
@@ -1529,6 +1534,13 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_array_first_id(&mut self, arrays: &'a HashMap<Arc<str>, (usize, i64, i64)>) {
         self.array_first_id = Some(arrays);
+    }
+
+    pub fn set_array_nd_first_id(
+        &mut self,
+        arrays: &'a HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>,
+    ) {
+        self.array_nd_first_id = Some(arrays);
     }
 
     pub fn set_params(&mut self, params: &'a HashMap<String, Value>) {
