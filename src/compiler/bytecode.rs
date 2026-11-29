@@ -1280,6 +1280,8 @@ pub struct BytecodeCompiler<'a> {
     /// `collection_store_denied`); their READS are unaffected.
     dynamic_arrays: Option<&'a HashSet<String>>,
     queue_vars: Option<&'a HashSet<String>>,
+    /// Active `$` bound register inside a queue/collection element select (`q[$]`, `q[$ - 1]`).
+    dollar_reg: Option<RegId>,
     /// Interned packed-struct field layouts: container name → `Arc<StructLayout>`.
     /// Lets a member-write LHS like `s.m0` (or `s.e[1].dw[0].value`) compile
     /// to a constant bit-range write in O(1) without scanning `Vec` entries,
@@ -1468,6 +1470,7 @@ impl<'a> BytecodeCompiler<'a> {
             arrays_2d: None,
             dynamic_arrays: None,
             queue_vars: None,
+            dollar_reg: None,
             packed_struct_layouts: None,
         }
     }

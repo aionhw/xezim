@@ -26,18 +26,18 @@ use std::fmt::Write as _;
 /// Field order is ABI — keep in sync with `PRELUDE`.
 #[repr(C)]
 pub struct AotBridge {
-    pub load: unsafe extern "C" fn(*mut u8, u32) -> u64,
-    pub load_xz: unsafe extern "C" fn(*mut u8, u32) -> u64,
-    pub store4s: unsafe extern "C" fn(*mut u8, u32, u64, u64, u32),
-    pub nba4s: unsafe extern "C" fn(*mut u8, u32, u64, u64, u32),
-    pub nba_range: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64, u64),
-    pub nba_bit: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64),
-    pub blk_range: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64, u64),
+    pub load: unsafe extern "C" fn(*mut u8, u64) -> u64,
+    pub load_xz: unsafe extern "C" fn(*mut u8, u64) -> u64,
+    pub store4s: unsafe extern "C" fn(*mut u8, u64, u64, u64, u32),
+    pub nba4s: unsafe extern "C" fn(*mut u8, u64, u64, u64, u32),
+    pub nba_range: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64, u64),
+    pub nba_bit: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64),
+    pub blk_range: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64, u64),
     /// Wide-signal (>64-bit) slice loads — the same bridges the cranelift
     /// path uses. Step 8 coverage: without these every block touching a
     /// wide select was rejected outright (4,238 blocks on a C906 build).
-    pub load_slice: unsafe extern "C" fn(*mut u8, u32, u32, u32) -> u64,
-    pub load_slice_xz: unsafe extern "C" fn(*mut u8, u32, u32, u32) -> u64,
+    pub load_slice: unsafe extern "C" fn(*mut u8, u64, u32, u32) -> u64,
+    pub load_slice_xz: unsafe extern "C" fn(*mut u8, u64, u32, u32) -> u64,
     /// Native-backend step 1 (NativeCtx): base address of the SoA
     /// val/xz planes (`signal_inline_bits`, `[u64; 2]` per id, so an
     /// id's planes live at `planes + id*16`) and the signal count they
@@ -57,15 +57,15 @@ const PRELUDE: &str = r#"
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AotBridge {
-    pub load: unsafe extern "C" fn(*mut u8, u32) -> u64,
-    pub load_xz: unsafe extern "C" fn(*mut u8, u32) -> u64,
-    pub store4s: unsafe extern "C" fn(*mut u8, u32, u64, u64, u32),
-    pub nba4s: unsafe extern "C" fn(*mut u8, u32, u64, u64, u32),
-    pub nba_range: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64, u64),
-    pub nba_bit: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64),
-    pub blk_range: unsafe extern "C" fn(*mut u8, u32, u64, u64, u64, u64),
-    pub load_slice: unsafe extern "C" fn(*mut u8, u32, u32, u32) -> u64,
-    pub load_slice_xz: unsafe extern "C" fn(*mut u8, u32, u32, u32) -> u64,
+    pub load: unsafe extern "C" fn(*mut u8, u64) -> u64,
+    pub load_xz: unsafe extern "C" fn(*mut u8, u64) -> u64,
+    pub store4s: unsafe extern "C" fn(*mut u8, u64, u64, u64, u32),
+    pub nba4s: unsafe extern "C" fn(*mut u8, u64, u64, u64, u32),
+    pub nba_range: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64, u64),
+    pub nba_bit: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64),
+    pub blk_range: unsafe extern "C" fn(*mut u8, u64, u64, u64, u64, u64),
+    pub load_slice: unsafe extern "C" fn(*mut u8, u64, u32, u32) -> u64,
+    pub load_slice_xz: unsafe extern "C" fn(*mut u8, u64, u32, u32) -> u64,
     pub planes: u64,
     pub planes_len: u32,
 }
@@ -79,20 +79,20 @@ unsafe fn br() -> &'static AotBridge {
     // SAFETY: xezim_aot_bind runs before any block fn is installed.
     (&raw const BRIDGE).as_ref().unwrap_unchecked().as_ref().unwrap_unchecked()
 }
-#[inline(always)] unsafe fn ld(sim: *mut u8, id: u32) -> (u64, u64) {
+#[inline(always)] unsafe fn ld(sim: *mut u8, id: u64) -> (u64, u64) {
     // NativeCtx direct load: the val/xz planes live at planes + id*16.
     // Blocks compiled here only touch fit-u64 signals (the same gate the
     // cranelift raw loads rely on); ids past the baked snapshot (created
     // at runtime) and the planes-disabled case take the FFI bridge.
     let b = br();
-    if id < b.planes_len {
+    if id < b.planes_len as u64 {
         let p = (b.planes as *const u64).add((id as usize) * 2);
         (*p, *p.add(1))
     } else {
         ((b.load)(sim, id), (b.load_xz)(sim, id))
     }
 }
-#[inline(always)] unsafe fn st4(sim: *mut u8, id: u32, v: u64, x: u64, w: u32, mask: u64) {
+#[inline(always)] unsafe fn st4(sim: *mut u8, id: u64, v: u64, x: u64, w: u32, mask: u64) {
     // NativeCtx step 3 (store side): no-change fast exit directly on the
     // planes — the overwhelmingly common case in a settled design — before
     // paying the FFI call. Mirrors the bridge's own precheck; the generator
@@ -101,7 +101,7 @@ unsafe fn br() -> &'static AotBridge {
     // CHANGED value still commits through the bridge, which owns the Value
     // write, dirty marking and after-write side effects.
     let b = br();
-    if id < b.planes_len {
+    if id < b.planes_len as u64 {
         let p = (b.planes as *const u64).add((id as usize) * 2);
         if *p == v & mask && *p.add(1) == x & mask { return; }
     }
@@ -109,7 +109,7 @@ unsafe fn br() -> &'static AotBridge {
 }
 /// Template-mode signal lookup: `S` is the per-BLOCK mapping array, `k` the
 /// canonical first-use ordinal baked into the shared template body.
-#[inline(always)] unsafe fn sg(s: *const u32, k: usize) -> u32 { *s.add(k) }
+#[inline(always)] unsafe fn sg(s: *const u64, k: usize) -> u64 { *s.add(k) }
 #[inline(always)] fn mask_w(w: u32) -> u64 { if w >= 64 { !0u64 } else { (1u64 << w) - 1 } }
 #[inline(always)] fn and4(av: u64, ax: u64, bv: u64, bx: u64) -> (u64, u64) {
     let one = (av & !ax) & (bv & !bx);
@@ -291,7 +291,7 @@ pub fn gen_block_fn_mapped(
     num_regs: u32,
     sig_w: &[u32],
     sig_signed: &[bool],
-    sigmap: Option<&std::collections::HashMap<u32, u32>>,
+    sigmap: Option<&std::collections::HashMap<u64, u32>>,
 ) -> Option<String> {
     if super::jit::first_unsupported(insns).is_some() {
         return None;
@@ -441,7 +441,7 @@ pub fn gen_block_fn_mapped(
         // rustc cost scales with ITEM COUNT, not body text.
         let _ = writeln!(
             out,
-            "#[no_mangle]\npub unsafe extern \"C\" fn {fn_name}(sim: *mut u8, S: *const u32) -> u32 {{"
+            "#[no_mangle]\npub unsafe extern \"C\" fn {fn_name}(sim: *mut u8, S: *const u64) -> u32 {{"
         );
     } else {
         let _ = writeln!(
@@ -669,7 +669,7 @@ fn emit_insn_rust(
     meta: &RegMeta,
     sig_w: &[u32],
     sig_signed: &[bool],
-    sigmap: Option<&std::collections::HashMap<u32, u32>>,
+    sigmap: Option<&std::collections::HashMap<u64, u32>>,
 ) -> Option<()> {
     use Insn::*;
     let rw = |r: u16| meta.w.get(r as usize).copied().unwrap_or(0);
@@ -678,12 +678,13 @@ fn emit_insn_rust(
     // id (one body per block, the original behaviour, byte-identical).
     // `Some(map)` emits a load from the block's mapping array instead, so
     // ONE body can serve every block sharing this canonical shape.
-    let sref = |id: u32| -> String {
+    let sref64 = |id: u64| -> String {
         match sigmap {
-            None => id.to_string(),
+            None => format!("{id}u64"),
             Some(m) => format!("sg(S,{})", m.get(&id).copied().unwrap_or(0)),
         }
     };
+    let sref = |id: u32| -> String { sref64(id as u64) };
     match insn {
         Nop | SetSigned(_) | ClearSigned(_) => {}
         DropXz(reg) => {
@@ -1210,7 +1211,11 @@ fn emit_insn_rust(
         }
         LoadArrayElem(d, arr, idx_reg) => {
             let ArrayOperand::Dense {
-                first_id, lo, hi, ..
+                first_id,
+                lo,
+                hi,
+                elem_w,
+                ..
             } = arr.as_ref()
             else {
                 return None;
@@ -1218,13 +1223,15 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let first_id = sref(*first_id as u32);
+            let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
+            let xall = mask_c(ew.max(rw(*d)).max(1));
+            let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
-                 if eff >= {lo} && eff <= {hi} {{\n\
-                   let t = ld(sim, ({first_id} as i64 + (eff - {lo})) as u32); r{d}v = t.0; r{d}x = t.1;\n\
-                 }} else {{ r{d}v = 0; r{d}x = 1; }}"
+                 if r{idx_reg}x == 0 && eff >= {lo} && eff <= {hi} {{\n\
+                   let t = ld(sim, ({first_id} as i64 + (eff - {lo})) as u64); r{d}v = t.0; r{d}x = t.1;\n\
+                 }} else {{ r{d}v = 0; r{d}x = {xall:#x}; }}"
             );
         }
         BlockingAssignArray(arr, idx_reg, val_reg, width) => {
@@ -1237,12 +1244,12 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let first_id = sref(*first_id as u32);
+            let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
-                 if eff >= {lo} && eff <= {hi} {{\n\
-                   (br().store4s)(sim, ({first_id} as i64 + (eff - {lo})) as u32, r{val_reg}v, r{val_reg}x, {width});\n\
+                 if r{idx_reg}x == 0 && eff >= {lo} && eff <= {hi} {{\n\
+                   (br().store4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{val_reg}v, r{val_reg}x, {width});\n\
                  }}"
             );
         }
@@ -1256,18 +1263,17 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let first_id = sref(*first_id as u32);
+            let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
-                 if eff >= {lo} && eff <= {hi} {{\n\
-                   (br().nba4s)(sim, ({first_id} as i64 + (eff - {lo})) as u32, r{val_reg}v, r{val_reg}x, {width});\n\
+                 if r{idx_reg}x == 0 && eff >= {lo} && eff <= {hi} {{\n\
+                   (br().nba4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{val_reg}v, r{val_reg}x, {width});\n\
                  }}"
             );
         }
         // Fused LoadSignal+LoadArrayElem+NbaAssign (RAM read port). The
-        // unresolved-element arm schedules the 1-bit X the interpreter's
-        // `Value::new(1).resize_for_assign(width)` produces (zero-extended).
+        // unresolved-element arm schedules an all-X value of `width` bits.
         NbaAssignArrayRead(dst_sig, arr, idx_sig, width) => {
             let dst_sig = sref(*dst_sig);
             // The INDEX is itself read from a signal — map it too. This one
@@ -1283,15 +1289,16 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let first_id = sref(*first_id as u32);
+            let xall = mask_c((*width).max(1));
+            let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let t = ld(sim, {idx_sig});\n\
                  let eff = (t.0 & !t.1) as i64;\n\
-                 if eff >= {lo} && eff <= {hi} {{\n\
-                   let e = ld(sim, ({first_id} as i64 + (eff - {lo})) as u32);\n\
+                 if t.1 == 0 && eff >= {lo} && eff <= {hi} {{\n\
+                   let e = ld(sim, ({first_id} as i64 + (eff - {lo})) as u64);\n\
                    (br().nba4s)(sim, {dst_sig}, e.0, e.1, {width});\n\
-                 }} else {{ (br().nba4s)(sim, {dst_sig}, 0u64, 1u64, {width}); }}"
+                 }} else {{ (br().nba4s)(sim, {dst_sig}, 0u64, {xall:#x}u64, {width}); }}"
             );
         }
         // Ranged NBA into a dense array element: the range bridge already
@@ -1306,12 +1313,12 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let first_id = sref(*first_id as u32);
+            let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
-                 if eff >= {lo} && eff <= {hi} {{\n\
-                   (br().nba_range)(sim, ({first_id} as i64 + (eff - {lo})) as u32, r{hi_reg}v, r{lo_reg}v, r{val_reg}v, r{val_reg}x);\n\
+                 if (r{idx_reg}x | r{hi_reg}x | r{lo_reg}x) == 0 && eff >= {lo} && eff <= {hi} {{\n\
+                   (br().nba_range)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{hi_reg}v, r{lo_reg}v, r{val_reg}v, r{val_reg}x);\n\
                  }}"
             );
         }
@@ -1686,13 +1693,13 @@ pub fn canon_shape(
     insns: &[Insn],
     sig_w: &[u32],
     sig_signed: &[bool],
-) -> (u64, Vec<u32>, std::collections::HashMap<u32, u32>) {
+) -> (u64, Vec<u64>, std::collections::HashMap<u64, u32>) {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    let mut map: HashMap<u32, u32> = HashMap::new();
-    let mut order: Vec<u32> = Vec::new();
-    let mut canon = |id: u32, h: &mut std::collections::hash_map::DefaultHasher| {
+    let mut map: HashMap<u64, u32> = HashMap::new();
+    let mut order: Vec<u64> = Vec::new();
+    let mut canon = |id: u64, h: &mut std::collections::hash_map::DefaultHasher| {
         let next = order.len() as u32;
         let ord = *map.entry(id).or_insert_with(|| {
             order.push(id);
@@ -1705,50 +1712,55 @@ pub fn canon_shape(
         match insn {
             Insn::LoadSignal(d, s) | Insn::LoadSignalSigned(d, s) => {
                 d.hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::LoadSignalBit(d, s, b) => {
                 (d, b).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::LoadSignalRange(d, s, l, r) => {
                 (d, l, r).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::BranchIfSignalFalse(s, t, b) => {
                 (t, b).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::BlockingAssign(s, r, w) | Insn::NbaAssign(s, r, w) => {
                 (r, w).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::NbaAssignConst(s, v, w) => {
                 let (vb, xb) = v.raw_bits();
                 (w, vb, xb, v.width, v.is_signed).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::BlockingAssignRange(s, hi, lo, r) | Insn::NbaAssignRange(s, hi, lo, r) => {
                 (hi, lo, r).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::BlockingAssignRangeDyn(s, a, b, r) | Insn::NbaAssignRangeDyn(s, a, b, r) => {
                 (a, b, r).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::BlockingAssignBitDyn(s, i, r) | Insn::NbaAssignBitDyn(s, i, r) => {
                 (i, r).hash(&mut h);
-                canon(*s, &mut h);
+                canon(*s as u64, &mut h);
             }
             Insn::LoadArrayElem(d, arr, i) => {
                 d.hash(&mut h);
                 i.hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
-                        first_id, lo, hi, ..
+                        first_id,
+                        lo,
+                        hi,
+                        elem_w,
+                        elem_signed,
+                        ..
                     } => {
-                        (lo, hi).hash(&mut h);
-                        canon(*first_id as u32, &mut h);
+                        (lo, hi, elem_w, elem_signed).hash(&mut h);
+                        canon(*first_id as u64, &mut h);
                     }
                     // Name-keyed arrays are not emitted natively; refuse.
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
@@ -1758,24 +1770,52 @@ pub fn canon_shape(
                 (i, r, w).hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
-                        first_id, lo, hi, ..
+                        first_id,
+                        lo,
+                        hi,
+                        elem_w,
+                        elem_signed,
+                        ..
                     } => {
-                        (lo, hi).hash(&mut h);
-                        canon(*first_id as u32, &mut h);
+                        (lo, hi, elem_w, elem_signed).hash(&mut h);
+                        canon(*first_id as u64, &mut h);
                     }
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
             }
             Insn::NbaAssignArrayRead(dst, arr, idx, w) => {
                 w.hash(&mut h);
-                canon(*dst, &mut h);
-                canon(*idx, &mut h);
+                canon(*dst as u64, &mut h);
+                canon(*idx as u64, &mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
-                        first_id, lo, hi, ..
+                        first_id,
+                        lo,
+                        hi,
+                        elem_w,
+                        elem_signed,
+                        ..
                     } => {
-                        (lo, hi).hash(&mut h);
-                        canon(*first_id as u32, &mut h);
+                        (lo, hi, elem_w, elem_signed).hash(&mut h);
+                        canon(*first_id as u64, &mut h);
+                    }
+                    ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
+                }
+            }
+            Insn::NbaAssignArrayRange(arr, i, hi, lo, r)
+            | Insn::BlockingAssignArrayRange(arr, i, hi, lo, r) => {
+                (i, hi, lo, r).hash(&mut h);
+                match arr.as_ref() {
+                    ArrayOperand::Dense {
+                        first_id,
+                        lo,
+                        hi,
+                        elem_w,
+                        elem_signed,
+                        ..
+                    } => {
+                        (lo, hi, elem_w, elem_signed).hash(&mut h);
+                        canon(*first_id as u64, &mut h);
                     }
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
@@ -1795,7 +1835,7 @@ pub fn canon_shape(
 
 /// A template body's runtime signature: `(sim, map_ptr) -> rc`, where
 /// `map_ptr` is the calling block's ordinal->signal-id array (host-owned).
-pub type AotTplFn = unsafe extern "C" fn(*mut u8, *const u32) -> u32;
+pub type AotTplFn = unsafe extern "C" fn(*mut u8, *const u64) -> u32;
 
 /// Result of grouping blocks into shared templates.
 pub struct TemplateBuild {
@@ -1808,7 +1848,7 @@ pub struct TemplateBuild {
     /// HOST stores it and passes a pointer at call time. Keeping the maps
     /// host-side is the point: the generated crate contains ONLY the bodies
     /// plus the api table, so its item count equals the template count.
-    pub blocks: Vec<(usize, u32, Vec<u32>)>,
+    pub blocks: Vec<(usize, u32, Vec<u64>)>,
     pub n_templates: usize,
     pub n_blocks: usize,
 }
@@ -1826,7 +1866,7 @@ pub fn gen_templated_blocks(
 ) -> TemplateBuild {
     use std::collections::HashMap;
     let mut groups: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut shapes: Vec<(u64, Vec<u32>, HashMap<u32, u32>)> = Vec::with_capacity(items.len());
+    let mut shapes: Vec<(u64, Vec<u64>, HashMap<u64, u32>)> = Vec::with_capacity(items.len());
     for (i, (_, insns, _)) in items.iter().enumerate() {
         let (key, order, map) = canon_shape(insns, sig_w, sig_signed);
         if key == u64::MAX {
@@ -1838,7 +1878,7 @@ pub fn gen_templated_blocks(
     }
     let mut fns: Vec<String> = Vec::new();
     let mut tpl_names: Vec<String> = Vec::new();
-    let mut blocks: Vec<(usize, u32, Vec<u32>)> = Vec::new();
+    let mut blocks: Vec<(usize, u32, Vec<u64>)> = Vec::new();
     // Deterministic order: generated source must not depend on hash iteration
     // (the persistent native cache keys on the source text).
     let mut keys: Vec<u64> = groups.keys().copied().collect();

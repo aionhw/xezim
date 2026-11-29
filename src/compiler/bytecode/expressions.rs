@@ -1353,32 +1353,22 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("method_class_shadow");
                     return None;
                 }
-                // Register-bank local array with a CONSTANT (possibly folded
-                // through an unrolled loop var) index: a plain register move.
+                // Register-bank local array: constant index folds to a plain
+                // register move; dynamic index dispatches via `CaseJump`.
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
-                        if let Some(&LocalArrayBank {
-                            base,
-                            width: ew,
-                            len,
-                            lo,
-                            ..
-                        }) = self.local_array_regs.get(&h.path[0].name.name)
-                        {
-                            let Some(iv) = self.fold_const(index).and_then(|v| v.to_u64()) else {
-                                // Dynamic index into registers is impossible.
-                                self.bail("local_array_dyn_index");
-                                return None;
-                            };
-                            let slot = (iv as i64) - lo;
-                            if slot < 0 || slot as usize >= len {
-                                self.bail("local_array_oob");
-                                return None;
+                        if let Some(&bank) = self.local_array_regs.get(&h.path[0].name.name) {
+                            if let Some(iv) = self.fold_const(index).and_then(|v| v.to_u64()) {
+                                let slot = (iv as i64) - bank.lo;
+                                if slot < 0 || slot as usize >= bank.len {
+                                    self.bail("local_array_oob");
+                                    return None;
+                                }
+                                let r = self.alloc_reg();
+                                self.emit(Insn::Move(r, bank.base + slot as RegId));
+                                return Some(r);
                             }
-                            let r = self.alloc_reg();
-                            self.emit(Insn::Move(r, base + slot as RegId));
-                            let _ = ew;
-                            return Some(r);
+                            return self.compile_local_bank_read(bank, index);
                         }
                     }
                 }
@@ -2397,6 +2387,26 @@ impl<'a> BytecodeCompiler<'a> {
                         let r = self.alloc_reg();
                         self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
+                    }
+                    if name == "$size"
+                        && self.method_mode
+                        && (args.len() == 1
+                            || (args.len() == 2
+                                && self.fold_const(&args[1]).and_then(|v| v.to_i64()) == Some(1)))
+                    {
+                        let mut arg = &args[0];
+                        while let ExprKind::Paren(inner) = &arg.kind {
+                            arg = inner;
+                        }
+                        if self.coll_method_target(arg).is_some() {
+                            let start = self.insns.len();
+                            let first_reg = self.next_reg;
+                            if let Some(r) = self.compile_coll_method_call(arg, "size", &[]) {
+                                return Some(r);
+                            }
+                            self.truncate_insns(start);
+                            self.next_reg = first_reg;
+                        }
                     }
                     if let Some(r) =
                         self.emit_expr_fallback(expr, ctx_width, "SystemCall_array_query")
@@ -3678,8 +3688,16 @@ impl<'a> BytecodeCompiler<'a> {
                 self.next_reg = first_reg;
                 self.emit_expr_fallback(expr, ctx_width, "Expr_Call_impure")
             }
-            // `$` outside a select has no queue bound here (§7.10).
+            // `$` inside a collection select resolves to `dollar_reg`; outside a select it bails (§7.10).
             ExprKind::Dollar => {
+                if let Some(dr) = self.dollar_reg {
+                    if ctx_width > 0 && ctx_width != 32 {
+                        let out = self.alloc_reg();
+                        self.emit(Insn::MoveResize(out, dr, ctx_width));
+                        return Some(out);
+                    }
+                    return Some(dr);
+                }
                 self.bail("dollar_outside_select");
                 None
             }
@@ -3807,11 +3825,78 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let nm = h.path[0].name.name.as_str();
+        // Register-bound 1-D fixed local arrays (`local_var_array` or `local_array_regs`):
+        // fold dimension 1 queries and `$unpacked_dimensions` directly to constants.
+        if let Some(ab) = self.local_var_array.get(nm) {
+            if name == "$unpacked_dimensions" {
+                return Some(signed_i64_32(1));
+            }
+            if !is_dim_count && dim == 1 {
+                let lo = ab.lo;
+                let hi = ab.lo + ab.regs.len() as i64 - 1;
+                let result = match name {
+                    "$left" | "$low" => lo,
+                    "$right" | "$high" => hi,
+                    "$size" => ab.regs.len() as i64,
+                    "$increment" => if lo >= hi { 1 } else { -1 },
+                    _ => return None,
+                };
+                return Some(signed_i64_32(result));
+            }
+            return None;
+        }
+        if let Some(bank) = self.local_array_regs.get(nm) {
+            if name == "$unpacked_dimensions" {
+                return Some(signed_i64_32(1));
+            }
+            if !is_dim_count && dim == 1 {
+                let lo = bank.lo;
+                let hi = bank.lo + bank.len as i64 - 1;
+                let desc = bank.descending || lo == hi;
+                let left = if desc { hi } else { lo };
+                let right = if desc { lo } else { hi };
+                let result = match name {
+                    "$left" => left,
+                    "$right" => right,
+                    "$high" => hi,
+                    "$low" => lo,
+                    "$size" => bank.len as i64,
+                    "$increment" => if desc { 1 } else { -1 },
+                    _ => return None,
+                };
+                return Some(signed_i64_32(result));
+            }
+            return None;
+        }
         if self.method_mode
-            || self.scope_hint.is_some()
             || self.names_local(nm)
             || self.local_const_vars.contains_key(nm)
-            || self.params.is_some_and(|p| p.contains_key(nm))
+        {
+            return None;
+        }
+        let resolved_nm: std::borrow::Cow<'_, str> = if let Some(sc) = &self.scope_hint {
+            let scoped = cat_dot(sc, nm);
+            if self.arrays.contains_key(&scoped)
+                || self.arrays_2d.is_some_and(|m| m.contains_key(&scoped))
+                || self.arrays_nd.is_some_and(|m| m.contains_key(&scoped))
+                || self.var_decl_types.is_some_and(|m| m.get(&scoped).is_some())
+                || self.signal_name_to_id.contains_key(&scoped)
+                || self.params.is_some_and(|p| p.contains_key(&scoped))
+                || self.dynamic_arrays.is_some_and(|d| d.contains(&scoped))
+                || self.queue_vars.is_some_and(|q| q.contains(&scoped))
+                || self.assoc_arrays.is_some_and(|a| a.contains_key(&scoped))
+                || self.string_signals.is_some_and(|s| s.contains(&scoped))
+                || self.coll_shapes.is_some_and(|c| c.contains_key(&scoped))
+            {
+                std::borrow::Cow::Owned(scoped)
+            } else {
+                std::borrow::Cow::Borrowed(nm)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(nm)
+        };
+        let nm: &str = &resolved_nm;
+        if self.params.is_some_and(|p| p.contains_key(nm))
             || self.dynamic_arrays.is_some_and(|d| d.contains(nm))
             || self.queue_vars.is_some_and(|q| q.contains(nm))
             || self.assoc_arrays.is_some_and(|a| a.contains_key(nm))

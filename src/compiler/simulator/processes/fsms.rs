@@ -81,25 +81,26 @@ impl Simulator {
                 };
                 match sig {
                     Some(id) => {
-                        // A packed-arena memory has no table slot for the
-                        // native code's id arithmetic (the `u32` id would
-                        // alias an unrelated signal).
-                        is_packed_id(id)
-                            || self.signal_widths.get(id).copied().unwrap_or(0) > 64
-                            || self.signal_real.get(id).copied().unwrap_or(false)
-                            || self
-                                .signal_table
-                                .get(id)
-                                .map(|v| v.is_real)
-                                .unwrap_or(false)
+                        if is_packed_id(id) {
+                            self.packed.width(id) > 64
+                        } else {
+                            self.signal_widths.get(id).copied().unwrap_or(0) > 64
+                                || self.signal_real.get(id).copied().unwrap_or(false)
+                                || self
+                                    .signal_table
+                                    .get(id)
+                                    .map(|v| v.is_real)
+                                    .unwrap_or(false)
+                        }
                     }
                     None => false,
                 }
             });
             let packed_read = f.compiled.instructions.iter().any(|i| {
-                matches!(i, Insn::NbaAssignArrayRead(_, arr, _, _)
-                    if matches!(arr.as_ref(), super::bytecode::ArrayOperand::Dense { first_id, .. }
-                        if is_packed_id(*first_id)))
+                matches!(i, Insn::BlockingAssignArrayRange(..))
+                    || matches!(i, Insn::NbaAssignArrayRead(_, arr, _, _)
+                        if matches!(arr.as_ref(), super::bytecode::ArrayOperand::Dense { first_id, .. }
+                            if is_packed_id(*first_id) && self.packed.width(*first_id) > 64))
             });
             if bad_signal || packed_read {
                 if verbose {

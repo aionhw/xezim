@@ -2277,84 +2277,71 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some(outcome) = self.try_compile_member_foreach(array, vars, body) {
                     return outcome;
                 }
-                // §12.7.3 foreach over a register-bound local array — an
-                // inlined resolver's dynamic-array formal or a #129 local
-                // buffer. The element count is a compile-time constant, so
-                // the loop UNROLLS with the loop variable bound both as a
-                // register (value uses) and as a constant (index uses fold
-                // to a direct element register via const_var_binds).
-                let arr_name = match &array.kind {
-                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                        h.path[0].name.name.clone()
+                // §12.7.3 foreach over a small register-bound local array
+                // (`local_var_array`): when the array is 1-D ascending with
+                // `lo >= 0`, `<= 32` elements, and no `break`/`continue`,
+                // unroll so `const_var_binds` folds element selects directly.
+                if let ExprKind::Ident(h) = &array.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && let [Some(v)] = vars.as_slice()
+                    && let Some(ab) = self.local_var_array.get(&h.path[0].name.name).cloned()
+                    && ab.lo >= 0
+                    && ab.regs.len() <= 32
+                    && !Self::stmt_has_break_or_continue(body)
+                {
+                    let var = v.name.clone();
+                    let var_reg = self.alloc_reg();
+                    let saved_local = self.local_var_regs.insert(var.clone(), (var_reg, 32));
+                    self.local_kinds.insert(
+                        var_reg,
+                        LocalKind::Int {
+                            width: 32,
+                            signed: true,
+                            two_state: true,
+                        },
+                    );
+                    let saved_const = self.const_var_binds.get(&var).copied();
+                    let mut ok = true;
+                    for k in 0..ab.regs.len() {
+                        let idx = (ab.lo + k as i64) as u64;
+                        let mut iv = Value::from_u64(idx, 32);
+                        iv.is_signed = true;
+                        self.emit(Insn::LoadConst(var_reg, Box::new(iv)));
+                        self.const_var_binds.insert(var.clone(), idx);
+                        if !self.compile_stmt(body) {
+                            ok = false;
+                            break;
+                        }
                     }
-                    _ => {
-                        self.bail("Stmt_Foreach");
+                    match saved_const {
+                        Some(v) => {
+                            self.const_var_binds.insert(var.clone(), v);
+                        }
+                        None => {
+                            self.const_var_binds.remove(&var);
+                        }
+                    }
+                    match saved_local {
+                        Some(b) => {
+                            self.local_var_regs.insert(var, b);
+                        }
+                        None => {
+                            self.local_var_regs.remove(&var);
+                        }
+                    }
+                    if !ok {
+                        self.bail("Stmt_Foreach_body");
                         return false;
                     }
-                };
-                let Some(ab) = self.local_var_array.get(&arr_name).cloned() else {
-                    self.bail("Stmt_Foreach");
-                    return false;
-                };
-                let var = match vars.as_slice() {
-                    [Some(v)] => v.name.clone(),
-                    _ => {
-                        self.bail("Stmt_Foreach_vars");
-                        return false;
-                    }
-                };
-                if ab.lo < 0 || Self::stmt_has_break_or_continue(body) {
-                    // §12.7 break/continue jump-patch lists belong to REAL
-                    // compiled loops; an unrolled iteration has no loop to
-                    // exit. Rolls back to one AST-interpreted unit instead.
-                    self.bail("Stmt_Foreach_break");
-                    return false;
+                    return true;
                 }
-                let var_reg = self.alloc_reg();
-                let saved_local = self.local_var_regs.insert(var.clone(), (var_reg, 32));
-                // §12.7.3: a fixed-size array's loop variable is an `int`. A
-                // fallback in the body carries it (`fb_carry`), read-only —
-                // the rest of the iteration folds it as a constant.
-                self.local_kinds.insert(
-                    var_reg,
-                    LocalKind::Int {
-                        width: 32,
-                        signed: true,
-                        two_state: true,
-                    },
-                );
-                let saved_const = self.const_var_binds.get(&var).copied();
-                let mut ok = true;
-                for k in 0..ab.regs.len() {
-                    let idx = (ab.lo + k as i64) as u64;
-                    self.emit(Insn::LoadConst(var_reg, Box::new(Value::from_u64(idx, 32))));
-                    self.const_var_binds.insert(var.clone(), idx);
-                    if !self.compile_stmt(body) {
-                        ok = false;
-                        break;
-                    }
+                if self.try_compile_fixed_bounds_foreach(array, vars, body) {
+                    return true;
                 }
-                match saved_const {
-                    Some(v) => {
-                        self.const_var_binds.insert(var.clone(), v);
-                    }
-                    None => {
-                        self.const_var_binds.remove(&var);
-                    }
-                }
-                match saved_local {
-                    Some(b) => {
-                        self.local_var_regs.insert(var, b);
-                    }
-                    None => {
-                        self.local_var_regs.remove(&var);
-                    }
-                }
-                if !ok {
-                    self.bail("Stmt_Foreach_body");
-                    return false;
-                }
-                true
+                self.bail("Stmt_Foreach");
+                false
             }
             other => {
                 let name: &'static str = match other {
@@ -2514,5 +2501,285 @@ impl<'a> BytecodeCompiler<'a> {
             n,
         ));
         Some(dest)
+    }
+
+    /// Resolve declared `(left, right)` bounds for each dimension of a fixed-size
+    /// local array, module 1-D/2-D/N-D unpacked array, or packed vector.
+    fn fixed_foreach_dims(&self, array: &Expression) -> Option<Vec<(i64, i64)>> {
+        let ExprKind::Ident(h) = &array.kind else {
+            return None;
+        };
+        if h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        if h.root.is_none() && h.path.len() == 1 {
+            let bare = h.path[0].name.name.as_str();
+            if let Some(ab) = self.local_var_array.get(bare) {
+                let lo = ab.lo;
+                let hi = ab.lo + ab.regs.len() as i64 - 1;
+                return Some(vec![(lo, hi)]);
+            }
+            if let Some(bank) = self.local_array_regs.get(bare) {
+                let lo = bank.lo;
+                let hi = bank.lo + bank.len as i64 - 1;
+                let pair = if bank.descending { (hi, lo) } else { (lo, hi) };
+                return Some(vec![pair]);
+            }
+            if let Some((_, w)) = self.local_var_regs.get(bare)
+                && *w > 0
+            {
+                if let Some(ew) = self.local_var_elem.get(bare).copied().filter(|&e| e > 0) {
+                    let n = (*w / ew) as i64;
+                    if n >= 1 {
+                        return Some(vec![(n - 1, 0), (ew as i64 - 1, 0)]);
+                    }
+                }
+                return Some(vec![(*w as i64 - 1, 0)]);
+            }
+        }
+        if self.method_mode || self.is_assoc_target(h) {
+            return None;
+        }
+        let mut dims: Vec<(i64, i64)> = Vec::new();
+        let mut key_opt: Option<String> = None;
+
+        // Check N-D unpacked arrays first, then 2-D, then 1-D.
+        let raw = Self::hier_raw_name(h);
+        if let Some(nd_map) = self.arrays_nd {
+            let nd_hit = nd_map
+                .get(raw.as_str())
+                .map(|s| (raw.clone(), s))
+                .or_else(|| {
+                    self.scope_hint.as_ref().and_then(|sc| {
+                        let q = cat_dot(sc, &raw);
+                        nd_map.get(q.as_str()).map(|s| (q, s))
+                    })
+                });
+            if let Some((k, (shape, _))) = nd_hit {
+                if self.is_dynamic_collection(&k)
+                    || self.coll_shapes.is_some_and(|c| c.contains_key(&k))
+                {
+                    return None;
+                }
+                let decl = self.unpacked_decl_dims.and_then(|m| m.get(k.as_str()));
+                for (i, &(lo, hi)) in shape.iter().enumerate() {
+                    if let Some(&(l, r)) = decl.and_then(|d| d.get(i)) {
+                        dims.push((l, r));
+                    } else {
+                        dims.push((lo, hi));
+                    }
+                }
+                key_opt = Some(k);
+            }
+        }
+        if dims.is_empty()
+            && let Some((k, ((lo1, hi1), (lo2, hi2), _))) = self.arrays_2d_entry(h)
+        {
+            if self.is_dynamic_collection(&k)
+                || self.coll_shapes.is_some_and(|c| c.contains_key(&k))
+            {
+                return None;
+            }
+            let decl = self.unpacked_decl_dims.and_then(|m| m.get(k.as_str()));
+            let d0 = decl.and_then(|d| d.first().copied()).unwrap_or((lo1, hi1));
+            let d1 = decl.and_then(|d| d.get(1).copied()).unwrap_or((lo2, hi2));
+            dims.push(d0);
+            dims.push(d1);
+            key_opt = Some(k);
+        }
+        if dims.is_empty()
+            && let Some(k) = self.lookup_array_name(h)
+            && let Some(&(lo, hi, _)) = self.arrays.get(&k)
+        {
+            if self.is_dynamic_collection(&k)
+                || self.coll_shapes.is_some_and(|c| c.contains_key(&k))
+            {
+                return None;
+            }
+            let decl = self
+                .unpacked_decl_dims
+                .and_then(|m| m.get(k.as_str()))
+                .and_then(|d| d.first().copied());
+            let pair = if let Some((l, r)) = decl {
+                (l, r)
+            } else if self.descending_arrays.is_some_and(|s| s.contains(&k)) {
+                (hi, lo)
+            } else {
+                (lo, hi)
+            };
+            dims.push(pair);
+            key_opt = Some(k);
+        }
+
+        // Append packed dimensions when present (`packed_full_dims_of`, or single-range vector).
+        if let Some(pdims) = self.packed_full_dims_of(h) {
+            dims.extend_from_slice(pdims);
+        } else if dims.is_empty()
+            && let Some(id) = self.lookup_signal_id(h)
+        {
+            if self
+                .string_signals
+                .is_some_and(|s| s.contains(&raw))
+            {
+                return None;
+            }
+            let w = self.signal_widths.get(id).copied().unwrap_or(0);
+            if w > 1 {
+                dims.push((w as i64 - 1, 0));
+            }
+        } else if let Some(ref k) = key_opt
+            && let Some(pdims) = self.packed_full_dims.and_then(|m| m.get(k.as_str()))
+        {
+            dims.extend_from_slice(pdims);
+        }
+
+        (!dims.is_empty()).then_some(dims)
+    }
+
+    /// Compile a `foreach (arr[i, j, ...])` over fixed-bounds dimensions into
+    /// nested bytecode loops. Supports ascending and descending bounds, negative
+    /// bounds, omitted loop variables (`foreach (arr[, j])`), and `break`/`continue`.
+    pub(super) fn try_compile_fixed_bounds_foreach(
+        &mut self,
+        array: &Expression,
+        vars: &[Option<crate::ast::Identifier>],
+        body: &Statement,
+    ) -> bool {
+        if self.allow_waits && Self::stmt_is_blocking(body) {
+            return false;
+        }
+        let Some(dims) = self.fixed_foreach_dims(array) else {
+            return false;
+        };
+        if vars.is_empty() || vars.len() > dims.len() {
+            return false;
+        }
+        let active: Vec<(String, i64, i64)> = vars
+            .iter()
+            .zip(dims.iter())
+            .filter_map(|(v_opt, &(l, r))| v_opt.as_ref().map(|id| (id.name.clone(), l, r)))
+            .collect();
+        if active.is_empty() {
+            return false;
+        }
+
+        let start_insn = self.insns.len();
+        let start_reg = self.next_reg;
+        let mut saved_locals: Vec<(String, Option<(RegId, u32)>)> =
+            Vec::with_capacity(active.len());
+        let mut loop_regs: Vec<RegId> = Vec::with_capacity(active.len());
+        for (name, _, _) in &active {
+            let r = self.alloc_reg();
+            self.local_kinds.insert(
+                r,
+                LocalKind::Int {
+                    width: 32,
+                    signed: true,
+                    two_state: true,
+                },
+            );
+            let prev = self.local_var_regs.insert(name.clone(), (r, 32));
+            saved_locals.push((name.clone(), prev));
+            loop_regs.push(r);
+        }
+
+        self.reg_var_loop_depth += 1;
+        self.loop_break_patches.push(Vec::new());
+        self.loop_continue_patches.push(Vec::new());
+
+        let ok = self.emit_fixed_foreach_level(&active, &loop_regs, 0, body);
+
+        let cont_patches = self.loop_continue_patches.pop();
+        let brk_patches = self.loop_break_patches.pop();
+        self.reg_var_loop_depth -= 1;
+        for (name, prev) in saved_locals.into_iter().rev() {
+            match prev {
+                Some(b) => {
+                    self.local_var_regs.insert(name, b);
+                }
+                None => {
+                    self.local_var_regs.remove(&name);
+                }
+            }
+        }
+
+        if !ok {
+            self.truncate_insns(start_insn);
+            self.next_reg = start_reg;
+            return false;
+        }
+        let end = self.insns.len() as u32;
+        if let Some(patches) = brk_patches {
+            for idx in patches {
+                self.insns[idx] = Insn::Jump(end);
+            }
+        }
+        // `cont_patches` is drained at the innermost level in `emit_fixed_foreach_level`.
+        let _ = cont_patches;
+        true
+    }
+
+    fn emit_fixed_foreach_level(
+        &mut self,
+        active: &[(String, i64, i64)],
+        loop_regs: &[RegId],
+        level: usize,
+        body: &Statement,
+    ) -> bool {
+        let (_, left, right) = active[level];
+        let var_reg = loop_regs[level];
+        let mut init_v = Value::from_u64((left as u64) & 0xFFFF_FFFF, 32);
+        init_v.is_signed = true;
+        self.emit(Insn::LoadConst(var_reg, Box::new(init_v)));
+
+        let mut bound_v = Value::from_u64((right as u64) & 0xFFFF_FFFF, 32);
+        bound_v.is_signed = true;
+        let bound_reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(bound_reg, Box::new(bound_v)));
+
+        let mut one_v = Value::from_u64(1, 32);
+        one_v.is_signed = true;
+        let one_reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(one_reg, Box::new(one_v)));
+
+        let top = self.insns.len() as u32;
+        let cond_reg = self.alloc_reg();
+        if left <= right {
+            self.emit(Insn::Leq(cond_reg, var_reg, bound_reg));
+        } else {
+            self.emit(Insn::Geq(cond_reg, var_reg, bound_reg));
+        }
+        let br_idx = self.insns.len();
+        self.emit(Insn::BranchIfFalse(cond_reg, 0));
+
+        let inner_ok = if level + 1 < active.len() {
+            self.emit_fixed_foreach_level(active, loop_regs, level + 1, body)
+        } else {
+            self.compile_stmt(body)
+        };
+        if !inner_ok {
+            return false;
+        }
+
+        let step_pc = self.insns.len() as u32;
+        if level + 1 == active.len()
+            && let Some(patches) = self.loop_continue_patches.last_mut()
+        {
+            for idx in patches.drain(..) {
+                self.insns[idx] = Insn::Jump(step_pc);
+            }
+        }
+        if left <= right {
+            self.emit(Insn::Add(var_reg, var_reg, one_reg));
+        } else {
+            self.emit(Insn::Sub(var_reg, var_reg, one_reg));
+        }
+        self.emit(Insn::Resize(var_reg, 32));
+        self.emit(Insn::SetSigned(var_reg));
+        self.emit(Insn::Jump(top));
+
+        let level_end = self.insns.len() as u32;
+        self.insns[br_idx] = Insn::BranchIfFalse(cond_reg, level_end);
+        true
     }
 }

@@ -35,7 +35,7 @@ pub struct TsElemStoreFromSig {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TsElemOp {
-    pub first: u32,
+    pub first: usize,
     pub lo: i64,
     pub hi: i64,
     pub idx: u16,
@@ -47,7 +47,7 @@ pub struct TsElemOp {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TsNbaFromElem {
     pub dst: u32,
-    pub first: u32,
+    pub first: usize,
     pub lo: i64,
     pub hi: i64,
     pub idx_sig: u32,
@@ -962,6 +962,15 @@ pub enum TsInsn {
     },
     /// `Insn::CovHit`; undone on a bail like a hazard save.
     CovHit(u32),
+    /// `Insn::DropXz(r)` for the x-plane executor (`v &= !x; x = 0`).
+    /// No-op in the pure two-state executors.
+    DropXz {
+        r: u16,
+    },
+    /// Wide (65..=512-bit) dynamic array-element blocking write.
+    WElemStore(Box<TsElemOp>),
+    /// Wide (65..=512-bit) dynamic array-element non-blocking write.
+    WElemStoreNba(Box<TsElemOp>),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1005,7 +1014,7 @@ pub struct TwoStateBlock {
     /// Array element-store spans `(first_id, count)`: a dynamic element
     /// write can land on any id in the span, so a forced id inside one
     /// disqualifies the block.
-    pub writes_span: Box<[(u32, u32)]>,
+    pub writes_span: Box<[(usize, u32)]>,
 }
 
 /// Can the x-plane executor run this instruction? Everything except the
@@ -1039,6 +1048,8 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WSigRange { .. }
             | TsInsn::WRepl { .. }
             | TsInsn::WElemLoad(..)
+            | TsInsn::WElemStore(..)
+            | TsInsn::WElemStoreNba(..)
     )
 }
 
@@ -1207,8 +1218,10 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             TsInsn::ElemLoad(..)
             | TsInsn::WElemLoad(..)
             | TsInsn::ElemStoreNba(..)
+            | TsInsn::WElemStoreNba(..)
             | TsInsn::ElemStoreNbaFromSig(..)
             | TsInsn::ElemStore(..)
+            | TsInsn::WElemStore(..)
             | TsInsn::NbaFromElem(..)
             | TsInsn::WNbaFromElem(..)
             | TsInsn::Fallback(..)
@@ -1280,7 +1293,8 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Shl { .. }
             | TsInsn::Shr { .. }
             | TsInsn::Repl { .. }
-            | TsInsn::WRepl { .. } => {}
+            | TsInsn::WRepl { .. }
+            | TsInsn::DropXz { .. } => {}
         }
     }
     Some((reads, writes))
@@ -2190,27 +2204,42 @@ pub fn lower_two_state(
             && signal_widths[sig] <= 512
             && !signal_real[sig]
     };
-    // Static array span: (first_id, lo, hi) with elements proven narrow,
-    // unsigned, non-real (elements of one array share their declaration;
-    // the first element's metadata stands for all).
-    let array_span = |a: &ArrayOperand| -> Option<(usize, i64, i64)> {
-        let (first, lo, hi) = match a {
+    // Static array span: (first_id, lo, hi, elem_w, elem_signed) with elements
+    // proven non-real (elements of one array share their declaration; the first
+    // element's metadata or the Dense operand's metadata for packed-arena arrays
+    // stands for all).
+    let array_info = |a: &ArrayOperand| -> Option<(usize, i64, i64, u32, bool)> {
+        let (first, lo, hi, op_w, op_sg) = match a {
             ArrayOperand::Dense {
-                first_id, lo, hi, ..
-            } => (*first_id, *lo, *hi),
+                first_id,
+                lo,
+                hi,
+                elem_w,
+                elem_signed,
+                ..
+            } => (*first_id, *lo, *hi, *elem_w, *elem_signed),
             ArrayOperand::Named(name) => {
                 let &(first, lo, hi) = array_first_id.get(name.as_str())?;
-                (first, lo, hi)
+                (first, lo, hi, 0, false)
             }
         };
         if hi < lo {
             return None;
         }
-        if first >= signal_widths.len()
-            || signal_widths[first] > 64
-            || signal_signed[first]
-            || signal_real[first]
-        {
+        if first < signal_widths.len() {
+            if signal_real[first] {
+                return None;
+            }
+            Some((first, lo, hi, signal_widths[first], signal_signed[first]))
+        } else if first >= (1usize << 48) && op_w > 0 {
+            Some((first, lo, hi, op_w, op_sg))
+        } else {
+            None
+        }
+    };
+    let array_span = |a: &ArrayOperand| -> Option<(usize, i64, i64)> {
+        let (first, lo, hi, ew, _) = array_info(a)?;
+        if ew > 64 {
             return None;
         }
         Some((first, lo, hi))
@@ -2836,7 +2865,12 @@ pub fn lower_two_state(
                 out.push(if w > 64 {
                     TsInsn::WOr { d, a: s, b: s }
                 } else {
-                    TsInsn::Or { d, a: s, b: s }
+                    TsInsn::Range {
+                        d,
+                        s,
+                        lo: 0,
+                        mask: ts_mask(w),
+                    }
                 });
             }
             // §11.4.11 conditional. The TS bail census measured `Select`
@@ -3590,8 +3624,22 @@ pub fn lower_two_state(
                 }
                 sg[*r as usize] = true;
             }
-            // Two-state registers hold no X/Z: nothing to drop.
-            Insn::DropXz(_) => {}
+            // Two-state registers hold no X/Z: nothing to drop there, but
+            // emit `TsInsn::DropXz` so the x-plane executor (`tsx`) scrubs
+            // any X/Z bits when running a block that contains a 2-state cast.
+            Insn::DropXz(r) => {
+                if let Some((v, x)) = xc[*r as usize].take() {
+                    rc[*r as usize] = Some(v & !x);
+                }
+                if let Some((_, x)) = xfill[*r as usize].take() {
+                    if x != 0 {
+                        wfill[*r as usize] = Some(0);
+                    }
+                }
+                if rw[*r as usize].is_some_and(|w| w <= 64) {
+                    out.push(TsInsn::DropXz { r: *r as u16 });
+                }
+            }
             // Nor reals: real signals and real constants gate above.
             Insn::RealToInt(_) => {}
             // A copy with the Resize arm's narrow rules folded in.
@@ -4138,24 +4186,15 @@ pub fn lower_two_state(
             }
             Insn::LoadArrayElem(d, array, idx_reg) => {
                 // Every element shares the first one's shape. Wide elements
-                // (65..=512 bits) load into the wide bank; signed and real
-                // elements stay on the four-state VM.
-                let (first, lo, hi) = match &**array {
-                    ArrayOperand::Dense {
-                        first_id, lo, hi, ..
-                    } => (*first_id, *lo, *hi),
-                    ArrayOperand::Named(name) => match array_first_id.get(name.as_str()) {
-                        Some(&t) => t,
-                        None => gate!("array unknown"),
-                    },
-                };
-                if hi < lo || first >= signal_widths.len() || signal_real[first] {
+                // (65..=512 bits) load into the wide bank; narrow signed
+                // elements (<= 64 bits) are tagged in `sg`; wide signed and
+                // real elements stay on the four-state VM.
+                let Some((first, lo, hi, ew, elem_signed)) = array_info(array) else {
                     gate!("array elements real/empty");
-                }
-                if signal_signed[first] {
+                };
+                if elem_signed && ew > 64 {
                     gate!("array elements signed");
                 }
-                let ew = signal_widths[first];
                 if ew > 512 {
                     gate!("array elements >512b");
                 }
@@ -4165,8 +4204,10 @@ pub fn lower_two_state(
                 // plain signal load with the ordinary x-read contract, not an
                 // abortable element read — so it stays admissible after a
                 // store (`q <= mem[3][7:0]` behind a reset arm was 256 of
-                // the c906 edge bails).
-                if let Some(k) = rc[*idx_reg as usize] {
+                // the c906 edge bails). Packed-arena ids stay on ElemLoad.
+                if first < signal_widths.len()
+                    && let Some(k) = rc[*idx_reg as usize]
+                {
                     let ki = k as i64;
                     if ki < lo || ki > hi {
                         gate!("const element out of range");
@@ -4174,12 +4215,13 @@ pub fn lower_two_state(
                     let eid = first + (ki - lo) as usize;
                     if eid >= signal_widths.len()
                         || signal_widths[eid] != ew
-                        || signal_signed[eid]
+                        || signal_signed[eid] != elem_signed
                         || signal_real[eid]
                     {
                         gate!("const element shape");
                     }
                     def!(rw, *d, ew);
+                    sg[*d as usize] = elem_signed;
                     if wide {
                         let skip = !side_effects || stored.contains(&(eid as u32));
                         let s32 = eid as u32;
@@ -4214,13 +4256,14 @@ pub fn lower_two_state(
                 // re-run reproduces every store made before the abort.
                 narrow_reg!(rw, *idx_reg, "wide array index");
                 def!(rw, *d, ew);
+                sg[*d as usize] = elem_signed;
                 let op = Box::new(TsElemOp {
-                    first: first as u32,
+                    first,
                     lo,
                     hi,
                     idx: *idx_reg as u16,
                     s: *d as u16,
-                    w: 0,
+                    w: ew,
                     mask: 0,
                 });
                 out.push(if wide {
@@ -4230,16 +4273,52 @@ pub fn lower_two_state(
                 });
             }
             Insn::NbaAssignArray(array, idx_reg, val_reg, w) => {
-                let (first, lo, hi) = array_span(array)?;
-                let vw = narrow_reg!(rw, *val_reg, "wide store source");
-                if *w > 64 || signal_widths[first] != *w {
+                let (first, lo, hi, ew, elem_signed) = array_info(array)?;
+                let vw = rw[*val_reg as usize]?;
+                if ew != *w {
                     gate!("bare bail at bytecode.rs:16339");
+                }
+                if *w > 64 {
+                    if *w > 512 || vw != *w || elem_signed {
+                        gate!("wide array store shape");
+                    }
+                    side_effects = true;
+                    if first < signal_widths.len()
+                        && let Some(k) = rc[*idx_reg as usize]
+                    {
+                        let ki = k as i64;
+                        if ki >= lo && ki <= hi {
+                            let eid = first + (ki - lo) as usize;
+                            out.push(TsInsn::WStoreNba {
+                                sig: eid as u32,
+                                s: *val_reg as u16,
+                                w: *w,
+                            });
+                        }
+                    } else {
+                        narrow_reg!(rw, *idx_reg, "wide array index");
+                        out.push(TsInsn::WElemStoreNba(Box::new(TsElemOp {
+                            first,
+                            lo,
+                            hi,
+                            idx: *idx_reg as u16,
+                            s: *val_reg as u16,
+                            w: *w,
+                            mask: 0,
+                        })));
+                    }
+                    continue;
+                }
+                if vw > 64 {
+                    gate!("wide store source");
                 }
                 if vw < *w && mn!(*val_reg) {
                     gate!("signed widening (array store)");
                 }
                 side_effects = true;
-                if let Some(k) = rc[*idx_reg as usize] {
+                if first < signal_widths.len()
+                    && let Some(k) = rc[*idx_reg as usize]
+                {
                     // Const index folds to a static element target (an
                     // out-of-range constant mirrors the silent 4-state drop
                     // by emitting nothing).
@@ -4256,7 +4335,7 @@ pub fn lower_two_state(
                 } else {
                     narrow_reg!(rw, *idx_reg, "wide array index");
                     out.push(TsInsn::ElemStoreNba(Box::new(TsElemOp {
-                        first: first as u32,
+                        first,
                         lo,
                         hi,
                         idx: *idx_reg as u16,
@@ -4267,16 +4346,52 @@ pub fn lower_two_state(
                 }
             }
             Insn::BlockingAssignArray(array, idx_reg, val_reg, w) => {
-                let (first, lo, hi) = array_span(array)?;
-                let vw = narrow_reg!(rw, *val_reg, "wide store source");
-                if *w > 64 || signal_widths[first] != *w {
+                let (first, lo, hi, ew, elem_signed) = array_info(array)?;
+                let vw = rw[*val_reg as usize]?;
+                if ew != *w {
                     gate!("bare bail at bytecode.rs:16376");
                 }
+                if *w > 64 {
+                    if *w > 512 || vw != *w || elem_signed {
+                        gate!("wide array store shape");
+                    }
+                    side_effects = true;
+                    if first < signal_widths.len()
+                        && let Some(k) = rc[*idx_reg as usize]
+                    {
+                        let ki = k as i64;
+                        if ki >= lo && ki <= hi {
+                            let eid = first + (ki - lo) as usize;
+                            out.push(TsInsn::WStore {
+                                sig: eid as u32,
+                                s: *val_reg as u16,
+                            });
+                        }
+                    } else {
+                        narrow_reg!(rw, *idx_reg, "wide array index");
+                        out.push(TsInsn::WElemStore(Box::new(TsElemOp {
+                            first,
+                            lo,
+                            hi,
+                            idx: *idx_reg as u16,
+                            s: *val_reg as u16,
+                            w: *w,
+                            mask: 0,
+                        })));
+                    }
+                    continue;
+                }
+                if vw > 64 {
+                    gate!("wide store source");
+                }
+                let _ = array_span;
                 if vw < *w && mn!(*val_reg) {
                     gate!("signed widening (array store)");
                 }
                 side_effects = true;
-                if let Some(k) = rc[*idx_reg as usize] {
+                if first < signal_widths.len()
+                    && let Some(k) = rc[*idx_reg as usize]
+                {
                     let ki = k as i64;
                     if ki >= lo && ki <= hi {
                         let eid = first + (ki - lo) as usize;
@@ -4289,7 +4404,7 @@ pub fn lower_two_state(
                 } else {
                     narrow_reg!(rw, *idx_reg, "wide array index");
                     out.push(TsInsn::ElemStore(Box::new(TsElemOp {
-                        first: first as u32,
+                        first,
                         lo,
                         hi,
                         idx: *idx_reg as u16,
@@ -4305,23 +4420,12 @@ pub fn lower_two_state(
                 if !sig_ok(isig) || d >= signal_widths.len() || signal_real[d] {
                     gate!("nba array read shape");
                 }
-                let (first, lo, hi) = match &**array {
-                    ArrayOperand::Dense {
-                        first_id, lo, hi, ..
-                    } => (*first_id, *lo, *hi),
-                    ArrayOperand::Named(name) => match array_first_id.get(name.as_str()) {
-                        Some(&t) => t,
-                        None => gate!("array unknown"),
-                    },
+                let Some((first, lo, hi, ew, elem_signed)) = array_info(array) else {
+                    gate!("array elements signed/real");
                 };
-                if hi < lo
-                    || first >= signal_widths.len()
-                    || signal_real[first]
-                    || signal_signed[first]
-                {
+                if elem_signed && ew > 64 {
                     gate!("array elements signed/real");
                 }
-                let ew = signal_widths[first];
                 if ew > 64 {
                     // Wide element: queue the element Value itself.
                     if *w != ew || signal_widths[d] != ew {
@@ -4339,7 +4443,7 @@ pub fn lower_two_state(
                     side_effects = true;
                     out.push(TsInsn::WNbaFromElem(Box::new(TsNbaFromElem {
                         dst: *dst,
-                        first: first as u32,
+                        first,
                         lo,
                         hi,
                         idx_sig: isig as u32,
@@ -4383,7 +4487,7 @@ pub fn lower_two_state(
                 side_effects = true;
                 out.push(TsInsn::NbaFromElem(Box::new(TsNbaFromElem {
                     dst: *dst,
-                    first: first as u32,
+                    first,
                     lo,
                     hi,
                     idx_sig: isig as u32,
@@ -4581,6 +4685,8 @@ pub fn lower_two_state(
                 | TsInsn::RangeStoreXW(..)
                 | TsInsn::ElemStore { .. }
                 | TsInsn::ElemStoreNba { .. }
+                | TsInsn::WElemStore { .. }
+                | TsInsn::WElemStoreNba { .. }
                 | TsInsn::ElemStoreNbaFromSig { .. }
                 | TsInsn::NbaFromElem { .. }
                 | TsInsn::WNbaFromElem { .. }
@@ -4616,6 +4722,8 @@ pub fn lower_two_state(
                 | TsInsn::WOr { .. }
                 | TsInsn::WSel { .. }
                 | TsInsn::WElemLoad(..)
+                | TsInsn::WElemStore(..)
+                | TsInsn::WElemStoreNba(..)
                 | TsInsn::WNot { .. }
                 | TsInsn::WRange { .. }
                 | TsInsn::RangeFromW { .. }
@@ -4658,7 +4766,7 @@ pub fn lower_two_state(
         .map(|(x, _)| x)
         .collect();
     let mut writes: Vec<u32> = Vec::new();
-    let mut writes_span: Vec<(u32, u32)> = Vec::new();
+    let mut writes_span: Vec<(usize, u32)> = Vec::new();
     // §10.6.2: every store kind names its destination here — a block whose
     // write a force drops must leave the two-state executor, and a store
     // left out (a part-select `RangeStore`) kept writing a forced net.
@@ -4696,7 +4804,10 @@ pub fn lower_two_state(
                 let op = &f.op;
                 writes_span.push((op.first, (op.hi - op.lo + 1).max(0) as u32));
             }
-            TsInsn::ElemStore(op) | TsInsn::ElemStoreNba(op) => {
+            TsInsn::ElemStore(op)
+            | TsInsn::ElemStoreNba(op)
+            | TsInsn::WElemStore(op)
+            | TsInsn::WElemStoreNba(op) => {
                 if op.hi >= op.lo {
                     writes_span.push((op.first, (op.hi - op.lo + 1) as u32));
                 }
@@ -4728,13 +4839,11 @@ pub fn lower_two_state(
             eprintln!("[TS-DUMP]   {i:>3} {ti:?}");
         }
     }
-    // §6.24.1: DropXz is a no-op only for clean two-state registers.
-    // The X-plane executor must use the original stream for such a cast.
+    // §6.24.1: `TsInsn::DropXz` scrubs any X/Z bits in the x-plane executor.
     let tsx = !has_wide
         && !has_wait
         && !has_wild_case
         && !has_case_eq
-        && !cb.instructions.iter().any(|i| matches!(i, Insn::DropXz(_)))
         && out.iter().all(tsx_insn_ok);
     Some(TwoStateBlock {
         insns: out,
