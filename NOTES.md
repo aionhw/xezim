@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Project member selects off struct-typed class value parameters, class
+  localparams, typedef and specialization aliases, inherited and static
+  contexts, unpacked array elements, and `time` members, and evaluate
+  assignment-pattern specialization actuals under their declared type
+  (§8.25, §6.20.3, §10.9).
 - The warning for a failed `randomize()` lists the unsatisfiable
   constraint blocks in source order; the order varied between builds
   (§18.6.3).

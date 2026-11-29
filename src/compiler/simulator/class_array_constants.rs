@@ -720,7 +720,7 @@ impl Simulator {
     /// `param_default_fragment` uses). Needed for assignment-pattern
     /// arguments (`#(4, '{9, 8, 7, 6})`) whose element expressions the
     /// scalar fragment evaluator cannot spell.
-    fn parse_spec_arg_expr(text: &str) -> Option<Expression> {
+    pub(super) fn parse_spec_arg_expr(text: &str) -> Option<Expression> {
         use crate::ast::decl::{ModuleItem, ParameterKind};
         let src = format!(
             "module __xezim_spec_arg; localparam int __xezim_v [1] = {};\nendmodule\n",
