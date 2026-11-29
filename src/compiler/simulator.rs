@@ -2953,6 +2953,11 @@ pub struct Simulator {
     /// Assignment patterns already warned about an uncovered member.
     #[serde(skip)]
     warned_uncovered_patterns: HashSet<(usize, usize)>,
+    /// Covergroup declarations whose cross `with` clauses were already
+    /// checked for names they cannot be evaluated over (§19.6.1.2), keyed
+    /// by the declaration's source span.
+    #[serde(skip)]
+    cg_with_checked: HashSet<(usize, usize)>,
     /// Names the storage of each typed pattern value held at once.
     #[serde(skip)]
     typed_pattern_seq: u64,

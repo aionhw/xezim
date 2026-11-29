@@ -4983,6 +4983,7 @@ impl Simulator {
             warned_assoc_index: HashSet::default(),
             warned_delay_spikes: HashSet::default(),
             warned_uncovered_patterns: HashSet::default(),
+            cg_with_checked: HashSet::default(),
             typed_pattern_seq: 0,
             enum_recv_cache: HashMap::default(),
             enum_recv_cache_gen: 0,
