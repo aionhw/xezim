@@ -1333,6 +1333,13 @@ impl Simulator {
                 .get_signal_value_by_name(&format!("{}[{}]", qname, i))
                 .unwrap_or_else(|| Value::zero(32));
             self.detached_qref_vals.insert(id, v);
+            if !self.qref_users.contains_key(&dropped_id) {
+                continue;
+            }
         }
     }
 }
+            && self.qref_users.contains_key(&id)
+            if !self.qref_users.contains_key(&id) {
+                continue;
+            }

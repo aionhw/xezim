@@ -754,6 +754,12 @@ impl Simulator {
     /// a callee's alias frame.
     pub(super) fn ref_pins_acquire(&mut self, frame: &HashMap<String, String>) {
         for storage in frame.values() {
+            if let Some((queue, id)) = Self::qref_parts(storage) {
+                self.qref_users
+                    .entry(id)
+                    .or_insert_with(|| (queue.to_string(), 0))
+                    .1 += 1;
+            }
             if let Some(h) = Self::ref_storage_owner(storage) {
                 let pin = format!("{REF_PIN_PREFIX}{h}");
                 let n = self.ref_pin_users.entry(h).or_insert(0);
@@ -769,6 +775,9 @@ impl Simulator {
     /// removes the pin, so it does not keep its object alive.
     pub(super) fn ref_pins_release(&mut self, frame: &HashMap<String, String>) {
         for storage in frame.values() {
+            if let Some((queue, id)) = Self::qref_parts(storage) {
+                self.qref_release(queue, id);
+            }
             if let Some(h) = Self::ref_storage_owner(storage) {
                 let pin = format!("{REF_PIN_PREFIX}{h}");
                 if let Some(n) = self.ref_pin_users.get_mut(&h) {
@@ -779,6 +788,25 @@ impl Simulator {
                     }
                 }
             }
+        }
+    }
+
+    /// Drop one frame's alias of queue element `id` (§7.10.3). The last one
+    /// lets the element's detached value go, and once no element of `queue`
+    /// is aliased its identity tracking stops, so a churned queue neither
+    /// keeps popped values (and the objects they hold) nor tracks ids.
+    fn qref_release(&mut self, queue: &str, id: u64) {
+        let Some(entry) = self.qref_users.get_mut(&id) else {
+            return;
+        };
+        entry.1 -= 1;
+        if entry.1 > 0 {
+            return;
+        }
+        self.qref_users.remove(&id);
+        self.detached_qref_vals.remove(&id);
+        if !self.qref_users.values().any(|(q, _)| q == queue) {
+            class_metadata!(self.queue_elem_ids, remove(queue));
         }
     }
 }
