@@ -311,6 +311,36 @@ impl Simulator {
                 }
             }
         }
+        // §8.12: an object's contents include its `rand_mode` and
+        // `constraint_mode` state (§18.6). `rand_mode(0)`/`constraint_mode(0)`
+        // record the disabled member/constraint names keyed by handle, so a
+        // shallow copy must re-key them to the new object's handle.
+        if let Some(disabled) = self.rand_mode_disabled.get(&src_handle).cloned() {
+            self.rand_mode_disabled.insert(new_handle, disabled);
+        }
+        if let Some(disabled) = self.constraint_mode_disabled.get(&src_handle).cloned() {
+            self.constraint_mode_disabled.insert(new_handle, disabled);
+        }
+        // §8.12: instance handles are copied, so a live virtual-interface
+        // binding of the source object is shared by the copy. A declared
+        // `virtual I vi` property binds in `virtual_iface_bindings` keyed by
+        // (handle, prop); a type-parameterized vif property (`T vi` where T
+        // is `virtual I`) binds in `prop_vif_bindings` keyed by handle.
+        // Re-key each binding to the copy's handle so reads/writes through it
+        // resolve to the same interface instance.
+        let src_vifs: Vec<((usize, String), (String, Option<String>))> = self
+            .virtual_iface_bindings
+            .iter_mut()
+            .filter(|((h, _), _)| *h == src_handle)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for ((_, prop), binding) in src_vifs {
+            self.virtual_iface_bindings
+                .insert((new_handle, prop), binding);
+        }
+        if let Some(bindings) = self.prop_vif_bindings.get(&src_handle).cloned() {
+            self.prop_vif_bindings.insert(new_handle, bindings);
+        }
         Value::from_u64(new_handle as u64, 32)
     }
 
