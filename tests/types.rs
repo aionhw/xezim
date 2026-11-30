@@ -307,6 +307,8 @@ mod shift_width_and_scope_hint;
 mod compiled_member_operand_width;
 #[path = "types/shortreal_binary32.rs"]
 mod shortreal_binary32;
+#[path = "types/shortreal_parameters.rs"]
+mod shortreal_parameters;
 #[path = "types/signedness_and_power_context.rs"]
 mod signedness_and_power_context;
 #[path = "types/size_cast_context_and_fn_return_default.rs"]
