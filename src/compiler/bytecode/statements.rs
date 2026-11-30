@@ -1846,7 +1846,11 @@ impl<'a> BytecodeCompiler<'a> {
                             data_type,
                             name,
                             init,
-                        } if self.for_body_is_simple(body) && !self.stmt_touches_reg_bank(body) => {
+                        } if (self.for_body_is_simple(body)
+                            || (self.fold_const_i64(init).is_none()
+                                && self.for_body_is_simple_with(body, true)))
+                            && !self.stmt_touches_reg_bank(body) =>
+                        {
                             // §12.7.1: `for (int i = ...)` — the loop var
                             // lives in a VM REGISTER (it has no signal).
                             // Body/step reads resolve through local_var_regs,

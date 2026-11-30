@@ -2531,9 +2531,30 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn for_body_is_simple(&self, stmt: &Statement) -> bool {
+        self.for_body_is_simple_with(stmt, false)
+    }
+
+    /// `for_body_is_simple`, also admitting (`local_parts`) a part-select
+    /// store into a register-backed local (`tmp[(i*8)+:8] = v`), which
+    /// `compile_local_select_store` lowers with a run-time base. Only loops
+    /// the unroller cannot take ask for it (a loop variable initialised from
+    /// a run-time value): a constant-bound loop keeps unrolling into
+    /// constant selects.
+    pub(super) fn for_body_is_simple_with(&self, stmt: &Statement, local_parts: bool) -> bool {
         let expr_simple = |e: &Expression| -> bool { self.expr_loop_simple(e) };
         let lv_simple = |e: &Expression| -> bool {
             match &e.kind {
+                ExprKind::RangeSelect {
+                    expr, left, right, ..
+                } if local_parts => {
+                    matches!(&expr.kind, ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty()
+                            && self.local_var_regs.contains_key(h.path[0].name.name.as_str()))
+                        && expr_simple(left)
+                        && expr_simple(right)
+                }
                 ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.is_empty()),
                 ExprKind::Index { expr, index } => {
                     (matches!(&expr.kind, ExprKind::Ident(h)
@@ -2709,9 +2730,9 @@ impl<'a> BytecodeCompiler<'a> {
                     && Self::is_queue_pop_call(rvalue);
                 lv_simple(lvalue) && (expr_simple(rvalue) || queue_pop) && !self_read_skewed
             }
-            StatementKind::SeqBlock { stmts, .. } => {
-                stmts.iter().all(|st| self.for_body_is_simple(st))
-            }
+            StatementKind::SeqBlock { stmts, .. } => stmts
+                .iter()
+                .all(|st| self.for_body_is_simple_with(st, local_parts)),
             StatementKind::If {
                 condition,
                 then_stmt,
@@ -2719,10 +2740,10 @@ impl<'a> BytecodeCompiler<'a> {
                 ..
             } => {
                 expr_simple(condition)
-                    && self.for_body_is_simple(then_stmt)
+                    && self.for_body_is_simple_with(then_stmt, local_parts)
                     && else_stmt
                         .as_ref()
-                        .map(|e| self.for_body_is_simple(e))
+                        .map(|e| self.for_body_is_simple_with(e, local_parts))
                         .unwrap_or(true)
             }
             // Case over a simple selector with simple arm bodies. The arb
@@ -2737,7 +2758,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && items.iter().all(|it| {
                         it.pattern.is_none()
                             && it.patterns.iter().all(expr_simple)
-                            && self.for_body_is_simple(&it.stmt)
+                            && self.for_body_is_simple_with(&it.stmt, local_parts)
                     })
             }
             // Nested `for` — both the assign-init and VarDecl-init forms.
@@ -2759,7 +2780,7 @@ impl<'a> BytecodeCompiler<'a> {
                 init_ok
                     && condition.as_ref().map(|c| expr_simple(c)).unwrap_or(true)
                     && step_ok
-                    && self.for_body_is_simple(body)
+                    && self.for_body_is_simple_with(body, local_parts)
             }
             // A bare side-effecting expression statement — `n++;` lower to
             // `StatementKind::Expr(Unary PostIncr n)` after elaboration, NOT
