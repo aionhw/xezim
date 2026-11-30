@@ -623,7 +623,16 @@ impl Simulator {
         let name = self
             .queue_actual_storage(probe)
             .or_else(|| fixed.as_ref().map(|(n, _, _)| n.clone()))
-            .or_else(|| self.flat_member_name(probe));
+            .or_else(|| self.flat_member_name(probe))
+            .or_else(|| match &probe.kind {
+                // §23.6, §27.5: a path through a generate or instance array
+                // (`$root.top.gen[1].rec`) carries its (frozen) interior
+                // selects; the hierarchical resolver spells its storage.
+                ExprKind::Ident(h) if h.path.iter().any(|s| !s.selects.is_empty()) => {
+                    Some(self.resolve_hier_name(h).into_owned())
+                }
+                _ => None,
+            });
         let dt = name
             .as_deref()
             .and_then(|n| {
@@ -631,7 +640,8 @@ impl Simulator {
                     .or_else(|| self.class_member_coll_type(n).cloned())
             })
             .or_else(|| self.class_prop_struct_of(probe).map(DataType::Struct))
-            .or_else(|| self.struct_elem_type(probe).map(DataType::Struct))?;
+            .or_else(|| self.struct_elem_type(probe).map(DataType::Struct))
+            .or_else(|| self.context_struct_type(context))?;
         let dynamic = name
             .as_ref()
             .is_some_and(|n| self.module.dynamic_arrays.contains(n));
@@ -670,6 +680,33 @@ impl Simulator {
             dims = d.into_iter().map(|(l, r)| (l..=r).collect()).collect();
         }
         Some(self.snapshot_aggregate_shape(e, &dt, &dims, dynamic))
+    }
+
+    /// The unpacked struct type `context` gives an operand whose own
+    /// storage does not name a type (`top.gen[1].rec`): an unpacked struct
+    /// operand has the type of the struct it is assigned to (§6.22.3), and
+    /// a struct formal's actual the formal's type (§13.5). None when the
+    /// context is not a single unpacked struct.
+    fn context_struct_type(&mut self, context: Option<AggregateContext<'_>>) -> Option<DataType> {
+        let dt = match context? {
+            AggregateContext::Declared(dt, []) => dt.clone(),
+            AggregateContext::Declared(..) => return None,
+            AggregateContext::Storage(target) => {
+                let probe = self.freeze_conditional_path(target, false);
+                let name = self.flat_member_name(&probe)?;
+                if self.foreach_dims(&name).is_some()
+                    || self.module.dynamic_arrays.contains(&name)
+                    || self
+                        .flat_path_type(&name)
+                        .is_some_and(|(_, dims)| dims.is_some())
+                {
+                    return None;
+                }
+                self.p_elem_type(&name)
+                    .or_else(|| self.class_prop_struct_of(&probe).map(DataType::Struct))?
+            }
+        };
+        self.unpacked_struct_of(&dt).is_some().then_some(dt)
     }
 
     fn snapshot_aggregate_shape(
