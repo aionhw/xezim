@@ -2752,7 +2752,7 @@ impl Simulator {
             || cb
                 .instructions
                 .iter()
-                .any(|i| matches!(i, Insn::LoadProcessLocal(..)))
+                .any(|i| matches!(i, Insn::LoadProcessLocal(..) | Insn::StoreDynElem(..)))
             || !cb
                 .instructions
                 .iter()
@@ -4383,7 +4383,8 @@ impl Simulator {
                         Insn::StmtFallback(..)
                         | Insn::EvalExprFallback(..)
                         | Insn::LoadDynElem(..)
-                        | Insn::QueuePop(..) => ranged = false,
+                        | Insn::QueuePop(..)
+                        | Insn::StoreDynElem(..) => ranged = false,
                         _ => {}
                     }
                 }

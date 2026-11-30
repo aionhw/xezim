@@ -690,6 +690,39 @@ pub enum Insn {
     LoadDynElem(RegId, Box<DynElemOp>, RegId),
     /// Pop one value from a declared module queue (§7.10.2).
     QueuePop(RegId, Box<Name>, bool), // (dest, queue, from_front)
+    /// §7.5, §7.10: blocking store of a whole element of a design-scope
+    /// dynamic array or queue (operand, index register, value register).
+    /// The exec arm hands the value to the interpreter's own store of
+    /// `lvalue` with the index register as the index (§7.10.1 growth and
+    /// ignored writes, §10.7 element fit, change notification), so only the
+    /// index and the value are computed in compiled code. Main executor
+    /// only: every other executor and lowering treats it like `StmtFallback`.
+    StoreDynElem(Box<DynStoreOp>, RegId, RegId),
+}
+
+/// The element a `StoreDynElem` writes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DynStoreOp {
+    /// `<collection>[$__xz_vm_index]`: the store's lvalue, whose index reads
+    /// the instruction's index register (`Simulator::vm_store_index`).
+    pub lvalue: Arc<Expression>,
+    /// A store to a member of a packed-struct element (`q[i].m = v`).
+    pub member: Option<Box<DynMemberStore>>,
+}
+
+/// `q[i].m = v` in a `StoreDynElem`: for an index inside the collection the
+/// element is read, the member's bits replaced and the element stored, as
+/// the interpreter writes a member of a packed element; any other index
+/// takes the interpreter's own store of `lvalue`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DynMemberStore {
+    /// `<collection>[$__xz_vm_index].<member>`.
+    pub lvalue: Arc<Expression>,
+    /// The element read (the collection, its size key and cells).
+    pub elem: DynElemOp,
+    /// The member's bit offset and width in the element.
+    pub offset: u32,
+    pub width: u32,
 }
 
 /// The collection a `LoadDynElem` reads.
@@ -1078,6 +1111,7 @@ impl Insn {
             | CallStaticScoped(..)
             | CallFreeFunction(..)
             | QueuePop(..)
+            | StoreDynElem(..)
             | AssignPendingColl(..) => return false,
         }
         true
@@ -1162,6 +1196,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::RetCollection(..) => "RetColl",
         Insn::AssignPendingColl(..) => "AssignPC",
         Insn::QueuePop(..) => "QueuePop",
+        Insn::StoreDynElem(..) => "StoreDynElem",
         Insn::Nop => "Nop",
         Insn::Jump(..) => "Jump",
         Insn::BranchIfFalse(..) => "Br",

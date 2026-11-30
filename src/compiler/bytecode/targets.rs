@@ -1520,6 +1520,143 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §7.5, §7.10: a blocking store of an element of a design-scope dynamic
+    /// array or queue (`q[i] = v`), or of a member of a packed-struct element
+    /// (`q[i].m = v`). The index and the value are computed here and the
+    /// interpreter's own store of `q[<index>]` runs on them
+    /// (`Insn::StoreDynElem`), so growth at `size()`, ignored writes and the
+    /// element fit stay exactly the interpreter's (see `store_dyn_elem` for
+    /// a member store). None leaves the target to the other arms (which
+    /// bail); Some(false) is a failed compile.
+    fn compile_dyn_elem_store(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        width: u32,
+    ) -> Option<bool> {
+        if self.method_mode || !self.allow_ast_fallback || !self.allow_expr_fallback {
+            return None;
+        }
+        let (elem_expr, member) = match &lhs.kind {
+            ExprKind::Index { .. } => (lhs, None),
+            ExprKind::MemberAccess { expr, member }
+                if matches!(expr.kind, ExprKind::Index { .. }) =>
+            {
+                (expr.as_ref(), Some(member.name.as_str()))
+            }
+            _ => return None,
+        };
+        let ExprKind::Index { expr: base, index } = &elem_expr.kind else {
+            return None;
+        };
+        let ExprKind::Ident(hier) = &base.kind else {
+            return None;
+        };
+        if hier.root.is_some() || hier.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let head = hier.path[0].name.name.as_str();
+        if self.local_var_regs.contains_key(head)
+            || self.process_local_names.contains(head)
+            || self.local_coll_names.contains(head)
+            || self.signal_is_string_name(hier)
+        {
+            return None;
+        }
+        let name = self.lookup_array_name(hier)?;
+        if !self.is_dynamic_collection(&name) {
+            return None;
+        }
+        // §7.10.1: `$` names the queue's last index, which only the
+        // interpreter's own index evaluation binds.
+        fn has_dollar(e: &Expression) -> bool {
+            let mut found = false;
+            crate::type_lint::visit_expr(e, &mut |x| {
+                found |= matches!(x.kind, ExprKind::Dollar);
+            });
+            found
+        }
+        if has_dollar(index) {
+            return None;
+        }
+        // An integral element with placeholder cells: its type is known, and
+        // the value arrives fitted to it (a real or string element keeps the
+        // interpreter's own conversions).
+        let cells = self
+            .array_first_id
+            .and_then(|m| m.get(name.as_str()).copied())?;
+        let elem_w = *self.signal_widths.get(cells.0)?;
+        if elem_w == 0
+            || self
+                .signal_real
+                .is_some_and(|r| r.get(cells.0) == Some(&true))
+        {
+            return None;
+        }
+        let field = match member {
+            None if width == elem_w => None,
+            None => return None,
+            Some(m) => {
+                let (_, layout) = self.packed_struct_layout_for_hier(hier)?;
+                let f = layout.get(m)?;
+                if f.width == 0 || f.width != width || f.offset + f.width > elem_w {
+                    return None;
+                }
+                Some((f.offset, f.width))
+            }
+        };
+        let Some(idx) = self.compile_expr(index, 0) else {
+            self.bail("dyn_elem_store_index");
+            return Some(false);
+        };
+        let marker = Expression::new(
+            ExprKind::SystemCall {
+                name: crate::compiler::simulator::VM_INDEX_MARKER.to_string(),
+                args: Vec::new(),
+            },
+            index.span,
+        );
+        let elem_lvalue = Expression::new(
+            ExprKind::Index {
+                expr: base.clone(),
+                index: Box::new(marker),
+            },
+            elem_expr.span,
+        );
+        let member = match (field, member) {
+            (Some((offset, width)), Some(m)) => Some(Box::new(DynMemberStore {
+                lvalue: Arc::new(Expression::new(
+                    ExprKind::MemberAccess {
+                        expr: Box::new(elem_lvalue.clone()),
+                        member: crate::ast::Identifier {
+                            name: m.to_string(),
+                            span: lhs.span,
+                        },
+                    },
+                    lhs.span,
+                )),
+                elem: DynElemOp {
+                    size_key: format!("{name}.size").into_boxed_str(),
+                    name: name.into_boxed_str(),
+                    cells: Some(cells),
+                    ctx_width: elem_w,
+                },
+                offset,
+                width,
+            })),
+            _ => None,
+        };
+        self.emit(Insn::StoreDynElem(
+            Box::new(DynStoreOp {
+                lvalue: Arc::new(elem_lvalue),
+                member,
+            }),
+            idx,
+            val_reg,
+        ));
+        Some(true)
+    }
+
     /// `y[b +: fw] = v` on a register-backed integral local with a SIGNED
     /// run-time base `b` (`tmp[(i*8)+:8]` with `int i`). §11.5.1: the bits of
     /// the field inside the local are written and the rest dropped, which a
@@ -1663,6 +1800,9 @@ impl<'a> BytecodeCompiler<'a> {
                 member.name.clone().into_boxed_str(),
             ));
             return true;
+        }
+        if let Some(done) = self.compile_dyn_elem_store(lhs, val_reg, width) {
+            return done;
         }
         // Packed element WRITE on a register-backed local (`y[i] = v` on a
         // `u8_vec16_t y` inside an inlined function): mask-splice with plain

@@ -5620,6 +5620,7 @@ impl Simulator {
             comb_eval_counts: Vec::new(),
             comb_eval_last_time: Vec::new(),
             prof_fallback_by_reason: HashMap::default(),
+            vm_store_index: Value::zero(32),
             prof_settle_dc_ns: 0,
             prof_settle_ca_ns: 0,
             prof_settle_ab_ns: 0,

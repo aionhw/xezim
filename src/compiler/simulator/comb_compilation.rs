@@ -3822,6 +3822,7 @@ impl Simulator {
                                 | I::EvalExprFallback(..)
                                 | I::LoadDynElem(..)
                                 | I::QueuePop(..)
+                                | I::StoreDynElem(..)
                         )
                 }) {
                     continue;
@@ -5513,6 +5514,7 @@ impl Simulator {
                             | RIns::EvalExprFallback(..)
                             | RIns::LoadDynElem(..)
                             | RIns::QueuePop(..)
+                            | RIns::StoreDynElem(..)
                             | RIns::LoadProcessLocal(..)
                             | RIns::Format(..)
                             | RIns::CaseJump(..)

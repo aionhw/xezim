@@ -243,6 +243,9 @@ const SAMPLED_DEFAULT_MARKER: &str = "$__xz_sampled_default";
 /// A signal of a concurrent assertion resolved at registration: `(<id>)`
 /// reads `signal_table[id]` (see `sva_resolve_signals`).
 const SVA_SIG_MARKER: &str = "$__xz_sva_sig";
+/// The index of a compiled dynamic-array or queue element store
+/// (`Insn::StoreDynElem`): reads `Simulator::vm_store_index`.
+pub(crate) const VM_INDEX_MARKER: &str = "$__xz_vm_index";
 /// §16.3: the message of the `$error` a failed assertion with no `else`
 /// clause reports (the reference simulator's wording).
 const ASSERT_DEFAULT_ERROR: &str = "Assertion error.";
@@ -4587,6 +4590,10 @@ pub struct Simulator {
     comb_eval_counts: Vec<[u64; 2]>,
     comb_eval_last_time: Vec<u64>,
     prof_fallback_by_reason: HashMap<Arc<str>, (u64, u64)>,
+    /// The index a compiled `StoreDynElem` hands the interpreter's element
+    /// store: `VM_INDEX_MARKER` in the store's lvalue reads it. Set only for
+    /// the duration of that store.
+    vm_store_index: Value,
     prof_settle_dc_ns: u64,
     prof_settle_ca_ns: u64,
     prof_settle_ab_ns: u64,

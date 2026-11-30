@@ -1903,10 +1903,12 @@ impl<'a> BytecodeCompiler<'a> {
         // c910, that slack stacks into double-digit MB; one
         // `shrink_to_fit` per finish reclaims it.
         self.insns.shrink_to_fit();
+        // A dynamic element store runs the interpreter's store: as opaque to
+        // the signal-level analyses as a statement fallback.
         let has_fallback = self
             .insns
             .iter()
-            .any(|i| matches!(i, Insn::StmtFallback(..)));
+            .any(|i| matches!(i, Insn::StmtFallback(..) | Insn::StoreDynElem(..)));
         // Any signal written nonblockingly twice — counting the partial forms,
         // since `v[3:0] <= ..; v <= ..` is the same hazard as two whole writes.
         let mut nba_targets: Vec<u32> = Vec::new();

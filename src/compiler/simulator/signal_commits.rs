@@ -1379,6 +1379,7 @@ impl Simulator {
                         Insn::StmtFallback(..)
                         | Insn::EvalExprFallback(..)
                         | Insn::QueuePop(..)
+                        | Insn::StoreDynElem(..)
                         | Insn::NbaAssignArray(..)
                         | Insn::BlockingAssignArray(..)
                         | Insn::NbaAssignArrayRange(..)
@@ -1594,6 +1595,7 @@ impl Simulator {
                     | Insn::EvalExprFallback(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::CovHit(..) => opaque = true,
                     // Constant bit/part selects record only the SLICE they
                     // read (see `edge_block_reads_meta`); everything else is

@@ -780,6 +780,7 @@ impl Simulator {
                 | Insn::EvalExprFallback(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignString(..)
                 | Insn::BlockingAssignRange(..)
@@ -1712,6 +1713,7 @@ impl Simulator {
                 | Insn::EvalExprFallback(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
                 | Insn::CovHit(..) => {
                     unsupported = true;
                 }
@@ -4145,6 +4147,13 @@ impl Simulator {
                         .eval_builtin_method(&queue.0, method, &[])
                         .unwrap_or_else(|| Value::zero(32));
                 }
+                Insn::StoreDynElem(op, idx_reg, val_reg) => {
+                    self.store_dyn_elem(op, *idx_reg, *val_reg);
+                    // §20.2: as after a statement fallback.
+                    if self.finished {
+                        break;
+                    }
+                }
                 Insn::EvalExprFallback(payload, r, ctxw) => {
                     // Expression-level AST escape hatch: interpret one
                     // sub-expression; the rest of the statement stays
@@ -4960,6 +4969,45 @@ impl Simulator {
             pc += 1;
         }
         self.prof_insns_executed += local_count;
+    }
+
+    /// `Insn::StoreDynElem`: the interpreter's store of `op.lvalue` with the
+    /// index register as its index (§7.5, §7.10). A member store inside the
+    /// collection writes the element with the member's bits replaced, read
+    /// as `load_dyn_elem` reads it — what the interpreter does for a member
+    /// of a packed element (§7.2.1); outside it the interpreter's own member
+    /// store decides.
+    pub(super) fn store_dyn_elem(
+        &mut self,
+        op: &super::bytecode::DynStoreOp,
+        idx_reg: super::bytecode::RegId,
+        val_reg: super::bytecode::RegId,
+    ) {
+        let idx = self.vm_regs[idx_reg as usize].clone();
+        let mut val = self.vm_regs[val_reg as usize].clone();
+        let mut lvalue = &op.lvalue;
+        if let Some(m) = &op.member {
+            let inside = !idx.has_xz()
+                && idx.to_i64().is_some_and(|i| {
+                    i >= 0
+                        && *self.spec_static_coll_key(&m.elem.name) == *m.elem.name
+                        && (i as u64) < self.get_queue_size(&m.elem.name)
+                });
+            if inside {
+                let mut elem = self.load_dyn_elem(&m.elem, idx_reg);
+                if elem.width != m.elem.ctx_width {
+                    elem = elem.resize(m.elem.ctx_width);
+                }
+                let piece = val.resize_for_assign(m.width);
+                elem.copy_bits_from(m.offset as usize, &piece, 0, m.width as usize);
+                val = elem;
+            } else {
+                lvalue = &m.lvalue;
+            }
+        }
+        let saved = std::mem::replace(&mut self.vm_store_index, idx);
+        self.assign_value(lvalue, &val);
+        self.vm_store_index = saved;
     }
 
     /// `Insn::LoadDynElem`: element `idx_reg` of a design-scope dynamic array
