@@ -808,6 +808,18 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("Expr_Call_ports");
                 return None;
             }
+            // §35.6.1, H.7.8: an unpacked-struct formal passes its actual's
+            // members as a C struct; a register holds no members, so the
+            // interpreter's import call takes the actual expression.
+            if idf.ports.iter().any(|p| {
+                matches!(
+                    self.resolved_decl_type(&p.data_type, None),
+                    crate::ast::types::DataType::Struct(su) if !su.packed
+                )
+            }) {
+                self.bail("Expr_Call_dpi_struct");
+                return None;
+            }
             let mut ok = true;
             let call_start = self.insns.len();
             let call_next = self.next_reg;
