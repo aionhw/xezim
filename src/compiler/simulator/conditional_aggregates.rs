@@ -488,10 +488,37 @@ impl Simulator {
                 right: right.clone(),
             },
             ExprKind::MemberAccess { expr, member } => {
-                let memo = matches!(expr.kind, ExprKind::Call { .. })
+                let struct_call = match &expr.kind {
+                    ExprKind::Call { func, .. } if evaluate => self
+                        .call_return_type(func)
+                        .and_then(|dt| self.unpacked_struct_of(&dt).map(|su| (dt, su))),
+                    _ => None,
+                };
+                let memo = (struct_call.is_none() && matches!(expr.kind, ExprKind::Call { .. }))
                     .then(|| self.recv_call_memo_hit(expr))
                     .flatten();
-                let base = if let Some(value) = memo {
+                let base = if let Some((dt, su)) = struct_call {
+                    // §11.4.11: a member of a call returning an unpacked
+                    // struct (`mk().inner`) reads the call's value, held
+                    // once; the call is no class-handle receiver.
+                    let value = self.eval_expr(expr);
+                    let name = format!(
+                        "__xz_cond_struct_recv_{}_{}__",
+                        expr.span.start, expr.span.end
+                    );
+                    class_metadata!(self.module.var_decl_types, insert(name.clone(), dt));
+                    self.spread_into_unpacked_struct(&name, &su, &value);
+                    Self::hier_ident_expr(
+                        vec![crate::ast::expr::HierPathSegment {
+                            name: crate::ast::Identifier {
+                                name,
+                                span: expr.span,
+                            },
+                            selects: Vec::new(),
+                        }],
+                        expr.span,
+                    )
+                } else if let Some(value) = memo {
                     self.conditional_receiver_expr(value, expr.span)
                 } else if matches!(expr.kind, ExprKind::Call { .. }) && evaluate {
                     let value = self.eval_expr(expr);
