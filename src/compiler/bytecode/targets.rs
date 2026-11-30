@@ -1464,7 +1464,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let signed = self.expr_signedness(ix)?;
                 // A negative part-select base may still overlap the local.
                 if signed && fw != 1 {
-                    return None;
+                    return self.compile_local_signed_part_store(ix, yreg, yw, fw, val_reg);
                 }
                 let Some(lo_reg) = self.compile_expr(ix, 0) else {
                     return Some(false);
@@ -1518,6 +1518,80 @@ impl<'a> BytecodeCompiler<'a> {
             }
             (None, None) => None,
         }
+    }
+
+    /// `y[b +: fw] = v` on a register-backed integral local with a SIGNED
+    /// run-time base `b` (`tmp[(i*8)+:8]` with `int i`). §11.5.1: the bits of
+    /// the field inside the local are written and the rest dropped, which a
+    /// negative base still overlaps (`y[-4 +: 8]` writes `y[3:0]` from the
+    /// value's high nibble); an x/z base writes nothing. Branch-free: the
+    /// field is placed both by `<< b` and by `>> -b`, and for each sign one of
+    /// the two shift amounts, read as an unsigned 64-bit count, is past every
+    /// width and contributes nothing (for `b == 0` both place it the same).
+    /// Only bases of at most 32 bits, so neither count can wrap to a small
+    /// shift.
+    fn compile_local_signed_part_store(
+        &mut self,
+        ix: &Expression,
+        yreg: RegId,
+        yw: u32,
+        fw: u32,
+        val_reg: RegId,
+    ) -> Option<bool> {
+        if !(1..=32).contains(&self.lrm_self_width(ix)) {
+            return None;
+        }
+        let Some(b) = self.compile_expr(ix, 0) else {
+            return Some(false);
+        };
+        let ones = |w: u32| -> Value {
+            if w >= 64 {
+                Value::from_u64(u64::MAX, 64)
+            } else {
+                Value::from_u64((1u64 << w) - 1, w)
+            }
+        };
+        let known = self.alloc_reg();
+        self.emit(Insn::Eq(known, b, b));
+        let skip = self.insns.len();
+        self.emit(Insn::BranchIfFalse(known, 0));
+        // Both counts as unsigned 64-bit patterns: `up = b`, `down = -b`.
+        let up = self.alloc_reg();
+        self.emit(Insn::MoveResize(up, b, 64));
+        let zero = self.alloc_reg();
+        self.emit(Insn::LoadConst(zero, Box::new(Value::from_u64(0, 64))));
+        let down = self.alloc_reg();
+        self.emit(Insn::Sub(down, zero, up));
+        self.emit(Insn::Resize(down, 64));
+        self.emit(Insn::ClearSigned(down));
+        self.emit(Insn::ClearSigned(up));
+        let mask = self.alloc_reg();
+        self.emit(Insn::LoadConst(mask, Box::new(ones(fw).resize(yw))));
+        let vex = self.alloc_reg();
+        self.emit(Insn::Move(vex, val_reg));
+        self.emit(Insn::Resize(vex, fw));
+        self.emit(Insn::ClearSigned(vex));
+        self.emit(Insn::Resize(vex, yw));
+        let (m_up, m_down, field) = (self.alloc_reg(), self.alloc_reg(), self.alloc_reg());
+        self.emit(Insn::Shl(m_up, mask, up));
+        self.emit(Insn::Shr(m_down, mask, down));
+        self.emit(Insn::BitOr(field, m_up, m_down));
+        let (v_up, v_down, placed) = (self.alloc_reg(), self.alloc_reg(), self.alloc_reg());
+        self.emit(Insn::Shl(v_up, vex, up));
+        self.emit(Insn::Shr(v_down, vex, down));
+        self.emit(Insn::BitOr(placed, v_up, v_down));
+        let inv = self.alloc_reg();
+        self.emit(Insn::BitNot(inv, field));
+        let cleared = self.alloc_reg();
+        self.emit(Insn::BitAnd(cleared, yreg, inv));
+        let merged = self.alloc_reg();
+        self.emit(Insn::BitOr(merged, cleared, placed));
+        self.emit(Insn::Move(yreg, merged));
+        self.emit(Insn::Resize(yreg, yw));
+        self.emit_local_fit(yreg);
+        let end = self.insns.len() as u32;
+        self.insns[skip] = Insn::BranchIfFalse(known, end);
+        Some(true)
     }
 
     /// Whether `e` selects, through two or more indices, an array member
