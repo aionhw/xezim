@@ -758,7 +758,10 @@ impl Simulator {
             return false;
         }
         // Static class associative arrays (`Class#spec::member` or `Class::member`).
-        if let Some((head, member2)) = name.rsplit_once("::") {
+        // The byte test keeps an element name (`q[3]`) off the substring search.
+        if name.as_bytes().contains(&b':')
+            && let Some((head, member2)) = name.rsplit_once("::")
+        {
             let cls = head.split_once('#').map(|(c, _)| c).unwrap_or(head);
             if self.member_is_static_assoc(cls, member2) {
                 return true;
@@ -3726,11 +3729,19 @@ impl Simulator {
         if raw > 1 << 26 { 0 } else { raw }
     }
 
+    /// §7.10.5: the bound of queue `name`, its own or, for a queue nested
+    /// in a collection (`nq["x"]` of `int nq[string][$:2]`), its shape's.
+    /// Every element write and size change asks; only a nested queue's name
+    /// ends in a select, so a plain queue skips the shape walk.
     pub(super) fn queue_max_size_for(&self, name: &str) -> Option<u32> {
-        self.module.queue_max_sizes.get(name).copied().or_else(|| {
-            self.coll_shape_at(name)
-                .and_then(|(shape, depth)| shape.queue_max_size_at(depth))
-        })
+        if let Some(&max) = self.module.queue_max_sizes.get(name) {
+            return Some(max);
+        }
+        if !name.ends_with(']') {
+            return None;
+        }
+        self.coll_shape_at(name)
+            .and_then(|(shape, depth)| shape.queue_max_size_at(depth))
     }
 
     /// Check a sequence element write before touching its backing store. Queues
