@@ -439,3 +439,6 @@ mod row_read_operands;
 
 #[path = "collections/dynamic_row_input_foreach.rs"]
 mod dynamic_row_input_foreach;
+
+#[path = "collections/compiled_dyn_elem_store.rs"]
+mod compiled_dyn_elem_store;
