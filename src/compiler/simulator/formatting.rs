@@ -262,18 +262,19 @@ impl Simulator {
     }
 
     /// C-printf spelling of a non-finite float, or `None` when `x` is finite.
-    /// `%f/%e/%g` render `inf`/`nan`; `%F/%E/%G` render `INF`/`NAN`. Only
-    /// negative infinity carries a sign — matching a reference simulator and the LRM's
-    /// C-printf mapping. (glibc emits `-nan` for `0.0/0.0` because that value
-    /// carries a sign bit; a reference simulator normalises it to `nan`, which is what we
-    /// reproduce here.) The caller layers on the `+` flag for the positive
-    /// forms, exactly as it does for a finite value.
+    /// `%f/%e/%g` render `inf`/`nan`; `%F/%E/%G` render `INF`/`NAN`.
+    /// §21.2.1.1 gives the real formats the full capabilities of C, and C
+    /// prints the sign bit of a NaN as well as of an infinity: `0.0/0.0`
+    /// carries one on x86 and prints `-nan`, as the reference simulator
+    /// does, while `-(0.0/0.0)` prints `nan`. The caller layers on the `+`
+    /// flag for the positive forms, exactly as it does for a finite value.
     pub(super) fn nonfinite_float(x: f64, upper: bool) -> Option<String> {
         if x.is_nan() {
-            Some(if upper {
-                "NAN".to_string()
+            let body = if upper { "NAN" } else { "nan" };
+            Some(if x.is_sign_negative() {
+                format!("-{}", body)
             } else {
-                "nan".to_string()
+                body.to_string()
             })
         } else if x.is_infinite() {
             let body = if upper { "INF" } else { "inf" };
