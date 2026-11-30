@@ -1619,6 +1619,17 @@ impl Simulator {
         locals: &mut HashMap<String, Value>,
     ) -> Option<Vec<(String, Expression)>> {
         let su = self.unpacked_struct_of(dt)?;
+        // §11.4.11, §13.5: a conditional actual is the arm its predicate
+        // selects (or, when ambiguous, both arms merged), evaluated once;
+        // reading `(c ? a : b).m` per member read 0.
+        let selected;
+        let arg = match self.selected_aggregate_formal_rhs(dt, &[], arg) {
+            Some(e) => {
+                selected = e;
+                &selected
+            }
+            None => arg,
+        };
         let copies_in = matches!(
             dir,
             PortDirection::Input | PortDirection::Inout | PortDirection::Ref
@@ -1980,6 +1991,19 @@ impl Simulator {
         if !Self::spreads_member_wise(&su) {
             return None;
         }
+        // §11.4.11, §13.5: a conditional actual, as in
+        // `bind_unpacked_struct_formal`.
+        let selected;
+        let arg = match matches!(Self::unparen(arg).kind, ExprKind::Conditional { .. })
+            .then(|| self.selected_aggregate_formal_rhs(&DataType::Struct(su.clone()), &[], arg))
+            .flatten()
+        {
+            Some(e) => {
+                selected = e;
+                &selected
+            }
+            None => arg,
+        };
         let mut entries = Vec::new();
         // A positional STRUCT pattern literal argument (`'{a, b}`) can't be
         // read member-by-member (`.a` on a pattern returns x), so bind its
