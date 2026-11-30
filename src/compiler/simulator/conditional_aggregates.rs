@@ -588,6 +588,9 @@ impl Simulator {
             }
             return None;
         }
+        // §10.9, §11.4.11: an unpacked typed pattern `T'{...}` places its
+        // items as the untyped pattern does in the operand's context.
+        let e = self.unpacked_pattern(e);
         if let ExprKind::AssignmentPattern(items) = &e.kind {
             let declared = match context {
                 Some(AggregateContext::Declared(dt, dims)) => Some((dt.clone(), dims.to_vec())),
