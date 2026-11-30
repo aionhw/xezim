@@ -57,12 +57,12 @@ impl Simulator {
                 class_metadata!(self.module.arrays, remove(scoped));
                 class_metadata!(
                     self.module.arrays_2d,
-                    insert(scoped.to_string(), ((0, -1), *d2, width))
+                    insert(scoped.to_string(), ((0, 63), *d2, width))
                 );
             }
             Some(dims) if dims.len() >= 2 => {
                 class_metadata!(self.module.arrays, remove(scoped));
-                let mut shape = vec![(0, -1)];
+                let mut shape = vec![(0, 63)];
                 shape.extend_from_slice(dims);
                 class_metadata!(
                     self.module.arrays_nd,
@@ -72,7 +72,7 @@ impl Simulator {
             _ => {
                 class_metadata!(
                     self.module.arrays,
-                    insert(scoped.to_string(), (0, -1, width))
+                    insert(scoped.to_string(), (0, 63, width))
                 );
             }
         }

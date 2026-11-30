@@ -3370,11 +3370,6 @@ impl Simulator {
         let mut named_elem_count: usize = 0;
         let mut packed_reserve_bytes: usize = 0;
         for (name, &(lo, hi, w)) in module.arrays.iter() {
-            if module.dynamic_arrays.contains(name.as_str())
-                || module.queue_vars.contains(name.as_str())
-            {
-                continue;
-            }
             let count = (hi - lo + 1).max(0) as usize;
             check_array_size(name, count);
             if can_pack_array(name.as_str(), count, w) {
@@ -3388,11 +3383,6 @@ impl Simulator {
             }
         }
         for (name, &((lo1, hi1), (lo2, hi2), w)) in module.arrays_2d.iter() {
-            if module.dynamic_arrays.contains(name.as_str())
-                || module.queue_vars.contains(name.as_str())
-            {
-                continue;
-            }
             let d1 = (hi1 - lo1 + 1).max(0) as usize;
             let d2 = (hi2 - lo2 + 1).max(0) as usize;
             let count = d1.saturating_mul(d2);
@@ -3408,11 +3398,6 @@ impl Simulator {
             }
         }
         for (name, (shape, w)) in module.arrays_nd.iter() {
-            if module.dynamic_arrays.contains(name.as_str())
-                || module.queue_vars.contains(name.as_str())
-            {
-                continue;
-            }
             let count = shape.iter().fold(1usize, |acc, &(lo, hi)| {
                 acc.saturating_mul((hi - lo + 1).max(0) as usize)
             });
@@ -3524,11 +3509,6 @@ impl Simulator {
             std::collections::HashSet::default();
         let mut packed_cells: usize = 0;
         for (base, &(lo, hi, w)) in arrays_sorted {
-            if module.dynamic_arrays.contains(base.as_str())
-                || module.queue_vars.contains(base.as_str())
-            {
-                continue;
-            }
             let count = (hi - lo + 1).max(0) as usize;
             if count == 0 {
                 continue;
@@ -3775,11 +3755,6 @@ impl Simulator {
             module.arrays_2d.iter().collect();
         arrays_2d_sorted.sort_by(|a, b| a.0.cmp(b.0));
         for (base, &((lo1, hi1), (lo2, hi2), w)) in arrays_2d_sorted {
-            if module.dynamic_arrays.contains(base.as_str())
-                || module.queue_vars.contains(base.as_str())
-            {
-                continue;
-            }
             let count = ((hi1 - lo1 + 1).max(0) as usize).saturating_mul((hi2 - lo2 + 1).max(0) as usize);
             if count == 0 {
                 continue;
@@ -3869,11 +3844,6 @@ impl Simulator {
             module.arrays_nd.iter().collect();
         arrays_nd_sorted.sort_by(|a, b| a.0.cmp(b.0));
         for (base, (shape, w)) in arrays_nd_sorted {
-            if module.dynamic_arrays.contains(base.as_str())
-                || module.queue_vars.contains(base.as_str())
-            {
-                continue;
-            }
             let count = shape.iter().fold(1usize, |count, &(lo, hi)| {
                 count.saturating_mul((hi - lo + 1).max(0) as usize)
             });

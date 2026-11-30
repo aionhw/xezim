@@ -1047,7 +1047,7 @@ impl Simulator {
                         class_metadata!(self.module.queue_max_sizes, insert(row.to_string(), max));
                     }
                     class_metadata!(self.module.arrays, entry(row.to_string()))
-                        .or_insert((0, -1, w));
+                        .or_insert((0, 63, w));
                     // An unregistered row that already has a size (a copied
                     // object's) keeps it.
                     if fresh
