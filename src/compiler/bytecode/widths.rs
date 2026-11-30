@@ -222,9 +222,41 @@ impl<'a> BytecodeCompiler<'a> {
             // sizes the right-hand side before the compiled store.
             ExprKind::MemberAccess { .. } => self
                 .packed_const_member_path_target(lhs)
-                .map_or(32, |(_, _, _, _, w)| w),
+                .map(|(_, _, _, _, w)| w)
+                .or_else(|| self.packed_elem_member_width(lhs))
+                .unwrap_or(32),
             _ => 32,
         }
+    }
+
+    /// §7.2.1, §10.7: the width of a member of a packed-struct ELEMENT
+    /// selected with any index (`arr[k].m`, `q[i].hdr.len`): the layout entry
+    /// of the member path in the element type. Without it such a target
+    /// sized its right-hand side at 32 bits, and a wider member lost its
+    /// upper bits (`arr[k].addr = 64'h1234_5678_9abc_def0` stored
+    /// `'h9abcdef0`).
+    fn packed_elem_member_width(&self, lhs: &Expression) -> Option<u32> {
+        let mut path: Vec<&str> = Vec::new();
+        let mut cur = lhs;
+        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+            path.push(member.name.as_str());
+            cur = expr;
+        }
+        if !matches!(cur.kind, ExprKind::Index { .. }) {
+            return None;
+        }
+        while let ExprKind::Index { expr, .. } = &cur.kind {
+            cur = expr;
+        }
+        let ExprKind::Ident(hier) = &cur.kind else {
+            return None;
+        };
+        path.reverse();
+        let (_, layout) = self.packed_struct_layout_for_hier(hier)?;
+        layout
+            .get(&path.join("."))
+            .map(|f| f.width)
+            .filter(|&w| w > 0)
     }
 
     /// LRM §11.6.1 SELF-determined width — max-of-operands with NO carry
