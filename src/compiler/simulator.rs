@@ -1654,7 +1654,7 @@ pub struct Simulator {
     #[serde(skip)]
     uvm_dpi: uvm_dpi::UvmDpiState,
     /// Class instance heap (index 0 is null).
-    heap: Vec<Option<Box<ClassInstance>>>,
+    heap: object_heap::ObjectHeap,
     /// Class reclamation bookkeeping (`heap_gc`): heap length at the last
     /// collection, live objects it left, and running totals.
     class_gc_heap_len: usize,
@@ -4954,6 +4954,7 @@ mod signal_map_tests;
 mod heap_trace;
 
 mod heap_gc;
+mod object_heap;
 
 mod builtins;
 mod call_frames;

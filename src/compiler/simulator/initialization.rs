@@ -4743,7 +4743,12 @@ impl Simulator {
             nonstatic_scope_reported: HashSet::default(),
             dpi_bind_tried: HashSet::default(),
             uvm_dpi: Default::default(),
-            heap: vec![None], // index 0 is null
+            heap: {
+                // index 0 is null
+                let mut heap = super::object_heap::ObjectHeap::default();
+                heap.push(None);
+                heap
+            },
             class_gc_heap_len: 0,
             class_gc_survivors: Vec::new(),
             class_gc_scan_from: 0,
