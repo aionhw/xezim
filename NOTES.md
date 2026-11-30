@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `$sscanf` and `$fscanf` read `%t` (and `%T`) fields: the number is rounded to the `$timeformat` precision in its units and scaled to the calling scope's time unit, so `$sscanf("10.345", "%t", t)` under `` `timescale 1ns/100ps `` and `$timeformat(-3, 2, " ms", 10)` gives `10350000.0`; before, the scan stopped at `%t` and returned 0 (§21.3.4.3, §20.4.3, #1694, contributed by ds54e).
+- `$q_exam` code 5 measures the longest wait of the jobs still queued at the time of the query; it used to repeat the value taken at the last `$q_remove` (§20.15.5, #1700, contributed by ds54e).
+- `%0Nf`, `%0Ne` and `%0Ng` pad an infinity or a NaN with spaces as C does (`[     inf]`), not with zeros (`[00000inf]`) (§21.2.1.1, #1701, contributed by ds54e).
+- `$ferror(fd, str)` reports the error of the most recent operation on `fd` (a failed `$fopen` through `fd` 0, a write to a read-only file, a read from a write-only file, a closed descriptor) with the C library's description, and returns 0 and clears `str` after a successful one; it always returned 0 with `"No error"`. A failed read no longer sets the end-of-file flag (§21.3.1, §21.3.7, §21.3.8, #1705, contributed by ds54e).
+- `covergroup` `sample()` binds named arguments (`.c(6)`) and omitted positional arguments (`g.sample(, 5, )`) to the `with function sample` formals, filling omitted ones from their defaults; they were bound by position as 0 (§19.8.1, §13.5.3, §13.5.4, #1707, contributed by ds54e).
 - Unpacked structures and unions follow §7.2–§7.3:
   - member defaults no longer override declaration initializers, and they reach nested, 3-D and array-member shapes;
   - 2-state members of mixed packed structures drop x/z in locals;
