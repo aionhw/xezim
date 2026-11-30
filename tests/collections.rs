@@ -243,6 +243,8 @@ mod row_value_into_collection_rows;
 
 #[path = "collections/conditional_aggregate_659.rs"]
 mod conditional_aggregate_659;
+#[path = "collections/conditional_struct_operands_1688.rs"]
+mod conditional_struct_operands_1688;
 
 #[path = "collections/assoc_key_enumeration_cache.rs"]
 mod assoc_key_enumeration_cache;
