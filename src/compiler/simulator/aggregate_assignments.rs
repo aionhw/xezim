@@ -473,13 +473,7 @@ impl Simulator {
         val_w: u32,
         items: &[AssignmentPatternItem],
     ) {
-        for k in self
-            .signals
-            .keys_with_elem_prefix(&Self::name_with_suffix(scoped, "["))
-        {
-            self.signals.remove(&k);
-        }
-        class_metadata!(self.class_assoc_defaults, remove(scoped));
+        self.assoc_clear(scoped, true);
         let elem_dt = self
             .class_member_coll_type(scoped)
             .cloned()
@@ -507,19 +501,34 @@ impl Simulator {
                             &self.module.typedef_types,
                         );
                     }
-                    class_metadata!(self.class_assoc_defaults, insert(scoped.to_string(), v));
+                    class_metadata!(self.class_assoc_defaults, insert(scoped.to_string(), v.clone()));
+                    class_metadata!(self.assoc_tables, entry(scoped.to_string()))
+                        .or_default()
+                        .evaluated_default = Some(v);
                 }
                 continue;
             }
             let Some(k) = self.array_pattern_key(item) else {
                 continue;
             };
-            let kv = self.eval_expr(&k);
-            let key = self.assoc_key_str(scoped, &kv);
-            let target = Self::name_with_key(scoped, &key);
+            let Some(key) = self.eval_assoc_key(scoped, &k) else {
+                continue;
+            };
+            let target = Self::name_with_key(scoped, &key.to_canon_string());
             match &elem_dt {
-                Some(dt) => self.assign_pattern_or_leaf(&target, dt, item.expr()),
-                None => self.pattern_leaf_at_elem_width(&target, item.expr(), val_w),
+                Some(dt) => {
+                    self.assign_pattern_or_leaf(&target, dt, item.expr());
+                    self.assoc_mark_compound(scoped, key, target);
+                }
+                None => {
+                    let v = if val_w > 0 {
+                        self.eval_expr_ctx(item.expr(), val_w)
+                    } else {
+                        self.eval_expr(item.expr())
+                    };
+                    let fitted = self.fit_assoc_elem_val(scoped, v);
+                    self.assoc_set_scalar(scoped, key, fitted);
+                }
             }
         }
     }
@@ -541,13 +550,11 @@ impl Simulator {
     }
 
     /// Whether an aggregate keeps each member in its OWN signal, so an
-    /// assignment pattern must be spread across them. An unpacked struct is one
-    /// signal; so is an untagged union — one storage shared by every member
-    /// (§7.3) — and both take the packed-value path instead.
+    /// assignment pattern must be spread across them. A packed struct is one
+    /// signal; so is any union — one storage shared by every member (untagged
+    /// §7.3, tagged §7.3.2) — and both take single-signal storage instead.
     pub(super) fn spreads_member_wise(su: &crate::ast::types::StructUnionType) -> bool {
-        let untagged_union =
-            matches!(su.kind, crate::ast::types::StructUnionKind::Union) && !su.tagged;
-        !su.packed && !untagged_union
+        !su.packed && !matches!(su.kind, crate::ast::types::StructUnionKind::Union)
     }
 
     /// Assign `e` to the flattened target `target` of declared type `dt`. When
@@ -563,6 +570,15 @@ impl Simulator {
                         self.assign_pattern_into_struct(target, &su, sub);
                         return;
                     }
+                }
+                if (self.module.dynamic_arrays.contains(target)
+                    || self.module.arrays.contains_key(target)
+                    || self.module.arrays_2d.contains_key(target)
+                    || self.module.arrays_nd.contains_key(target))
+                    && self.assign_pattern_aggregate(target, sub)
+                {
+                    self.pattern_nba_leaves = capture;
+                    return;
                 }
                 // §10.9.2: a pattern for a packed element takes the
                 // element's type.
@@ -766,26 +782,48 @@ impl Simulator {
         match &self.unpacked_pattern(e).kind {
             ExprKind::AssignmentPattern(items) => {
                 if is_assoc {
-                    self.eval_builtin_method(name, "delete", &[]);
-                    class_metadata!(self.module.assoc_defaults, remove(name));
+                    self.assoc_clear(name, true);
+                    let compound = elem_dt.is_some_and(|dt| {
+                        let r = self.resolve_dt_ref(dt);
+                        matches!(r, DataType::Struct(su) if Self::spreads_member_wise(su))
+                    }) || self
+                        .coll_shape_at(name)
+                        .is_some_and(|(shape, depth)| depth + 1 < shape.dims.len());
                     for item in items {
                         if let AssignmentPatternItem::Default(d) = item {
-                            class_metadata!(
-                                self.module.assoc_defaults,
-                                insert(name.to_string(), d.clone())
-                            );
+                            let v = if elem_w > 0 {
+                                self.eval_expr_ctx(d, elem_w)
+                            } else {
+                                self.eval_expr(d)
+                            };
+                            let fitted = self.fit_assoc_elem_val(name, v);
+                            class_metadata!(self.assoc_tables, entry(name.to_string()))
+                                .or_default()
+                                .evaluated_default = Some(fitted);
                             continue;
                         }
                         let Some(k) = self.array_pattern_key(item) else {
                             continue;
                         };
-                        let kv = self.eval_expr(&k);
-                        let key = self.assoc_key_str(name, &kv);
-                        let cell = format!("{}[{}]", name, key);
+                        let Some(key) = self.eval_assoc_key(name, &k) else {
+                            continue;
+                        };
+                        let cell = format!("{}[{}]", name, key.to_canon_string());
                         let v = item.expr();
-                        match elem_dt {
-                            Some(dt) => self.assign_pattern_or_leaf(&cell, dt, v),
-                            None => self.pattern_leaf_at_elem_width(&cell, v, elem_w),
+                        if compound {
+                            match elem_dt {
+                                Some(dt) => self.assign_pattern_or_leaf(&cell, dt, v),
+                                None => self.pattern_leaf_at_elem_width(&cell, v, elem_w),
+                            }
+                            self.assoc_mark_compound(name, key, cell);
+                        } else {
+                            let val = if elem_w > 0 {
+                                self.eval_expr_ctx(v, elem_w)
+                            } else {
+                                self.eval_expr(v)
+                            };
+                            let fitted = self.fit_assoc_elem_val(name, val);
+                            self.assoc_set_scalar(name, key, fitted);
                         }
                     }
                     if !items.is_empty() {
@@ -1012,7 +1050,58 @@ impl Simulator {
     }
 
     pub(super) fn copy_assoc_entries(&mut self, dst: &str, src: &str) {
-        self.eval_builtin_method(dst, "delete", &[]);
+        self.assoc_clear(dst, true);
+        // Propagate key/element metadata onto `dst` when `dst` is a snapshot/nested element.
+        if !self.module.associative_arrays.contains_key(dst)
+            && let Some(&is_str) = self.module.associative_arrays.get(src)
+        {
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(dst.to_string(), is_str)
+            );
+        }
+        if !self.module.assoc_index_widths.contains_key(dst)
+            && let Some(&iw) = self.module.assoc_index_widths.get(src)
+        {
+            class_metadata!(
+                self.module.assoc_index_widths,
+                insert(dst.to_string(), iw)
+            );
+        }
+        if !self.module.assoc_elem_widths.contains_key(dst)
+            && let Some(&ew) = self.module.assoc_elem_widths.get(src)
+        {
+            class_metadata!(self.module.assoc_elem_widths, insert(dst.to_string(), ew));
+        }
+        if !self.module.assoc_key_type_names.contains_key(dst)
+            && let Some(kt) = self.module.assoc_key_type_names.get(src).cloned()
+        {
+            class_metadata!(
+                self.module.assoc_key_type_names,
+                insert(dst.to_string(), kt)
+            );
+        }
+        if self.module.wildcard_assoc_arrays.contains(src) {
+            class_metadata!(self.module.wildcard_assoc_arrays, insert(dst.to_string()));
+        }
+        if !self.module.assoc_key_struct_types.contains_key(dst)
+            && let Some(ks) = self.module.assoc_key_struct_types.get(src).cloned()
+        {
+            class_metadata!(
+                self.module.assoc_key_struct_types,
+                insert(dst.to_string(), ks)
+            );
+        }
+        if !self.module.two_state_signals.contains(dst)
+            && self.module.two_state_signals.contains(src)
+        {
+            class_metadata!(self.module.two_state_signals, insert(dst.to_string()));
+        }
+        if !self.module.var_decl_types.contains_key(dst)
+            && let Some(dt) = self.module.var_decl_types.get(src).cloned()
+        {
+            class_metadata!(self.module.var_decl_types, insert(dst.to_string(), dt));
+        }
         // §7.9.9: every element, including the member leaves of an
         // unpacked-struct element (`src[k].x`), which do not end in `]`.
         let prefix = format!("{}[", src);
@@ -1025,7 +1114,7 @@ impl Simulator {
                 Some((format!("{}{}", dst, &k[src.len()..]), v))
             })
             .collect();
-        let any = !entries.is_empty();
+        let sig_any = !entries.is_empty();
         // §7.4.5: each copied row is a collection of its own; create it as
         // declared (creating empties it, so before its cells land).
         for (k, _) in &entries {
@@ -1041,7 +1130,137 @@ impl Simulator {
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
             class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
         }
-        if any {
+        if let Some(d) = self.class_assoc_defaults.get(src).cloned() {
+            class_metadata!(self.class_assoc_defaults, insert(dst.to_string(), d));
+        }
+        let mut table_any = false;
+        if let Some(src_table) = self.assoc_tables.get(src).cloned() {
+            let mut dst_entries = std::collections::BTreeMap::new();
+            table_any = !src_table.entries.is_empty();
+            for (ak, entry) in src_table.entries {
+                match entry {
+                    super::assoc_store::AssocEntry::Scalar(v) => {
+                        dst_entries.insert(ak, super::assoc_store::AssocEntry::Scalar(v));
+                    }
+                    super::assoc_store::AssocEntry::Compound(_) => {
+                        let dst_prefix = format!("{dst}[{}]", ak.to_canon_string());
+                        if !self.signals.contains_key(&dst_prefix) {
+                            self.signals.insert(dst_prefix.clone(), Value::zero(1));
+                        }
+                        dst_entries.insert(ak, super::assoc_store::AssocEntry::Compound(dst_prefix));
+                    }
+                }
+            }
+            class_metadata!(
+                self.assoc_tables,
+                insert(
+                    dst.to_string(),
+                    super::assoc_store::AssocTable {
+                        entries: dst_entries,
+                        evaluated_default: src_table.evaluated_default,
+                    },
+                )
+            );
+        } else if let Some(ev_def) = self.assoc_default_val(src) {
+            class_metadata!(
+                self.assoc_tables,
+                insert(
+                    dst.to_string(),
+                    super::assoc_store::AssocTable {
+                        entries: Default::default(),
+                        evaluated_default: Some(ev_def),
+                    },
+                )
+            );
+        }
+        let nested_prefix = format!("{src}[");
+        let nested_tables: Vec<(String, super::assoc_store::AssocTable)> = self
+            .assoc_tables
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, t)| (format!("{dst}{}", &k[src.len()..]), t.clone()))
+            .collect();
+        for (dk, mut tbl) in nested_tables {
+            for entry in tbl.entries.values_mut() {
+                if let super::assoc_store::AssocEntry::Compound(cp) = entry
+                    && cp.starts_with(&nested_prefix)
+                {
+                    *cp = format!("{dst}{}", &cp[src.len()..]);
+                }
+            }
+            class_metadata!(self.assoc_tables, insert(dk, tbl));
+        }
+        let nested_assoc: Vec<(String, bool)> = self
+            .module
+            .associative_arrays
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
+            .collect();
+        for (dk, v) in nested_assoc {
+            class_metadata!(self.module.associative_arrays, insert(dk, v));
+        }
+        let nested_iw: Vec<(String, (u32, bool))> = self
+            .module
+            .assoc_index_widths
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
+            .collect();
+        for (dk, v) in nested_iw {
+            class_metadata!(self.module.assoc_index_widths, insert(dk, v));
+        }
+        let nested_ew: Vec<(String, u32)> = self
+            .module
+            .assoc_elem_widths
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
+            .collect();
+        for (dk, v) in nested_ew {
+            class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
+        }
+        let nested_dyn: Vec<String> = self
+            .module
+            .dynamic_arrays
+            .iter()
+            .filter(|k| k.starts_with(&nested_prefix))
+            .map(|k| format!("{dst}{}", &k[src.len()..]))
+            .collect();
+        for dk in nested_dyn {
+            class_metadata!(self.module.dynamic_arrays, insert(dk));
+        }
+        let nested_q: Vec<String> = self
+            .module
+            .queue_vars
+            .iter()
+            .filter(|k| k.starts_with(&nested_prefix))
+            .map(|k| format!("{dst}{}", &k[src.len()..]))
+            .collect();
+        for dk in nested_q {
+            class_metadata!(self.module.queue_vars, insert(dk));
+        }
+        let nested_qmax: Vec<(String, u32)> = self
+            .module
+            .queue_max_sizes
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
+            .collect();
+        for (dk, v) in nested_qmax {
+            class_metadata!(self.module.queue_max_sizes, insert(dk, v));
+        }
+        let nested_arr: Vec<(String, (i64, i64, u32))> = self
+            .module
+            .arrays
+            .iter()
+            .filter(|(k, _)| k.starts_with(&nested_prefix))
+            .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
+            .collect();
+        for (dk, v) in nested_arr {
+            class_metadata!(self.module.arrays, insert(dk, v));
+        }
+        if sig_any || table_any {
             self.mark_struct_coll_owner_present(dst);
         }
     }
@@ -1918,16 +2137,17 @@ impl Simulator {
             }
             let fixed_1d = self.module.arrays.get(&vname).copied();
             let fixed_2d = self.module.arrays_2d.get(&vname).copied();
-            if fixed_1d.is_some() || fixed_2d.is_some() {
+            let fixed_nd = self.module.arrays_nd.get(&vname).cloned();
+            if fixed_1d.is_some() || fixed_2d.is_some() || fixed_nd.is_some() {
                 let su = match self.resolve_dt(&dt) {
                     DataType::Struct(su) if Self::spreads_member_wise(&su) => su,
                     _ => continue,
                 };
-                let elems: Vec<String> = match (fixed_1d, fixed_2d) {
-                    (Some((lo, hi, _)), _) if hi >= lo && hi - lo < 1 << 16 => {
+                let elems: Vec<String> = match (fixed_1d, fixed_2d, fixed_nd) {
+                    (Some((lo, hi, _)), _, _) if hi >= lo && hi - lo < 1 << 16 => {
                         (lo..=hi).map(|i| format!("{}[{}]", vname, i)).collect()
                     }
-                    (None, Some(((l0, h0), (l1, h1), _)))
+                    (None, Some(((l0, h0), (l1, h1), _)), _)
                         if h0 >= l0 && h1 >= l1 && (h0 - l0 + 1) * (h1 - l1 + 1) <= 1 << 16 =>
                     {
                         (l0..=h0)
@@ -1935,13 +2155,41 @@ impl Simulator {
                             .map(|(i, j)| format!("{}[{}][{}]", vname, i, j))
                             .collect()
                     }
+                    (None, None, Some((shape, _))) => {
+                        let count = shape.iter().try_fold(1usize, |n, &(l, r)| {
+                            n.checked_mul(l.abs_diff(r) as usize + 1)
+                        });
+                        if count.is_some_and(|n| n <= (1 << 16)) {
+                            let lists: Vec<Vec<i64>> = shape
+                                .iter()
+                                .map(|&(l, r)| (l.min(r)..=l.max(r)).collect())
+                                .collect();
+                            let mut tuples: Vec<Vec<i64>> = vec![Vec::new()];
+                            for list in &lists {
+                                let mut next = Vec::with_capacity(tuples.len() * list.len());
+                                for t in &tuples {
+                                    for &idx in list {
+                                        let mut t2 = t.clone();
+                                        t2.push(idx);
+                                        next.push(t2);
+                                    }
+                                }
+                                tuples = next;
+                            }
+                            tuples
+                                .into_iter()
+                                .map(|t| format!("{}{}", vname, Self::index_suffix(&t)))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        }
+                    }
                     _ => Vec::new(),
                 };
                 for e in elems {
                     self.zero_two_state_members(&e, &su);
                     // §7.2.2: each element starts with its members' declared
-                    // defaults, as a scalar variable of the type does (the
-                    // elaborator writes those as initial assignments).
+                    // defaults, as a scalar variable of the type does.
                     self.apply_struct_member_defaults(&e, &su, 0);
                 }
                 continue;
@@ -1965,42 +2213,151 @@ impl Simulator {
                 let cur = self.get_signal_value_by_name(&vname);
                 if let (Some(fields), Some(mut cur)) = (fields, cur) {
                     let mut ts: HashSet<String> = HashSet::default();
-                    Self::collect_two_state_leaves(self, &su, "", &mut ts);
-                    let mut changed = false;
-                    for (fname, off, w) in &fields {
-                        if !ts.contains(fname) {
-                            continue;
+                    if matches!(su.kind, crate::ast::types::StructUnionKind::Union) && !su.tagged {
+                        // §7.3: an untagged union default-initializes from its
+                        // FIRST member only; later 2-state members must not
+                        // zero out a 4-state first member.
+                        if let Some(first_m) = su.members.first() {
+                            let first_only = crate::ast::types::StructUnionType {
+                                kind: su.kind,
+                                packed: su.packed,
+                                tagged: su.tagged,
+                                soft: su.soft,
+                                signing: su.signing,
+                                members: vec![first_m.clone()],
+                                dimensions: Vec::new(),
+                                span: su.span,
+                            };
+                            Self::collect_two_state_leaves(self, &first_only, "", &mut ts);
                         }
-                        for i in 0..*w {
-                            let idx = (*off + i) as usize;
-                            if idx < cur.width as usize
-                                && !matches!(cur.get_bit(idx), LogicBit::Zero | LogicBit::One)
-                            {
-                                cur.set_bit(idx, LogicBit::Zero);
-                                changed = true;
-                            }
-                        }
+                    } else {
+                        Self::collect_two_state_leaves(self, &su, "", &mut ts);
                     }
+                    let changed = if let Some(mask) =
+                        crate::compiler::struct_layout::StructLayout::build(
+                            &fields,
+                            false,
+                            Some(&ts),
+                        )
+                        .two_state_mask
+                    {
+                        cur.clear_xz_with_mask(&mask)
+                    } else {
+                        false
+                    };
                     if changed {
                         self.set_signal_value_by_name(&vname, cur);
                     }
                     continue;
                 }
                 if Self::spreads_member_wise(&su) {
+                    // Nested struct members (`outer.in`) are also entered in
+                    // `var_decl_types` by `register_member_leaf`; handle them
+                    // from their enclosing root struct so outer defaults are
+                    // not clobbered by inner defaults.
+                    let is_nested_member = vname.match_indices('.').any(|(pos, _)| {
+                        let prefix = &vname[..pos];
+                        let pbase = prefix.split('[').next().unwrap_or(prefix);
+                        self.module
+                            .var_decl_types
+                            .get(prefix)
+                            .or_else(|| self.module.var_decl_types.get(pbase))
+                            .is_some_and(|pdt| {
+                                matches!(
+                                    self.resolve_dt_ref(pdt),
+                                    DataType::Struct(psu) if Self::spreads_member_wise(psu)
+                                )
+                            })
+                    });
+                    if is_nested_member {
+                        continue;
+                    }
                     self.zero_two_state_members(&vname, &su.clone());
+                    let saved_hint = if let Some((scope, _)) = vname.rsplit_once('.') {
+                        Some(self.name_resolve_hint.replace(Some(scope.to_string())))
+                    } else {
+                        None
+                    };
+                    self.apply_struct_member_defaults(&vname, &su.clone(), 0);
+                    if let Some(prev_hint) = saved_hint {
+                        *self.name_resolve_hint.borrow_mut() = prev_hint;
+                    }
                 }
             }
         }
-        if !self.mixed_packed_vars.is_empty() {
-            let mixed = &self.mixed_packed_vars;
-            self.bc_packed_fields = Some(
-                self.module
-                    .packed_struct_fields
-                    .iter()
-                    .filter(|(k, _)| !mixed.contains(k.as_str()))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
+        // Build interned Arc<StructLayout> descriptors from packed_struct_fields:
+        // identical field slices share one Arc across all module instances, and
+        // mixed 4-state/2-state packed structs precompute their 2-state field
+        // set and bitmask once without cloning the full table.
+        self.packed_struct_layouts.clear();
+        let mut non_mixed_intern: HashMap<usize, std::sync::Arc<crate::compiler::struct_layout::StructLayout>> =
+            HashMap::default();
+        let mut mixed_ts_cache: HashMap<usize, std::sync::Arc<HashSet<String>>> = HashMap::default();
+        let mixed_set = &self.mixed_packed_vars;
+        for (k, slice) in self.module.packed_struct_fields.iter() {
+            let k_str = k.as_str();
+            let is_mixed = mixed_set.contains(k_str);
+            if !is_mixed {
+                let ptr = slice.as_ptr() as usize;
+                let layout = non_mixed_intern
+                    .entry(ptr)
+                    .or_insert_with(|| {
+                        std::sync::Arc::new(crate::compiler::struct_layout::StructLayout::build(
+                            slice.as_slice(),
+                            false,
+                            None,
+                        ))
+                    })
+                    .clone();
+                self.packed_struct_layouts.insert(k.to_string(), layout);
+            } else {
+                let ts_opt = self.module.var_decl_types.get(k_str).and_then(|dt| {
+                    let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+                        return None;
+                    };
+                    let su_ptr = (su as *const crate::ast::types::StructUnionType) as usize;
+                    Some(
+                        mixed_ts_cache
+                            .entry(su_ptr)
+                            .or_insert_with(|| {
+                                let mut ts = HashSet::default();
+                                self.collect_two_state_leaves(su, "", &mut ts);
+                                std::sync::Arc::new(ts)
+                            })
+                            .clone(),
+                    )
+                });
+                let layout = std::sync::Arc::new(crate::compiler::struct_layout::StructLayout::build(
+                    slice.as_slice(),
+                    true,
+                    ts_opt.as_deref(),
+                ));
+                self.packed_struct_layouts.insert(k.to_string(), layout);
+            }
+        }
+    }
+
+    /// Cache 2-state leaf field names for a dynamically declared mixed-packed
+    /// local or formal variable so `packed_member_two_state` stays O(1).
+    pub(super) fn set_mixed_local_two_state(&mut self, name: &str, dt: &DataType) {
+        if let DataType::Struct(su) = self.resolve_dt_in_ctx(dt) {
+            let mut ts = HashSet::default();
+            self.collect_two_state_leaves(&su, "", &mut ts);
+            class_metadata!(
+                self.mixed_local_two_state,
+                insert(name.to_string(), std::sync::Arc::new(ts))
             );
+        } else {
+            class_metadata!(self.mixed_local_two_state, remove(name));
+        }
+    }
+
+    /// Refresh `mixed_local_two_state` when restoring formal metadata for `name`.
+    pub(super) fn refresh_mixed_local_two_state(&mut self, name: &str) {
+        if let Some(dt) = self.module.var_decl_types.get(name).cloned() {
+            self.set_mixed_local_two_state(name, &dt);
+        } else {
+            self.mixed_local_two_state.remove(name);
         }
     }
 
@@ -2029,6 +2386,14 @@ impl Simulator {
         let root = root.split('[').next().unwrap_or(root);
         if !self.mixed_packed_vars.contains(root) {
             return false;
+        }
+        if let Some(ts) = self.mixed_local_two_state.get(root) {
+            return ts.contains(field);
+        }
+        if let Some(layout) = self.packed_struct_layouts.get(root)
+            && layout.is_mixed
+        {
+            return layout.get(field).is_some_and(|f| f.is_two_state);
         }
         let Some(dt) = self.module.var_decl_types.get(root) else {
             return false;
@@ -2143,11 +2508,25 @@ impl Simulator {
                 };
                 match &resolved {
                     DT::Struct(inner) => {
+                        if super::elaborate::is_type_two_state_resolved(
+                            &m.data_type,
+                            &self.module.typedef_types,
+                        ) {
+                            out.insert(leaf.clone());
+                        }
                         self.collect_two_state_leaves(inner, &leaf, out);
                     }
                     // §8.4: a class handle starts null; it has no x state.
                     DT::TypeReference { .. }
                         if Self::dt_is_class_handle(&resolved, &self.module) =>
+                    {
+                        out.insert(leaf);
+                    }
+                    DT::Enum(_)
+                        if super::elaborate::is_type_two_state_resolved(
+                            &m.data_type,
+                            &self.module.typedef_types,
+                        ) =>
                     {
                         out.insert(leaf);
                     }
@@ -2165,9 +2544,8 @@ impl Simulator {
     }
 
     /// §7.2.2: write each declared member default of the unpacked struct
-    /// `su` (`real a = 1.5;`) into the leaves under `base`, converted to the
-    /// member's type; nested unpacked struct members recurse. Members with
-    /// unpacked dimensions keep their defaults.
+    /// `su` (`real a = 1.5;`, nested structs, fixed unpacked array members)
+    /// into the leaves under `base`, converted to the member's type.
     pub(super) fn apply_struct_member_defaults(
         &mut self,
         base: &str,
@@ -2180,16 +2558,53 @@ impl Simulator {
         for m in &su.members {
             let resolved = self.resolve_dt(&m.data_type);
             for md in &m.declarators {
-                if !md.dimensions.is_empty() {
+                let dims = self.member_dims(&m.data_type, &md.dimensions);
+                let leaf = format!("{}.{}", base, md.name.name);
+                if !dims.is_empty() {
+                    if let Some(lists) = self.member_dim_indices(&dims) {
+                        if let DataType::Struct(inner) = &resolved
+                            && Self::spreads_member_wise(inner)
+                        {
+                            let inner = inner.clone();
+                            let mut tuples: Vec<Vec<i64>> = vec![Vec::new()];
+                            for list in &lists {
+                                let mut next = Vec::with_capacity(tuples.len() * list.len());
+                                for t in &tuples {
+                                    for &idx in list {
+                                        let mut t2 = t.clone();
+                                        t2.push(idx);
+                                        next.push(t2);
+                                    }
+                                }
+                                tuples = next;
+                            }
+                            for t in tuples {
+                                let elem = format!("{}{}", leaf, Self::index_suffix(&t));
+                                self.apply_struct_member_defaults(&elem, &inner, depth + 1);
+                            }
+                        }
+                        if let Some(init) = &md.init {
+                            self.assign_pattern_over_dims_with_types(
+                                &leaf,
+                                &m.data_type,
+                                &lists,
+                                Some(init),
+                                false,
+                                &[],
+                            );
+                        }
+                    }
                     continue;
                 }
-                let leaf = format!("{}.{}", base, md.name.name);
                 match (&resolved, &md.init) {
-                    (DataType::Struct(inner), None) if Self::spreads_member_wise(inner) => {
+                    (DataType::Struct(inner), init_opt) if Self::spreads_member_wise(inner) => {
                         let inner = inner.clone();
                         self.apply_struct_member_defaults(&leaf, &inner, depth + 1);
+                        if let Some(init) = init_opt {
+                            self.assign_pattern_or_leaf(&leaf, &m.data_type, init);
+                        }
                     }
-                    (_, Some(init)) if self.signal_name_to_id.contains_key(leaf.as_str()) => {
+                    (_, Some(init)) => {
                         let w = super::elaborate::resolve_type_width(
                             &m.data_type,
                             Some(&self.module.parameters),
@@ -2211,6 +2626,14 @@ impl Simulator {
                             is_real,
                             signed,
                         );
+                        if !self.signal_name_to_id.contains_key(leaf.as_str()) {
+                            if !self.widths.contains_key(leaf.as_str()) {
+                                self.widths.insert(leaf.clone(), v.width);
+                            }
+                            if signed && !is_real {
+                                class_metadata!(self.signed_signals, insert(leaf.clone()));
+                            }
+                        }
                         self.set_signal_value_by_name(&leaf, v);
                     }
                     _ => {}
@@ -2263,7 +2686,14 @@ impl Simulator {
                         | DT::IntegerAtom {
                             kind: IAT::Byte | IAT::ShortInt | IAT::Int | IAT::LongInt,
                             ..
-                        } => {
+                        }
+                        | DT::Enum(_)
+                        | DT::Struct(_)
+                            if super::elaborate::is_type_two_state_resolved(
+                                &m.data_type,
+                                &self.module.typedef_types,
+                            ) =>
+                        {
                             // The leaf is 2-state: later writes drop X/Z too.
                             if let Some(&id) = self.signal_name_to_id.get(leaf.as_str()) {
                                 if let Some(t) = self.signal_two_state.get_mut(id) {
@@ -2284,7 +2714,7 @@ impl Simulator {
                                 u == Value::new(v.width)
                             });
                             if untouched {
-                                let w = cur.map(|v| v.width).unwrap_or_else(|| {
+                                let w = cur.as_ref().map(|v| v.width).unwrap_or_else(|| {
                                     crate::elaborate::resolve_type_width(
                                         &m.data_type,
                                         Some(&self.module.parameters),
@@ -2292,7 +2722,9 @@ impl Simulator {
                                     )
                                     .max(1)
                                 });
-                                self.set_signal_value_by_name(&leaf, Value::zero(w));
+                                let mut z = Value::zero(w);
+                                z.is_signed = self.type_is_signed_concrete(&m.data_type);
+                                self.set_signal_value_by_name(&leaf, z);
                             }
                         }
                         _ => {}
@@ -2931,7 +3363,14 @@ impl Simulator {
             self.store_assoc_elem(&dst, &src);
             return;
         }
-        if let Some(v) = self.get_signal_value_by_name(&src) {
+        let val = if self.is_associative_array(src_obj) {
+            let key = si.to_string();
+            self.assoc_get_by_canon(src_obj, &key)
+                .or_else(|| self.get_signal_value_by_name(&src))
+        } else {
+            self.get_signal_value_by_name(&src)
+        };
+        if let Some(v) = val {
             self.set_signal_value_by_name(&dst, v);
         }
     }
@@ -3089,7 +3528,12 @@ impl Simulator {
     /// some other storage could answer for (a call frame, a forced name, a
     /// packed container, a scope-qualified twin).
     fn plain_queue_cells(&self, obj: &str) -> Result<Option<(usize, u64)>, ()> {
-        if !self.forced_names.is_empty() || self.module.arrays_2d.contains_key(obj) {
+        if self.module.arrays_2d.contains_key(obj)
+            || (!self.forced_names.is_empty()
+                && self.forced_names.iter().any(|k| {
+                    k.starts_with(obj) && k.as_bytes().get(obj.len()) == Some(&b'[')
+                }))
+        {
             return Err(());
         }
         if self.has_coll_rows
@@ -3295,6 +3739,11 @@ impl Simulator {
     /// evaluated once, when the assignment captures its target, so the
     /// width lookup must not evaluate it (see `effect_free_target_width`).
     pub(super) fn eval_target_rhs(&mut self, lvalue: &Expression, rvalue: &Expression) -> Value {
+        if let Some((_, _, su)) = self.tagged_union_dt_of_expr(lvalue)
+            && let Some((_, v, _)) = self.eval_tagged_rhs(&su, rvalue)
+        {
+            return v;
+        }
         if let Some(v) = self.eval_pattern_for_lvalue(lvalue, rvalue) {
             return v;
         }
@@ -4252,8 +4701,10 @@ impl Simulator {
             ka.iter()
                 .map(|k| {
                     (
-                        self.get_signal_value_by_name(&format!("{}[{}]", a, k)),
-                        self.get_signal_value_by_name(&format!("{}[{}]", b, k)),
+                        self.assoc_get_by_canon(a, k)
+                            .or_else(|| self.get_signal_value_by_name(&format!("{}[{}]", a, k))),
+                        self.assoc_get_by_canon(b, k)
+                            .or_else(|| self.get_signal_value_by_name(&format!("{}[{}]", b, k))),
                     )
                 })
                 .collect()
@@ -5125,10 +5576,23 @@ impl Simulator {
             ));
         }
         let leaf = coll.rsplit('.').next().unwrap_or(coll);
+        let mut prefix = coll;
+        let mut prefix_dt = None;
+        while let Some(pos) = prefix.rfind('[') {
+            if !prefix.ends_with(']') {
+                break;
+            }
+            prefix = &prefix[..pos];
+            if let Some(dt) = self.module.var_decl_types.get(prefix) {
+                prefix_dt = Some(dt);
+                break;
+            }
+        }
         let Some(dt) = self
             .module
             .var_decl_types
             .get(coll)
+            .or(prefix_dt)
             .or_else(|| self.module.var_decl_types.get(leaf))
             .or_else(|| {
                 // A collection formal's or local's per-call key `@name#N`.
@@ -6059,11 +6523,23 @@ impl Simulator {
             return false;
         }
         // For an array this is the ELEMENT type; for a scalar, its own type.
-        let Some(dt) = self.module.var_decl_types.get(base).cloned().or_else(|| {
-            // Struct-field sub-path (e.g. `info.addr`): resolve through the
-            // type system via `flat_path_type`.
-            self.flat_path_type(base).map(|(d, _)| d)
-        }) else {
+        let Some(dt) = self
+            .module
+            .var_decl_types
+            .get(base)
+            .cloned()
+            .or_else(|| {
+                self.module.dynamic_arrays.contains(base).then(|| {
+                    base.rsplit_once('[')
+                        .and_then(|(b, _)| self.module.var_decl_types.get(b).cloned())
+                })?
+            })
+            .or_else(|| {
+                // Struct-field sub-path (e.g. `info.addr`): resolve through the
+                // type system via `flat_path_type`.
+                self.flat_path_type(base).map(|(d, _)| d)
+            })
+        else {
             return false;
         };
 
@@ -6072,20 +6548,42 @@ impl Simulator {
         // for absent-key reads (elaboration records declaration defaults via
         // `assoc_defaults`; a RUN-TIME `m = '{...}` must record it here).
         if self.module.associative_arrays.contains_key(base) {
+            self.assoc_clear(base, true);
+            let compound = matches!(self.resolve_dt_ref(&dt), DataType::Struct(su) if Self::spreads_member_wise(su))
+                || self
+                    .coll_shape_at(base)
+                    .is_some_and(|(shape, depth)| depth + 1 < shape.dims.len());
             let mut wrote = false;
             for item in items {
                 if let AssignmentPatternItem::Default(e) = item {
-                    class_metadata!(
-                        self.module.assoc_defaults,
-                        insert(base.to_string(), e.clone())
-                    );
+                    let v = match self.assoc_elem_width(base) {
+                        Some(w) if w > 0 => self.eval_expr_ctx(e, w),
+                        _ => self.eval_expr(e),
+                    };
+                    let fitted = self.fit_assoc_elem_val(base, v);
+                    class_metadata!(self.assoc_tables, entry(base.to_string()))
+                        .or_default()
+                        .evaluated_default = Some(fitted);
                     wrote = true;
                 } else if let Some(k) = self.array_pattern_key(item) {
-                    let kv = self.eval_expr(&k);
-                    let key = self.assoc_key_str(base, &kv);
-                    let elem = format!("{}[{}]", base, key);
-                    if !self.assign_coll_row_item(base, &elem, &dt, item.expr()) {
-                        self.assign_pattern_or_leaf(&elem, &dt, item.expr());
+                    let Some(key) = self.eval_assoc_key(base, &k) else {
+                        continue;
+                    };
+                    let elem = format!("{}[{}]", base, key.to_canon_string());
+                    if compound {
+                        if !self.assign_coll_row_item(base, &elem, &dt, item.expr()) {
+                            self.assign_pattern_or_leaf(&elem, &dt, item.expr());
+                        }
+                        self.assoc_mark_compound(base, key, elem);
+                    } else if self.assign_coll_row_item(base, &elem, &dt, item.expr()) {
+                        self.assoc_mark_compound(base, key, elem);
+                    } else {
+                        let v = match self.assoc_elem_width(base) {
+                            Some(w) if w > 0 => self.eval_expr_ctx(item.expr(), w),
+                            _ => self.eval_expr(item.expr()),
+                        };
+                        let fitted = self.fit_assoc_elem_val(base, v);
+                        self.assoc_set_scalar(base, key, fitted);
                     }
                     wrote = true;
                 }
@@ -6856,6 +7354,55 @@ impl Simulator {
         Some((dt, arr))
     }
 
+    /// `O(dims.len())` twin of [`flat_path_type`] returning declared `(left, right)`
+    /// bounds without materializing per-element index vectors.
+    pub(super) fn flat_path_dim_bounds(
+        &self,
+        flat: &str,
+    ) -> Option<(DataType, Option<Vec<(i64, i64)>>)> {
+        if !flat.as_bytes().contains(&b'[') {
+            let base = flat.split('.').next().unwrap_or(flat);
+            if !self.module.var_decl_types.contains_key(base) && base.len() == flat.len() {
+                return None;
+            }
+        }
+        let mut segs = Self::split_flat_path(flat);
+        if !self.module.var_decl_types.contains_key(&segs.first()?.0) {
+            segs = self.flat_path_scoped_segs(flat)?;
+        }
+        let (base, base_idx) = segs.first()?.clone();
+        let mut dt = self.module.var_decl_types.get(&base)?.clone();
+        let mut bounds: Option<Vec<(i64, i64)>> =
+            if base_idx > 0 || self.module.associative_arrays.contains_key(&base) {
+                None
+            } else if let Some(dd) = self.module.unpacked_decl_dims.get(&base) {
+                Some(dd.to_vec())
+            } else {
+                self.module
+                    .arrays
+                    .get(&base)
+                    .map(|&(lo, hi, _)| vec![(lo, hi)])
+            };
+
+        for (seg, nidx) in segs.iter().skip(1) {
+            let DataType::Struct(su) = self.resolve_dt(&dt) else {
+                return None;
+            };
+            let (mdt, dims) = su.members.iter().find_map(|m| {
+                m.declarators
+                    .iter()
+                    .find(|md| md.name.name == *seg)
+                    .map(|md| (m.data_type.clone(), self.member_dims(&m.data_type, &md.dimensions)))
+            })?;
+            dt = mdt;
+            bounds = self
+                .member_dim_bounds(&dims)
+                .filter(|b| *nidx < b.len())
+                .map(|b| b[*nidx..].to_vec());
+        }
+        Some((dt, bounds))
+    }
+
     /// Remaining dimensions of a partially indexed multi-dimensional array
     /// (`m[1]` of `int m[2][3]` still has one dimension left).
     pub(super) fn partial_index_dims(&self, name: &str) -> Option<Vec<(i64, i64)>> {
@@ -7323,6 +7870,7 @@ impl Simulator {
             Dim::Assoc(_)
                 if depth > 0
                     && !self.module.associative_arrays.contains_key(name)
+                    && !self.assoc_tables.get(name).is_some_and(|t| !t.entries.is_empty())
                     && !self.signal_name_prefix_present(&format!("{name}[")) =>
             {
                 Some("'{}".to_string())
@@ -7505,7 +8053,7 @@ impl Simulator {
                         (Some(d), None) => self.render_p_typed(&elem, d),
                         (None, None) => {
                             let ev = self
-                                .get_signal_value_by_name(&elem)
+                                .assoc_get_by_canon(name, k)
                                 .unwrap_or_else(|| Value::zero(32));
                             Self::render_p_value(&ev, val_is_str)
                         }

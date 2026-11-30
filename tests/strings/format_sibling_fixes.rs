@@ -15,7 +15,7 @@
 //!               %e/%E/%g/%G. (§21.2.1.2.)
 //!   F5  inf/nan non-finite reals printed Rust's `{}` spelling (`NaN`/`inf`);
 //!               C/a reference simulator print `inf`/`nan` for lowercase specifiers and
-//!               `INF`/`NAN` for the uppercase ones, sign only on `-inf`.
+//!               `INF`/`NAN` for the uppercase ones, with the value's sign bit.
 
 use xezim::simulate;
 
@@ -271,13 +271,18 @@ endmodule
 #[test]
 fn non_finite_reals_print_c_spelling() {
     let sim = simulate(NON_FINITE, 100).expect("simulate failed");
-    // C `printf`: lowercase inf/nan for %f/%e/%g, uppercase for %F/%E/%G.
-    // Sign only on -inf; nan is unsigned (glibc's `-nan` from 0.0/0.0 is a
-    // sign-bit artifact that a reference simulator also normalises away).
-    assert_eq!(line(&sim, "f="), "f=[inf][-inf][nan]");
-    assert_eq!(line(&sim, "F="), "F=[INF][-INF][NAN]");
-    assert_eq!(line(&sim, "e="), "e=[inf][-inf][nan]");
-    assert_eq!(line(&sim, "E="), "E=[INF][-INF][NAN]");
-    assert_eq!(line(&sim, "g="), "g=[inf][-inf][nan]");
-    assert_eq!(line(&sim, "G="), "G=[INF][-INF][NAN]");
+    // C `printf`: lowercase inf/nan for %f/%e/%g, uppercase for %F/%E/%G,
+    // with the sign bit of each value. The sign of the NaN that 0.0/0.0
+    // makes is the host CPU's (set on x86, clear on Arm), as it is in C.
+    let n = if (0.0f64 / std::hint::black_box(0.0f64)).is_sign_negative() {
+        "-"
+    } else {
+        ""
+    };
+    assert_eq!(line(&sim, "f="), format!("f=[inf][-inf][{n}nan]"));
+    assert_eq!(line(&sim, "F="), format!("F=[INF][-INF][{n}NAN]"));
+    assert_eq!(line(&sim, "e="), format!("e=[inf][-inf][{n}nan]"));
+    assert_eq!(line(&sim, "E="), format!("E=[INF][-INF][{n}NAN]"));
+    assert_eq!(line(&sim, "g="), format!("g=[inf][-inf][{n}nan]"));
+    assert_eq!(line(&sim, "G="), format!("G=[INF][-INF][{n}NAN]"));
 }

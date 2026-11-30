@@ -945,3 +945,42 @@ mod typename_nested_pkg;
 
 #[path = "types/elaboration_scope_and_value_width.rs"]
 mod elaboration_scope_and_value_width;
+
+#[path = "types/ch07_struct_semantics.rs"]
+mod ch07_struct_semantics;
+
+#[path = "types/ch07_struct_perf_sra.rs"]
+mod ch07_struct_perf_sra;
+
+#[path = "types/ch07_union_semantics.rs"]
+mod ch07_union_semantics;
+
+#[path = "types/ch07_array_semantics.rs"]
+mod ch07_array_semantics;
+
+#[path = "types/ch07_array_legality.rs"]
+mod ch07_array_legality;
+
+#[path = "types/ch07_array_packed_mem.rs"]
+mod ch07_array_packed_mem;
+
+#[path = "types/ch07_assoc_semantics.rs"]
+mod ch07_assoc_semantics;
+
+#[path = "types/ch07_assoc_legality.rs"]
+mod ch07_assoc_legality;
+
+#[path = "types/ch07_queue_semantics.rs"]
+mod ch07_queue_semantics;
+
+#[path = "types/ch07_coll_containers_perf.rs"]
+mod ch07_coll_containers_perf;
+
+#[path = "types/ch07_array_query_semantics.rs"]
+mod ch07_array_query_semantics;
+
+#[path = "types/ch07_array_query_legality.rs"]
+mod ch07_array_query_legality;
+
+#[path = "types/ch07_packed_mem_2d.rs"]
+mod ch07_packed_mem_2d;

@@ -227,8 +227,10 @@ macro_rules! class_metadata_fields {
             ModuleAssociativeArrays => module.associative_arrays; keys,
             ModuleAssocElemWidths => module.assoc_elem_widths; keys,
             ModuleAssocIndexWidths => module.assoc_index_widths; keys,
+            ModuleAssocKeyStructTypes => module.assoc_key_struct_types; keys,
             ModuleAssocKeyTypeNames => module.assoc_key_type_names; keys,
             ModuleAssocDefaults => module.assoc_defaults; keys,
+            ModuleWildcardAssocArrays => module.wildcard_assoc_arrays; iter,
             ModuleQueueMaxSizes => module.queue_max_sizes; keys,
             ModuleVarDeclTypes => module.var_decl_types; keys,
             ModulePackedFullDims => module.packed_full_dims; keys,
@@ -254,6 +256,10 @@ macro_rules! class_metadata_fields {
             LocalCollShapes => local_coll_shapes; keys,
             LocalCollElems => local_coll_elems; keys,
             ActiveUnionTag => active_union_tag; keys,
+            TaggedUnionStrings => tagged_union_strings; keys,
+            AssocTables => assoc_tables; keys,
+            QueueElemIds => queue_elem_ids; keys,
+            MixedLocalTwoState => mixed_local_two_state; keys,
             RandRanges => rand_ranges; keys,
             RandElemRanges => rand_elem_ranges; keys,
             StaticStructHolders => static_struct_holders; keys,
@@ -514,6 +520,7 @@ impl Simulator {
             delayed_nba,
             delayed_nba_queue,
             packed_nba,
+            packed_wide_nba,
             this_stack,
             local_stack,
             block_scope_saves,
@@ -582,6 +589,7 @@ impl Simulator {
             sva_proc_pending,
             sva_default_disable,
             sva_preponed,
+            sva_preponed_names,
             cg_heap,
             cg_named_event_waiters,
             cg_instance_event_waiters,
@@ -669,6 +677,14 @@ impl Simulator {
             if self.live_storage_owner(name).is_none() {
                 self.trace_named_storage(&mut trace, name, values)?;
             }
+        }
+        for (name, table) in &self.assoc_tables {
+            if self.live_storage_owner(name).is_none() {
+                self.trace_assoc_table(&mut trace, name, table)?;
+            }
+        }
+        for value in self.detached_qref_vals.values() {
+            trace.trace_value(value)?;
         }
         for entry in self.class_statics.iter() {
             trace.trace(&entry)?;
@@ -826,6 +842,11 @@ impl Simulator {
                     {
                         self.trace_named_storage(&mut trace, name, std::iter::once(value))?;
                     }
+                    if bits & ClassMetadataField::AssocTables.bit() != 0
+                        && let Some(table) = self.assoc_tables.get(name)
+                    {
+                        self.trace_assoc_table(&mut trace, name, table)?;
+                    }
                 }
             }
             trace.append_candidates(&mut todo);
@@ -961,12 +982,73 @@ impl Simulator {
             }
             // A nested member can have its own collection. Classify its
             // selectors separately without retracing earlier positional keys.
-            let rest = open + spelling.len() + 2;
+        let rest = open + spelling.len() + 2;
             let Some(next) = name[rest..].find('[') else {
                 break;
             };
             open = rest + next;
         }
+    }
+
+    fn trace_assoc_table(
+        &self,
+        trace: &mut HandleTrace,
+        name: &str,
+        table: &super::assoc_store::AssocTable,
+    ) -> Result<(), TraceError> {
+        self.trace_storage_name(trace, name);
+        let trace_vals = if let Some(owner) = self.live_storage_owner(name) {
+            !self.class_property_has_no_handles(owner, name.split_once('#').unwrap().1)
+        } else {
+            !self.named_storage_has_no_handles(name)
+        };
+        if trace_vals && let Some(def) = &table.evaluated_default {
+            trace.trace_value(def)?;
+        }
+        let dim = self
+            .coll_shape_at(name)
+            .and_then(|(shape, depth)| shape.dims.get(depth));
+        let scalar_key = match dim {
+            Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
+            Some(_) => true,
+            None => match self.module.associative_arrays.get(name) {
+                Some(&string_keyed) => {
+                    string_keyed
+                        || self.live_storage_owner(name).is_none()
+                            && !name.contains("::")
+                            && self.module.assoc_index_widths.contains_key(name)
+                            && !self.module.assoc_key_type_names.contains_key(name)
+                }
+                None => false,
+            },
+        };
+        let trace_keys = if scalar_key {
+            false
+        } else {
+            let named_type = match dim {
+                Some(Dim::Assoc(KeyKind::Typed(tn))) => Some(tn.as_str()),
+                _ => None,
+            };
+            match self.trace_known_class_key(name, named_type) {
+                Some(is_class) => is_class,
+                None => self.assoc_key_is_class(name),
+            }
+        };
+        for (k, entry) in &table.entries {
+            if trace_keys {
+                if let Some(kh) = match k {
+                    super::assoc_store::AssocKey::UInt64(h) => Some(*h),
+                    super::assoc_store::AssocKey::Int64(h) if *h > 0 => Some(*h as u64),
+                    _ => None,
+                } {
+                    trace.candidate(kh);
+                }
+            }
+            if trace_vals && let super::assoc_store::AssocEntry::Scalar(v) = entry {
+                trace.trace_value(v)?;
+            }
+        }
+        Ok(())
     }
 
     fn trace_named_storage<'a>(

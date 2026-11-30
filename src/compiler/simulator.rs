@@ -201,6 +201,8 @@ thread_local! {}
 // Lower flattened collection calls with the receiver class's collection types.
 // Collection counts carry their int result width into compiled expressions.
 // Chapter 6 data-type lowering (enums, shortreal, strings, events, typedefs, parameterized types, UDNs).
+// §7.2-§7.11: unpacked-structure calls, patterns and equality, folded array queries and 2-D
+// packed-memory elements compile to new instruction sequences.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3190;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
@@ -579,7 +581,8 @@ macro_rules! write_sig {
 // Indexed packed-struct write regions and delayed unpacked-array drivers.
 // Timed implicit event controls retain their inferred sensitivity.
 // Continuous assignments lower nested packed concatenations as array elements.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB088";
+// §7.6, §10.3: whole-array, slice and row continuous assignments lower to CombItem::BulkArrayCopy.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB089";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -636,6 +639,7 @@ mod construction;
 mod coverage;
 mod coverage_implicit;
 mod coverage_option_access;
+mod coverage_with_warning;
 mod dpi_imports;
 mod edges;
 mod enum_receivers;
@@ -686,6 +690,7 @@ mod event_stamps;
 mod module_paths;
 mod names;
 mod rand_csp;
+mod assoc_store;
 mod ref_aliases;
 mod rand_diag;
 
@@ -997,6 +1002,10 @@ pub struct Simulator {
     /// per-element Arc<str> strings) and on c910 / large-memory designs
     /// scales linearly with memory depth.
     array_first_id: HashMap<Arc<str>, (usize, i64, i64)>,
+    large_array_threshold: usize,
+    /// Compact resolver for multi-D unpacked-array elements: `base_name` →
+    /// (`first_id`, `shape`), covering both ordinary and `PackedMem` 2-D/N-D arrays.
+    array_nd_first_id: HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>,
     /// Reverse index: leaf-name (last `.`-segment of a signal's full path) →
     /// signal_ids that share that leaf. Built once for the "real" signal set
     /// (excludes per-element array IDs which all end with `]`). Keeps the
@@ -1266,6 +1275,10 @@ pub struct Simulator {
     /// being one clock cycle early. Only populated when `sva_sites` is
     /// non-empty; the referenced ids are those collected per site.
     sva_preponed: HashMap<usize, Value>,
+    /// §16.5.1: Preponed (slot-entry) snapshots for dynamic-array / queue /
+    /// associative-array elements that live in `signals` / `assoc_tables`
+    /// rather than `signal_table`.
+    sva_preponed_names: HashMap<String, Value>,
     /// The time slot `sva_preponed` was captured for. The Preponed region
     /// runs once per slot (§4.4.2.1), so the later deltas of a slot (a VPI
     /// write from cbReadWriteSynch reopening the Active region) keep it.
@@ -1458,8 +1471,8 @@ pub struct Simulator {
     /// §7.2.1: variables of a 4-state packed struct type with 2-state
     /// members (`struct packed {bit [3:0] b; logic [3:0] l;}`). Such a
     /// member converts x/z to 0 on every read and write, which the compiled
-    /// member slices do not do, so their field layouts are withheld from the
-    /// bytecode compiler (`bc_packed_fields`) and the interpreter serves them.
+    /// member slices do not do, so their field layouts are marked `is_mixed`
+    /// in `packed_struct_layouts` and skipped by the bytecode compiler.
     mixed_packed_vars: HashSet<String>,
     /// §8.9: the storage object of each STATIC unpacked-struct property,
     /// keyed by its static key (`Cls::prop`): a heap object of the declaring
@@ -1469,9 +1482,15 @@ pub struct Simulator {
     /// Names of the static unpacked-struct properties any class declares
     /// (gates the `static_struct_holders` lookups).
     static_struct_names: HashSet<String>,
-    /// `module.packed_struct_fields` without the `mixed_packed_vars` entries;
-    /// `None` when there are none.
-    bc_packed_fields: Option<xezim_core::shared_names::SharedSliceMap<(String, u32, u32)>>,
+    /// Interned per-variable packed-struct layouts (O(1) field lookup +
+    /// precomputed 2-state bitmask for mixed structs), shared across
+    /// identical struct shapes without cloning `packed_struct_fields`.
+    #[serde(skip)]
+    packed_struct_layouts: HashMap<String, std::sync::Arc<super::struct_layout::StructLayout>>,
+    /// Precomputed 2-state field sets for dynamic/frame-local mixed packed
+    /// variables (subroutine locals and formals), avoiding repeated AST walks.
+    #[serde(skip)]
+    mixed_local_two_state: HashMap<String, std::sync::Arc<HashSet<String>>>,
     pub monitor_prev: HashMap<String, Value>,
     /// Previously-printed values of the active `$monitor`'s non-`$time`
     /// arguments. `$monitor` re-prints only when one of these changes
@@ -1497,6 +1516,8 @@ pub struct Simulator {
     monitor_m_active: bool,
     /// Active tag for a tagged union variable: signal name → tag name.
     pub active_union_tag: HashMap<String, String>,
+    /// String payload for a tagged union whose active member is a `string`.
+    pub tagged_union_strings: HashMap<String, String>,
     pub max_time: u64,
     /// Seconds per simulation tick (finest timescale precision; 1e-9 default).
     pub tick_s: f64,
@@ -1605,6 +1626,13 @@ pub struct Simulator {
     /// entries exist only between an edge exec and the same tick's NBA
     /// region. Last-write-wins by linear scan.
     packed_nba: Vec<(usize, u64, u64)>,
+    /// Wide (`> 64`-bit) NBA writes into `PackedMem` cells.
+    packed_wide_nba: Vec<(usize, Value)>,
+    /// Combinational entries reading each `PackedMem` segment (indexed by `packed_seg_idx`).
+    packed_seg_deps: Vec<Vec<u32>>,
+    /// Per-segment dirty flags & queue for waking `packed_seg_deps` readers.
+    packed_seg_dirty: Vec<bool>,
+    dirty_packed_segs: Vec<usize>,
     /// §29 per-instance UDP runtime state, indexed by `CombItem::Udp{idx}`.
     udp_runtime: Vec<UdpRuntime>,
     /// True when the design contains any UDP instance — forces the serial
@@ -2953,6 +2981,20 @@ pub struct Simulator {
     /// Assignment patterns already warned about an uncovered member.
     #[serde(skip)]
     warned_uncovered_patterns: HashSet<(usize, usize)>,
+    /// Covergroup declarations whose cross `with` clauses were already
+    /// checked for names they cannot be evaluated over (§19.6.1.2), keyed
+    /// by the declaration's source span.
+    #[serde(skip)]
+    cg_with_checked: HashSet<(usize, usize)>,
+    /// Cached slice plans for packed assignment patterns, invalidated when
+    /// `type_tables_gen` advances.
+    #[serde(skip)]
+    packed_plan_cache: HashMap<
+        packed_assignment_patterns::PackedPlanCacheKey,
+        Option<std::sync::Arc<super::packed_assignment_pattern_plan::CachedPackedPlan>>,
+    >,
+    #[serde(skip)]
+    packed_plan_cache_gen: u64,
     /// Names the storage of each typed pattern value held at once.
     #[serde(skip)]
     typed_pattern_seq: u64,
@@ -3048,6 +3090,17 @@ pub struct Simulator {
     /// §13.5.2: callee frames aliasing a property of each pinned object
     /// (see `ref_pins_acquire`); the pin variable lives while this is > 0.
     ref_pin_users: HashMap<usize, u32>,
+    /// §7.10.3: callee frames aliasing each queue element id (see
+    /// `ref_pins_acquire`), with the element's queue. Only an element some
+    /// frame still aliases keeps a value once it leaves its queue.
+    qref_users: HashMap<u64, (String, u32)>,
+    /// Whether any class declares a wildcard-indexed or an unpacked
+    /// structure-keyed associative property (§7.8.1, §7.8.5), with the
+    /// class count it was computed for (see `class_assoc_key_kinds`).
+    class_assoc_key_kinds: std::cell::Cell<(usize, bool, bool)>,
+    /// Whether the design declares a tagged union anywhere (§7.3.2): 0 not
+    /// yet known, 1 no, 2 yes (see `design_has_tagged_unions`).
+    tagged_union_presence: std::cell::Cell<u8>,
     /// §19.7.1 `cg::type_option.<field>` per covergroup TYPE (weight, goal,
     /// comment, strobe, merge_instances), seeded from the body's
     /// `type_option.f = v;` items on first access.
@@ -3618,6 +3671,7 @@ pub struct Simulator {
     dump_dirty_epoch: u64,
     vcd_id_to_trace: Vec<Vec<u32>>,
     vcd_event_indices: Vec<usize>,
+    vcd_packed_indices: Vec<usize>,
     dump_dirty_active: bool,
     /// A dump writer or toggle coverage is open under a forced full scan
     /// (`XEZIM_VCD_FULL=1` / `XEZIM_DUMP_FULL=1`), so `dump_dirty_active` is
@@ -3652,6 +3706,7 @@ pub struct Simulator {
     /// Signal id → `xtrace_trace` slots, for the shared incremental dirty-set
     /// change detection (see the `dump_dirty` field docs). Empty ⇒ full scan.
     xtrace_id_to_trace: Vec<Vec<u32>>,
+    xtrace_packed_indices: Vec<usize>,
     /// Previous emitted value per entry in `xtrace_trace` (parallel vector).
     xtrace_prev_signals: Vec<Value>,
     /// Whether entry `i` of `xtrace_trace` is a `real` (parallel vector): its
@@ -3802,6 +3857,7 @@ pub struct Simulator {
     /// Signal id → `fst_trace` slots, for the shared incremental dirty-set
     /// change detection (see the `dump_dirty` field docs). Empty ⇒ full scan.
     fst_id_to_trace: Vec<Vec<u32>>,
+    fst_packed_indices: Vec<usize>,
     /// Previous emitted value per `fst_trace` entry (parallel vector).
     fst_prev_signals: Vec<Value>,
     /// SV event objects are pulses rather than levels, so they are kept out of
@@ -4699,6 +4755,10 @@ pub struct Simulator {
     /// that consumes exactly up to the final newline leaves it clear.
     /// Cleared by `$fseek`/`$rewind`/`$ungetc` (C stdio semantics).
     file_eof: HashSet<i32>,
+    #[serde(skip)]
+    file_errors: HashMap<i32, (i32, String)>,
+    #[serde(skip)]
+    last_fopen_error: Option<(i32, String)>,
     /// Per-fd ungetc pushback buffer (LIFO).
     ungetc_buf: HashMap<i32, Vec<u8>>,
     /// §20.15 stochastic-analysis queues, keyed by q_id. Created by
@@ -4776,6 +4836,13 @@ pub struct Simulator {
     /// `assoc_top_level_keys` results, valid while the array's element-key
     /// stamp (`SignalMap::elem_gen_for_prefix`) is unchanged.
     assoc_keys_cache: RefCell<HashMap<String, (u64, Arc<Vec<String>>)>>,
+    /// Typed `BTreeMap`-backed storage for associative arrays (§7.8–§7.9).
+    assoc_tables: HashMap<String, assoc_store::AssocTable>,
+    /// Per-element identity tracking for queues with live `ref` element aliases (§7.10.3).
+    queue_elem_ids: HashMap<String, std::collections::VecDeque<u64>>,
+    /// Values captured when a `ref`-aliased queue element is removed from its queue.
+    detached_qref_vals: HashMap<u64, Value>,
+    next_qref_id: u64,
     /// §16.9.3 sampled-value function watches: per call site, a history of
     /// the operand sampled (preponed) at each matching clock edge. hist[0]
     /// is the sample at the most recent edge, hist[1] one edge earlier, …

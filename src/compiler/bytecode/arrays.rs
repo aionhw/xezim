@@ -306,9 +306,21 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("dynamic_collection_elem");
             return None;
         }
-        let first_id = *self
+        // §7.4.2: a 2-D array kept in packed memory has no element names,
+        // only its first cell id, and its cells are row-major like named ones.
+        let first_id = match self
             .signal_name_to_id
-            .get(format!("{}[{}][{}]", key, lo1, lo2).as_str())?;
+            .get(format!("{}[{}][{}]", key, lo1, lo2).as_str())
+        {
+            Some(&id) => id,
+            None => {
+                let (id, shape) = self.array_nd_first_id?.get(key.as_str())?;
+                if shape.as_slice() != [(lo1, hi1), (lo2, hi2)] {
+                    return None;
+                }
+                *id
+            }
+        };
         let ncols = hi2 - lo2 + 1;
         let count = (hi1 - lo1 + 1) * ncols;
         let iv = self.compile_expr(i_expr, 0)?;

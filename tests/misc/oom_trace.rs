@@ -183,9 +183,75 @@ fn memory_trace_summarizes_phases_definitions_binds_and_includes() {
         assert!(record["definition"].as_str().unwrap().starts_with("def#"));
     }
     assert!(definitions.windows(2).all(|pair| {
-        count(pair[0], "self_grow_kib") >= count(pair[1], "self_grow_kib")
+        count(pair[0], "self_heap_grow_kib") >= count(pair[1], "self_heap_grow_kib")
     }));
     assert_eq!(records.last().unwrap()["event"], "finish");
+    assert!(!text.contains("zq_"), "{text}");
+    // Memory is counted by the allocator wrapper, not read from the system.
+    let finish = records.last().unwrap();
+    assert!(finish["heap_kib"].is_i64());
+    assert!(finish["alloc_kib"].as_u64().unwrap() > 0);
+    assert!(finish["allocs"].as_u64().unwrap() > 100);
+    assert!(finish["heap_peak_kib"].as_i64().unwrap() >= finish["heap_kib"].as_i64().unwrap());
+    assert!(count(instances, "self_allocs").unwrap() > 0);
+    // Without the switch no call site is sampled.
+    assert!(!records.iter().any(|r| r["event"] == "heap_profile"));
+}
+
+#[test]
+fn memory_trace_samples_which_functions_hold_the_heap() {
+    let mut leaves = String::new();
+    for i in 0..400 {
+        leaves.push_str(&format!("zq_leaf u{i}(.c(c));\n"));
+    }
+    let top = format!(
+        "module zq_leaf(input logic c); logic [63:0] d[16]; always_comb foreach (d[i]) d[i] = {{64{{c}}}} ^ i; endmodule\nmodule top; logic c; {leaves} initial $finish; endmodule\n"
+    );
+    let dir = std::env::temp_dir().join(format!("xezim_oom_sites_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("top.sv"), top).unwrap();
+    let trace = dir.join("trace.jsonl");
+    let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .args(["--compile", "--no-cache", "-s", "top"])
+        .arg(dir.join("top.sv"))
+        .env("XEZIM_OOM_TRACE", &trace)
+        .env("XEZIM_OOM_TRACE_REDACT", "1")
+        .env("XEZIM_OOM_TRACE_SITES", "4")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = std::fs::read_to_string(&trace).unwrap();
+    let records: Vec<serde_json::Value> =
+        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = records
+        .iter()
+        .position(|r| r["event"] == "heap_profile" && r["phase"] == "heap at inline.top.ready")
+        .expect("profile at the end of expansion");
+    let profile = &records[at];
+    let sampled = count(profile, "sampled_kib").unwrap();
+    let heap = profile["heap_kib"].as_i64().unwrap() as u64;
+    assert!(count(profile, "samples").unwrap() > 20);
+    // The samples estimate the counted heap.
+    assert!(sampled * 3 > heap && sampled < heap * 3, "sampled {sampled} KiB of {heap} KiB");
+    let functions: Vec<&serde_json::Value> = records[at + 1..]
+        .iter()
+        .take_while(|r| r["event"] == "heap_function")
+        .collect();
+    assert!(!functions.is_empty());
+    assert_eq!(count(functions[0], "rank"), Some(1));
+    assert!(functions.windows(2).all(|pair| {
+        count(pair[0], "inclusive_kib") >= count(pair[1], "inclusive_kib")
+    }));
+    let named = |needle: &str| {
+        functions
+            .iter()
+            .any(|r| r["frames"][0].as_str().is_some_and(|f| f.contains(needle)))
+    };
+    // Expansion is what holds the heap here, and no library frame is listed.
+    assert!(named("inline_instantiation"), "{:?}", functions.iter().map(|r| &r["frames"][0]).collect::<Vec<_>>());
+    assert!(!named("alloc_trace") && !named("hashbrown") && !named("__rust_alloc"));
+    assert!(records.iter().any(|r| r["event"] == "heap_stack" && r["frames"].as_array().is_some_and(|f| f.len() > 1)));
     assert!(!text.contains("zq_"), "{text}");
 }
 
@@ -206,5 +272,84 @@ fn memory_trace_records_the_class_of_a_failure_without_names() {
     let phase = error["phase"].as_str().unwrap();
     assert!(phase.ends_with(": Undeclared identifier"), "{phase}");
     assert!(!phase.starts_with(": "), "{phase}");
+    assert!(!text.contains("zq_"), "{text}");
+    // What the name is known as, without the name: here a process of a
+    // module names something no table knows.
+    let detail = records
+        .iter()
+        .find(|r| r["event"] == "note" && r["phase"] == "undeclared identifier detail")
+        .expect("detail record");
+    assert_eq!(count(detail, "site"), Some(1));
+    assert_eq!(count(detail, "owner_kind"), Some(1));
+    assert_eq!(count(detail, "in_class"), Some(0));
+    assert_eq!(count(detail, "signals_with_leaf_name"), Some(0));
+    assert_eq!(count(detail, "in_design_names"), Some(0));
+    // A failed run still gets its summaries.
+    assert!(records.iter().any(|r| r["event"] == "phase_summary"));
+    let at = |event: &str| records.iter().position(|r| r["event"] == event).unwrap();
+    assert!(at("error") < at("phase_summary"));
+}
+
+/// `XEZIM_OOM_TRACE_REDACT=2` rounds every count to two significant digits
+/// and leaves the memory fields exact.
+#[test]
+fn memory_trace_rounds_counts_when_asked() {
+    let mut leaves = String::new();
+    for i in 0..137 {
+        leaves.push_str(&format!("zq_leaf u{i}(.c(c));\n"));
+    }
+    let top = format!(
+        "module zq_leaf(input logic c); logic [7:0] d; assign d = {{8{{c}}}}; endmodule\nmodule top; logic c; {leaves} initial $finish; endmodule\n"
+    );
+    let dir = std::env::temp_dir().join(format!("xezim_oom_round_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("top.sv"), top).unwrap();
+    let run = |level: &str| {
+        let trace = dir.join(format!("trace{level}.jsonl"));
+        let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .args(["--compile", "--no-cache", "-s", "top"])
+            .arg(dir.join("top.sv"))
+            .env("XEZIM_OOM_TRACE", &trace)
+            .env("XEZIM_OOM_TRACE_REDACT", level)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let text = std::fs::read_to_string(&trace).unwrap();
+        let records: Vec<serde_json::Value> =
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        (records, text)
+    };
+    let instances_at_end = |records: &[serde_json::Value]| {
+        records
+            .iter()
+            .filter(|r| r["phase"] == "elaboration complete")
+            .find_map(|r| count(r, "instances"))
+            .expect("model checkpoint")
+    };
+    let (exact, _) = run("1");
+    let (rounded, text) = run("2");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(instances_at_end(&exact), 137);
+    assert_eq!(instances_at_end(&rounded), 140);
+    let two_digits = |v: u64| {
+        let mut v = v;
+        while v >= 100 {
+            if v % 10 != 0 {
+                return false;
+            }
+            v /= 10;
+        }
+        true
+    };
+    for record in &rounded {
+        assert_eq!(record["rounded"], true, "{record}");
+        for c in record["counts"].as_array().unwrap() {
+            let value = c[1].as_u64().unwrap();
+            assert!(two_digits(value), "{} = {value} in {record}", c[0]);
+        }
+    }
+    // Memory fields are measurements and stay exact.
+    assert!(rounded.iter().any(|r| r["heap_kib"].as_i64().is_some_and(|v| !two_digits(v as u64))));
+    assert!(!exact.iter().any(|r| r.get("rounded").is_some()));
     assert!(!text.contains("zq_"), "{text}");
 }

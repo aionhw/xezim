@@ -41,6 +41,8 @@ mod c910_scoped_cont_assign;
 mod class_method_hier_subroutine_calls;
 #[path = "hierarchy/colliding_actual_child_body.rs"]
 mod colliding_actual_child_body;
+#[path = "hierarchy/constant_inside_generate.rs"]
+mod constant_inside_generate;
 #[path = "hierarchy/default_nettype_inferred_ports.rs"]
 mod default_nettype_inferred_ports;
 #[path = "hierarchy/defparam_upward_paths.rs"]
@@ -167,6 +169,10 @@ mod nonansi_wildcard_placeholders;
 mod nonzero_lsb_port_select;
 #[path = "hierarchy/null_ports_lib_defines_nowarn.rs"]
 mod null_ports_lib_defines_nowarn;
+#[path = "hierarchy/omitted_port_warning.rs"]
+mod omitted_port_warning;
+#[path = "hierarchy/review_omitted_port_warning.rs"]
+mod review_omitted_port_warning;
 #[path = "hierarchy/package_scoped_vars_and_methods.rs"]
 mod package_scoped_vars_and_methods;
 #[path = "hierarchy/packed_port_formal_type.rs"]

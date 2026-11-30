@@ -683,7 +683,8 @@ impl Simulator {
                     _ => SeekFrom::Start(off as u64),
                 };
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(from);
+                    let result = f.seek(from);
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     // Seeking discards pushed-back characters (§21.3.4.1
                     // NOTE: "$fseek might erase any pushed back characters").
@@ -697,7 +698,8 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let _ = f.seek(SeekFrom::Start(0));
+                    let result = f.seek(SeekFrom::Start(0));
+                    self.file_io_result(fd, result);
                     self.file_eof.remove(&fd);
                     self.ungetc_buf.remove(&fd);
                 }
@@ -712,6 +714,7 @@ impl Simulator {
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
                 self.ungetc_buf.entry(fd).or_default().push(ch);
+                self.clear_file_error(fd);
             }
             // §21.3.4.3 task form: scan and assign, discarding the count.
             // Previously this form had no arm at all and silently did
@@ -720,40 +723,17 @@ impl Simulator {
                 let _ = self.fscanf_impl(args);
             }
             "$fgets" => {
-                // task form: discard return value, just write to the string arg
-                use std::io::Read;
                 let dest = args.first();
                 let fd = args
                     .get(1)
                     .map(|a| self.eval_file_handle_arg(a))
                     .unwrap_or(0);
-                let mut line = Vec::new();
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let mut b = [0u8; 1];
-                    loop {
-                        if let Some(buf) = self.ungetc_buf.get_mut(&fd) {
-                            if let Some(c) = buf.pop() {
-                                if c == b'\n' {
-                                    line.push(c);
-                                    break;
-                                }
-                                line.push(c);
-                                continue;
-                            }
-                        }
-                        match f.read(&mut b) {
-                            Ok(0) => break,
-                            Ok(_) => {
-                                if b[0] == b'\n' {
-                                    line.push(b[0]);
-                                    break;
-                                }
-                                line.push(b[0]);
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                }
+                // The task form assigns even an empty line and leaves EOF alone.
+                let line = if self.file_handles.contains_key(&fd) {
+                    self.sv_read_line(fd, false)
+                } else {
+                    Vec::new()
+                };
                 if let Some(d) = dest {
                     self.assign_value(d, &Self::sv_string_from_bytes(&line));
                 }
@@ -765,10 +745,7 @@ impl Simulator {
             }
             "$feof" => { /* function-only; task form is a no-op */ }
             "$ferror" => {
-                // task form: just write the message string
-                if let Some(out) = args.get(1) {
-                    self.assign_value(out, &Value::from_string("No error"));
-                }
+                let _ = self.ferror_impl(args);
             }
             "$readmemh" => {
                 let _ = self.read_memory_file(args, 16);
@@ -1392,8 +1369,6 @@ impl Simulator {
                         });
                         q.sum_wait_removed += wait as i128;
                         q.count_wait_removed += 1;
-                        // longest wait over jobs STILL queued (code 5)
-                        q.longest_wait_queued = q.entries.iter().map(|(_, _, t)| now - *t).max();
                         (job, inform, 0)
                     }
                 }
@@ -1441,14 +1416,13 @@ impl Simulator {
                     }
                     3 => q.max_len_seen as i64, // maximum length
                     4 => q.shortest_wait_ever.unwrap_or(-1), // shortest wait ever
-                    5 => q.longest_wait_queued.unwrap_or_else(|| {
-                        // longest wait, jobs still queued
-                        q.entries
-                            .iter()
-                            .map(|(_, _, t)| now - *t)
-                            .max()
-                            .unwrap_or(-1)
-                    }),
+                    // §20.15.5: measure the remaining jobs at the time of the query.
+                    5 => q
+                        .entries
+                        .iter()
+                        .map(|(_, _, t)| now - *t)
+                        .max()
+                        .unwrap_or(-1),
                     6 => {
                         if q.count_wait_removed >= 1 {
                             // average wait time
@@ -3049,12 +3023,16 @@ impl Simulator {
                                     result.push_str(&format!("'{{{}}}", parts.join(", ")));
                                     continue;
                                 }
+                                if let Some(s) = self.render_p_tagged_union_expr(arg) {
+                                    result.push_str(&s);
+                                    continue;
+                                }
                                 if let ExprKind::Ident(h) = &arg.kind {
                                     let name = self.resolve_hier_name(h);
                                     if let Some(tag) = self.active_union_tag.get(&*name).cloned() {
                                         let v = self.eval_expr(arg);
                                         result.push_str(&format!(
-                                            "'{{{}:{}}}",
+                                            "'{{tagged {}:{}}}",
                                             tag,
                                             v.to_dec_string()
                                         ));
@@ -3659,51 +3637,47 @@ impl Simulator {
                                             result.push_str(&full);
                                         }
                                     }
-                                    'f' | 'F' => {
+                                    'f' | 'F' | 'g' | 'G' | 'e' | 'E' => {
                                         let x = v.to_f64();
-                                        let mut core = Self::nonfinite_float(x, spec == 'F')
-                                            .unwrap_or_else(|| {
-                                                format!("{:.*}", precision.unwrap_or(6), x)
+                                        let upper = matches!(spec, 'F' | 'G' | 'E');
+                                        let mut core = Self::nonfinite_float(x, upper)
+                                            .unwrap_or_else(|| match spec {
+                                                'f' | 'F' => {
+                                                    format!("{:.*}", precision.unwrap_or(6), x)
+                                                }
+                                                'g' | 'G' => {
+                                                    Self::format_g(x, precision.unwrap_or(6), upper)
+                                                }
+                                                // C-style exponent: `1.0e+02`, two
+                                                // exponent digits minimum (§21.2.1.2).
+                                                _ => Self::c_style_exp(
+                                                    x,
+                                                    precision.unwrap_or(6),
+                                                    upper,
+                                                ),
                                             });
-                                        if plus_sign && !core.starts_with('-') {
-                                            core.insert(0, '+');
-                                        }
-                                        result.push_str(&field(core, 0));
-                                    }
-                                    'g' | 'G' => {
                                         // §21.2.1.2: the `+` flag forces a sign
-                                        // on %g just as it does on %f/%d.
-                                        let x = v.to_f64();
-                                        let mut s = Self::nonfinite_float(x, spec == 'G')
-                                            .unwrap_or_else(|| {
-                                                Self::format_g(
-                                                    x,
-                                                    precision.unwrap_or(6),
-                                                    spec == 'G',
-                                                )
-                                            });
-                                        if plus_sign && !s.starts_with('-') {
-                                            s.insert(0, '+');
-                                        }
-                                        result.push_str(&field(s, 0));
-                                    }
-                                    'e' | 'E' => {
-                                        // C-style exponent: `1.0e+02`, two
-                                        // exponent digits minimum (§21.2.1.2).
-                                        // The `+` flag forces a leading sign.
-                                        let x = v.to_f64();
-                                        let mut core = Self::nonfinite_float(x, spec == 'E')
-                                            .unwrap_or_else(|| {
-                                                Self::c_style_exp(
-                                                    x,
-                                                    precision.unwrap_or(6),
-                                                    spec == 'E',
-                                                )
-                                            });
+                                        // on %f/%e/%g just as it does on %d.
                                         if plus_sign && !core.starts_with('-') {
                                             core.insert(0, '+');
                                         }
-                                        result.push_str(&field(core, 0));
+                                        if x.is_finite() {
+                                            result.push_str(&field(core, 0));
+                                        } else {
+                                            // §21.2.1.1 Table 21-2 gives the real
+                                            // specifiers C's formatting, and C ignores
+                                            // the `0` flag for infinity and NaN: the
+                                            // field is padded with spaces, never `0`.
+                                            let w = if has_width { pad_width } else { 0 };
+                                            let pad = " ".repeat(w.saturating_sub(core.len()));
+                                            if left_align {
+                                                result.push_str(&core);
+                                                result.push_str(&pad);
+                                            } else {
+                                                result.push_str(&pad);
+                                                result.push_str(&core);
+                                            }
+                                        }
                                     }
                                     's' | 'S' => {
                                         // A literal takes the same field

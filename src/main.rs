@@ -296,6 +296,9 @@ fn print_usage() {
     eprintln!("                   as --dpi-lib");
     eprintln!("  --show-env-avail Print every XEZIM_* environment variable with a description");
     eprintln!("  --vpi-lib <so>   Load a VPI module and run its vlog_startup_routines (-m)");
+    eprintln!("  --vpi-net-drivers  With --compile -o and no DPI/VPI library or C file named: keep each");
+    eprintln!("                   net driver's own value in the image, so that a VPI deposit made when");
+    eprintln!("                   the image runs holds until a driver's value changes");
     eprintln!("  --x-warn         Warn when a signal holding a valid 0/1 value takes an x bit");
     eprintln!("                   after time 0, naming the signal, its instance/module and its");
     eprintln!("                   drivers. Signals x/z from the start are never reported.");
@@ -2365,6 +2368,7 @@ fn run_main() -> i32 {
     let mut upf_files: Vec<String> = Vec::new();
     let mut dpi_libs: Vec<String> = Vec::new();
     let mut vpi_libs: Vec<String> = Vec::new();
+    let mut vpi_net_drivers = false;
     let mut module_timescale_args: Vec<String> = Vec::new();
     let mut plusargs: Vec<String> = Vec::new();
     let mut direct_plusarg_positions: Vec<usize> = Vec::new();
@@ -3305,6 +3309,9 @@ fn run_main() -> i32 {
                     vpi_libs.push(args[i].clone());
                 }
             }
+            // Keep each net driver's own value in a compiled image that is
+            // written without a foreign library (§38.34).
+            "--vpi-net-drivers" => vpi_net_drivers = true,
             // Implementation-defined extension: assign a time unit/precision to
             // module definitions that have no explicit source-level timescale.
             "--module-timescale" => {
@@ -4157,9 +4164,15 @@ suppressed but the explicit SDF annotation still applies."
         // already holds the preprocessed texts, line maps, and raw line counts
         // (#721).
         drop(sources);
-        // A saved image can be loaded later with a VPI or DPI library (§38.34).
+        // §38.34: a deposit on a driven net holds until a driver's value
+        // changes, which needs each driver's own value kept apart. That is a
+        // signal and an assignment more per net driver, so an image written
+        // without a foreign library keeps them only on request (#721).
         xezim_core::elaborate::set_vpi_net_drivers(
-            _output_file.is_some() || !vpi_libs.is_empty() || !dpi_libs.is_empty(),
+            vpi_net_drivers
+                || !vpi_libs.is_empty()
+                || !dpi_libs.is_empty()
+                || !foreign.is_empty(),
         );
         match xezim_core::parse_and_elaborate_preprocessed_owned(
             pre,

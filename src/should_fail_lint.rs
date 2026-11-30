@@ -377,6 +377,7 @@ fn check_module_item(
             check_packed_dims(&d.data_type, scope.elab, errs);
             // §7.4: a net array has fixed-size dimensions only.
             for decl in &d.declarators {
+                check_unpacked_dims(&decl.name.name, &decl.dimensions, scope, errs);
                 let kind = decl.dimensions.iter().find_map(|dim| match dim {
                     UnpackedDimension::Unsized(_) => Some("a dynamic array"),
                     UnpackedDimension::Queue { .. } => Some("a queue"),
@@ -887,6 +888,7 @@ struct ConstScope<'a> {
 /// every scope reads by that spelling (§26.3); the two never share a key,
 /// since a stripped key holds no `::`. Copying the constants into the table
 /// of every instance instead held instances x constants entries (#721).
+/// Instances of a definition whose own constants are equal share one view.
 /// A bare top-level key is NOT part of a child's view: the child's own `N`
 /// is registered as `u.N`, and a `$unit` or top-module `N` it could see is
 /// told apart from nothing by the flat table.
@@ -904,16 +906,16 @@ impl InstanceViews {
                 scoped: ParamMap::default(),
             };
         }
-        // Instance path -> (definition, index of its view in `by_def`).
-        let mut slots: HashMap<&str, (&str, usize)> = HashMap::default();
-        for inst in &elab.instances {
-            let views = by_def.entry(inst.def_name.to_string()).or_default();
-            views.push(ParamMap::default());
-            slots.insert(
-                inst.path.as_str(),
-                (inst.def_name.as_str(), views.len() - 1),
-            );
-        }
+        // Instance path -> its position in `elab.instances`.
+        let slots: HashMap<&str, usize> = elab
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(at, inst)| (inst.path.as_str(), at))
+            .collect();
+        // The own constants of each instance, borrowed. A view is copied out
+        // only once per distinct table of a definition below.
+        let mut own: Vec<Vec<(&str, &Value)>> = vec![Vec::new(); elab.instances.len()];
         let mut scoped = ParamMap::default();
         for (key, value) in &elab.parameters {
             if key.contains("::") {
@@ -923,41 +925,46 @@ impl InstanceViews {
             // The longest instance path the key starts with owns it.
             let mut pos = key.len();
             while let Some(dot) = key[..pos].rfind('.') {
-                if let Some(&(def, idx)) = slots.get(&key[..dot]) {
-                    by_def.get_mut(def).expect("views of a definition")[idx]
-                        .insert(key[dot + 1..].to_string(), value.clone());
+                if let Some(&at) = slots.get(&key[..dot]) {
+                    own[at].push((&key[dot + 1..], value));
                     break;
                 }
                 pos = dot;
             }
         }
-        // Multiple instances with identical parameter bindings fold identically,
-        // so walking each unique parameter view once suffices.
-        for views in by_def.values_mut() {
-            if views.len() <= 1 {
-                continue;
-            }
-            let mut had_empty = false;
-            let mut seen: HashSet<Vec<(String, Value)>> = HashSet::default();
-            views.retain(|map| {
-                if map.is_empty() {
-                    if had_empty {
-                        return false;
-                    }
-                    had_empty = true;
-                    return true;
-                }
-                let mut entries: Vec<(String, Value)> =
-                    map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                seen.insert(entries)
+        // Instances of one definition with equal constants fold alike: one
+        // view stands for all of them. A design repeats a few
+        // parameterizations over many instances, so this holds what differs
+        // instead of instances x constants entries (#721).
+        let mut known: HashMap<(&str, u64), Vec<usize>> = HashMap::default();
+        for (inst, mut constants) in elab.instances.iter().zip(own) {
+            use std::hash::BuildHasher;
+            constants.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            let hash = xezim_core::hasher::DeterministicState::default().hash_one(&constants);
+            let views = by_def.entry(inst.def_name.to_string()).or_default();
+            let same = known.entry((inst.def_name.as_str(), hash)).or_default();
+            let seen = same.iter().any(|&at| {
+                let view = &views[at];
+                view.len() == constants.len()
+                    && constants
+                        .iter()
+                        .all(|(name, value)| view.get(*name) == Some(*value))
             });
+            if !seen {
+                same.push(views.len());
+                views.push(
+                    constants
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value.clone()))
+                        .collect(),
+                );
+            }
         }
         InstanceViews { by_def, scoped }
     }
 
-    /// The own tables of the instances of `def`, empty when it is not
-    /// instantiated.
+    /// The distinct own tables of the instances of `def`, in the order of
+    /// their first instance; empty when it is not instantiated.
     fn of(&self, def: &str) -> &[ParamMap] {
         self.by_def.get(def).map_or(&[], Vec::as_slice)
     }
@@ -2153,6 +2160,8 @@ fn check_typedef(
         return;
     }
     check_enum_type(&t.data_type, scope, errs);
+    check_packed_dims(&t.data_type, elab, errs);
+    check_unpacked_dims(&t.name.name, &t.dimensions, scope, errs);
     if let DataType::TypeReference { name, .. } = &t.data_type {
         // package-qualified (`pkg::T`) — out of scope for this conservative check
         if name.has_scope() {
@@ -2796,7 +2805,7 @@ fn check_unpacked_dims(
                     ));
                 } else {
                     match scope.fold(bound) {
-                        Folded::Value(v) if v < 0 => errs.push(format!(
+                        Folded::Value(v) if v <= 0 => errs.push(format!(
                             "queue '{}' bound must be positive (LRM 1800-2017 §7.10)",
                             name
                         )),
@@ -2836,19 +2845,17 @@ fn check_new_array_target(dt: &DataType, decl: &VarDeclarator, errs: &mut Vec<St
     if !is_new_construction(init) {
         return;
     }
-    // Only reason about plainly-integral targets — a class handle legitimately
-    // takes `new(...)`, and a typedef could alias a dynamic array.
-    if !matches!(
-        dt,
-        DataType::IntegerVector { .. } | DataType::IntegerAtom { .. } | DataType::Implicit { .. }
-    ) {
+    let has_dynamic_dim = matches!(decl.dimensions.first(), Some(UnpackedDimension::Unsized(_)));
+    if has_dynamic_dim {
         return;
     }
-    let has_dynamic_dim = decl
-        .dimensions
-        .iter()
-        .any(|d| matches!(d, UnpackedDimension::Unsized(_)));
-    if !has_dynamic_dim {
+    let is_plain_integral = matches!(
+        dt,
+        DataType::IntegerVector { .. } | DataType::IntegerAtom { .. } | DataType::Implicit { .. }
+    );
+    // Reject integral/scalar targets AND any declaration whose outermost
+    // unpacked dimension is not `[]` (fixed array, queue, assoc, `arr[1][2][]`).
+    if is_plain_integral || !decl.dimensions.is_empty() {
         errs.push(format!(
             "the `new[]` array constructor may only initialize a dynamic array, not '{}' \
              (LRM 1800-2017 §7.5)",
@@ -8889,38 +8896,46 @@ mod instance_view_tests {
         assert_eq!(seen, (0..25).collect::<Vec<i64>>());
     }
 
+    /// Instances with equal constants share a view (#721); one with none
+    /// still gives its definition the instance scope.
     #[test]
-    fn identical_param_instances_deduplicate_views() {
-        let src = String::from(
-            "module leaf #(parameter int N = 1) (); localparam int M = N * 2; endmodule\n\
+    fn instances_with_equal_constants_share_one_view() {
+        let mut src = String::from(
+            "module leaf #(parameter int N = 1, parameter int W = 8) (); localparam int M = N + W; endmodule\n\
              module bare (); endmodule\n\
-             module top;\n\
-               leaf #(.N(4)) a0();\n\
-               leaf #(.N(4)) a1();\n\
-               leaf #(.N(4)) a2();\n\
-               leaf #(.N(9)) b0();\n\
-               bare c0();\n\
-               bare c1();\n\
-             endmodule\n",
+             module top;\n",
         );
+        for i in 0..60 {
+            src.push_str(&format!("  leaf #(.N({})) u{i} ();\n  bare b{i} ();\n", i % 3));
+        }
+        src.push_str("  leaf #(.N(0), .W(9)) v ();\nendmodule\n");
         let (_, elab) = xezim_core::parse_and_elaborate_multi(
             &[src],
             Some("top"),
             &[],
-            &["dedup.sv".to_string()],
+            &["shared.sv".to_string()],
             &[],
         )
         .expect("elaborate");
         let views = InstanceViews::build(&elab);
-        let mut leaf_ns: Vec<i64> = views
-            .of("leaf")
+        let leaves = views.of("leaf");
+        let mut seen: Vec<(i64, i64, i64)> = leaves
             .iter()
-            .map(|v| v["N"].to_i64().unwrap())
+            .map(|view| {
+                let scope = ConstScope::instance(&elab, view, &views.scoped);
+                let get = |name| scope.param(name).and_then(|v| v.to_i64()).expect("constant");
+                (get("N"), get("W"), get("M"))
+            })
             .collect();
-        leaf_ns.sort_unstable();
-        assert_eq!(leaf_ns, vec![4, 9]);
+        // The order is that of each table's first instance.
+        assert_eq!(seen[..3], [(0, 8, 8), (1, 8, 9), (2, 8, 10)]);
+        seen.sort_unstable();
+        assert_eq!(seen, [(0, 8, 8), (0, 9, 9), (1, 8, 9), (2, 8, 10)]);
         assert_eq!(views.of("bare").len(), 1);
+        assert!(views.of("bare")[0].is_empty());
+        assert!(views.of("absent").is_empty());
     }
+
 
     #[test]
     fn lint_and_type_checks_after_dedup_and_package_fast_paths() {

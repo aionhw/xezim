@@ -80,9 +80,7 @@ impl Simulator {
                 if rhs.has_xz() && self.class_prop_two_state(h, prop) {
                     rhs = rhs.to_two_state();
                 }
-                for bit in 0..width as usize {
-                    cur.set_bit(lo as usize + bit, rhs.get_bit(bit));
-                }
+                cur.copy_bits_from(lo as usize, &rhs, 0, width as usize);
                 return self.set_prop_if_changed(h, prop, cur);
             }
         }
@@ -238,11 +236,7 @@ impl Simulator {
                                     return false;
                                 };
                                 if lo + (elem_w as usize) <= cur.width as usize {
-                                    let prev = cur.clone();
-                                    for i in 0..(elem_w as usize) {
-                                        cur.set_bit(lo + i, piece.get_bit(i));
-                                    }
-                                    let changed = cur != prev;
+                                    let changed = cur.copy_bits_from(lo, &piece, 0, elem_w as usize);
                                     if changed {
                                         self.set_local_or_signal(&key, cur);
                                     }
@@ -461,15 +455,21 @@ impl Simulator {
                 let prev = self.get_signal_value_by_name(&elem);
                 let changed = prev.as_ref() != Some(&val);
                 self.set_signal_value_by_name(&elem, val);
+                if changed {
+                    self.touch_queue(&row);
+                }
                 return changed;
             }
             if self.is_associative_array(&row) {
-                let kv = self.eval_expr(index);
-                let key = self.assoc_key_str(&row, &kv);
-                let elem = format!("{}[{}]", row, key);
-                let prev = self.get_signal_value_by_name(&elem);
-                let changed = prev.as_ref() != Some(val);
-                self.set_signal_value_by_name(&elem, val.clone());
+                let Some(key) = self.eval_assoc_key(&row, index) else {
+                    self.warn_invalid_assoc_index(&row);
+                    return false;
+                };
+                let fitted = self.fit_assoc_elem_val(&row, val.clone());
+                let changed = self.assoc_set_scalar(&row, key, fitted);
+                if changed {
+                    self.touch_queue(&row);
+                }
                 return changed;
             }
         }
@@ -494,21 +494,25 @@ impl Simulator {
             let prev = self.get_signal_value_by_name(&elem);
             let changed = prev.as_ref() != Some(val);
             self.set_signal_value_by_name(&elem, val.clone());
+            if changed {
+                self.touch_queue(&qn);
+            }
             return changed;
         }
         // `a[i][key] = v` on an array of associative arrays.
-        if let Some(elem) = self.indexed_assoc_elem(expr, index) {
-            let conv;
-            let val = match self.fit_real_nested_elem(expr, val) {
-                Some(v) => {
-                    conv = v;
-                    &conv
-                }
-                None => val,
+        if let Some(an) = self.indexed_assoc_base(expr) {
+            let Some(key) = self.eval_assoc_key(&an, index) else {
+                self.warn_invalid_assoc_index(&an);
+                return false;
             };
-            let prev = self.get_signal_value_by_name(&elem);
-            let changed = prev.as_ref() != Some(val);
-            self.set_signal_value_by_name(&elem, val.clone());
+            let v = self
+                .fit_real_nested_elem(expr, val)
+                .unwrap_or_else(|| val.clone());
+            let fitted = self.fit_assoc_elem_val(&an, v);
+            let changed = self.assoc_set_scalar(&an, key, fitted);
+            if changed {
+                self.touch_queue(&an);
+            }
             return changed;
         }
         // Multidimensional associative-array write
@@ -516,7 +520,7 @@ impl Simulator {
         // `m[K1][K2]...[Kn]` (see `multidim_assoc_elem`). Without this
         // the write is silently lost and later reads / `.exists()` /
         // recursion guards see nothing (IEEE 1800-2023 §7.8.1).
-        if let Some((_, key)) = self.multidim_assoc_elem(expr, index) {
+        if let Some((base, key)) = self.multidim_assoc_elem(expr, index) {
             let conv;
             let val = match self.fit_real_nested_elem(expr, val) {
                 Some(v) => {
@@ -525,6 +529,23 @@ impl Simulator {
                 }
                 None => val,
             };
+            if let Some((row, canon)) = key.rsplit_once('[')
+                && canon.ends_with(']')
+            {
+                let canon = &canon[..canon.len() - 1];
+                if !self.is_associative_array(row) {
+                    self.ensure_row(row);
+                }
+                if self.is_associative_array(row) {
+                    let fitted = self.fit_assoc_elem_val(row, val.clone());
+                    let changed = self.assoc_set_by_canon(row, canon, fitted);
+                    if changed {
+                        self.touch_queue(&base);
+                        self.touch_queue(row);
+                    }
+                    return changed;
+                }
+            }
             let changed = self.signals.get(&key).is_none_or(|p| *p != *val);
             if changed {
                 self.signals.insert(key, val.clone());
@@ -783,15 +804,25 @@ impl Simulator {
                 && me.assoc_missing_elem_value(&n).is_some()
         };
         if let Some(an) = self.expr_assoc_name(expr).filter(|_| !elem_bit(self)) {
+            if self.is_associative_array(&an) {
+                let Some(key) = self.eval_assoc_key(&an, index) else {
+                    self.warn_invalid_assoc_index(&an);
+                    return false;
+                };
+                let fitted = self.fit_assoc_elem_val(&an, val.clone());
+                let changed = self.assoc_set_scalar(&an, key, fitted);
+                if changed {
+                    self.touch_queue(&an);
+                }
+                return changed;
+            }
             let idx_val = self.eval_expr(index);
             let idx_str = self.assoc_key_str(&an, &idx_val);
             let elem_name = Self::name_with_key(&an, &idx_str);
             let is_fixed_array = self.module.arrays.contains_key(&an)
                 && !self.module.dynamic_arrays.contains(&an)
                 && !self.module.queue_vars.contains(&an);
-            if !self.is_associative_array(&an) && !is_fixed_array
-                && self.prepare_sequence_write(&an, &idx_val).is_none()
-            {
+            if !is_fixed_array && self.prepare_sequence_write(&an, &idx_val).is_none() {
                 return false;
             }
             // §10.7: fit to the DECLARED element width when one was
@@ -811,20 +842,11 @@ impl Simulator {
                 },
                 _ => self.fit_block_local_array_elem(&an, &elem_name, val.clone()),
             };
-            // The element takes its declared signedness, not the RHS's
-            // (`byte m[int]; m[k] = 8'hF0` is -16).
-            if let Some(sg) = self
-                .assoc_elem_signed(&an)
-                .filter(|_| !fitted.is_real && self.is_associative_array(&an))
-            {
-                fitted.is_signed = sg;
-            } else if !self.is_associative_array(&an) {
-                // §7.10/§10.7: a queue or dynamic-array element takes the
-                // element type (an `int unsigned` element of -1 is 2**32-1).
-                fitted = self.fit_queue_push_elem(&an, fitted);
-                if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
-                    fitted = self.fit_signed_class_coll_elem(&an, fitted);
-                }
+            // §7.10/§10.7: a queue or dynamic-array element takes the
+            // element type (an `int unsigned` element of -1 is 2**32-1).
+            fitted = self.fit_queue_push_elem(&an, fitted);
+            if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
+                fitted = self.fit_signed_class_coll_elem(&an, fitted);
             }
             let changed = self.signals.get(&elem_name) != Some(&fitted);
             self.signals.insert(elem_name, fitted);
@@ -849,12 +871,28 @@ impl Simulator {
                 let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
                 if let Some((shape, _w)) = self.module.arrays_nd.get(&*base_name).cloned() {
                     if rev_idxs.len() == shape.len() {
-                        let mut name = base_name.clone();
-                        for i in (0..rev_idxs.len()).rev() {
-                            let v = self.eval_expr(rev_idxs[i]).to_u64().unwrap_or(0) as i64;
-                            name = std::borrow::Cow::Owned(format!("{}[{}]", name, v));
+                        // §7.4.6: any X/Z or out-of-bounds index writes nothing.
+                        let mut name = base_name.to_string();
+                        for (ix, &(left, right)) in rev_idxs.iter().rev().zip(&shape) {
+                            let Some(v) = self.eval_expr(ix).to_index() else {
+                                return false;
+                            };
+                            if !(left.min(right)..=left.max(right)).contains(&v) {
+                                return false;
+                            }
+                            name.push('[');
+                            Self::push_i64(&mut name, v);
+                            name.push(']');
                         }
-                        if let Some(&id) = self.signal_name_to_id.get(name.as_ref()) {
+                        if let Some(id) = self
+                            .signal_name_to_id
+                            .get(name.as_str())
+                            .copied()
+                            .or_else(|| resolve_nd_array_elem_id(name.as_str(), &self.array_nd_first_id))
+                        {
+                            if is_packed_id(id) {
+                                return self.packed_store_value(id, val);
+                            }
                             let resized = self.fit_value_to_signal(id, val);
                             let changed = self.signal_table[id] != resized;
                             if changed {
@@ -868,20 +906,120 @@ impl Simulator {
                             }
                             return changed;
                         }
-                        let mut fitted = if self.name_is_shortreal(&base_name) {
-                            Value::from_f64(val.to_f64() as f32 as f64)
-                        } else {
-                            val.clone()
-                        };
-                        if self.name_is_two_state(&base_name) && fitted.has_xz() {
-                            fitted = fitted.to_two_state();
-                        }
-                        let changed = self.signals.get(&*name).is_none_or(|p| *p != fitted);
+                        let changed = self.signals.get(&name).is_none_or(|p| *p != *val);
                         if changed {
-                            self.signals.insert(name.to_string(), fitted);
+                            self.signals.insert(name.clone(), val.clone());
                             self.mark_dirty(&name);
                         }
                         return changed;
+                    }
+                } else if rev_idxs.len() >= 3 {
+                    // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
+                    let root = self.resolve_hier_name(hier);
+                    for split in 1..rev_idxs.len() {
+                        let mut pref = root.to_string();
+                        let mut oob = false;
+                        for ix in rev_idxs[rev_idxs.len() - split..].iter().rev() {
+                            if split == 1
+                                && let Some(&(lo, hi, _)) = self.module.arrays.get(pref.as_str())
+                            {
+                                if let Some(k) = self.eval_expr(ix).to_index()
+                                    && (lo.min(hi)..=lo.max(hi)).contains(&k)
+                                {
+                                    pref.push('[');
+                                    Self::push_i64(&mut pref, k);
+                                    pref.push(']');
+                                } else {
+                                    oob = true;
+                                    break;
+                                }
+                            } else if let Some(k) = self.eval_expr(ix).to_index() {
+                                pref.push('[');
+                                Self::push_i64(&mut pref, k);
+                                pref.push(']');
+                            } else {
+                                oob = true;
+                                break;
+                            }
+                        }
+                        if oob {
+                            return false;
+                        }
+                        let rem = rev_idxs.len() - split;
+                        if rem == 2 && let Some(&(rows, cols, _)) = self.module.arrays_2d.get(pref.as_str()) {
+                            let dyn_outer = self.module.dynamic_arrays.contains(pref.as_str());
+                            let (Some(i), Some(j)) = (
+                                self.eval_expr(rev_idxs[1]).to_index(),
+                                self.eval_expr(rev_idxs[0]).to_index(),
+                            ) else {
+                                return false;
+                            };
+                            let (olo, ohi) = if dyn_outer {
+                                (0, self.get_queue_size(&pref) as i64 - 1)
+                            } else {
+                                (rows.0.min(rows.1), rows.0.max(rows.1))
+                            };
+                            if i < olo || i > ohi || j < cols.0.min(cols.1) || j > cols.0.max(cols.1) {
+                                return false;
+                            }
+                            let elem_name = format!("{}[{}][{}]", pref, i, j);
+                            if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
+                                let resized = self.fit_value_to_signal(id, val);
+                                let changed = self.signal_table[id] != resized;
+                                if changed {
+                                    if !self.dirty_signals[id] {
+                                        self.dirty_signals[id] = true;
+                                        self.dirty_list.push(id);
+                                    }
+                                    self.dirty_any = true;
+                                    write_sig!(self, id, resized);
+                                    self.table_modified = true;
+                                }
+                                return changed;
+                            }
+                            let changed = self.signals.get(&elem_name).is_none_or(|p| *p != *val);
+                            if changed {
+                                self.signals.insert(elem_name, val.clone());
+                                self.touch_queue(&pref);
+                            }
+                            return changed;
+                        }
+                        if let Some((shape, _)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                            && rem == shape.len()
+                        {
+                            let mut elem_name = pref.clone();
+                            for (ix, &(l, r)) in rev_idxs[..rem].iter().rev().zip(&shape) {
+                                let Some(v) = self.eval_expr(ix).to_index() else {
+                                    return false;
+                                };
+                                if !(l.min(r)..=l.max(r)).contains(&v) {
+                                    return false;
+                                }
+                                elem_name.push('[');
+                                Self::push_i64(&mut elem_name, v);
+                                elem_name.push(']');
+                            }
+                            if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
+                                let resized = self.fit_value_to_signal(id, val);
+                                let changed = self.signal_table[id] != resized;
+                                if changed {
+                                    if !self.dirty_signals[id] {
+                                        self.dirty_signals[id] = true;
+                                        self.dirty_list.push(id);
+                                    }
+                                    self.dirty_any = true;
+                                    write_sig!(self, id, resized);
+                                    self.table_modified = true;
+                                }
+                                return changed;
+                            }
+                            let changed = self.signals.get(&elem_name).is_none_or(|p| *p != *val);
+                            if changed {
+                                self.signals.insert(elem_name, val.clone());
+                                self.mark_dirty(&pref);
+                            }
+                            return changed;
+                        }
                     }
                 }
                 // §7.4.5 / §11.5.1: one index MORE than a 2-D/N-D array has
@@ -1115,7 +1253,19 @@ impl Simulator {
                         return false;
                     }
                     let elem_name = format!("{}[{}][{}]", name, i, j);
-                    if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
+                    if let Some(id) = self
+                        .signal_name_to_id
+                        .get(elem_name.as_str())
+                        .copied()
+                        .or_else(|| {
+                            (!self.module.dynamic_arrays.contains(&*name))
+                                .then(|| resolve_nd_array_elem_id(elem_name.as_str(), &self.array_nd_first_id))
+                                .flatten()
+                        })
+                    {
+                        if is_packed_id(id) {
+                            return self.packed_store_value(id, val);
+                        }
                         let resized = self.fit_value_to_signal(id, val);
                         let changed = self.signal_table[id] != resized;
                         if changed {
@@ -1387,11 +1537,8 @@ impl Simulator {
                             if piece.has_xz() && self.class_prop_two_state(h, &prop) {
                                 piece = piece.to_two_state();
                             }
-                            let mut nv = cur.clone();
-                            for i in 0..(w as usize) {
-                                nv.set_bit(lsb as usize + i, piece.get_bit(i));
-                            }
-                            let changed = nv != cur;
+                            let mut nv = cur;
+                            let changed = nv.copy_bits_from(lsb as usize, &piece, 0, w as usize);
                             if changed {
                                 if let Some(Some(inst)) = self.heap.get_mut(h) {
                                     inst.properties.insert(prop, nv);
@@ -1441,21 +1588,44 @@ impl Simulator {
                     }
                 }
             }
-            let idx_val = self.eval_expr(index);
-            // §7.8.2: an associative index containing x/z is invalid.
-            // The write is ignored (with a warning) — it must not fold
-            // the unknown bits away and clobber a real element.
-            if self.is_associative_array(&name) && idx_val.has_xz() {
-                self.warn_invalid_assoc_index(&name);
-                return false;
+            if self.is_associative_array(&name) {
+                let Some(key) = self.eval_assoc_key(&name, index) else {
+                    self.warn_invalid_assoc_index(&name);
+                    return false;
+                };
+                let elem_is_string = self.is_string_collection(&name);
+                let mut fitted = if elem_is_string || val.is_real {
+                    self.fit_assoc_elem_val(&name, val.clone())
+                } else {
+                    let fitted0 = self.fit_assoc_elem_val(&name, val.clone());
+                    let elem_name = format!("{}[{}]", name, key.to_canon_string());
+                    let mut fitted1 = self.fit_block_local_array_elem(&name, &elem_name, fitted0);
+                    if fitted1.has_xz() && self.is_assoc_elem_two_state(&name) {
+                        fitted1 = fitted1.to_two_state();
+                    }
+                    if let Some(sg) = self.assoc_elem_signed(&name) {
+                        fitted1.is_signed = sg;
+                    }
+                    fitted1
+                };
+                if val.is_real && !elem_is_string {
+                    if let Some(w) = self.assoc_store_ctx_width(&name) {
+                        fitted = Self::real_to_int(val.to_f64(), w);
+                        if let Some(sg) = self.assoc_elem_signed(&name) {
+                            fitted.is_signed = sg;
+                        }
+                    }
+                }
+                let changed = self.assoc_set_scalar(&name, key, fitted);
+                if changed {
+                    self.touch_queue(&name);
+                }
+                return changed;
             }
-            let idx_str = if self.is_associative_array(&name) {
-                self.assoc_key_str(&name, &idx_val)
-            } else {
-                idx_val.to_u64().unwrap_or(0).to_string()
-            };
+            let idx_val = self.eval_expr(index);
+            let idx_str = idx_val.to_u64().unwrap_or(0).to_string();
             // Check if this is an array element assignment
-            if self.module.arrays.contains_key(&*name) || self.is_associative_array(&name) {
+            if self.module.arrays.contains_key(&*name) {
                 // Compact-resolver fast path for 1D arrays: compute
                 // signal_id directly without `format!()` + HashMap
                 // lookup. Required for correctness now that 1D
@@ -1508,7 +1678,14 @@ impl Simulator {
                 // recorded width is only the elaborator's placeholder,
                 // and fitting to it would chop the text.
                 let elem_is_string = self.is_string_collection(&name);
-                let mut fitted = match self.assoc_elem_width(&name) {
+                let ew_opt = self.assoc_elem_width(&name).or_else(|| {
+                    self.module
+                        .arrays
+                        .get(&*name)
+                        .map(|t| t.2)
+                        .filter(|&w| w > 0)
+                });
+                let mut fitted = match ew_opt {
                     Some(w) if (w != val.width || val.is_fill) && !val.is_real && !elem_is_string => {
                         val.resize_for_assign(w)
                     }
@@ -1531,6 +1708,15 @@ impl Simulator {
                     !fitted.is_real && !elem_is_string && self.is_associative_array(&name)
                 }) {
                     fitted.is_signed = sg;
+                } else if !fitted.is_real && !elem_is_string && !self.is_associative_array(&name) {
+                    if let Some((_, is_signed, is_two_state)) = self.integral_queue_elem(&name) {
+                        if is_two_state && fitted.has_xz() {
+                            fitted = fitted.to_two_state();
+                        }
+                        fitted.is_signed = is_signed;
+                    } else if !fitted.is_signed && self.signed_class_coll(&name) {
+                        fitted = self.fit_signed_class_coll_elem(&name, fitted);
+                    }
                 } else if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&name) {
                     fitted = self.fit_signed_class_coll_elem(&name, fitted);
                 }
@@ -1632,11 +1818,14 @@ impl Simulator {
                         return false;
                     };
                     if lo + (elem_w as usize) <= total_w as usize {
-                        let prev = cur.clone();
-                        for i in 0..(elem_w as usize) {
-                            cur.set_bit(lo + i, piece.get_bit(i));
-                        }
-                        let changed = cur != prev;
+                        let changed = if let Some(c) = self.splice_signal_bits(id, lo, &piece) {
+                            if c {
+                                self.mark_dirty(&pkey);
+                            }
+                            return c;
+                        } else {
+                            cur.copy_bits_from(lo, &piece, 0, elem_w as usize)
+                        };
                         if changed {
                             self.signal_table[id] = cur;
                             self.sync_mirror(id);
@@ -1672,11 +1861,7 @@ impl Simulator {
                                 return false;
                             };
                             if lo + (elem_w as usize) <= cur.width as usize {
-                                let prev = cur.clone();
-                                for i in 0..(elem_w as usize) {
-                                    cur.set_bit(lo + i, piece.get_bit(i));
-                                }
-                                let changed = cur != prev;
+                                let changed = cur.copy_bits_from(lo, &piece, 0, elem_w as usize);
                                 if changed {
                                     self.set_signal_value_by_name(&key, cur);
                                 }
@@ -1714,11 +1899,16 @@ impl Simulator {
                                     }
                                     let lo = (field_off as usize) + idx * (elem_w as usize);
                                     if lo + (elem_w as usize) <= total_w as usize {
-                                        let prev = cur.clone();
-                                        for i in 0..(elem_w as usize) {
-                                            cur.set_bit(lo + i, piece.get_bit(i));
-                                        }
-                                        let changed = cur != prev;
+                                        let changed = if let Some(c) =
+                                            self.splice_signal_bits(sid, lo, &piece)
+                                        {
+                                            if c {
+                                                self.mark_dirty(struct_var);
+                                            }
+                                            return c;
+                                        } else {
+                                            cur.copy_bits_from(lo, &piece, 0, elem_w as usize)
+                                        };
                                         if changed {
                                             self.signal_table[sid] = cur;
                                             self.sync_mirror(sid);

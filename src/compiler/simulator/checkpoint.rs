@@ -53,7 +53,10 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: BlockScopeSave::static_hidden keeps each hidden static's position.
 // Per-frame VifAliasFrame, prop_vif_bindings, pending_vif_return, and LoopVarSnapshot replace flat vif keys.
 // Dynamic dependency masks, their controller tables and wide case-selector offsets.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x28";
+// §7.2-§7.10: Simulator::assoc_tables, ::queue_elem_ids, ::detached_qref_vals, ::next_qref_id,
+// ::mixed_local_two_state, ::tagged_union_strings, ::packed_seg_deps / ::packed_seg_dirty /
+// ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x29";
 
 #[derive(Default)]
 struct Session {
@@ -961,6 +964,8 @@ impl Simulator {
         // Open handles of a `$restart` close first.
         self.flush_file_writes();
         self.file_handles.clear();
+        self.file_errors.clear();
+        self.last_fopen_error = None;
         let mut fields: std::collections::VecDeque<_> = file.fields.into();
         with_session(|| -> Result<(), String> {
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
@@ -1237,6 +1242,7 @@ checkpoint_state!(
     active_force_skips,
     active_task_pids,
     active_union_tag,
+    tagged_union_strings,
     adopted_pids,
     annex_n_seed,
     any_struct_formal_markers,
@@ -1254,6 +1260,10 @@ checkpoint_state!(
     assoc_elem_colls,
     assoc_keys_cache,
     assoc_static_keys_cache,
+    assoc_tables,
+    detached_qref_vals,
+    next_qref_id,
+    queue_elem_ids,
     await_waiters,
     bit_sens_pending,
     block_scope_saves,
@@ -1535,6 +1545,10 @@ checkpoint_state!(
     output,
     p_top_level,
     packed,
+    packed_wide_nba,
+    packed_seg_deps,
+    packed_seg_dirty,
+    dirty_packed_segs,
     packed_array_copy_values,
     packed_blocking_fill_collapses,
     par_cal_seq_insns,
@@ -1695,6 +1709,7 @@ checkpoint_state!(
     struct_root_names_built,
     stuck_clock_aborted,
     sva_preponed,
+    sva_preponed_names,
     sva_preponed_slot,
     sva_sites,
     sync_name_pool,
@@ -1773,6 +1788,7 @@ checkpoint_state!(
     module.assoc_defaults,
     module.assoc_elem_widths,
     module.assoc_index_widths,
+    module.assoc_key_struct_types,
     module.assoc_key_type_names,
     module.associative_arrays,
     module.coll_shapes,
@@ -1791,6 +1807,7 @@ checkpoint_state!(
     module.typedefs,
     module.unpacked_decl_dims,
     module.var_decl_types,
+    module.wildcard_assoc_arrays,
 );
 
 /// `XEZIM_CKPT_AUDIT=<file>`: the digest of each field of the simulator,

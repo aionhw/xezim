@@ -1417,11 +1417,8 @@ impl Simulator {
             if param_name == caller_name {
                 continue; // identity binding — the keys ARE the caller's
             }
-            let prefix = format!("{}[", param_name);
-            let keys: Vec<String> = self.signals.keys_with_elem_prefix(&prefix);
-            for k in keys {
-                self.signals.remove(&k);
-            }
+            self.assoc_clear(&param_name, true);
+            class_metadata!(self.assoc_tables, remove(&param_name));
             class_metadata!(self.module.associative_arrays, remove(&param_name));
             if !self.module.assoc_defaults.is_empty() {
                 class_metadata!(self.module.assoc_defaults, remove(&param_name));
@@ -1859,6 +1856,7 @@ impl Simulator {
             packed_dimensions: self.module.packed_full_dims.get(name).map(|d| d.to_vec()),
             class_type: self.var_class_types.get(name).cloned(),
             typedef_type: self.var_typedef_types.get(name).cloned(),
+            mixed_packed: self.mixed_packed_vars.contains(name),
         }
     }
 
@@ -1870,6 +1868,8 @@ impl Simulator {
         class_metadata!(self.module.packed_full_dims, remove(name));
         class_metadata!(self.var_class_types, remove(name));
         class_metadata!(self.var_typedef_types, remove(name));
+        class_metadata!(self.mixed_packed_vars, remove(name));
+        class_metadata!(self.mixed_local_two_state, remove(name));
     }
 
     /// The `packed_signal_elem_widths` part of `clear_formal_metadata`.
@@ -2058,6 +2058,7 @@ impl Simulator {
                     .map(|d| d.to_vec()),
                 class_type: class_metadata!(self.var_class_types, remove(name)),
                 typedef_type: class_metadata!(self.var_typedef_types, remove(name)),
+                mixed_packed: class_metadata!(self.mixed_packed_vars, remove(name)),
             },
         }
     }
@@ -2121,6 +2122,8 @@ impl Simulator {
         class_metadata!(self.signed_signals, remove(name));
         class_metadata!(self.real_signals, remove(name));
         class_metadata!(self.string_signals, remove(name));
+        class_metadata!(self.mixed_packed_vars, remove(name));
+        class_metadata!(self.mixed_local_two_state, remove(name));
     }
 
     /// A declared type whose registration is only its width and signedness:
@@ -2242,6 +2245,13 @@ impl Simulator {
         put_shared!(packed_full_dims, saved.packed_dimensions);
         put!(var_class_types, saved.class_type);
         put!(var_typedef_types, saved.typedef_type);
+        if saved.mixed_packed {
+            class_metadata!(self.mixed_packed_vars, insert(name.to_string()));
+            self.refresh_mixed_local_two_state(name);
+        } else {
+            class_metadata!(self.mixed_packed_vars, remove(name));
+            class_metadata!(self.mixed_local_two_state, remove(name));
+        }
     }
 
     /// §7.4.1/§13.5: a plain vector formal or return variable of a class
@@ -2408,6 +2418,12 @@ impl Simulator {
                 self.module.packed_struct_fields,
                 insert(name.to_string(), fields)
             );
+        }
+        if self.packed_type_is_mixed(dt) {
+            class_metadata!(self.mixed_packed_vars, insert(name.to_string()));
+            self.set_mixed_local_two_state(name, dt);
+        } else {
+            class_metadata!(self.mixed_local_two_state, remove(name));
         }
     }
 
@@ -2740,28 +2756,7 @@ impl Simulator {
         if su.packed || su.tagged || !matches!(su.kind, crate::ast::types::StructUnionKind::Union) {
             return None;
         }
-        let mut out = Vec::new();
-        for member in &su.members {
-            let w = super::elaborate::resolve_type_width(
-                &member.data_type,
-                Some(&m.parameters),
-                Some(&m.typedefs),
-            );
-            let subs = super::elaborate::packed_struct_field_layout(
-                &member.data_type,
-                &m.parameters,
-                &m.typedefs,
-                &m.typedef_types,
-            )
-            .unwrap_or_default();
-            for d in &member.declarators {
-                out.push((d.name.name.clone(), 0, w));
-                for (sn, so, sw) in &subs {
-                    out.push((format!("{}.{}", d.name.name, sn), *so, *sw));
-                }
-            }
-        }
-        Some(out)
+        super::elaborate::flatten_struct_fields(dt, &m.parameters, &m.typedefs, &m.typedef_types)
     }
 
     fn apply_default_formal_outputs(&mut self, bindings: &[(String, Expression)]) {
@@ -3546,7 +3541,7 @@ impl Simulator {
             alias_map.extend([marker]);
             self.ref_park_flags |= super::ref_aliases::REF_PARK_LEAVES;
         }
-        if alias_map.values().any(|s| s.ends_with(']')) {
+        if alias_map.values().any(|s| Self::is_ref_elem_storage(s)) {
             self.ref_park_flags |= super::ref_aliases::REF_PARK_ELEMS;
         }
         // An aliased ref writes through during the call — a return copy-out

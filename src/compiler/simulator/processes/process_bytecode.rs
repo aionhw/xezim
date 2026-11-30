@@ -330,11 +330,7 @@ impl Simulator {
             compiler.set_params(&self.module.parameters);
             compiler.set_param_leaf_idx(self.param_leaf_index());
             compiler.set_cast_widths(&self.cast_widths);
-            compiler.set_packed_struct_fields(
-                self.bc_packed_fields
-                    .as_ref()
-                    .unwrap_or(&self.module.packed_struct_fields),
-            );
+            compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
             compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
             compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
             compiler.set_typedef_types(&self.module.typedef_types);
@@ -342,15 +338,12 @@ impl Simulator {
             compiler.set_assoc_arrays(&self.module.associative_arrays);
             compiler.set_packed_full_dims(&self.module.packed_full_dims);
             Self::set_pattern_type_tables(&self.module, &mut compiler);
-            compiler.set_packed_struct_fields(
-                self.bc_packed_fields
-                    .as_ref()
-                    .unwrap_or(&self.module.packed_struct_fields),
-            );
+            compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
             compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
             compiler.set_arrays_2d(&self.module.arrays_2d);
             compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
             compiler.set_array_first_id(&self.array_first_id);
+            compiler.set_array_nd_first_id(&self.array_nd_first_id);
             compiler.set_string_signals(&self.module.string_signals);
             compiler.set_signal_real(&self.signal_real);
             compiler.set_signal_two_state(&self.signal_two_state);
@@ -514,6 +507,13 @@ impl Simulator {
                 else_expr,
             } => pure(condition) && pure(then_expr) && pure(else_expr),
             ExprKind::Concatenation(xs) => xs.iter().all(pure),
+            ExprKind::AssignmentPattern(items) => items.iter().all(|it| match it {
+                crate::ast::expr::AssignmentPatternItem::Ordered(x)
+                | crate::ast::expr::AssignmentPatternItem::Named(_, x)
+                | crate::ast::expr::AssignmentPatternItem::Typed(_, x)
+                | crate::ast::expr::AssignmentPatternItem::Default(x) => pure(x),
+                crate::ast::expr::AssignmentPatternItem::Keyed(k, x) => pure(k) && pure(x),
+            }),
             ExprKind::Replication { count, exprs } => pure(count) && exprs.iter().all(pure),
             ExprKind::Index { expr, index } => pure(expr) && pure(index),
             ExprKind::RangeSelect {
@@ -607,11 +607,7 @@ impl Simulator {
             compiler.set_params(&self.module.parameters);
             compiler.set_param_leaf_idx(self.param_leaf_index());
             compiler.set_cast_widths(&self.cast_widths);
-            compiler.set_packed_struct_fields(
-                self.bc_packed_fields
-                    .as_ref()
-                    .unwrap_or(&self.module.packed_struct_fields),
-            );
+            compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
             compiler.set_packed_elem_widths(&self.module.packed_signal_elem_widths);
             compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
             compiler.set_typedef_types(&self.module.typedef_types);
@@ -623,6 +619,7 @@ impl Simulator {
             compiler.set_arrays_2d(&self.module.arrays_2d);
             compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
             compiler.set_array_first_id(&self.array_first_id);
+            compiler.set_array_nd_first_id(&self.array_nd_first_id);
             compiler.set_string_signals(&self.module.string_signals);
             compiler.set_signal_real(&self.signal_real);
             compiler.set_signal_two_state(&self.signal_two_state);

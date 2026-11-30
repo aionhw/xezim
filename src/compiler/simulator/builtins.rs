@@ -24,6 +24,7 @@ pub(super) struct StochasticQueue {
     pub(super) sum_interarrival: i128,
     pub(super) max_len_seen: usize,
     pub(super) shortest_wait_ever: Option<i64>,
+    /// Legacy field retained only for checkpoint format compatibility.
     pub(super) longest_wait_queued: Option<i64>,
     pub(super) sum_wait_removed: i128,
     pub(super) count_wait_removed: u64,

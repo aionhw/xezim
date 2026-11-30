@@ -910,3 +910,46 @@ fn busy_time_steps_do_not_keep_their_event_buffers() {
     let largest = sim.event_queue.wheel.iter().map(|slot| slot.capacity()).max();
     assert!(largest.unwrap() <= 64, "slot capacity {largest:?}");
 }
+
+// §7.10.3: once an element of a queue of objects was bound to a `ref`
+// formal, popping later elements must not keep their values (and the
+// objects they hold) alive after the call has returned.
+#[test]
+fn queue_element_ref_does_not_retain_popped_objects() {
+    if super::heap_gc::class_gc_mode() == super::heap_gc::ClassGcMode::Off {
+        return;
+    }
+    let sim = crate::simulate(
+        r#"
+        class Obj; int v; int pad[16]; function new(int x); v = x; endfunction endclass
+        module top;
+          Obj q[$];
+          task automatic touch(ref Obj o); o.v++; endtask
+          initial begin
+            Obj t;
+            t = new(0); q.push_back(t);
+            touch(q[0]);
+            for (int i = 0; i < 40000; i++) begin
+              t = new(i); q.push_back(t);
+              t = q.pop_front();
+              if (i % 100 == 0) #1;
+            end
+            if (q.size() != 1 || q[0].v != 39999) $fatal(1, "queue contents lost");
+            $display("QREF_PASS");
+            $finish;
+          end
+        endmodule
+    "#,
+        100_000,
+    )
+    .expect("queue ref churn");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("QREF_PASS")));
+    assert!(sim.detached_qref_vals.is_empty(), "detached values kept");
+    assert!(sim.queue_elem_ids.is_empty(), "element ids still tracked");
+    let live = sim.heap.iter().filter(|o| o.is_some()).count();
+    assert!(
+        live < 15_000,
+        "{live} objects still live after 40000 allocations"
+    );
+}

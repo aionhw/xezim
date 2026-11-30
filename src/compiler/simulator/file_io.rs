@@ -3,28 +3,76 @@
 use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
+use std::io::{self, Read};
+
+const BAD_FILE_DESCRIPTOR: (i32, &str) = (9, "Bad file descriptor");
+
+/// §21.3.7: the error code and the description `$ferror` reports. The text is
+/// the C library's description (`No such file or directory`), without the
+/// ` (os error N)` that Rust's `Display` appends.
+fn os_error_status(e: &io::Error, default_code: i32) -> (i32, String) {
+    let text = e.to_string();
+    match e.raw_os_error() {
+        Some(code) => {
+            let suffix = format!(" (os error {code})");
+            let trimmed = text.strip_suffix(suffix.as_str()).map(str::to_owned);
+            (code, trimmed.unwrap_or(text))
+        }
+        None => (default_code, text),
+    }
+}
+
+/// A successful operation clears the descriptor's error. Every byte `$fgetc`
+/// reads and every `$fdisplay` lands here, and the table is almost always
+/// empty, so look before hashing the key.
+fn clear_file_error_in(errors: &mut HashMap<i32, (i32, String)>, fd: i32) {
+    if !errors.is_empty() {
+        errors.remove(&fd);
+    }
+}
+
+fn update_file_error<T>(errors: &mut HashMap<i32, (i32, String)>, fd: i32, result: &io::Result<T>) {
+    match result {
+        Ok(_) => clear_file_error_in(errors, fd),
+        Err(e) => {
+            errors.insert(fd, os_error_status(e, 5));
+        }
+    }
+}
 
 /// File input advances only as far as the current directive requires. A
 /// nonmatching byte stays available to subsequent scans and other file reads.
 enum ScanInput<'a> {
     Text(std::iter::Peekable<std::str::Chars<'a>>),
-    File(i32),
+    File(ScanFile),
+}
+
+struct ScanFile {
+    fd: i32,
+    failed: bool,
 }
 
 impl ScanInput<'_> {
     fn take_if(&mut self, sim: &mut Simulator, accept: impl FnOnce(char) -> bool) -> Option<char> {
         match self {
             Self::Text(chars) => chars.next_if(|&c| accept(c)),
-            Self::File(fd) => {
+            Self::File(file) => {
                 let mut byte = [0];
-                if sim.fread_bytes(*fd, &mut byte) == 0 {
+                let fd = file.fd;
+                if file.failed && sim.ungetc_buf.get(&fd).is_some_and(|b| !b.is_empty()) {
+                    file.failed = false;
+                }
+                if sim.fread_bytes(fd, &mut byte) == 0 {
+                    if sim.file_errors.contains_key(&fd) {
+                        file.failed = true;
+                    }
                     return None;
                 }
                 let c = char::from(byte[0]);
                 if accept(c) {
                     Some(c)
                 } else {
-                    sim.ungetc_buf.entry(*fd).or_default().push(byte[0]);
+                    sim.ungetc_buf.entry(fd).or_default().push(byte[0]);
                     None
                 }
             }
@@ -297,39 +345,34 @@ impl Simulator {
         }
     }
 
-    /// Read one line (through '\n', included) from `fd`, honoring the
-    /// ungetc pushback buffer. None at EOF.
-    pub(super) fn sv_read_line(&mut self, fd: i32) -> Option<String> {
-        use std::io::Read;
-        let mut out = String::new();
-        loop {
-            let mut got: Option<u8> = None;
-            if let Some(buf) = self.ungetc_buf.get_mut(&fd) {
-                if let Some(c) = buf.pop() {
-                    got = Some(c);
+    pub(super) fn read_file_byte(&mut self, fd: i32, track_eof: bool) -> Option<u8> {
+        if let Some(c) = self.ungetc_buf.get_mut(&fd).and_then(Vec::pop) {
+            self.clear_file_error(fd);
+            return Some(c);
+        }
+        let mut byte = [0];
+        let result = self.file_handles.get_mut(&fd)?.read(&mut byte);
+        match self.file_io_result(fd, result)? {
+            0 => {
+                if track_eof {
+                    self.file_eof.insert(fd);
                 }
+                None
             }
-            if got.is_none() {
-                if let Some(f) = self.file_handles.get_mut(&fd) {
-                    let mut b = [0u8; 1];
-                    if f.read(&mut b).unwrap_or(0) == 1 {
-                        got = Some(b[0]);
-                    } else {
-                        self.file_eof.insert(fd);
-                    }
-                }
-            }
-            match got {
-                Some(c) => {
-                    out.push(c as char);
-                    if c == b'\n' {
-                        break;
-                    }
-                }
-                None => break,
+            _ => Some(byte[0]),
+        }
+    }
+
+    /// Read through the newline, honoring the ungetc pushback buffer.
+    pub(super) fn sv_read_line(&mut self, fd: i32, track_eof: bool) -> Vec<u8> {
+        let mut line = Vec::new();
+        while let Some(c) = self.read_file_byte(fd, track_eof) {
+            line.push(c);
+            if c == b'\n' {
+                break;
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        line
     }
 
     /// §21.3.4 formatted input: match `fmt` against `src`, assigning matched
@@ -337,6 +380,31 @@ impl Simulator {
     /// first mismatch). Returns the number of conversions assigned.
     pub(super) fn sv_sscanf(&mut self, src: &str, fmt: &str, outs: &[Expression]) -> i64 {
         self.scan_format(&mut ScanInput::Text(src.chars().peekable()), fmt, outs)
+    }
+
+    fn scale_scanned_time(&self, raw: f64) -> f64 {
+        use super::elaborate::{round_time_units, scale_pow10};
+
+        if !raw.is_finite() {
+            return raw;
+        }
+        let (tf_units, tf_prec) = self.time_format.as_ref().map_or_else(
+            || (Self::secs_to_exp(self.tick_s), 0),
+            |&(units, prec, _, _)| (units, prec),
+        );
+        let (scope_unit_exp, _) = self.current_timescale_exp();
+        let shift = tf_units.saturating_sub(scope_unit_exp);
+        // Round in $timeformat units before converting to the scope's time
+        // unit (Tables 20-3 and 21-7). Skip overflowing intermediate counts.
+        if let Ok(prec) = i32::try_from(tf_prec)
+            && prec <= 308
+        {
+            let scaled = scale_pow10(raw, prec);
+            if scaled.is_finite() {
+                return scale_pow10(round_time_units(scaled), shift.saturating_sub(prec));
+            }
+        }
+        scale_pow10(raw, shift)
     }
 
     fn scan_format(&mut self, input: &mut ScanInput<'_>, fmt: &str, outs: &[Expression]) -> i64 {
@@ -383,7 +451,7 @@ impl Simulator {
                         }
                         Value::from_string(&text)
                     }
-                    'f' | 'e' | 'g' => {
+                    'f' | 'e' | 'g' | 't' | 'T' => {
                         // Table 21-7 (§21.3.4.3): a sign may start the field or
                         // follow the exponent marker. A point belongs to the
                         // mantissa, and each part must contain digits.
@@ -430,6 +498,11 @@ impl Simulator {
                         }
                         let Ok(value) = text.parse::<f64>() else {
                             break;
+                        };
+                        let value = if matches!(spec, 't' | 'T') {
+                            self.scale_scanned_time(value)
+                        } else {
+                            value
                         };
                         Value::from_f64(value)
                     }
@@ -488,10 +561,11 @@ impl Simulator {
                 break;
             }
         }
-        if let ScanInput::File(fd) = input {
-            if !completed_conversion && self.file_eof.contains(fd) {
-                return -1;
-            }
+        if let ScanInput::File(file) = input
+            && !completed_conversion
+            && (file.failed || self.file_eof.contains(&file.fd))
+        {
+            return -1;
         }
         assigned as i64
     }
@@ -515,11 +589,9 @@ impl Simulator {
         if !self.file_handles.contains_key(&fd) {
             return -1;
         }
-        self.scan_format(
-            &mut ScanInput::File(fd),
-            &fmt,
-            args.get(2..).unwrap_or_default(),
-        )
+        self.clear_file_error(fd);
+        let mut input = ScanInput::File(ScanFile { fd, failed: false });
+        self.scan_format(&mut input, &fmt, args.get(2..).unwrap_or_default())
     }
 
     pub(super) fn eval_file_handle_arg(&mut self, expr: &Expression) -> i32 {
@@ -586,6 +658,7 @@ impl Simulator {
         }
         let path = self.system_string_arg(&args[0]);
         if path.is_empty() {
+            self.last_fopen_error = Some((2, "No such file or directory".into()));
             return Value::zero(32);
         }
         // Buffered output reaches its file before this open can truncate or
@@ -628,7 +701,10 @@ impl Simulator {
         }
         let mut file = match opts.open(path) {
             Ok(f) => sv_file::SvFile::new(f, path, mode),
-            Err(_) => return Value::zero(32),
+            Err(e) => {
+                self.last_fopen_error = Some(os_error_status(&e, 2));
+                return Value::zero(32);
+            }
         };
         // A second handle on an open file: both write through, so their
         // writes land in program order.
@@ -648,10 +724,11 @@ impl Simulator {
                 Some(b) => {
                     self.file_handles.insert(b as i32, file);
                     self.file_eof.remove(&(b as i32));
+                    self.file_errors.remove(&(b as i32));
                     self.mcd_names.insert(b as i32, path.to_string());
                     Value::from_u64(1u64 << b, 32)
                 }
-                None => Value::zero(32), // too many open MCD channels
+                None => self.file_table_full(),
             }
         } else {
             // Allocate the lowest free FD index >= 3 (0/1/2 are STDIN/STDOUT/
@@ -665,11 +742,55 @@ impl Simulator {
                     let key = (0x8000_0000u32 | i) as i32;
                     self.file_handles.insert(key, file);
                     self.file_eof.remove(&key);
+                    self.file_errors.remove(&key);
                     Value::from_u64(0x8000_0000u64 | i as u64, 32)
                 }
-                None => Value::zero(32),
+                None => self.file_table_full(),
             }
         }
+    }
+
+    fn file_table_full(&mut self) -> Value {
+        self.last_fopen_error = Some((24, "Too many open files".into()));
+        Value::zero(32)
+    }
+
+    /// §21.3.7: status belongs to the most recent I/O operation on this FD.
+    pub(super) fn file_io_result<T>(&mut self, fd: i32, result: io::Result<T>) -> Option<T> {
+        update_file_error(&mut self.file_errors, fd, &result);
+        result.ok()
+    }
+
+    /// §21.3.7: a successful operation on `fd` leaves no error to report.
+    pub(super) fn clear_file_error(&mut self, fd: i32) {
+        clear_file_error_in(&mut self.file_errors, fd);
+    }
+
+    pub(super) fn ferror_impl(&mut self, args: &[Expression]) -> Value {
+        let raw = args
+            .first()
+            .map_or(0, |arg| self.eval_expr(arg).to_u64().unwrap_or(0) as u32);
+        let fd = raw as i32;
+        let status = if raw == 0 {
+            self.last_fopen_error
+                .as_ref()
+                .map_or(BAD_FILE_DESCRIPTOR, |(code, msg)| (*code, msg.as_str()))
+        } else if raw & 0x8000_0000 == 0
+            || (raw > 0x8000_0002 && !self.file_handles.contains_key(&fd))
+        {
+            BAD_FILE_DESCRIPTOR
+        } else {
+            self.file_errors
+                .get(&fd)
+                .map_or((0, ""), |(code, msg)| (*code, msg.as_str()))
+        };
+        let (code, message) = status;
+        if let Some(out) = args.get(1) {
+            self.assign_value(out, &Value::from_string(message));
+        }
+        let mut value = Value::from_u64(code as u32 as u64, 32);
+        value.is_signed = true;
+        value
     }
 
     pub(super) fn close_file_handle(&mut self, args: &[Expression]) -> Value {
@@ -693,6 +814,8 @@ impl Simulator {
             if let Some(mut f) = self.file_handles.remove(&k) {
                 let _ = f.flush();
             }
+            self.file_errors.remove(&k);
+            self.file_eof.remove(&k);
             self.ungetc_buf.remove(&k);
             self.mcd_names.remove(&k);
         }
@@ -753,18 +876,23 @@ impl Simulator {
                 // $write/$display: record for the test harness too.
                 self.record_output(payload.to_string());
                 self.stdout_write(payload);
+                self.clear_file_error(0x8000_0001u32 as i32);
             } else if ku == 0x8000_0002 {
                 // FD STDERR
                 let mut e = std::io::stderr();
-                let _ = e.write_all(&Self::sv_payload_bytes(payload));
-                let _ = e.flush();
+                let write = e.write_all(&Self::sv_payload_bytes(payload));
+                let flush = e.flush();
+                self.file_io_result(k, write.and(flush));
             } else if let Some(f) = self.file_handles.get_mut(&k) {
                 // Byte-exact (Latin-1) so `%c` round-trips every byte value
                 // through a file — see `sv_payload_bytes`.
-                let _ = f.write_all(&Self::sv_payload_bytes(payload));
+                let result = f.write_all(&Self::sv_payload_bytes(payload));
                 self.file_writes_pending |= f.has_pending();
+                self.file_io_result(k, result);
+            } else if ku == 0x8000_0000 {
+                let (code, message) = BAD_FILE_DESCRIPTOR;
+                self.file_errors.insert(k, (code, message.into()));
             }
-            // else: closed/unknown fd (e.g. STDIN) → silently drop.
         }
     }
 
@@ -775,8 +903,9 @@ impl Simulator {
     pub(super) fn flush_channels(&mut self, raw: i32) {
         if raw == 0 {
             // $fflush() / $fflush(0): flush every open file and stdout.
-            for f in self.file_handles.values_mut() {
-                let _ = f.flush();
+            for (&k, f) in &mut self.file_handles {
+                let result = f.flush();
+                update_file_error(&mut self.file_errors, k, &result);
             }
             self.file_writes_pending = false;
             self.flush_stdout();
@@ -787,9 +916,10 @@ impl Simulator {
                     self.flush_stdout();
                 } else if ku == 0x8000_0002 {
                     let mut err = std::io::stderr();
-                    let _ = err.flush();
+                    self.file_io_result(k, err.flush());
                 } else if let Some(f) = self.file_handles.get_mut(&k) {
-                    let _ = f.flush();
+                    let result = f.flush();
+                    self.file_io_result(k, result);
                 }
             }
         }
@@ -799,8 +929,10 @@ impl Simulator {
         if !self.file_writes_pending {
             return;
         }
-        for f in self.file_handles.values_mut() {
-            let _ = f.write_out();
+        for (&fd, f) in &mut self.file_handles {
+            if f.has_pending() {
+                update_file_error(&mut self.file_errors, fd, &f.write_out());
+            }
         }
         self.file_writes_pending = false;
     }
@@ -810,7 +942,6 @@ impl Simulator {
     /// Pending pushback (`$ungetc`, or the unread tail of a partially
     /// matched `$fscanf` line) is consumed first, like C stdio.
     pub(super) fn fread_bytes(&mut self, fd: i32, buf: &mut [u8]) -> usize {
-        use std::io::Read;
         // Pushback first: bytes `$fscanf` returned to the stream (and
         // `$ungetc`'s) must come back before anything the OS file holds —
         // C stdio reads consume ungetc'd characters first. Without this,
@@ -828,6 +959,7 @@ impl Simulator {
             // Data was available, so the end-of-file flag a previous read
             // may have raised no longer holds.
             self.file_eof.remove(&fd);
+            self.clear_file_error(fd);
         }
         if got == buf.len() {
             return got; // filled entirely from pushback
@@ -838,16 +970,21 @@ impl Simulator {
         let mut hit_end = false;
         while got < buf.len() {
             match f.read(&mut buf[got..]) {
-                Ok(0) | Err(_) => {
+                Ok(0) => {
                     hit_end = true;
                     break;
                 }
                 Ok(n) => got += n,
+                Err(e) => {
+                    update_file_error(&mut self.file_errors, fd, &Err::<(), _>(e));
+                    return got;
+                }
             }
         }
         if hit_end {
             self.file_eof.insert(fd);
         }
+        self.clear_file_error(fd);
         got
     }
 
@@ -879,7 +1016,10 @@ impl Simulator {
         let fd = self.eval_file_handle_arg(&args[1]);
         // Memory destination?
         if let Some(mem_name) = self.resolve_array_name_from_expr(&args[0]) {
-            if let Some((lo, hi, width)) = self.module.arrays.get(&mem_name).copied() {
+            if let Some((lo, hi, width)) = self.one_dim_memory_bounds(&mem_name) {
+                if hi < lo && self.module.dynamic_arrays.contains(&mem_name) {
+                    return Value::zero(32);
+                }
                 let min_idx = lo.min(hi);
                 let max_idx = lo.max(hi);
                 let start = if args.len() >= 3 {
@@ -1022,6 +1162,18 @@ impl Simulator {
             .find_map(|n| is_mem(n).map(|m| (n.to_string(), m)))
     }
 
+    /// Bounds `(lo, hi, width)` for a 1-D fixed or dynamic/queue memory target.
+    /// For dynamic arrays/queues, uses the live allocated size (returning `hi < lo` when empty).
+    fn one_dim_memory_bounds(&self, name: &str) -> Option<(i64, i64, u32)> {
+        let &(lo, hi, width) = self.module.arrays.get(name)?;
+        if self.module.dynamic_arrays.contains(name) {
+            let size = self.get_queue_size(name) as i64;
+            Some((0, size - 1, width))
+        } else {
+            Some((lo, hi, width))
+        }
+    }
+
     /// The memory a `$readmem*` / `$writemem*` call names. A target that
     /// names no memory is an error; report it rather than skip the call
     /// silently.
@@ -1037,7 +1189,7 @@ impl Simulator {
             return Some(t);
         }
         if let Some(name) = self.resolve_array_name_from_expr(arg) {
-            if let Some(&(lo, hi, width)) = self.module.arrays.get(&name) {
+            if let Some((lo, hi, width)) = self.one_dim_memory_bounds(&name) {
                 return Some(MemoryTaskTarget {
                     name,
                     lo: lo.into(),
@@ -1189,9 +1341,7 @@ impl Simulator {
     /// whether the element changed.
     fn assoc_memory_store(&mut self, name: &str, addr: i128, mut val: Value) -> bool {
         // Two's complement bits of a negative address, and an unsigned one
-        // above `i64::MAX` as it is: the key text takes the index type. An
-        // index type wider than 64 bits takes all 128 bits of the address,
-        // which are an unsigned key's own even with the top one set.
+        // above `i64::MAX` as it is: stored in `assoc_tables` via `AssocKey`.
         let (kw, signed) = self.assoc_index_width_for(name).unwrap_or((64, true));
         let mut key = if kw > 64 {
             Value::from_u128(addr as u128, 128)
@@ -1199,7 +1349,9 @@ impl Simulator {
             Value::from_u64(addr as u64, 64)
         };
         key.is_signed = signed && addr < 0;
-        let elem = Self::name_with_key(name, &self.assoc_key_str(name, &key));
+        let Some(ak) = self.assoc_key_from_val(name, &key) else {
+            return false;
+        };
         if let Some(signed) = self.assoc_elem_signed(name) {
             val.is_signed = signed;
         }
@@ -1212,9 +1364,8 @@ impl Simulator {
         {
             val = val.to_two_state();
         }
-        let changed = self.signals.get(&elem) != Some(&val);
-        self.signals.insert(elem, val);
-        changed
+        let fitted = self.fit_assoc_elem_val(name, val);
+        self.assoc_set_scalar(name, ak, fitted)
     }
 
     /// [`member_chain_as_hier_ident`] with each select folded into its
@@ -1381,6 +1532,7 @@ impl Simulator {
         let step: i128 = if start <= end_addr { 1 } else { -1 };
         let min_idx = lo.min(hi);
         let max_idx = lo.max(hi);
+        let empty_dyn = !assoc && hi < lo && self.module.dynamic_arrays.contains(&mem_name);
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(e) => {
@@ -1427,7 +1579,7 @@ impl Simulator {
                     continue;
                 }
                 next_addr = addr.checked_add(step);
-                if addr >= min_idx && addr <= max_idx {
+                if !empty_dyn && addr >= min_idx && addr <= max_idx {
                     let val = Value::from_str_radix(&digits, radix, width);
                     if assoc {
                         assoc_changed |=
@@ -1555,20 +1707,64 @@ impl Simulator {
                 .assoc_index_width_for(&mem_name)
                 .filter(|&(kw, _)| kw > 64);
             let mut words: Vec<(i128, Value)> = Vec::new();
-            for key in self.assoc_top_level_keys_shared(&mem_name).iter() {
-                // The hex digits of a wide key are its index type's bits.
-                let parsed = match wide_key {
-                    Some(kt) => Self::memory_file_address(key, kt).map(|a| key_order(a, bias)),
-                    None => key.parse::<i128>().ok(),
-                };
-                let Some(addr) = parsed else {
-                    continue;
-                };
-                if addr < from || addr > to {
-                    continue;
+            if let Some(table) = self.assoc_tables.get(&mem_name) {
+                for (ak, entry) in &table.entries {
+                    let parsed = match ak {
+                        super::assoc_store::AssocKey::Int64(i) => {
+                            Some(key_order(i128::from(*i), bias))
+                        }
+                        super::assoc_store::AssocKey::UInt64(u) => {
+                            Some(key_order(i128::from(*u), bias))
+                        }
+                        super::assoc_store::AssocKey::WideUnsigned(ws) => {
+                            let lo = u128::from(ws.first().copied().unwrap_or(0));
+                            let hi = u128::from(ws.get(1).copied().unwrap_or(0));
+                            Some(key_order((lo | (hi << 64)) as i128, bias))
+                        }
+                        super::assoc_store::AssocKey::WideSigned { width, words: ws } => {
+                            let lo = u128::from(ws.first().copied().unwrap_or(0));
+                            let hi = u128::from(ws.get(1).copied().unwrap_or(0));
+                            let raw = lo | (hi << 64);
+                            let shift = 128 - (*width).clamp(1, 128);
+                            Some(key_order(((raw << shift) as i128) >> shift, bias))
+                        }
+                        _ => None,
+                    };
+                    let Some(addr) = parsed else {
+                        continue;
+                    };
+                    if addr < from || addr > to {
+                        continue;
+                    }
+                    let val = match entry {
+                        super::assoc_store::AssocEntry::Scalar(v) => Some(v.clone()),
+                        super::assoc_store::AssocEntry::Compound(elem) => {
+                            self.get_signal_value_by_name(elem)
+                        }
+                    };
+                    if let Some(val) = val {
+                        words.push((addr, val));
+                    }
                 }
-                if let Some(val) = self.lookup_signal_value(&Self::name_with_key(&mem_name, key)) {
-                    words.push((addr, val));
+            } else {
+                for key in self.assoc_top_level_keys_shared(&mem_name).iter() {
+                    // The hex digits of a wide key are its index type's bits.
+                    let parsed = match wide_key {
+                        Some(kt) => Self::memory_file_address(key, kt).map(|a| key_order(a, bias)),
+                        None => key.parse::<i128>().ok(),
+                    };
+                    let Some(addr) = parsed else {
+                        continue;
+                    };
+                    if addr < from || addr > to {
+                        continue;
+                    }
+                    if let Some(val) = self
+                        .assoc_get_by_canon(&mem_name, key)
+                        .or_else(|| self.lookup_signal_value(&Self::name_with_key(&mem_name, key)))
+                    {
+                        words.push((addr, val));
+                    }
                 }
             }
             // Index order: a signed wide key's text sorts as its unsigned bits.

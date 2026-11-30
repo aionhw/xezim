@@ -495,7 +495,14 @@ impl Simulator {
     pub(super) fn fast_signal_write(&mut self, name: &str, val: Value) -> bool {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             self.fast_signal_write_id(id, &val)
-        } else if let Some(id) = resolve_array_elem_id(name, &self.array_first_id) {
+        } else if let Some(id) = resolve_array_elem_id(name, &self.array_first_id)
+            .or_else(|| resolve_nd_array_elem_id(name, &self.array_nd_first_id))
+        {
+            // Array-element fast path. Required because per-element entries
+            // are no longer materialised in signal_name_to_id; without this,
+            // every $readmemh element falls into the slow path that runs
+            // sync_table_to_hashmap (O(num_signals) per call), which on E902
+            // ballooned simulation memory past 6 GB.
             self.fast_signal_write_id(id, &val)
         } else {
             // Fallback

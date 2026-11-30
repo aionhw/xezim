@@ -378,6 +378,8 @@ mod covergroup_illegal_bins;
 mod covergroup_implicit_names;
 #[path = "classes/covergroup_cross_implicit_points.rs"]
 mod covergroup_cross_implicit_points;
+#[path = "classes/covergroup_cross_with_warning.rs"]
+mod covergroup_cross_with_warning;
 #[path = "classes/covergroup_options.rs"]
 mod covergroup_options;
 #[path = "classes/covergroup_class_options.rs"]
@@ -1430,3 +1432,7 @@ mod inherited_packed_typedef_cousins;
 mod indexed_compare_dispatch;
 #[path = "classes/static_collection_member_scope.rs"]
 mod static_collection_member_scope;
+#[path = "classes/undeclared_class_member.rs"]
+mod undeclared_class_member;
+#[path = "classes/review_undeclared_class_member.rs"]
+mod review_undeclared_class_member;

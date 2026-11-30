@@ -2623,15 +2623,12 @@ impl Simulator {
         compiler.set_assoc_arrays(&self.module.associative_arrays);
         compiler.set_packed_full_dims(&self.module.packed_full_dims);
         Self::set_pattern_type_tables(&self.module, &mut compiler);
-        compiler.set_packed_struct_fields(
-            self.bc_packed_fields
-                .as_ref()
-                .unwrap_or(&self.module.packed_struct_fields),
-        );
+        compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
         compiler.set_multi_dim_arrays(&self.multi_dim_array_names);
         compiler.set_arrays_2d(&self.module.arrays_2d);
         compiler.set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
         compiler.set_array_first_id(&self.array_first_id);
+        compiler.set_array_nd_first_id(&self.array_nd_first_id);
         compiler.set_string_signals(&self.module.string_signals);
         compiler.set_signal_real(&self.signal_real);
         compiler.set_signal_two_state(&self.signal_two_state);
@@ -3323,6 +3320,7 @@ impl Simulator {
             CombItem::Noop => 0,
             CombItem::FastDirectCopy { .. } => 1,
             CombItem::DirectCopy { .. } => 2,
+            CombItem::BulkArrayCopy { .. } => 2,
             CombItem::FastDirectFanout { .. } => 3,
             CombItem::FusedBufFanout { .. } => 4,
             CombItem::FusedAndFanout { .. } => 5,
@@ -3974,9 +3972,9 @@ impl Simulator {
                         CombItem::FusedGate { .. } => "FusedGate",
                         CombItem::CompiledContAssign { .. } => "CompiledCA",
                         CombItem::CompiledAlwaysBlock { .. } => "CompiledAB",
-                        CombItem::DirectCopy { .. } | CombItem::FastDirectCopy { .. } => {
-                            "DirectCopy"
-                        }
+                        CombItem::DirectCopy { .. }
+                        | CombItem::FastDirectCopy { .. }
+                        | CombItem::BulkArrayCopy { .. } => "DirectCopy",
                         CombItem::FastDirectFanout { .. }
                         | CombItem::FusedBufFanout { .. }
                         | CombItem::FusedAndFanout { .. } => "Fanout",

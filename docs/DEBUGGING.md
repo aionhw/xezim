@@ -87,7 +87,7 @@ read on their own:
 |---|---|---|
 | `environment` checkpoint, at start | `mem_total_kib`, `mem_available_kib`, `cgroup_limit_kib`, `cgroup_usage_kib`, `cgroup_oom_kills` | The memory limit the job is killed at (0 when none is set) and what the job already uses. |
 | `bind.single_pass`, or `bind.discovery_pass` then `bind.rebuild` | `unit_binds`, `binds_to_instance_path`, `binds_in_generate_scope`, `binds_of_other_kind`, `module_scope_binds`, `defparams`, `nested_modules`, `instances_named_as_target` | Whether bind directives made the design elaborate twice, and which constructs did. |
-| `phase_summary`, at finish | `scopes`, `self_ms`, `self_grow_kib`, `self_shrink_kib` | Time and RSS growth of each phase, excluding nested phases. |
+| `phase_summary`, at finish or failure | `scopes`, `self_ms`, `self_heap_grow_kib`, `self_heap_shrink_kib`, `self_alloc_kib`, `self_allocs` | Time, heap left allocated or released, and allocation volume of each phase, excluding nested phases. |
 | `definition_summary`, at finish | `rank`, `definitions`, plus the phase counts | The 40 definitions whose scopes grew RSS most. |
 | `include file access` checkpoint, at finish | `include_directives`, `include_path_probes`, `include_file_reads`, `include_read_kib`, `include_file_access_ms` | The file-system cost of `` `include `` lookup. |
 | `error` | `phase` is `<step>: <message class>` | Where the run failed. |
@@ -98,6 +98,39 @@ jq -c 'select(.event=="phase_summary" or .event=="definition_summary" or .event=
               or (.event=="checkpoint" and (.phase|startswith("bind."))))' memory.jsonl
 ```
 
+Memory in these records is counted by xezim's own allocator wrapper, not
+read from the system: each record has `heap_kib` (bytes allocated and not
+freed), `heap_peak_kib`, `alloc_kib` and `allocs` (everything allocated so
+far). `rss_kib` minus `heap_kib` is what the allocator holds on top of the
+live data. On a platform without the wrapper the summaries fall back to
+`self_grow_kib`/`self_shrink_kib` from resident memory.
+
+`XEZIM_OOM_TRACE_SITES=1` also samples which code holds the heap, one
+allocation for about every 512 KiB allocated (a number above 1 sets that
+distance in KiB). Three more record kinds are then written at the end of
+each expansion pass, at the end of elaboration, at each heap peak 25% above
+the last profiled one, and at finish or failure:
+
+| Record | Counts | `frames` |
+|---|---|---|
+| `heap_profile` | `sampled_kib`, `samples`, `functions`, `stacks` | none; `phase` says which moment |
+| `heap_function` (top 60) | `rank`, `inclusive_kib`, `own_kib` | one function of xezim |
+| `heap_stack` (top 40) | `rank`, `kib`, `samples` | a call stack, innermost first |
+
+```sh
+jq -r 'select(.event=="heap_function") | [.counts[1][1], .counts[2][1], .frames[0]] | @tsv' memory.jsonl
+```
+
+`frames` name functions and source files of xezim itself, never anything of
+the design. Sampling costs a few percent of run time and about 200 MB for
+the lookup of function names.
+
+On a failed check of an identifier, a `note` record `undeclared identifier
+detail` says what the name is known as elsewhere, as counts: the kind of
+scope and check that reported it, whether it is a property of the class or
+of a base class, and how many signals, instances, parameters or tasks have
+it as their last path segment.
+
 Summaries are written when the run finishes or fails, so a killed run has
 none; the `environment` and bind records are written early. Model
 checkpoints also carry `*_slots_kib` counts: the memory the instance,
@@ -107,7 +140,13 @@ With `XEZIM_OOM_TRACE_REDACT=1`, paths, definition names and instance paths
 become `file#N`, `def#N` and `inst#N(d=depth,g=indexed scopes)`, and an
 `error` record keeps only the message text before its first quoted name
 (`unclassified` when that is not plain words). The records above then hold
-numbers and aliases only. `XEZIM_OOM_TRACE_MIN_DELTA_KIB=<N>` drops
+numbers and aliases only, and the heap profiles hold names of xezim's own
+functions. None of it names the design, but the counts are its real sizes
+(signals, instances, binds, parameters). `XEZIM_OOM_TRACE_REDACT=2` also
+rounds every count to two significant digits (389,061 becomes 390,000; a
+count under 100 stays as it is) and marks each record `"rounded": true`.
+Memory and time fields stay exact, since they are the measurement. Error
+messages xezim prints on stderr are not redacted. `XEZIM_OOM_TRACE_MIN_DELTA_KIB=<N>` drops
 per-instance records whose RSS moved less than `N` KiB, which keeps the
 trace of a large design small.
 

@@ -244,6 +244,10 @@ fn design_cache_key_for(
     hash.text("escaped-port-path-resolution-v1");
     // Revalidate constructor arguments and refresh packed port layouts and folded $itor.
     hash.text("constructor-arguments-packed-port-layout-itor-v1");
+    // §23.3.2: re-elaborate so the warning for a port left out of a
+    // connection list and parser warnings are recorded for replay;
+    // §11.4.13: constant `inside` now folds.
+    hash.text("omitted-port-warning-constant-inside-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());

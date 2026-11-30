@@ -497,6 +497,8 @@ mod preprocessor_directives;
 mod process_status_name;
 #[path = "misc/pure_fn_loops_compiled.rs"]
 mod pure_fn_loops_compiled;
+#[path = "misc/q_exam_longest_wait.rs"]
+mod q_exam_longest_wait;
 #[path = "misc/queue_ref_formal_shadowing.rs"]
 mod queue_ref_formal_shadowing;
 #[path = "misc/ref_formal_actual_storage.rs"]
@@ -697,3 +699,6 @@ mod stringify_macro_chain;
 
 #[path = "misc/default_nettype_1635.rs"]
 mod default_nettype_1635;
+
+#[path = "misc/ferror_status.rs"]
+mod ferror_status;

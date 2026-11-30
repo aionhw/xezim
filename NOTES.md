@@ -10,6 +10,64 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `%f`, `%e` and `%g` print a NaN's sign bit as C does: `0.0/0.0` is `-nan` on
+  x86 (and `nan` on Arm, where that NaN has no sign), `-(0.0/0.0)` is `nan`;
+  it was always `nan` (§21.2.1.1, #1701).
+- `$sscanf` and `$fscanf` read `%t` (and `%T`) fields: the number is rounded to the `$timeformat` precision in its units and scaled to the calling scope's time unit, so `$sscanf("10.345", "%t", t)` under `` `timescale 1ns/100ps `` and `$timeformat(-3, 2, " ms", 10)` gives `10350000.0`; before, the scan stopped at `%t` and returned 0 (§21.3.4.3, §20.4.3, #1694, contributed by ds54e).
+- `$q_exam` code 5 measures the longest wait of the jobs still queued at the time of the query; it used to repeat the value taken at the last `$q_remove` (§20.15.5, #1700, contributed by ds54e).
+- `%0Nf`, `%0Ne` and `%0Ng` pad an infinity or a NaN with spaces as C does (`[     inf]`), not with zeros (`[00000inf]`) (§21.2.1.1, #1701, contributed by ds54e).
+- `$ferror(fd, str)` reports the error of the most recent operation on `fd` (a failed `$fopen` through `fd` 0, a write to a read-only file, a read from a write-only file, a closed descriptor) with the C library's description, and returns 0 and clears `str` after a successful one; it always returned 0 with `"No error"`. A failed read no longer sets the end-of-file flag (§21.3.1, §21.3.7, §21.3.8, #1705, contributed by ds54e).
+- `covergroup` `sample()` binds named arguments (`.c(6)`) and omitted positional arguments (`g.sample(, 5, )`) to the `with function sample` formals, filling omitted ones from their defaults; they were bound by position as 0 (§19.8.1, §13.5.3, §13.5.4, #1707, contributed by ds54e).
+- Unpacked structures and unions follow §7.2–§7.3:
+  - member defaults no longer override declaration initializers, and they reach nested, 3-D and array-member shapes;
+  - 2-state members of mixed packed structures drop x/z in locals;
+  - an unpacked union starts at its first member's default, and structures inside one share their common initial sequence;
+  - tagged unions get `$clog2` tag widths and tag bits in packed unions, work in nonblocking, array-element and return contexts, read members at their own width and sign, and print with `%p`;
+  - illegal structure and union declarations are rejected: packed dimensions on an unpacked structure, `void` or `rand` members, mismatched hard packed-union members, unpacked-union nets, and direct writes to tagged-union members (§7.2, §7.3, #1661, contributed by Thomasb81).
+- Arrays follow §7.4–§7.7:
+  - nonexistent elements of 2-state multi-dimensional arrays read 0, and X/Z-index writes to 3-D arrays are ignored;
+  - `assign b = a` copies 2-D and larger unpacked arrays;
+  - mixed fixed and dynamic shapes (`int m[2][][3]`) work in modules, submodules and classes;
+  - `new[n](src)` evaluates its source once, takes descending, pattern, concatenation, function and slice sources, and reports a negative or X size instead of hanging;
+  - a dynamic array of the wrong size assigned to a fixed array is a run-time error;
+  - fixed-array formals keep their bounds and direction;
+  - packed dimensions on non-packed typedefs, zero-size unpacked dimensions, variable or reversed slices, arithmetic on unpacked arrays and illegal `new[]` targets are rejected (§7.4, §7.5, §7.6, §7.7, #1662, contributed by Thomasb81).
+- Associative arrays and queues follow §7.8–§7.10:
+  - wildcard keys are unsigned and normalized;
+  - 64-bit keys of `2**63` or more iterate in `foreach`, and signed wide keys sort numerically;
+  - unpacked-structure keys work;
+  - X/Z keys never match, and 2-state elements drop x/z;
+  - a `default:` is evaluated once and replaced by a new literal;
+  - empty pops return the element type's default;
+  - bounded queues nested in associative arrays keep their bound;
+  - a `ref` formal bound to a queue element follows that element across `push_front`, shifts and pops;
+  - illegal index types and wildcard-array methods are rejected (§7.8, §7.9, §7.10, #1663, contributed by Thomasb81).
+- The array query functions return `'x` for missing, zero or X dimensions and for scalar operands. They answer for associative arrays, `string`, slices, `type(...)` operands and mixed fixed and dynamic arrays, and reject calls that §20.7.1 forbids (§7.11, §20.7, #1664, contributed by Thomasb81).
+- 2-D and N-D arrays kept in packed memory (from 100,000 cells, or from the `XEZIM_PACKED_MEM_MIN_CELLS` floor) read and write correctly in compiled blocks, hold a `force`, wake `@(m[i][j])`, and appear in VCD/FST dumps at their element width (§7.4.2, §9.4.2, §10.6.2, §21.7.2.1, #1662).
+- After a queue element is bound to a `ref` formal, later pops of that queue no longer keep the removed values and their objects alive (§7.10.3, #1663).
+- Warn when the `with` expression of a cross bin names something other than
+  its crossed items, the covergroup's arguments and constants, such as the
+  variable a coverpoint samples; no value tuple that depends on it is
+  selected (§19.5, §19.6.1.2, #1690, contributed by chuanseng-ng).
+- Fold `inside` over constant operands in constant expressions, so a cross
+  bin's `with (cx inside {...})` selects its bin tuples and
+  `if (W inside {...})` is a valid generate condition (§11.2.1, §11.4.13,
+  §19.6.1.2, §27.5, #1690).
+- Reject a member that the class of a handle does not declare, even where the
+  code never runs (`if (0) c.nope();`). Built-in methods and classes whose base
+  chain is not fully visible or is parameterized are not checked
+  (§8.4, §8.6, #1697, contributed by chuanseng-ng).
+- Warn when an instance of a module, interface or program leaves a port out
+  of its connection list. `.p()`, an empty positional slot, `.*` and an
+  omitted input with a default are not reported
+  (§23.3.2, aionhw/xezim-core#313, contributed by chuanseng-ng).
+- Under `` `default_nettype none ``, an ANSI port that gives no net or
+  variable kind (`input clk`, `input logic rst_n`, `logic x`) gets a warning
+  and becomes a `wire` instead of failing to parse. Non-ANSI ports without a
+  net declaration and implicit nets are still errors
+  (§6.10, §22.8, §23.2.2.3, #1658, contributed by Thomasb81).
+- Repeat parser warnings on a run that reuses the design cache; they used to
+  appear only on the run that filled it (§22.8, §23.2.2.3, #1658).
 - The warning for a failed `randomize()` lists the unsatisfiable
   constraint blocks in source order; the order varied between builds
   (§18.6.3).
@@ -267,6 +325,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Associative arrays live in typed ordered tables, with logarithmic lookup and `first`/`next` and a constant-time `num()`; a string-keyed lookup loop takes 54% fewer instructions. Packed memory also holds 2-D, N-D and wide arrays, and `XEZIM_PACKED_MEM_MIN_CELLS` lowers its 100,000-cell floor (§7.4, §7.5, §7.8, §7.10, #1662, #1663, contributed by Thomasb81).
+- Whole-array, slice and row continuous assignments lower to bulk copies (§7.6, §10.3, #1662, contributed by Thomasb81).
+- The post-elaboration value checks keep one parameter table per distinct
+  parameterization of a definition, not one copy per instance (#721).
 - Long runs no longer grow memory with the number of objects, calls and
   forks they have executed: the class-object table drops the pages whose
   objects were all reclaimed (about 11 bytes per `new` before), key lookups
@@ -343,6 +405,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--compile -o` without a DPI or VPI library or C file no longer keeps
+  each net driver's own value in the image; `--vpi-net-drivers` asks for it.
+  That staging is a signal and an assignment more per net driver (24% of the
+  elaborated design on a 27,000-instance test) and matters only when a
+  library loaded with the image deposits on driven nets with
+  `vpi_put_value`. A compile that names a library or C file, and a direct
+  run, stage as before (§38.34, #721, #1382).
 - `--verilog-2005-initializers` schedules module variable declaration
   assignments in `.v` inputs as time-zero procedures (#1545).
 
@@ -356,6 +425,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Maintenance**
 
+* The memory trace (`XEZIM_OOM_TRACE`) counts memory with xezim's own
+  allocator wrapper: every record carries the live heap, its peak and the
+  volume allocated, and the phase and definition summaries are exact and
+  need no system call. `XEZIM_OOM_TRACE_SITES=1` samples which functions
+  and call stacks of xezim hold the heap, written at the end of each
+  expansion pass, at each new peak and at finish or failure. A failed run
+  now gets its summaries, and a failed identifier check records what the
+  name is known as elsewhere, as counts (docs/DEBUGGING.md, #721).
 * The largest sources are split into modules by pure moves, so every file
   can be read on GitHub: core `elaborate.rs` (2.9 MB) into `src/elaborate/`,
   the parser's `parse/items.rs`, and the simulator's `bytecode.rs`,
