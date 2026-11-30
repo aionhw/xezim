@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `%f`, `%e` and `%g` print a NaN's sign bit as C does: `0.0/0.0` is `-nan` on
+  x86 (and `nan` on Arm, where that NaN has no sign), `-(0.0/0.0)` is `nan`;
+  it was always `nan` (§21.2.1.1, #1701).
 - `$sscanf` and `$fscanf` read `%t` (and `%T`) fields: the number is rounded to the `$timeformat` precision in its units and scaled to the calling scope's time unit, so `$sscanf("10.345", "%t", t)` under `` `timescale 1ns/100ps `` and `$timeformat(-3, 2, " ms", 10)` gives `10350000.0`; before, the scan stopped at `%t` and returned 0 (§21.3.4.3, §20.4.3, #1694, contributed by ds54e).
 - `$q_exam` code 5 measures the longest wait of the jobs still queued at the time of the query; it used to repeat the value taken at the last `$q_remove` (§20.15.5, #1700, contributed by ds54e).
 - `%0Nf`, `%0Ne` and `%0Ng` pad an infinity or a NaN with spaces as C does (`[     inf]`), not with zeros (`[00000inf]`) (§21.2.1.1, #1701, contributed by ds54e).
