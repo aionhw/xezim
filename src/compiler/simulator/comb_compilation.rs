@@ -1666,6 +1666,7 @@ impl Simulator {
             {
                 let bulk_scope = self.infer_contassign_scope_hint(&ca.lhs, &ca.rhs);
                 if let Some((runs, mut rids, mut wids)) =
+                && Self::bulk_array_copy_shape(&ca.lhs, &ca.rhs)
                     self.try_build_bulk_array_copy(&ca.lhs, &ca.rhs, bulk_scope.as_deref())
                 {
                     if runs.is_empty() {
@@ -6451,6 +6452,20 @@ impl Simulator {
     fn try_build_bulk_array_copy(
         &self,
         lhs: &Expression,
+    /// The operand shapes `try_build_bulk_array_copy` can lower: a whole
+    /// array, a slice on either side, or a row (§7.6, §10.3). Checked before
+    /// the scope inference, so an ordinary continuous assignment (most of a
+    /// netlist's) pays one match, not a name build.
+    fn bulk_array_copy_shape(lhs: &Expression, rhs: &Expression) -> bool {
+        matches!(
+            (&lhs.kind, &rhs.kind),
+            (ExprKind::Ident(_), ExprKind::Ident(_))
+                | (ExprKind::Ident(_), ExprKind::Index { .. })
+                | (ExprKind::RangeSelect { .. }, _)
+                | (_, ExprKind::RangeSelect { .. })
+        )
+    }
+
         rhs: &Expression,
         scope_hint: Option<&str>,
     ) -> Option<(Vec<super::comb_network::BulkCopyRun>, Vec<usize>, Vec<usize>)> {
