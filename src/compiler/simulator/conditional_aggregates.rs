@@ -1053,22 +1053,40 @@ impl Simulator {
         f: impl FnOnce(&mut Self, &Expression) -> R,
     ) -> Option<R> {
         let (dt, dims) = self.unpacked_type_shape(ty)?;
+        self.with_formal_value_storage(pattern, &dt, &dims, |sim, name| {
+            let held = Self::hier_ident_expr(
+                vec![crate::ast::expr::HierPathSegment {
+                    name: crate::ast::Identifier {
+                        name: name.to_string(),
+                        span,
+                    },
+                    selects: Vec::new(),
+                }],
+                span,
+            );
+            f(sim, &held)
+        })
+    }
+
+    /// §13.5, §35.6.1: run `f` on private storage holding the value of the
+    /// actual `e` copied into a formal declared `dt dims`: a pattern takes
+    /// the formal's type, a call or conditional is evaluated once. The
+    /// storage is laid out as a variable of that type (leaves `<name>.m`,
+    /// `<name>[i].m`), then released. None when `e` cannot be snapshotted
+    /// against the formal's type.
+    pub(super) fn with_formal_value_storage<R>(
+        &mut self,
+        e: &Expression,
+        dt: &DataType,
+        dims: &[crate::ast::types::UnpackedDimension],
+        f: impl FnOnce(&mut Self, &str) -> R,
+    ) -> Option<R> {
         let value =
-            self.snapshot_aggregate_operand(pattern, Some(AggregateContext::Declared(&dt, &dims)))?;
+            self.snapshot_aggregate_operand(e, Some(AggregateContext::Declared(dt, dims)))?;
         self.typed_pattern_seq += 1;
         let name = format!("__xz_typed_pattern_{}__", self.typed_pattern_seq);
         self.store_conditional_aggregate(&name, &value);
-        let held = Self::hier_ident_expr(
-            vec![crate::ast::expr::HierPathSegment {
-                name: crate::ast::Identifier {
-                    name: name.clone(),
-                    span,
-                },
-                selects: Vec::new(),
-            }],
-            span,
-        );
-        let out = f(self, &held);
+        let out = f(self, &name);
         self.release_conditional_aggregate(&name, &value);
         self.typed_pattern_seq -= 1;
         Some(out)
