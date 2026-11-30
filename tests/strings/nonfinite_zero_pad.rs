@@ -5,10 +5,26 @@
 //! conversions of finite values; an infinity or a NaN is padded with spaces,
 //! so `%08f` of +inf is `     inf`, never `00000inf`.
 //!
-//! NaN is spelt without a sign, as `format_sibling_fixes` already checks for
-//! the unpadded specifiers; only the padding is under test here.
+//! NaN keeps its sign bit as in C (`format_sibling_fixes` checks the
+//! unpadded specifiers). The sign of the NaN that `0.0 / 0.0` makes is the
+//! host CPU's, so the expected text is derived from the host below.
 
 use xezim::simulate;
+
+/// `-` when the host's `0.0 / 0.0` has its sign bit set (x86), else empty
+/// (Arm); the sign of `-(0.0 / 0.0)` is the opposite.
+fn nan_sign() -> (&'static str, &'static str) {
+    if (0.0f64 / std::hint::black_box(0.0f64)).is_sign_negative() {
+        ("-", "")
+    } else {
+        ("", "-")
+    }
+}
+
+/// `nan` (or `NAN`) right-aligned in eight columns, with `sign`.
+fn pad8(sign: &str, body: &str) -> String {
+    format!("{:>8}", format!("{sign}{body}"))
+}
 
 fn line(sim: &xezim::compiler::Simulator, tag: &str) -> String {
     sim.output
@@ -59,9 +75,14 @@ endmodule
         ("g=", "inf", "nan"),
         ("G=", "INF", "NAN"),
     ] {
+        let (n, nn) = nan_sign();
         assert_eq!(
             line(&sim, tag),
-            format!("{tag}[     {inf}][    -{inf}][     {nan}][     {nan}]")
+            format!(
+                "{tag}[     {inf}][    -{inf}][{}][{}]",
+                pad8(n, nan),
+                pad8(nn, nan)
+            )
         );
     }
     assert_eq!(
@@ -72,10 +93,9 @@ endmodule
         line(&sim, "sn="),
         "sn=[    -inf][    -INF][    -inf][    -INF][    -inf][    -INF]"
     );
-    assert_eq!(
-        line(&sim, "sq="),
-        "sq=[     nan][     NAN][     nan][     NAN][     nan][     NAN]"
-    );
+    let (n, _) = nan_sign();
+    let (l, u) = (pad8(n, "nan"), pad8(n, "NAN"));
+    assert_eq!(line(&sim, "sq="), format!("sq=[{l}][{u}][{l}][{u}][{l}][{u}]"));
 }
 
 /// Precision, `-`, `+`, a zero or too-small width, and a plain width with a
@@ -111,21 +131,39 @@ endmodule
     )
     .expect("simulate failed");
 
+    let (n, _) = nan_sign();
+    // `+` adds a sign only to a NaN that has none, as it does in C.
+    let plus = if n.is_empty() { "+" } else { n };
+    let nan = format!("{n}nan");
     assert_eq!(
         line(&sim, "P="),
-        "P=[    -inf][    -inf][    -inf][     nan]"
+        format!("P=[    -inf][    -inf][    -inf][{}]", pad8(n, "nan"))
     );
-    // Already right on main: left justification pads on the right.
-    assert_eq!(line(&sim, "L="), "L=[inf     ][-inf    ][nan     ]");
-    // Already right on main: no padding when the width does not exceed the text.
-    assert_eq!(line(&sim, "Z="), "Z=[inf][-inf][nan][-inf][nan]");
-    // Already right on main: a width without `0` pads with spaces.
-    assert_eq!(line(&sim, "W="), "W=[     inf][    -inf][     nan]");
-    assert_eq!(line(&sim, "Pf="), "Pf=[    +inf][    -inf][    +nan]");
-    assert_eq!(line(&sim, "Pe="), "Pe=[    +inf][    -inf][    +nan]");
-    assert_eq!(line(&sim, "Pg="), "Pg=[    +inf][    -inf][    +nan]");
-    // Already right on main.
-    assert_eq!(line(&sim, "PL="), "PL=[+inf    ][-inf    ][+nan    ]");
+    // Left justification pads on the right.
+    assert_eq!(
+        line(&sim, "L="),
+        format!("L=[inf     ][-inf    ][{nan:<8}]")
+    );
+    // No padding when the width does not exceed the text.
+    assert_eq!(
+        line(&sim, "Z="),
+        format!("Z=[inf][-inf][{nan}][-inf][{nan:>3}]")
+    );
+    // A width without `0` pads with spaces.
+    assert_eq!(
+        line(&sim, "W="),
+        format!("W=[     inf][    -inf][{}]", pad8(n, "nan"))
+    );
+    for tag in ["Pf=", "Pe=", "Pg="] {
+        assert_eq!(
+            line(&sim, tag),
+            format!("{tag}[    +inf][    -inf][{}]", pad8(plus, "nan"))
+        );
+    }
+    assert_eq!(
+        line(&sim, "PL="),
+        format!("PL=[+inf    ][-inf    ][{:<8}]", format!("{plus}nan"))
+    );
 }
 
 /// Every formatting task shares the rule: `$sformatf`, `$sformat`, `$swrite`
@@ -169,27 +207,29 @@ endmodule
     let sim = sim.expect("simulate failed");
     let text = text.expect("fdisplay output file missing");
 
+    let (n, _) = nan_sign();
+    let (nan, nan_u) = (pad8(n, "nan"), pad8(n, "NAN"));
     assert_eq!(
         line(&sim, "sformatf="),
-        "sformatf=[     inf][    -inf][     nan]"
+        format!("sformatf=[     inf][    -inf][{nan}]")
     );
     assert_eq!(
         line(&sim, "sformat="),
-        "sformat=[     INF][    -INF][     NAN]"
+        format!("sformat=[     INF][    -INF][{nan_u}]")
     );
     assert_eq!(
         line(&sim, "swrite="),
-        "swrite=[    -inf][     nan][     inf]"
+        format!("swrite=[    -inf][{nan}][     inf]")
     );
     assert_eq!(
         line(&sim, "display="),
-        "display=[     nan][     inf][    -inf]"
+        format!("display=[{nan}][     inf][    -inf]")
     );
     assert_eq!(
         line(&sim, "strobe="),
-        "strobe=[     inf][    -inf][     nan]"
+        format!("strobe=[     inf][    -inf][{nan}]")
     );
-    assert_eq!(text, "fdisplay=[     inf][    -INF][     nan]\n");
+    assert_eq!(text, format!("fdisplay=[     inf][    -INF][{nan}]\n"));
 }
 
 /// Finite values keep the `0` flag's zero padding after the sign, as in C
