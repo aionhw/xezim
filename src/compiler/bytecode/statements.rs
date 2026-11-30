@@ -489,6 +489,102 @@ impl<'a> BytecodeCompiler<'a> {
         Simulator::select_mentions_dollar(target)
     }
 
+    /// §11.4.2: an increment or decrement statement in a module process
+    /// (`q[0].cnt--;`, `lane_bits[k]++;`) behaves as the blocking assignment
+    /// `x = x + 1` (`x - 1`), so it compiles through exactly that assignment
+    /// whenever its target does. Only an operand without side effects
+    /// qualifies, since the lowering evaluates it twice. Returns false with
+    /// nothing emitted when the assignment does not compile.
+    pub(super) fn compile_incdec_as_assign(
+        &mut self,
+        operand: &Expression,
+        op: BinaryOp,
+        span: crate::ast::Span,
+    ) -> bool {
+        if self.method_mode || !Self::incdec_operand_pure(operand) {
+            return false;
+        }
+        let one = Expression::new(
+            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                size: None,
+                signed: true,
+                base: crate::ast::expr::NumberBase::Decimal,
+                value: "1".to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }),
+            span,
+        );
+        let rvalue = Expression::new(
+            ExprKind::Binary {
+                op,
+                left: Box::new(operand.clone()),
+                right: Box::new(one),
+            },
+            span,
+        );
+        let assign = Statement::new(
+            StatementKind::BlockingAssign {
+                lvalue: operand.clone(),
+                rvalue,
+            },
+            span,
+        );
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let saved_reason = self.bail_reason;
+        let saved_mute = std::mem::replace(&mut self.fallback_trace_muted, true);
+        // An assignment that only compiled as its own interpreter fallback is
+        // no gain: the caller falls the original statement back instead.
+        let compiled = self.compile_stmt_strict(&assign)
+            && !self.register_overflow
+            && !self.insns[start..]
+                .iter()
+                .any(|i| matches!(i, Insn::StmtFallback(..)));
+        self.fallback_trace_muted = saved_mute;
+        if compiled {
+            return true;
+        }
+        self.truncate_insns(start);
+        self.next_reg = start_reg;
+        self.bail_reason = saved_reason;
+        false
+    }
+
+    /// An increment/decrement operand that can be read and written as two
+    /// separate evaluations: names, constant or name-valued selects and
+    /// member selects, with no call, assignment or nested increment.
+    fn incdec_operand_pure(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Ident(h) => h
+                .path
+                .iter()
+                .all(|seg| seg.selects.iter().all(Self::incdec_operand_pure)),
+            ExprKind::Number(_) => true,
+            ExprKind::Paren(inner) => Self::incdec_operand_pure(inner),
+            ExprKind::MemberAccess { expr, .. } => Self::incdec_operand_pure(expr),
+            ExprKind::Index { expr, index } => {
+                Self::incdec_operand_pure(expr) && Self::incdec_operand_pure(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::incdec_operand_pure(expr)
+                    && Self::incdec_operand_pure(left)
+                    && Self::incdec_operand_pure(right)
+            }
+            ExprKind::Unary { op, operand } => {
+                !matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) && Self::incdec_operand_pure(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::incdec_operand_pure(left) && Self::incdec_operand_pure(right)
+            }
+            _ => false,
+        }
+    }
+
     fn compile_stmt_strict(&mut self, stmt: &Statement) -> bool {
         // §7.10: a target whose select holds `$` goes to the interpreter
         // whole; `assign_value` binds each `$` to its own base before it
@@ -1416,6 +1512,9 @@ impl<'a> BytecodeCompiler<'a> {
                             self.truncate_insns(start);
                             self.next_reg = start_reg;
                         }
+                        if self.compile_incdec_as_assign(operand, BinaryOp::Add, stmt.span) {
+                            return true;
+                        }
                         self.bail("Expr_PreIncr");
                         return self.emit_fallback(stmt);
                     }
@@ -1473,6 +1572,9 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                             self.truncate_insns(start);
                             self.next_reg = start_reg;
+                        }
+                        if self.compile_incdec_as_assign(operand, BinaryOp::Sub, stmt.span) {
+                            return true;
                         }
                         self.bail("Expr_PreDecr");
                         return self.emit_fallback(stmt);

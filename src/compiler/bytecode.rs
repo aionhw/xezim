@@ -929,6 +929,9 @@ pub struct BytecodeCompiler<'a> {
     /// variables, statics) are unresolvable storage for the compiled block
     /// — any read of one declines the whole body (see the Ident arm).
     free_function_mode: bool,
+    /// Set while a trial lowering runs whose fallbacks may be rolled back
+    /// (`compile_incdec_as_assign`): `XEZIM_FALLBACK_SITES` stays quiet.
+    fallback_trace_muted: bool,
     /// §26.3: the package that declares the subroutine or class being
     /// compiled in method mode, and the table holding its `pkg::name`
     /// parameters.
@@ -1388,6 +1391,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_result_is_string: false,
             method_ret_is_collection: false,
             free_function_mode: false,
+            fallback_trace_muted: false,
             method_pkg: None,
             method_pkg_imports: None,
             inline_pkg_stack: Vec::new(),
