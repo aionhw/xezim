@@ -96,3 +96,6 @@ mod packed_member_path_read;
 mod decl_param_scope_scaling;
 #[path = "perf/scoped_package_calls.rs"]
 mod scoped_package_calls;
+
+#[path = "perf/queue_capture_loop.rs"]
+mod queue_capture_loop;
