@@ -455,24 +455,46 @@ impl Simulator {
                 let mut h = h.clone();
                 h.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 h.cached_resolved_name = crate::ast::cache::NameCache::new();
-                for seg in &mut h.path {
-                    for sel in &mut seg.selects {
-                        let value = if evaluate {
-                            self.eval_expr(sel)
-                        } else {
-                            Value::zero(32)
+                for k in 0..h.path.len() {
+                    for j in 0..h.path[k].selects.len() {
+                        let sel = &h.path[k].selects[j];
+                        // §7.10.1: `$` in the first select of a queue
+                        // (`q[$]`) names its last element.
+                        let queue = (evaluate
+                            && j == 0
+                            && h.path[..k].iter().all(|s| s.selects.is_empty())
+                            && Self::expr_contains_dollar(sel))
+                        .then(|| {
+                            let mut prefix = h.clone();
+                            prefix.path.truncate(k + 1);
+                            prefix.path[k].selects.clear();
+                            self.flat_member_name(&Expression::new(ExprKind::Ident(prefix), e.span))
+                        })
+                        .flatten();
+                        let sel = h.path[k].selects[j].clone();
+                        let value = match (&queue, evaluate) {
+                            (Some(base), _) => self.eval_index_of_queue(base, &sel),
+                            (None, true) => self.eval_expr(&sel),
+                            (None, false) => Value::zero(32),
                         };
-                        *sel = literal(value, sel.span);
+                        h.path[k].selects[j] = literal(value, sel.span);
                     }
                 }
                 ExprKind::Ident(h)
             }
             ExprKind::Index { expr, index } => {
                 let expr = self.freeze_conditional_path(expr, evaluate);
-                let value = if evaluate {
-                    self.eval_expr(index)
-                } else {
-                    Value::zero(32)
+                // §7.10.1: `$` names the last element of the queue indexed.
+                let queue = (evaluate && Self::expr_contains_dollar(index))
+                    .then(|| {
+                        self.queue_actual_storage(&expr)
+                            .or_else(|| self.flat_member_name(&expr))
+                    })
+                    .flatten();
+                let value = match (&queue, evaluate) {
+                    (Some(base), _) => self.eval_index_of_queue(base, index),
+                    (None, true) => self.eval_expr(index),
+                    (None, false) => Value::zero(32),
                 };
                 ExprKind::Index {
                     expr: Box::new(expr),
