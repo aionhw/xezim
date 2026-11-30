@@ -1436,5 +1436,7 @@ mod static_collection_member_scope;
 mod undeclared_class_member;
 #[path = "classes/review_undeclared_class_member.rs"]
 mod review_undeclared_class_member;
+#[path = "classes/null_handle_value_param.rs"]
+mod null_handle_value_param;
 #[path = "classes/shallow_copy_rand_and_vif.rs"]
 mod shallow_copy_rand_and_vif;

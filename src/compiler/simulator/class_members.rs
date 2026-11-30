@@ -4886,6 +4886,28 @@ impl Simulator {
         self.spec_from_declared_type(decl)
     }
 
+    /// §8.5/§8.25: reading a class HEADER value parameter or class-BODY
+    /// localparam through a NULL handle resolves from the handle's DECLARED
+    /// specialization (e.g. `vector #(3) v = null; v.WIDTH` is 3), the way a
+    /// live object binds them as instance properties at construction. Value
+    /// params are not instance-independent statics (a header param sits in
+    /// `param_order`, not `static_properties`), and the active spec may name an
+    /// unrelated caller class, so seed the active spec from the declared type
+    /// and re-resolve. None when `head` is no declared class handle or `field`
+    /// is no such member.
+    pub(super) fn null_channel_member_value(&mut self, head: &str, field: &str) -> Option<Value> {
+        let cn = self.class_of_var(head)?;
+        let (base, _) = Self::strip_class_specialization(&cn);
+        if !self.module.classes.contains_key(&base) {
+            return None;
+        }
+        let spec = self.spec_for_null_receiver(Some(head), &cn)?;
+        let saved = self.current_spec.replace(spec);
+        let v = self.active_spec_param_value(&base, field);
+        self.current_spec = saved;
+        v
+    }
+
     /// §8.8: the class prefix and actuals of a typed constructor call,
     /// `C::new` or `C::new(args)`, in any of the shapes it reaches the
     /// simulator in: the parser's `MemberAccess`, or a dotted `Ident`

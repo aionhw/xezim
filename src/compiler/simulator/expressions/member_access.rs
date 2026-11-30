@@ -1451,6 +1451,26 @@ impl Simulator {
                     return v;
                 }
             }
+            // §8.5/§8.25: a class HEADER value parameter read through a null
+            // receiver resolves from the handle's DECLARED specialization
+            // (e.g. `vector #(3) v = null; v.WIDTH` is 3), not the default the
+            // shared cell folds. Value params are bound per instance at
+            // construction, so a null handle has no instance copy and the
+            // active spec may name an unrelated caller class; re-resolve from
+            // the declared specialization (see `null_channel_member_value`),
+            // mirroring `call_on_null_receiver_of` for method bodies.
+            if handle == 0
+                && let Some(var) = match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 => {
+                        Some(h.path[0].name.name.as_str())
+                    }
+                    ExprKind::This => Some("this"),
+                    _ => None,
+                }
+                && let Some(v) = self.null_channel_member_value(var, &member.name)
+            {
+                return v;
+            }
         }
         if handle == 0 || handle >= self.heap.len() {
             // §8.4: reading an instance property through a null handle

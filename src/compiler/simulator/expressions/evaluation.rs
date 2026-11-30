@@ -827,6 +827,12 @@ impl Simulator {
                                 {
                                     return v.clone();
                                 }
+                            } else if let Some(v) = self.null_channel_member_value(head, field) {
+                                // The handle is null: a declared header value
+                                // parameter or class localparam still resolves
+                                // from the receiver's declared specialization
+                                // (see the helper).
+                                return v;
                             }
                         }
                     }
