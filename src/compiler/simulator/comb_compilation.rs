@@ -226,6 +226,18 @@ impl Simulator {
         if !lhs_hier.path.iter().all(|s| s.selects.is_empty()) {
             return None;
         }
+        // The right-hand side must be a member of a call (`f(x).m`): test
+        // that first, as it rules out almost every assignment without the
+        // name resolution below.
+        let mut chain = Vec::new();
+        let mut cur = &ca.rhs;
+        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+            chain.push(member.name.as_str());
+            cur = expr;
+        }
+        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call { .. }) {
+            return None;
+        }
         let leaf_name = Self::resolve_hier_name_static(lhs_hier, &self.module);
         let &leaf_id = self.signal_name_to_id.get(leaf_name.as_str())?;
         if self.sdf_delays.get(leaf_id).copied().unwrap_or(0) != 0
@@ -235,15 +247,6 @@ impl Simulator {
                     .as_ref()
                     .is_some_and(|p| p.is_path_net(leaf_id)))
         {
-            return None;
-        }
-        let mut chain = Vec::new();
-        let mut cur = &ca.rhs;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
-            chain.push(member.name.as_str());
-            cur = expr;
-        }
-        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call { .. }) {
             return None;
         }
         chain.reverse();
@@ -1663,10 +1666,10 @@ impl Simulator {
                 && ca.delay_exprs().is_none()
                 && cov_counter.is_none()
                 && !ca_time0_effects
+                && Self::bulk_array_copy_shape(&ca.lhs, &ca.rhs)
             {
                 let bulk_scope = self.infer_contassign_scope_hint(&ca.lhs, &ca.rhs);
                 if let Some((runs, mut rids, mut wids)) =
-                && Self::bulk_array_copy_shape(&ca.lhs, &ca.rhs)
                     self.try_build_bulk_array_copy(&ca.lhs, &ca.rhs, bulk_scope.as_deref())
                 {
                     if runs.is_empty() {
@@ -6449,9 +6452,6 @@ impl Simulator {
     /// Lower a continuous whole/slice/row unpacked-array assignment into
     /// [`CombItem::BulkArrayCopy`] runs, preserving declared ascending /
     /// descending element correspondence without expanding per-element AST nodes.
-    fn try_build_bulk_array_copy(
-        &self,
-        lhs: &Expression,
     /// The operand shapes `try_build_bulk_array_copy` can lower: a whole
     /// array, a slice on either side, or a row (§7.6, §10.3). Checked before
     /// the scope inference, so an ordinary continuous assignment (most of a
@@ -6466,6 +6466,9 @@ impl Simulator {
         )
     }
 
+    fn try_build_bulk_array_copy(
+        &self,
+        lhs: &Expression,
         rhs: &Expression,
         scope_hint: Option<&str>,
     ) -> Option<(Vec<super::comb_network::BulkCopyRun>, Vec<usize>, Vec<usize>)> {
