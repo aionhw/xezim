@@ -10,6 +10,33 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Unpacked structures and unions follow §7.2–§7.3:
+  - member defaults no longer override declaration initializers, and they reach nested, 3-D and array-member shapes;
+  - 2-state members of mixed packed structures drop x/z in locals;
+  - an unpacked union starts at its first member's default, and structures inside one share their common initial sequence;
+  - tagged unions get `$clog2` tag widths and tag bits in packed unions, work in nonblocking, array-element and return contexts, read members at their own width and sign, and print with `%p`;
+  - illegal structure and union declarations are rejected: packed dimensions on an unpacked structure, `void` or `rand` members, mismatched hard packed-union members, unpacked-union nets, and direct writes to tagged-union members (§7.2, §7.3, #1661, contributed by Thomasb81).
+- Arrays follow §7.4–§7.7:
+  - nonexistent elements of 2-state multi-dimensional arrays read 0, and X/Z-index writes to 3-D arrays are ignored;
+  - `assign b = a` copies 2-D and larger unpacked arrays;
+  - mixed fixed and dynamic shapes (`int m[2][][3]`) work in modules, submodules and classes;
+  - `new[n](src)` evaluates its source once, takes descending, pattern, concatenation, function and slice sources, and reports a negative or X size instead of hanging;
+  - a dynamic array of the wrong size assigned to a fixed array is a run-time error;
+  - fixed-array formals keep their bounds and direction;
+  - packed dimensions on non-packed typedefs, zero-size unpacked dimensions, variable or reversed slices, arithmetic on unpacked arrays and illegal `new[]` targets are rejected (§7.4, §7.5, §7.6, §7.7, #1662, contributed by Thomasb81).
+- Associative arrays and queues follow §7.8–§7.10:
+  - wildcard keys are unsigned and normalized;
+  - 64-bit keys of `2**63` or more iterate in `foreach`, and signed wide keys sort numerically;
+  - unpacked-structure keys work;
+  - X/Z keys never match, and 2-state elements drop x/z;
+  - a `default:` is evaluated once and replaced by a new literal;
+  - empty pops return the element type's default;
+  - bounded queues nested in associative arrays keep their bound;
+  - a `ref` formal bound to a queue element follows that element across `push_front`, shifts and pops;
+  - illegal index types and wildcard-array methods are rejected (§7.8, §7.9, §7.10, #1663, contributed by Thomasb81).
+- The array query functions return `'x` for missing, zero or X dimensions and for scalar operands. They answer for associative arrays, `string`, slices, `type(...)` operands and mixed fixed and dynamic arrays, and reject calls that §20.7.1 forbids (§7.11, §20.7, #1664, contributed by Thomasb81).
+- 2-D and N-D arrays kept in packed memory (from 100,000 cells, or from the `XEZIM_PACKED_MEM_MIN_CELLS` floor) read and write correctly in compiled blocks, hold a `force`, wake `@(m[i][j])`, and appear in VCD/FST dumps at their element width (§7.4.2, §9.4.2, §10.6.2, §21.7.2.1, #1662).
+- After a queue element is bound to a `ref` formal, later pops of that queue no longer keep the removed values and their objects alive (§7.10.3, #1663).
 - Warn when the `with` expression of a cross bin names something other than
   its crossed items, the covergroup's arguments and constants, such as the
   variable a coverpoint samples; no value tuple that depends on it is
@@ -290,6 +317,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Associative arrays live in typed ordered tables, with logarithmic lookup and `first`/`next` and a constant-time `num()`; a string-keyed lookup loop takes 54% fewer instructions. Packed memory also holds 2-D, N-D and wide arrays, and `XEZIM_PACKED_MEM_MIN_CELLS` lowers its 100,000-cell floor (§7.4, §7.5, §7.8, §7.10, #1662, #1663, contributed by Thomasb81).
+- Whole-array, slice and row continuous assignments lower to bulk copies (§7.6, §10.3, #1662, contributed by Thomasb81).
 - The post-elaboration value checks keep one parameter table per distinct
   parameterization of a definition, not one copy per instance (#721).
 - Long runs no longer grow memory with the number of objects, calls and
