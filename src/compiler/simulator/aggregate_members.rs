@@ -1716,25 +1716,10 @@ impl Simulator {
     /// `[i]`): an index parked in a path segment's `selects` is the parse
     /// shape of an INTERIOR select and is not resolved by the class-leaf /
     /// frame-leaf paths these assignments rely on.
+    /// §7.4.2: a negative index (`n[-1]` of `int n[-1:1]`) is a signed
+    /// literal; `index_expr` spells it so.
     pub(super) fn append_index_expr(expr: &Expression, index: i64) -> Expression {
-        let span = expr.span;
-        let num = Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
-                size: None,
-                signed: false,
-                base: crate::ast::expr::NumberBase::Decimal,
-                value: index.to_string(),
-                cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
-            span,
-        );
-        Expression::new(
-            ExprKind::Index {
-                expr: Box::new(expr.clone()),
-                index: Box::new(num),
-            },
-            span,
-        )
+        Self::index_expr(expr, index)
     }
 
     /// Cartesian expansion of per-dimension index lists, last dimension
