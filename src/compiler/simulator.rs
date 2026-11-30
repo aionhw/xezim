@@ -202,7 +202,11 @@ thread_local! {}
 // Collection counts carry their int result width into compiled expressions.
 // §7.2-§7.11: unpacked-structure calls, patterns and equality, folded array queries and 2-D
 // packed-memory elements compile to new instruction sequences.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3190;
+// §7.5, §7.10, §11.4.2, §11.5.1: dynamic-array and queue element stores lower to
+// `StoreDynElem`, increments compile as assignments, signed-base local part-select stores
+// compile, and an indexed packed-struct member store is sized at the member's width (#1699);
+// §35.6.1: an import call with an unpacked-structure formal declines method compilation (#1688).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3191;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -584,7 +588,9 @@ macro_rules! write_sig {
 // Timed implicit event controls retain their inferred sensitivity.
 // Continuous assignments lower nested packed concatenations as array elements.
 // §7.6, §10.3: whole-array, slice and row continuous assignments lower to CombItem::BulkArrayCopy.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB089";
+// §7.5, §7.10, §12.7.1: `StoreDynElem`, dynamic-init loops storing a part of a local, and
+// indexed packed-struct member stores at the member's width (#1699).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB090";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
