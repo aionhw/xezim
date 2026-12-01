@@ -494,7 +494,27 @@ impl Simulator {
                 } else {
                     prop_name.clone()
                 };
-                let v = if self.prop_seeds_x(cdef, prop_name) {
+                let prop_seeds_x = self.prop_seeds_x(cdef, prop_name);
+                let v = if cdef.property_inits.contains_key(prop_name) && !prop_seeds_x {
+                    // §8.7: an EXPLICIT-default property is not yet
+                    // initialized when its own class's `new` begins — only
+                    // the base classes' initializers have run, and this
+                    // class's run AFTER its `super.new` returns (LRM §8.7
+                    // example: `D::new`'s `super.new(d3)` reads `d3`
+                    // uninitialized, so `c3` holds undefined, not the
+                    // folded `6`). Seed it with the un-initialized default
+                    // (0 / 0.0) here; `initialize_pending_class_properties`
+                    // applies the real default at the correct point. Always
+                    // re-apply by the pending path, so an early read of the
+                    // value (a `super.new` argument) sees the default too.
+                    if prop_sig.is_real {
+                        Value::from_f64(0.0)
+                    } else {
+                        let mut z = Value::zero(prop_sig.width.max(1));
+                        z.is_signed = prop_sig.is_signed;
+                        z
+                    }
+                } else if self.prop_seeds_x(cdef, prop_name) {
                     let mut x = Value::new(prop_sig.width.max(1));
                     x.is_signed = prop_sig.is_signed;
                     x
