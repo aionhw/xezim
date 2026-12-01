@@ -1440,6 +1440,8 @@ mod review_undeclared_class_member;
 mod null_handle_value_param;
 #[path = "classes/ctor_derived_init_after_super_new.rs"]
 mod ctor_derived_init_after_super_new;
+#[path = "classes/ctor_legality.rs"]
+mod ctor_legality;
 #[path = "classes/shallow_copy_rand_and_vif.rs"]
 mod shallow_copy_rand_and_vif;
 #[path = "classes/shallow_copy_type_check.rs"]

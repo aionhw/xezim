@@ -1926,6 +1926,27 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                 ClassMethodKind::Task(t) => (Some(&t.items), t.name.name.name == "new"),
                 _ => continue,
             };
+            // §8.7: `new` is a function with no return type. A constructor
+            // declared as a task or with a void (or any) return type is
+            // illegal and the reference simulator rejects it.
+            if is_new {
+                match &m.kind {
+                    ClassMethodKind::Task(_) => errs.push(format!(
+                        "class '{}': a constructor cannot be a task (LRM 1800-2017 §8.7)",
+                        c.name.name
+                    )),
+                    ClassMethodKind::Function(f)
+                        if matches!(f.return_type, DataType::Void(_)) =>
+                    {
+                        errs.push(format!(
+                            "class '{}': a constructor cannot have a void return type \
+                             (LRM 1800-2017 §8.7)",
+                            c.name.name
+                        ));
+                    }
+                    _ => {}
+                }
+            }
             if is_new && has_base {
                 if let Some(stmts) = body {
                     check_super_new_first(stmts, errs);
