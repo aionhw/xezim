@@ -1135,12 +1135,69 @@ struct Ctx {
     /// Prefix of child instance paths (`module.instances[..].path`).
     inst_prefix: String,
     /// Parameter values visible here (instance parameters and genvars).
-    params: std::rc::Rc<HashMap<String, Value>>,
+    params: std::rc::Rc<ParamScope>,
     automatic: bool,
     /// Body parameters are local (the definition has a parameter port list).
     body_params_local: bool,
     /// Names declared by `PropertyDeclaration` anywhere in this definition.
     props: std::rc::Rc<HashSet<String>>,
+}
+
+/// The parameter values visible in a scope: the scope's own values laid
+/// over the table of the scope around it, down to the design-wide package
+/// parameters. A scope shares the tables under it instead of copying them,
+/// so a package of P parameters costs P once, not once per instance and
+/// generate scope (#1723).
+pub(super) struct ParamScope {
+    own: HashMap<String, Value>,
+    under: Option<std::rc::Rc<ParamScope>>,
+}
+
+impl ParamScope {
+    fn over(own: HashMap<String, Value>, under: &std::rc::Rc<ParamScope>) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(ParamScope {
+            own,
+            under: Some(under.clone()),
+        })
+    }
+
+    fn layers(&self) -> impl Iterator<Item = &ParamScope> {
+        std::iter::successors(Some(self), |s| s.under.as_deref())
+    }
+
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.layers().find_map(|s| s.own.get(key))
+    }
+}
+
+impl xezim_core::elaborate::ParamLookup for ParamScope {
+    fn get(&self, key: &str) -> Option<&Value> {
+        ParamScope::get(self, key)
+    }
+
+    fn keys(&self) -> xezim_core::hasher::HashSet<&str> {
+        self.layers()
+            .flat_map(|s| s.own.keys().map(String::as_str))
+            .collect()
+    }
+
+    fn rows(&self) -> Vec<(&str, &Value)> {
+        let mut seen: xezim_core::hasher::HashSet<&str> = Default::default();
+        let mut out = Vec::new();
+        for s in self.layers() {
+            for (k, v) in &s.own {
+                if seen.insert(k.as_str()) {
+                    out.push((k.as_str(), v));
+                }
+            }
+        }
+        out
+    }
+
+    fn as_hashmap_base(&self) -> Option<&HashMap<String, Value>> {
+        // One layer is a complete table.
+        self.under.is_none().then_some(&self.own)
+    }
 }
 
 /// Names declared by `ModuleItem::PropertyDeclaration` anywhere in `items`
@@ -1214,7 +1271,9 @@ struct Builder<'a> {
     attached: Vec<bool>,
     /// Parameters grouped by their flat scope prefix.
     params_by_prefix: HashMap<String, ParamList>,
-    global_params: HashMap<String, Value>,
+    /// The package parameters, by qualified and by plain name: the bottom
+    /// layer of every scope's parameter table.
+    global_params: std::rc::Rc<ParamScope>,
     adopted: HashSet<String>,
     cell_regions: HashMap<String, Regions>,
     struct_memo: HashMap<AstKey, u32>,
@@ -1294,7 +1353,10 @@ impl<'a> Builder<'a> {
             sorted_signals: std::cell::OnceCell::new(),
             attached: vec![false; sim.module.instances.len()],
             params_by_prefix: HashMap::default(),
-            global_params: HashMap::default(),
+            global_params: std::rc::Rc::new(ParamScope {
+                own: HashMap::default(),
+                under: None,
+            }),
             adopted: HashSet::default(),
             cell_regions: HashMap::default(),
             struct_memo: HashMap::default(),
@@ -1403,11 +1465,12 @@ impl<'a> Builder<'a> {
         for (i, inst) in self.sim.module.instances.iter().enumerate() {
             self.inst_by_path.insert(inst.path.as_str(), InstIdx(i));
         }
+        let mut global_params: HashMap<String, Value> = HashMap::default();
         for (k, v) in self.sim.module.parameters.iter() {
             if k.contains("::") {
-                self.global_params.insert(k.clone(), v.clone());
+                global_params.insert(k.clone(), v.clone());
                 if let Some((_, leaf)) = k.rsplit_once("::") {
-                    self.global_params
+                    global_params
                         .entry(leaf.to_string())
                         .or_insert_with(|| v.clone());
                 }
@@ -1423,6 +1486,10 @@ impl<'a> Builder<'a> {
                 .0
                 .push((leaf.to_string(), v.clone()));
         }
+        self.global_params = std::rc::Rc::new(ParamScope {
+            own: global_params,
+            under: None,
+        });
         for lib in &self.sim.module.adopted_libs {
             self.adopted.extend(lib.modules.iter().cloned());
         }
@@ -1494,18 +1561,17 @@ impl<'a> Builder<'a> {
     }
 
     /// Parameter values of the instance whose flat names start `prefix`.
-    fn params_for(&self, prefix: &str) -> std::rc::Rc<HashMap<String, Value>> {
-        let mut p = self.global_params.clone();
-        if let Some(ParamList(own)) = self.params_by_prefix.get(prefix) {
-            for (k, v) in own {
-                p.insert(k.clone(), v.clone());
+    fn params_for(&self, prefix: &str) -> std::rc::Rc<ParamScope> {
+        match self.params_by_prefix.get(prefix) {
+            Some(ParamList(own)) => {
+                ParamScope::over(own.iter().cloned().collect(), &self.global_params)
             }
+            None => self.global_params.clone(),
         }
-        std::rc::Rc::new(p)
     }
 
     fn eval(&self, e: &Expression, ctx: &Ctx) -> Option<i64> {
-        xezim_core::elaborate::const_eval_i64_with_params(e, Some(&ctx.params))
+        xezim_core::elaborate::const_eval_i64_with_params_env(e, Some(&*ctx.params))
     }
 
     /// `(file, line)` of a span in source file `file`, through the file's
@@ -1892,7 +1958,7 @@ impl<'a> Builder<'a> {
             flat_prefix: format!("{}::", name),
             flat_suffix: String::new(),
             inst_prefix: String::new(),
-            params: std::rc::Rc::new(self.global_params.clone()),
+            params: self.global_params.clone(),
             automatic: p.lifetime == Some(Lifetime::Automatic),
             body_params_local: false,
             props: std::rc::Rc::default(),
@@ -3639,7 +3705,7 @@ impl<'a> Builder<'a> {
         flat_prefix: String,
         flat_suffix: String,
         inst_prefix: String,
-        params: std::rc::Rc<HashMap<String, Value>>,
+        params: std::rc::Rc<ParamScope>,
         array: u32,
         index: i64,
     ) -> Ctx {
@@ -3725,21 +3791,19 @@ impl<'a> Builder<'a> {
         ctx: &Ctx,
         flat_prefix: &str,
         genvar: Option<(&str, i64)>,
-    ) -> std::rc::Rc<HashMap<String, Value>> {
+    ) -> std::rc::Rc<ParamScope> {
         let own = self.params_by_prefix.get(flat_prefix);
         if own.is_none() && genvar.is_none() {
             return ctx.params.clone();
         }
-        let mut p = (*ctx.params).clone();
+        let mut p: HashMap<String, Value> = HashMap::default();
         if let Some(ParamList(own)) = own {
-            for (k, v) in own {
-                p.insert(k.clone(), v.clone());
-            }
+            p.extend(own.iter().cloned());
         }
         if let Some((g, v)) = genvar {
             p.insert(g.to_string(), Value::from_u64(v as u64, 32));
         }
-        std::rc::Rc::new(p)
+        ParamScope::over(p, &ctx.params)
     }
 
     fn generate_if(&mut self, gi: &'a GenerateIf, ctx: &Ctx) {
@@ -3880,12 +3944,17 @@ impl<'a> Builder<'a> {
         };
         // The iteration values, as the elaborator computed them.
         let mut values: Vec<i64> = Vec::new();
-        let mut i = xezim_core::elaborate::generate_for_start(gf, &ctx.params);
-        let mut p = (*ctx.params).clone();
+        let mut i = xezim_core::elaborate::generate_for_start(gf, &*ctx.params);
+        // The genvar laid over the loop's scope.
+        let mut p = ParamScope {
+            own: HashMap::default(),
+            under: Some(ctx.params.clone()),
+        };
+        let eval = xezim_core::elaborate::const_eval_i64_with_params_env::<ParamScope>;
         let mut ok = true;
         for _ in 0..10000 {
-            p.insert(gf.var.clone(), Value::from_u64(i as u64, 32));
-            match xezim_core::elaborate::const_eval_i64_with_params(&gf.cond, Some(&p)) {
+            p.own.insert(gf.var.clone(), Value::from_u64(i as u64, 32));
+            match eval(&gf.cond, Some(&p)) {
                 Some(0) => break,
                 Some(_) => values.push(i),
                 None => {
@@ -3902,13 +3971,11 @@ impl<'a> Builder<'a> {
                     op: UnaryOp::PostDecr | UnaryOp::PreDecr,
                     ..
                 } => i - 1,
-                ExprKind::AssignExpr { rvalue, .. } => {
-                    match xezim_core::elaborate::const_eval_i64_with_params(rvalue, Some(&p)) {
-                        Some(v) if v != i => v,
-                        _ => i + 1,
-                    }
-                }
-                _ => match xezim_core::elaborate::const_eval_i64_with_params(&gf.incr, Some(&p)) {
+                ExprKind::AssignExpr { rvalue, .. } => match eval(rvalue, Some(&p)) {
+                    Some(v) if v != i => v,
+                    _ => i + 1,
+                },
+                _ => match eval(&gf.incr, Some(&p)) {
                     Some(v) if v != i => v,
                     _ => i + 1,
                 },
