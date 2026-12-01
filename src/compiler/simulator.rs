@@ -206,7 +206,11 @@ thread_local! {}
 // `StoreDynElem`, increments compile as assignments, signed-base local part-select stores
 // compile, and an indexed packed-struct member store is sized at the member's width (#1699);
 // §35.6.1: an import call with an unpacked-structure formal declines method compilation (#1688).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3191;
+// §11.4.3, §6.11.2: a constant power folds by Table 11-4, and a select store into a 2-state
+// variable drops x/z first (#1725); §6.18: a forward-declared class resolves as a class in every
+// typedef lookup, so its formals, locals and element stores compile as those of a class declared
+// once (#1722).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3192;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -590,7 +594,10 @@ macro_rules! write_sig {
 // §7.6, §10.3: whole-array, slice and row continuous assignments lower to CombItem::BulkArrayCopy.
 // §7.5, §7.10, §12.7.1: `StoreDynElem`, dynamic-init loops storing a part of a local, and
 // indexed packed-struct member stores at the member's width (#1699).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB090";
+// §11.4.3, §6.11.2: a constant power folds by Table 11-4, and a select store into a 2-state
+// variable drops x/z first (#1725); §6.21: an always block's local named like a task's local or
+// formal has storage of its own (#1727).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB091";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
