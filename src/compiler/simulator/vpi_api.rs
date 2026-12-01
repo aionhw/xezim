@@ -1343,7 +1343,11 @@ fn view_of_handle(sim: &Simulator, h: &VpiHandle) -> Option<ArrayView> {
 pub(super) fn index_array_handle(h: &VpiHandle, index: c_int) -> Option<*mut c_void> {
     try_active_sim("vpi_handle_by_index", |sim| {
         let view = view_of_handle(sim, h)?;
-        Some(index_view(sim, view, &[index as i64]).map_or(std::ptr::null_mut(), |r| r.into_raw()))
+        let selected = index_view(sim, view, &[index as i64]);
+        Some(selected.map_or(std::ptr::null_mut(), |mut selected| {
+            selected.is_param = h.is_param;
+            selected.into_raw()
+        }))
     })
     .flatten()
 }
@@ -1386,7 +1390,10 @@ pub extern "C" fn vpi_handle_by_multi_index(
         _ => None,
     })
     .flatten()
-    .map_or(std::ptr::null_mut(), |r| r.into_raw())
+    .map_or(std::ptr::null_mut(), |mut selected| {
+        selected.is_param = h.is_param;
+        selected.into_raw()
+    })
 }
 
 /// Element data type for the array value formats (§38.16 / §38.35).
@@ -1694,6 +1701,10 @@ pub extern "C" fn vpi_put_value_array(
         }
         let av = unsafe { &*arrayvalue_p };
         let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
+        // §38.35 permits only variable and net arrays.
+        if h.is_param {
+            return Err("parameter arrays cannot be written".into());
+        }
         let allowed = vc::PROPAGATE_OFF | vc::ONE_VALUE | vc::NO_DELAY;
         if av.flags & !allowed != 0 {
             return Err(format!(

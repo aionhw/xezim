@@ -442,6 +442,8 @@ pub(super) enum VpiKind {
 #[derive(Clone)]
 pub(super) struct VpiHandle {
     pub(super) kind: VpiKind,
+    /// Originates from a value parameter, including its selects (§37.28).
+    pub(super) is_param: bool,
     /// Signal / Slice / Memory: index into the signal table. For Memory this
     /// is the id of element 0.
     pub(super) signal_id: usize,
@@ -474,6 +476,7 @@ impl VpiHandle {
     pub(super) fn signal(id: usize, type_code: libc::c_int, name: &str, full: &str) -> Self {
         VpiHandle {
             kind: VpiKind::Signal,
+            is_param: false,
             signal_id: id,
             type_code,
             direction: vpi::NO_DIRECTION,
@@ -512,6 +515,7 @@ impl VpiHandle {
     pub(super) fn constant(v: Value) -> Self {
         VpiHandle {
             kind: VpiKind::Constant,
+            is_param: false,
             signal_id: 0,
             type_code: vpi::CONSTANT,
             direction: vpi::NO_DIRECTION,
@@ -532,6 +536,7 @@ impl VpiHandle {
     fn systf_call(frame: usize, name: &str, is_func: bool, ret_width: u32) -> Self {
         VpiHandle {
             kind: VpiKind::SysTfCall,
+            is_param: false,
             signal_id: 0,
             type_code: if is_func {
                 vpi::SYS_FUNC_CALL
@@ -864,6 +869,7 @@ fn vpi_module_handle(sim: &Simulator, inst_idx: isize) -> *mut libc::c_void {
     };
     VpiHandle {
         kind: VpiKind::Module,
+        is_param: false,
         signal_id: 0,
         type_code: vpi::MODULE,
         direction: vpi::NO_DIRECTION,
@@ -905,6 +911,7 @@ fn vpi_slice_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
     let &id = sim.signal_name_to_id.get(base)?;
     Some(VpiHandle {
         kind: VpiKind::Slice,
+        is_param: false,
         signal_id: id,
         type_code: vpi::PART_SELECT,
         direction: vpi::NO_DIRECTION,
@@ -1041,6 +1048,7 @@ fn vpi_memory_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
         .get(format!("{}[{}]", name, lo).as_str())?;
     Some(VpiHandle {
         kind: VpiKind::Memory,
+        is_param: false,
         signal_id: id,
         type_code: vpi::MEMORY,
         direction: vpi::NO_DIRECTION,
@@ -1090,7 +1098,9 @@ pub extern "C" fn vpi_handle_by_index(
         match sim.signal_name_to_id.get(elem.as_str()) {
             Some(&id) => {
                 let ty = vpi_type_of(sim, &elem, id);
-                VpiHandle::signal(id, ty, &elem, &vpi_full_name(sim, &elem)).into_raw()
+                let mut selected = VpiHandle::signal(id, ty, &elem, &vpi_full_name(sim, &elem));
+                selected.is_param = h.is_param;
+                selected.into_raw()
             }
             None => std::ptr::null_mut(),
         }
@@ -1379,6 +1389,7 @@ pub(super) fn vpi_make_iterator(items: Vec<VpiHandle>) -> *mut libc::c_void {
     }
     VpiHandle {
         kind: VpiKind::Iterator,
+        is_param: false,
         signal_id: 0,
         type_code: vpi::ITERATOR,
         direction: vpi::NO_DIRECTION,
