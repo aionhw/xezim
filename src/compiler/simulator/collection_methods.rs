@@ -3902,6 +3902,31 @@ impl Simulator {
                     && self.module.dynamic_arrays.contains(&name));
             return is_collection.then_some(name);
         }
+        // §7.8, §13.5.2: a queue or dynamic-array member of an unpacked
+        // struct (`s.q`, `this.s.q`), stored under its flattened name.
+        if matches!(&arg.kind, ExprKind::MemberAccess { .. })
+            || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() >= 2)
+        {
+            if let Some(n) = self.class_struct_coll_name(arg)
+                && self.ensure_struct_member_coll(&n)
+            {
+                return Some(n);
+            }
+            // A dotted name with no selects (`s.q` of a block or module
+            // variable), which `class_struct_coll_name` leaves to the
+            // flattened-name paths.
+            if let ExprKind::Ident(h) = &arg.kind
+                && h.path.iter().all(|seg| seg.selects.is_empty())
+                && h.path
+                    .last()
+                    .is_some_and(|seg| self.struct_coll_member_possible(&seg.name.name))
+                && self.root_may_hold_struct(arg)
+                && let Some(n) = self.flat_member_name(arg)
+                && self.ensure_struct_member_coll(&n)
+            {
+                return Some(n);
+            }
+        }
         // An element of a fixed array of queues / dynamic arrays
         // (`sub_program[hart]`).
         let indexed = match &arg.kind {
