@@ -144,13 +144,7 @@ mod tests {
     use super::*;
 
     fn object(name: &str) -> Slot {
-        Some(Box::new(ClassInstance {
-            class_name: name.into(),
-            properties: Default::default(),
-            type_bindings: Default::default(),
-            spec: None,
-            creation_scope: String::new(),
-        }))
+        Some(Box::new(ClassInstance::shell(name.into(), String::new())))
     }
 
     #[test]

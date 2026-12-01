@@ -229,6 +229,20 @@ pub(super) struct ClassInstance {
     /// method is invoked from the top level (e.g. through a handle held
     /// in an associative array). Empty for objects built at top scope.
     pub(super) creation_scope: String,
+    /// Issue #1711 Part 2 item A (M2a): the precomputed slot layout this
+    /// instance was built under (resolved from its leaf class + params).
+    /// `None` only for stubs/container shells that never got an
+    /// `InstTemplate` (mailboxes, struct aggregates). Not serialized: the
+    /// checkpoint wire format keeps the legacy `properties`, and `fields` is
+    /// reconstructed from it on restore.
+    #[serde(skip)]
+    pub(super) layout: Option<std::rc::Rc<ClassLayout>>,
+    /// The single source of truth for SCALAR instance properties that occupy
+    /// a `ClassLayout` slot (M2a): `fields[i]` holds slot `i`. Keys NOT in
+    /// the layout (value/localparams, unpacked-struct `.<member>` cells)
+    /// stay in `properties`. Not serialized — restored from `properties`.
+    #[serde(skip)]
+    pub(super) fields: Box<[Value]>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -260,7 +274,7 @@ pub(super) const SEED_X: u8 = 4;
 /// instead of cloning a `HashMap`. This stage is inert (nothing reads it at
 /// runtime yet): it verifies the layout builds correctly and stays in sync
 /// with `base_props`.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassLayout {
     /// `slot_of[k] = slot` for each layout key (see below).
     pub(super) keys: Vec<String>,
@@ -273,6 +287,49 @@ impl ClassLayout {
     #[inline]
     pub(super) fn slot_of(&self, key: &str) -> Option<u16> {
         self.keys.iter().position(|k| k == key).map(|i| i as u16)
+    }
+}
+
+impl ClassInstance {
+    /// A bare container/struct shell with no `InstTemplate`: no slot layout
+    /// and no `fields` must be created. These are synthetic classes (mailbox,
+    /// semaphore, aggregate-member stubs) whose scalar members are stored in
+    /// `properties` as usual.
+    pub(super) fn shell(class_name: String, creation_scope: String) -> ClassInstance {
+        ClassInstance {
+            class_name,
+            properties: PropMap::default(),
+            type_bindings: HashMap::default(),
+            spec: None,
+            creation_scope,
+            layout: None,
+            fields: Box::new([]),
+        }
+    }
+
+    /// Issue #1711 Part 2 item A (M2a): read instance property `key`, preferring
+    /// the slot-indexed `fields` (single source of truth for slotted scalar
+    /// properties) and falling back to the legacy `properties` map for keys with
+    /// no slot (value/localparams, unpacked-struct `.<member>` cells, and any
+    /// object whose `layout` was not attached). Mirrors the historical
+    /// `properties.get` behaviour for callers that read scalars.
+    #[inline]
+    pub(super) fn read_prop(&self, key: &str) -> Option<&Value> {
+        if let Some(layout) = &self.layout {
+            if let Some(slot) = layout.slot_of(key) {
+                return Some(&self.fields[slot as usize]);
+            }
+        }
+        self.properties.get(key)
+    }
+
+    /// Writable-borrow support for instance property `key` under M2a: the slot
+    /// index when `key` has a slot in the instance's layout (callers index
+    /// `fields[slot]` directly), else `None` (callers fall back to the legacy
+    /// `properties` map). See `write_prop` for the value-updating form.
+    #[inline]
+    pub(super) fn slot_for_key(&self, key: &str) -> Option<u16> {
+        self.layout.as_ref().and_then(|l| l.slot_of(key))
     }
 }
 
@@ -527,5 +584,47 @@ mod tests {
         assert_eq!(layout.slot_of("z"), Some(0));
         assert_eq!(layout.slot_of("w"), Some(2));
         assert_eq!(layout.slot_of("missing"), None);
+    }
+
+    /// Issue #1711 Part 2 item A (M2a): `read_prop` routes a slotted key to
+    /// `fields[slot]` (the single source of truth) and falls back to the
+    /// legacy `properties` map only for non-slotted keys; `slot_for_key`/`shell`
+    /// behave as the construction and container-stub paths expect.
+    #[test]
+    fn instance_read_prop_prefers_slot_fields_with_map_fallback() {
+        let layout = ClassLayout {
+            keys: vec!["x".to_string(), "Y::w".to_string()],
+            defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
+        };
+        // A real object: layout attached, fields seeded from the defaults.
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.layout = Some(std::rc::Rc::new(layout));
+        obj.fields = obj
+            .layout
+            .as_ref()
+            .unwrap()
+            .defaults
+            .clone()
+            .into_boxed_slice();
+        // A non-slotted key (e.g. an unpacked-struct cell) lives in `properties`.
+        let mut pm: HashMap<String, Value> = HashMap::default();
+        pm.insert("x.a".to_string(), Value::from_u64(3, 8));
+        obj.properties = PropMap(pm);
+
+        assert_eq!(obj.slot_for_key("x"), Some(0));
+        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(7));
+        assert_eq!(obj.slot_for_key("Y::w"), Some(1));
+        assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+        // Non-slotted key: falls back to the legacy map, not `fields`.
+        assert_eq!(obj.slot_for_key("x.a"), None);
+        assert_eq!(obj.read_prop("x.a").and_then(|v| v.to_u64()), Some(3));
+        // Missing key routes to neither.
+        assert_eq!(obj.read_prop("nope"), None);
+
+        // A shell (mailbox/struct stub) has no layout and no fields.
+        let shell = ClassInstance::shell("mailbox".to_string(), String::new());
+        assert_eq!(shell.slot_for_key("anything"), None);
+        assert_eq!(shell.read_prop("anything"), None);
+        assert_eq!(shell.fields.len(), 0);
     }
 }

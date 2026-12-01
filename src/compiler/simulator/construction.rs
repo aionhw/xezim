@@ -2664,6 +2664,8 @@ impl Simulator {
             type_bindings: HashMap::default(),
             spec: None,
             creation_scope: self.active_instance_scope(),
+            layout: None,
+            fields: Box::new([]),
         };
         // §8.25: map the specialization's `#(...)` args onto the leaf
         // class's parameters BY NAME (type and value params interleave in
@@ -2900,6 +2902,32 @@ impl Simulator {
             // these properties: seeding them notes no name.
             if t.property_seed_keys.is_none() {
                 instance.properties = PropMap(t.base_props.clone());
+                // Issue #1711 Part 2 item A (M2a): attach the slot layout and
+                // seed `fields` from the pre-folded per-slot defaults, which
+                // mirror `base_props` exactly (slot `i` == key `keys[i]`). Only
+                // the NON-interleaved (no value-param hiding) path attaches the
+                // layout: when a derived property hides an ancestor parameter
+                // (`property_seed_keys` is Some) seeding is done per-class in
+                // the loop below and `fields` must not be used (safe fallback:
+                // the legacy `properties` stays authoritative).
+                instance.layout = Some(std::rc::Rc::new(t.layout.clone()));
+                instance.fields = t.layout.defaults.clone().into_boxed_slice();
+                // M2a invariant (debug suite): every slotted key must be
+                // present in the legacy `properties` seed (so a reader that
+                // falls back to it sees the same value `fields` holds), and
+                // every layout slot must map to a seeded key.
+                debug_assert!(
+                    t.layout
+                        .keys
+                        .iter()
+                        .all(|k| instance.properties.contains_key(k)),
+                    "M2a slotted key missing from properties seed"
+                );
+                debug_assert_eq!(
+                    instance.fields.len(),
+                    t.layout.keys.len(),
+                    "M2a fields/keys length mismatch"
+                );
             }
         }
         for (ci, cdef) in classes_to_init

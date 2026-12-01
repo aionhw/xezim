@@ -242,11 +242,8 @@ impl Simulator {
             .map(|(b, sig)| (b.to_string(), sig.to_string()));
         let h = self.heap.len();
         self.heap.push(Some(Box::new(ClassInstance {
-            class_name: decl,
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
             spec,
-            creation_scope: String::new(),
+            ..ClassInstance::shell(decl, String::new())
         })));
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
