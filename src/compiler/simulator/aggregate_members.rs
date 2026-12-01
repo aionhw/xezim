@@ -5447,16 +5447,21 @@ impl Simulator {
                 // whole vector for each member written.
                 if val.width >= *w
                     && let Some(Some(inst)) = self.heap.get_mut(*handle)
-                    && inst.properties.get(prop).is_some_and(|c| c.width == *total)
-                    && let Some(cur) = inst.properties.get_mut(prop)
+                    && let Some(cur) = inst.read_prop(prop).cloned()
+                    && cur.width == *total
                 {
-                    return cur.copy_bits_from(*off as usize, val, 0, *w as usize);
+                    let mut next = cur;
+                    let changed = next.copy_bits_from(*off as usize, val, 0, *w as usize);
+                    if changed {
+                        inst.write_prop(prop, next);
+                    }
+                    return changed;
                 }
                 let mut whole = self
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(prop))
+                    .and_then(|i| i.read_prop(prop))
                     .cloned()
                     .unwrap_or_else(|| Value::zero(*total));
                 if whole.width != *total {
@@ -5469,7 +5474,7 @@ impl Simulator {
                 }
                 let changed = whole != before;
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    inst.properties.insert(prop.clone(), whole);
+                    inst.write_prop(prop, whole);
                 }
                 changed
             }

@@ -304,6 +304,14 @@ impl ClassLayout {
     }
 }
 
+/// Opaque snapshot (see `ClassInstance::snapshot_props`/`restore_props`).
+#[derive(Clone)]
+pub(super) struct PropSnapshot {
+    class: Option<Rc<ClassLayout>>,
+    fields: Box<[Value]>,
+    properties: PropMap,
+}
+
 impl ClassInstance {
     /// A bare container/struct shell with no `InstTemplate`: no slot layout
     /// and no `fields` must be created. These are synthetic classes (mailbox,
@@ -369,6 +377,34 @@ impl ClassInstance {
     #[inline]
     pub(super) fn contains_prop(&self, key: &str) -> bool {
         self.slot_for_key(key).is_some() || self.properties.0.contains_key(key)
+    }
+
+    /// Opaque snapshot of BOTH authoritative stores for a `ClassInstance`:
+    /// the slot-indexed `fields` box and the legacy `properties` map. Used by
+    /// the constraint solves / rejection sampling that must roll an instance
+    /// back to a pre-solve state; restoring the map alone (M2a) would leave
+    /// `fields` holding failed trial-candidate values and trip the shadow
+    /// oracle on the next `write_prop`. The snapshot carries `class` as an
+    /// identity tag so a restore on a recycled handle is refused.
+    #[inline]
+    pub(super) fn snapshot_props(&self) -> PropSnapshot {
+        PropSnapshot {
+            class: self.layout.clone(),
+            fields: self.fields.clone(),
+            properties: self.properties.clone(),
+        }
+    }
+
+    /// Restore both stores to a snapshot. Refuses to overwrite an instance
+    /// whose class identity changed since the snapshot (defensive guard;
+    /// callers snapshot and restore the same handle within a solve).
+    #[inline]
+    pub(super) fn restore_props(&mut self, snap: &PropSnapshot) {
+        if self.layout.as_ref().map(Rc::as_ptr) != snap.class.as_ref().map(Rc::as_ptr) {
+            return;
+        }
+        self.fields = snap.fields.clone();
+        self.properties = snap.properties.clone();
     }
 
     /// Issue #1711 Part 2 item A (M2a) — M2a KEEPS the legacy `properties` map

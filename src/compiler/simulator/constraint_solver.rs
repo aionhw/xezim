@@ -1537,7 +1537,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.properties.clone());
+                .map(|i| i.snapshot_props());
             let csp_outcome = self.rand_csp_solve(
                 handle,
                 &constraints,
@@ -1576,8 +1576,8 @@ impl Simulator {
                         rand_csp::CspOutcome::NotApplicable => csp_ok = false,
                         _ => {}
                     }
-                    if let (Some(p), Some(Some(inst))) = (saved, self.heap.get_mut(handle)) {
-                        inst.properties = p;
+                    if let (Some(p), Some(Some(inst))) = (saved.as_ref(), self.heap.get_mut(handle)) {
+                        inst.restore_props(&p);
                     }
                 }
             }
