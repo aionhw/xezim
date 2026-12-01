@@ -654,6 +654,56 @@ impl<'a> BytecodeCompiler<'a> {
     /// §23.8: a frame declaration shadows the design namespace even when
     /// this compiler cannot lower its selected write. Decline that write;
     /// resolving a homonymous module signal would change a different object.
+    /// §6.11.2, §10.7: a bit, part or element select of a 2-state signal
+    /// (`bit [15:0] v; v[7:0] = 1 / 0;`) stores x/z bits as 0. The runtime
+    /// drops x/z on a whole-signal write by the signal's 2-state mark, but its
+    /// range and bit stores splice the bits as given, so the value is made
+    /// 2-state here, as the packed-member stores do. The register returned is
+    /// the one to store.
+    fn two_state_select_value(&mut self, lhs: &Expression, val_reg: RegId) -> RegId {
+        let Some(marks) = self.signal_two_state else {
+            return val_reg;
+        };
+        let mut root = lhs;
+        let mut selected = false;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                    root = expr;
+                    selected = true;
+                }
+                ExprKind::Paren(inner) => root = inner,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return val_reg;
+        };
+        if self.frame_bound_target(root) {
+            return val_reg;
+        }
+        let id = if h.path.last().is_some_and(|seg| !seg.selects.is_empty()) {
+            let mut base = h.clone();
+            if let Some(seg) = base.path.last_mut() {
+                seg.selects.clear();
+            }
+            selected = true;
+            self.lookup_signal_id(&base)
+        } else {
+            self.lookup_signal_id(h)
+        };
+        if !selected
+            || !id.is_some_and(|id| marks.get(id).copied().unwrap_or(false))
+            || self.stored_value_two_state(val_reg)
+        {
+            return val_reg;
+        }
+        let r = self.alloc_reg();
+        self.emit(Insn::Move(r, val_reg));
+        self.emit(Insn::DropXz(r));
+        r
+    }
+
     pub(super) fn frame_bound_target(&self, lhs: &Expression) -> bool {
         let mut base = lhs;
         while let ExprKind::Index { expr, .. }
@@ -689,6 +739,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("nba_frame_target");
             return false;
         }
+        let val_reg = self.two_state_select_value(lhs, val_reg);
         match &lhs.kind {
             ExprKind::Ident(hier) => {
                 if let Some(id) = self.lookup_signal_id(hier) {
@@ -1764,6 +1815,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("inst_array_member");
             return false;
         }
+        let val_reg = self.two_state_select_value(lhs, val_reg);
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode
