@@ -2357,7 +2357,12 @@ impl Simulator {
             }
             return Some((key, String::new(), None));
         }
-        let caller = self.array_actual_storage(arg)?;
+        // §7.9.9, §13.5: a row of a multidimensional associative array
+        // (`f(m[k])`) is an associative actual of its own.
+        let caller = match self.assoc_row_operand(arg) {
+            Some(row) => row,
+            None => self.array_actual_storage(arg)?,
+        };
         let param = port.name.name.clone();
         if matches!(port.direction, PortDirection::Ref) {
             self.map_formal_dyn(&param, &caller);
@@ -2504,6 +2509,11 @@ impl Simulator {
         // alias). There is nothing to copy back, and the clear-then-copy
         // below would delete the caller's data. (§13.5.2 ref aliasing.)
         if param == caller {
+            return;
+        }
+        // §7.8.7: a row actual (`f(m[k])` of `int m[int][int]`) that did not
+        // exist is created by the copy back.
+        if !self.ensure_row(caller) {
             return;
         }
         self.copy_assoc_entries(caller, param);

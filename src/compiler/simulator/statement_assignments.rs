@@ -2232,6 +2232,17 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.9.9: a whole row of a multidimensional associative array.
+        if self.has_coll_rows
+            && row_sized_new.is_none()
+            && (matches!(lvalue.kind, ExprKind::Index { .. })
+                || matches!(rvalue.kind, ExprKind::Index { .. }))
+            && !Self::lvalue_has_incdec_index(lvalue)
+            && self.try_assoc_row_assign(lvalue, rvalue)
+        {
+            self.settle_after_proc_write();
+            return;
+        }
         // LRM §25.8 virtual-interface binding. When the LHS is a
         // class-property write whose property is declared
         // `virtual <iface_t>`, the assignment isn't a value copy:

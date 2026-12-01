@@ -569,7 +569,18 @@ impl Simulator {
             return None;
         }
         let leaf = name.rsplit('.').next().unwrap_or(name);
-        self.module.assoc_elem_widths.get(leaf).copied()
+        self.module
+            .assoc_elem_widths
+            .get(leaf)
+            .copied()
+            .or_else(|| {
+                // §7.4.5, §7.8: a row of a multidimensional associative array
+                // (`m[k]` of `byte m[int][int]`) has the root's element type.
+                let root = name.split('[').next().unwrap_or(name);
+                (root.len() < name.len() && !root.contains('.'))
+                    .then(|| self.module.assoc_elem_widths.get(root).copied())
+                    .flatten()
+            })
     }
 
     /// §8.25: a per-specialization static collection key
@@ -904,7 +915,7 @@ impl Simulator {
     }
 
     /// The declared shape stored under the unselected name `root`.
-    fn root_coll_shape(&self, root: &str) -> Option<&CollShape> {
+    pub(super) fn root_coll_shape(&self, root: &str) -> Option<&CollShape> {
         if let Some(shape) = self.module.coll_shapes.get(root) {
             return Some(shape);
         }
