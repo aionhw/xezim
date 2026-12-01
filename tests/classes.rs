@@ -1446,3 +1446,5 @@ mod ctor_legality;
 mod shallow_copy_rand_and_vif;
 #[path = "classes/shallow_copy_type_check.rs"]
 mod shallow_copy_type_check;
+#[path = "classes/this_legality.rs"]
+mod this_legality;

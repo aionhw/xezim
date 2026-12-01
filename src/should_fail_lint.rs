@@ -89,6 +89,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 );
                 check_proc_net_assign(&m.name.name, &m.ports, &m.items, elab, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
+                check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
@@ -1920,6 +1921,45 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                      (LRM 1800-2017 §18.11)",
                     c.name.name, name
                 ));
+            }
+            // §8.10 / §8.11: a static method has no `this` (or `super`)
+            // handle, and reassigning `this` is illegal in any method.
+            let is_static = m.qualifiers.contains(&ClassQualifier::Static);
+            let method_items = match &m.kind {
+                ClassMethodKind::Function(f) => &f.items,
+                ClassMethodKind::Task(t) => &t.items,
+                _ => continue,
+            };
+            if is_static {
+                let mut uses_this = false;
+                for st in method_items {
+                    for_each_stmt_expr(st, &mut |e| {
+                        for_each_expr(e, &mut |x| {
+                            uses_this |= expr_is_this(x);
+                        });
+                    });
+                }
+                if uses_this {
+                    errs.push(format!(
+                        "class '{}': a static method cannot reference 'this' \
+                         (IEEE 1800-2017 §8.10, §8.11)",
+                        c.name.name
+                    ));
+                }
+            }
+            // §8.11: `this = ...;` reassigns the handle and is illegal.
+            for st in method_items {
+                if let StatementKind::BlockingAssign { lvalue, .. }
+                | StatementKind::NonblockingAssign { lvalue, .. } = &st.kind
+                {
+                    if expr_is_this(lvalue) {
+                        errs.push(format!(
+                            "class '{}': 'this' cannot be assigned (IEEE 1800-2017 §8.11)",
+                            c.name.name
+                        ));
+                        break;
+                    }
+                }
             }
             let (body, is_new) = match &m.kind {
                 ClassMethodKind::Function(f) => (Some(&f.items), f.name.name.name == "new"),
@@ -5924,6 +5964,36 @@ fn check_monitor_automatic(items: &[ModuleItem], errs: &mut Vec<String>) {
             ModuleItem::ClassDeclaration(c) => monitor_class(c, errs),
             _ => {}
         }
+    }
+}
+
+/// §8.11: `this` is only legal inside a non-static class method. In a module
+/// process (or a free subroutine) there is no `this` handle — it is an
+/// unresolved reference, which the reference simulator rejects.
+fn check_this_in_module(name: &str, items: &[ModuleItem], errs: &mut Vec<String>) {
+    let mut hit = false;
+    module_exprs(items, &mut |e| {
+        for_each_expr(e, &mut |x| {
+            hit |= expr_is_this(x);
+        })
+    });
+    if hit {
+        errs.push(format!(
+            "'this' is only valid inside a non-static class method; the module or scope '{name}' \
+             has no `this` handle (IEEE 1800-2017 §8.11)"
+        ));
+    }
+}
+
+/// True when `e` is the bare `this` handle (an unresolved-reference context
+/// or an lvalue being reassigned), not a member read through it.
+fn expr_is_this(e: &Expression) -> bool {
+    match &e.kind {
+        ExprKind::This => true,
+        ExprKind::Ident(h) => {
+            h.root.is_none() && h.path.first().is_some_and(|p| p.name.name == "this")
+        }
+        _ => false,
     }
 }
 
