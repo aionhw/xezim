@@ -5516,22 +5516,32 @@ impl Simulator {
         if let Some(formals) = self.formal_dyn.pop() {
             for (_bare, key) in &formals {
                 // A `ref` formal's alias (see `bind_queue_param`) names
-                // storage an enclosing frame owns: leave it alone.
+                // storage an enclosing frame owns: leave it alone. §13.5.2:
+                // that includes a row of an enclosing frame's collection
+                // (`@a#3[1]` of `int a[2][$]`); cleaning it released every
+                // key of the caller's whole local.
                 if key.starts_with('@')
                     && (self
                         .local_dyn
                         .iter()
-                        .any(|f| f.iter().any(|(_, k)| k == key))
+                        .any(|f| f.iter().any(|(_, k)| Self::dyn_key_within(key, k)))
                         || self
                             .formal_dyn
                             .iter()
-                            .any(|f| f.iter().any(|(_, k)| k == key)))
+                            .any(|f| f.iter().any(|(_, k)| Self::dyn_key_within(key, k))))
                 {
                     continue;
                 }
                 self.cleanup_dyn_storage(key);
             }
         }
+    }
+
+    /// Whether the storage key `key` is `owner` itself or one of its rows,
+    /// elements or members (`@a#3[1]` under `@a#3`, `@s#4.q` under `@s#4`).
+    fn dyn_key_within(key: &str, owner: &str) -> bool {
+        key.strip_prefix(owner)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
     }
 
     /// Names of built-in unpacked-array/queue reduction & query methods that
