@@ -813,7 +813,7 @@ impl Simulator {
             let Some(object) = self.heap.get(handle).and_then(Option::as_ref) else {
                 continue;
             };
-            for (property, value) in object.properties.iter() {
+            for (property, value) in object.iter_props() {
                 if !self.class_property_has_no_handles(handle, property) {
                     trace.trace_value(value)?;
                 }

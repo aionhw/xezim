@@ -848,14 +848,14 @@ impl Simulator {
         // Non-rand, non-solver configuration props must all be plain scalars
         // for the cache to be engaged; anything else -> never cache.
         let mut config: Vec<(String, Value)> = Vec::new();
-        for (n, v) in &inst.properties {
+        for (n, v) in inst.iter_props() {
             if solver.contains(n) {
                 continue;
             }
             if v.is_real || v.width > 64 {
                 return None;
             }
-            config.push((n.clone(), v.clone()));
+            config.push((n.to_string(), v.clone()));
         }
         config.sort_by(|a, b| a.0.cmp(&b.0));
         let mut key = String::new();
@@ -869,7 +869,7 @@ impl Simulator {
             "|s:{:?}|t:{:?}|cs:{}",
             inst.spec, binds, inst.creation_scope
         );
-        let own: HashSet<String> = inst.properties.keys().cloned().collect();
+        let own: HashSet<String> = inst.prop_keys().into_iter().map(str::to_string).collect();
         let mut ext: Vec<&Expression> = Vec::new();
         let mut locals: Vec<String> = Vec::new();
         let params = &self.module.parameters;

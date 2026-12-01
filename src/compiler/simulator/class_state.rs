@@ -407,6 +407,49 @@ impl ClassInstance {
         self.properties = snap.properties.clone();
     }
 
+    /// Yield every `(key, &value)` property the instance owns, in slot order
+    /// for slotted scalar properties followed by the legacy-map entries the
+    /// layout does not cover (unslotted struct cells, value/localparams, and
+    /// `layout == None` shells). A key that owns a slot yields the slot value
+    /// and is NOT re-yielded from the map, so a consumer that iterates to
+    /// trace/compare/serialize sees each property exactly once and with the
+    /// `fields` value that a `read_prop` would return.
+    #[inline]
+    pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
+        let mut out = Vec::with_capacity(self.fields.len() + self.properties.len());
+        if let Some(l) = self.layout.as_ref() {
+            for (i, k) in l.keys.iter().enumerate() {
+                out.push((k.as_str(), &self.fields[i]));
+            }
+            for (k, v) in self.properties.iter() {
+                if l.slot_of(k).is_none() {
+                    out.push((k.as_str(), v));
+                }
+            }
+        } else {
+            for (k, v) in self.properties.iter() {
+                out.push((k.as_str(), v));
+            }
+        }
+        out
+    }
+
+    /// The keys of every property the instance owns (see `iter_props`).
+    #[inline]
+    pub(super) fn prop_keys(&self) -> Vec<&str> {
+        if let Some(l) = self.layout.as_ref() {
+            let mut out: Vec<&str> = l.keys.iter().map(String::as_str).collect();
+            for (k, _) in self.properties.iter() {
+                if l.slot_of(k).is_none() {
+                    out.push(k.as_str());
+                }
+            }
+            out
+        } else {
+            self.properties.keys().map(String::as_str).collect()
+        }
+    }
+
     /// Issue #1711 Part 2 item A (M2a) — M2a KEEPS the legacy `properties` map
     /// mirrored (Option B: `properties` remains authoritative for the GC mark,
     /// `%p`/formatting, checkpoints and the not-yet-routed AST/solver readers),

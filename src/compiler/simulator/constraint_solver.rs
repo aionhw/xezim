@@ -1344,8 +1344,8 @@ impl Simulator {
         ) {
             let mut backup: HashMap<String, Value> = HashMap::default();
             if let Some(Some(inst)) = self.heap.get(handle) {
-                for (n, v) in &inst.properties {
-                    backup.insert(n.clone(), v.clone());
+                for (n, v) in inst.iter_props() {
+                    backup.insert(n.to_string(), v.clone());
                 }
             }
             // §18.13.3, §18.15: draw from `cur_rng()`, the object's own
@@ -2051,9 +2051,9 @@ impl Simulator {
             // Local copy of properties for solving
             let mut current_props = HashMap::default();
             if let Some(Some(inst)) = self.heap.get(handle) {
-                for (name, val) in &inst.properties {
-                    current_props.insert(name.clone(), val.clone());
-                    backup.insert(name.clone(), val.clone());
+                for (name, val) in inst.iter_props() {
+                    current_props.insert(name.to_string(), val.clone());
+                    backup.insert(name.to_string(), val.clone());
                 }
             }
 
