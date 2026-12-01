@@ -1996,11 +1996,15 @@ impl Simulator {
                             };
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                                 // The property takes the bits in place (§11.5.1); it is
-                                // noted as written only when one changes.
-                                if let Some(cur) = inst.properties.get(&fname) {
-                                    let changed = Self::range_store_differs(cur, lsb, msb, val);
-                                    if changed && let Some(cur) = inst.properties.get_mut(&fname) {
-                                        Self::range_store(cur, lsb, msb, val);
+                                // noted as written only when one changes. Uses
+                                // read_prop/write_prop so a slotted scalar member's
+                                // `fields` mirror stays in lockstep with the map.
+                                if let Some(cur) = inst.read_prop(&fname).cloned() {
+                                    let changed = Self::range_store_differs(&cur, lsb, msb, val);
+                                    if changed {
+                                        let mut next = cur;
+                                        Self::range_store(&mut next, lsb, msb, val);
+                                        inst.write_prop(&fname, next);
                                     }
                                     return changed;
                                 }
@@ -2021,11 +2025,15 @@ impl Simulator {
                         if let Some(Some(handle)) = self.this_stack.last().copied() {
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                                 // The property takes the bits in place (§11.5.1); it is
-                                // noted as written only when one changes.
-                                if let Some(cur) = inst.properties.get(&bare) {
-                                    let changed = Self::range_store_differs(cur, lsb, msb, val);
-                                    if changed && let Some(cur) = inst.properties.get_mut(&bare) {
-                                        Self::range_store(cur, lsb, msb, val);
+                                // noted as written only when one changes. Uses
+                                // read_prop/write_prop so a slotted scalar member's
+                                // `fields` mirror stays in lockstep with the map.
+                                if let Some(cur) = inst.read_prop(&bare).cloned() {
+                                    let changed = Self::range_store_differs(&cur, lsb, msb, val);
+                                    if changed {
+                                        let mut next = cur;
+                                        Self::range_store(&mut next, lsb, msb, val);
+                                        inst.write_prop(&bare, next);
                                     }
                                     return changed;
                                 }
@@ -2073,11 +2081,15 @@ impl Simulator {
                             let pname = member.name.clone();
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                                 // The property takes the bits in place (§11.5.1); it is
-                                // noted as written only when one changes.
-                                if let Some(cur) = inst.properties.get(&pname) {
-                                    let changed = Self::range_store_differs(cur, lsb, msb, val);
-                                    if changed && let Some(cur) = inst.properties.get_mut(&pname) {
-                                        Self::range_store(cur, lsb, msb, val);
+                                // noted as written only when one changes. Uses
+                                // read_prop/write_prop so a slotted scalar member's
+                                // `fields` mirror stays in lockstep with the map.
+                                if let Some(cur) = inst.read_prop(&pname).cloned() {
+                                    let changed = Self::range_store_differs(&cur, lsb, msb, val);
+                                    if changed {
+                                        let mut next = cur;
+                                        Self::range_store(&mut next, lsb, msb, val);
+                                        inst.write_prop(&pname, next);
                                     }
                                     return changed;
                                 }

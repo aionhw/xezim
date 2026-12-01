@@ -519,8 +519,7 @@ impl Simulator {
         self.this_stack.push(Some(handle));
         for &c in &cands {
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.properties
-                    .insert(name.to_string(), Value::from_u64(c as u64, width));
+                inst.write_prop(&name, Value::from_u64(c as u64, width));
             }
             // per consequent property: the allowed count under the fired
             // consequents, or the full domain when none fires for it
@@ -563,8 +562,7 @@ impl Simulator {
             self.this_stack.push(Some(handle));
             for &c in &cands {
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties
-                        .insert(name.to_string(), Value::from_u64(c as u64, width));
+                    inst.write_prop(&name, Value::from_u64(c as u64, width));
                 }
                 for (cond, cons) in &mine {
                     if self.eval_expr(cond).is_true() {
@@ -588,8 +586,7 @@ impl Simulator {
                     continue;
                 }
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties
-                        .insert(name.to_string(), Value::from_u64(c as u64, width));
+                    inst.write_prop(&name, Value::from_u64(c as u64, width));
                 }
                 let mut per: HashMap<String, f64> = restricted
                     .iter()
