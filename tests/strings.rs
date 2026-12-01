@@ -200,3 +200,6 @@ mod class_collection_row_format;
 
 #[path = "strings/vpi_shortreal_force.rs"]
 mod vpi_shortreal_force;
+
+#[path = "strings/vpi_model_sources.rs"]
+mod vpi_model_sources;
