@@ -249,6 +249,33 @@ pub(super) struct MethodDef {
 /// `InstTemplate::seed` flag: seed the property with x (`prop_seeds_x`).
 pub(super) const SEED_X: u8 = 4;
 
+/// Issue #1711 Part 2 item A (M1): a precomputed, slot-indexed layout of a
+/// class's INSTANCE property fields, built alongside `InstTemplate` from its
+/// `extends` chain. Each property is assigned a dense `u16` slot, resolving a
+/// shadowed `Base::v` vs `Derived::v` to DISTINCT slots statically (the
+/// runtime keys are `name` for an unsnadowed property and `Base::name` for a
+/// shadowed one, exactly as `inst_template` names them in `base_props`).
+/// `defaults` holds the pre-folded constant default value for each slot, in
+/// slot order — the seeds that M2 will apply by indexing a `Box<[Value]>`
+/// instead of cloning a `HashMap`. This stage is inert (nothing reads it at
+/// runtime yet): it verifies the layout builds correctly and stays in sync
+/// with `base_props`.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassLayout {
+    /// `slot_of[k] = slot` for each layout key (see below).
+    pub(super) keys: Vec<String>,
+    /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
+    /// `base_props` values computed by `inst_template`.
+    pub(super) defaults: Vec<Value>,
+}
+
+impl ClassLayout {
+    #[inline]
+    pub(super) fn slot_of(&self, key: &str) -> Option<u16> {
+        self.keys.iter().position(|k| k == key).map(|i| i as u16)
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct InstTemplate {
     pub(super) chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>>,
@@ -276,6 +303,9 @@ pub(super) struct InstTemplate {
     /// properties (`st_t st;`), keyed `<prop>.<member>`: x for a 4-state
     /// member, 0 for a 2-state one. `struct_defaults` applies on top.
     pub(super) struct_cells: Vec<(String, Value)>,
+    /// Issue #1711 Part 2 item A (M1): the slot-indexed field layout of the
+    /// chain's instance properties. Currently built for verification only.
+    pub(super) layout: ClassLayout,
 }
 
 /// Width of a spec fragment naming a DIMENSIONED vector type —
@@ -453,5 +483,49 @@ pub(super) struct ValparamResolveGuard;
 impl Drop for ValparamResolveGuard {
     fn drop(&mut self) {
         VALPARAM_RESOLVING.with(|r| r.borrow_mut().pop());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #1711 Part 2 item A (M1): the slot layout resolves a shadowed
+    /// `Base::v` vs the derived class's own `v` to DISTINCT slots, and each
+    /// slot carries the pre-folded constant default in slot order.
+    #[test]
+    fn class_layout_resolves_shadowed_members_to_distinct_slots() {
+        // Root-first order is how `inst_template` records layout pairs.
+        let layout = ClassLayout {
+            keys: vec![
+                "z".to_string(),
+                "Base::v".to_string(), // shadowed: the base declares it too
+                "w".to_string(),
+                "v".to_string(), // Derived's own redeclaration
+            ],
+            defaults: vec![
+                Value::zero(8),
+                Value::from_u64(1, 8),
+                Value::from_u64(2, 8),
+                Value::from_u64(3, 8),
+            ],
+        };
+        let base_v = layout.slot_of("Base::v");
+        let derived_v = layout.slot_of("v");
+        let base_slot = base_v.expect("shadowed Base::v must have a slot") as usize;
+        let derived_slot = derived_v.expect("Derived::v must have a slot") as usize;
+        assert_ne!(
+            base_slot, derived_slot,
+            "shadowed and derived v must NOT share a slot"
+        );
+        assert_eq!(layout.defaults[base_slot].to_u64(), Some(1), "Base::v slot holds its base default");
+        assert_eq!(
+            layout.defaults[derived_slot].to_u64(),
+            Some(3),
+            "Derived v slot holds the derived default"
+        );
+        assert_eq!(layout.slot_of("z"), Some(0));
+        assert_eq!(layout.slot_of("w"), Some(2));
+        assert_eq!(layout.slot_of("missing"), None);
     }
 }

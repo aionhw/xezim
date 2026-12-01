@@ -455,6 +455,7 @@ impl Simulator {
         }
         let has_value_params = chain.iter().any(|c| !c.param_defaults.is_empty());
         let mut base_props: HashMap<String, Value> = HashMap::default();
+        let mut layout_pairs: Vec<(String, Value)> = Vec::new();
         let mut shadowed_props: Vec<String> = Vec::new();
         // Parameter defaults are evaluated in a frame of the declaring
         // class's parameter names (§8.25). Only a descendant property with
@@ -524,7 +525,11 @@ impl Simulator {
                 if let Some(keys) = &mut property_seed_keys {
                     keys[ci].push(key.clone());
                 }
-                base_props.insert(key, v);
+                base_props.insert(key.clone(), v.clone());
+                // Issue #1711 Part 2 item A (M1): record the slot-indexed
+                // layout pair (key, pre-folded constant default) in chain
+                // (root-first) order, matching how `base_props` is keyed.
+                layout_pairs.push((key, v));
             }
         }
         let mut coll_candidates = Vec::new();
@@ -598,7 +603,20 @@ impl Simulator {
             coll_candidates,
             struct_defaults,
             struct_cells,
+            layout: ClassLayout {
+                keys: layout_pairs.iter().map(|(k, _)| k.clone()).collect(),
+                defaults: layout_pairs.into_iter().map(|(_, v)| v).collect(),
+            },
         });
+        // M1 invariant: the slot layout is built from the very keys/values
+        // that seed `base_props`, so they must agree in count (every instance
+        // property gets exactly one slot). Active under debug (the full test
+        // suite); a mismatch means the layout and the legacy seed map drifted.
+        debug_assert_eq!(
+            t.layout.keys.len(),
+            t.base_props.len(),
+            "M1 ClassLayout out of sync with base_props"
+        );
         self.inst_templates
             .borrow_mut()
             .insert(leaf.to_string(), t.clone());
