@@ -3381,27 +3381,81 @@ impl Simulator {
             for i in 0..n_nodes {
                 buckets[indeg[i]].push(i as u32);
             }
+            // A cyclic region has no indegree-0 node. Cutting the highest
+            // entry index runs an instance before the `always` that drives
+            // it, so the instance executes once on the driver's previous
+            // value. Cut the entry that feeds the most still-unplaced nodes
+            // instead: that is the driver, and its readers then become ready
+            // in the same order. Join nodes are not candidates — cutting one
+            // schedules every reader ahead of the writers that feed the join.
+            let mut fanout = vec![0u32; n_nodes];
+            for i in 0..n_nodes {
+                fanout[i] = succ_offsets[i + 1] - succ_offsets[i];
+            }
+            let max_fan = fanout.iter().copied().max().unwrap_or(0) as usize;
+            let mut fan_buckets: Vec<Vec<u32>> = vec![Vec::new(); max_fan + 1];
+            for i in 0..n {
+                fan_buckets[fanout[i] as usize].push(i as u32);
+            }
+            let mut fan_d = max_fan;
             let mut min_d = 0usize;
             let mut n_placed = 0usize;
             while n_placed < n_nodes {
                 // Advance to the lowest bucket holding a live (unplaced,
                 // current-indegree-matches) node, discarding stale entries.
+                // Indegree 0 is a real ready node and keeps the old tie-break.
+                // A fully cyclic remainder picks the widest remaining driver.
                 let mut a = usize::MAX;
-                while min_d <= max_d {
-                    while let Some(&top) = buckets[min_d].last() {
-                        let t = top as usize;
-                        if placed[t] || indeg[t] != min_d {
-                            buckets[min_d].pop();
-                        } else {
-                            a = t;
-                            buckets[min_d].pop();
-                            break;
+                while min_d <= max_d && a == usize::MAX {
+                    if min_d == 0 {
+                        while let Some(&top) = buckets[min_d].last() {
+                            let t = top as usize;
+                            if placed[t] || indeg[t] != min_d {
+                                buckets[min_d].pop();
+                            } else {
+                                a = t;
+                                buckets[min_d].pop();
+                                break;
+                            }
+                        }
+                        if a == usize::MAX {
+                            min_d += 1;
+                        }
+                    } else {
+                        while fan_d > 0 {
+                            let mut picked = false;
+                            while let Some(&top) = fan_buckets[fan_d].last() {
+                                let t = top as usize;
+                                if placed[t] {
+                                    fan_buckets[fan_d].pop();
+                                } else {
+                                    a = t;
+                                    fan_buckets[fan_d].pop();
+                                    picked = true;
+                                    break;
+                                }
+                            }
+                            if picked {
+                                break;
+                            }
+                            fan_d -= 1;
+                        }
+                        if a == usize::MAX {
+                            while let Some(&top) = buckets[min_d].last() {
+                                let t = top as usize;
+                                if placed[t] || indeg[t] != min_d {
+                                    buckets[min_d].pop();
+                                } else {
+                                    a = t;
+                                    buckets[min_d].pop();
+                                    break;
+                                }
+                            }
+                        }
+                        if a == usize::MAX {
+                            min_d += 1;
                         }
                     }
-                    if a != usize::MAX {
-                        break;
-                    }
-                    min_d += 1;
                 }
                 if a == usize::MAX {
                     break;
