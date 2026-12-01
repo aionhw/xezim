@@ -10,6 +10,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A `shortreal` parameter or localparam holds the binary32 rounding of its value: a default, a named, positional or `defparam` override, a `-g` default, an element of an unpacked array parameter, a constant function's `localparam` and a class constant, and every constant computed from one (§6.12, §6.20.2, #1687).
+- An instance resolves a bare type name in its own definition's scope: a typedef or type parameter of the module that instantiates it no longer replaces a `$unit` typedef of the same name in its parameters, signals and statements (§3.12.1, §6.18, §23.2, #1687).
+- A DPI-C import with an unpacked-structure (or structure-array) formal passes the members of any actual: an element of a fixed, dynamic, queue or 2-D array, a member of an element, an assignment pattern, a typed pattern, a structure-returning call, a conditional, a class property. An `output` or `inout` formal copies back to the selected element. Before, only a plain variable or a dotted member passed its values; every other actual passed zeros and was not written back. Each copy evaluates the actual's selectors once (§35.5.6, §35.6.1, §35.6.2, H.7.8, #1688, reported by ds54e).
+- A conditional with an unknown predicate takes structure operands that are typed patterns (`rec_t'{...}`), generate-block paths (`$root.top.gen[1].rec`) or members of structure-returning calls (`mk().inner`). These operands used to stop the run with `Cannot resolve conditional aggregate storage`. A queue select `q[$]` in such an operand names the last element; it read 0 (§7.10.1, §11.4.11, #1688, reported by ds54e).
+- A conditional actual of an unpacked-structure function or method formal (`f(c ? a : b)`) passes the selected operand; every member read 0 (§11.4.11, §13.5, #1688, reported by ds54e).
+- Copying a structure into a class property keeps the elements of a member array with a negative bound (`int n[-1:1]`); `n[-1]` was dropped (§7.4.2, #1688, reported by ds54e).
+- An unparenthesized sequence repetition (`[*n]`, `[=n]`, `[->n]`, `[*]`) applies to the whole expression before it: `a == b [*2] |-> c` checks `(a == b) [*2]`. It no longer repeats `b` alone, which also left an unknown `$sva_rep_*` task in the comparison. `p ##1 q [*2]` still repeats `q`, and `x [+]` parses (§16.9.2, A.2.10, #1692).
+- In a sequence or property, the conditional, implication and equivalence operators bind tighter than `##`, a repetition and the other sequence operators: `a ##1 x ? b : c` is `a ##1 (x ? b : c)` and `a -> b ##1 c` is `(a -> b) ##1 c` (§11.3.2, §16.9, A.2.10, #1692).
+- A sequence operand can be `expr dist { ... }`, checked as `inside` the listed values; a repetition may follow it (§16.14.2, A.2.10, #1692).
+- A covergroup transition item with an operator before its repetition, `1 => 1 + 1 [*3] => 3`, repeats the whole value (§19.5.2, #1692).
+- A store to a member wider than 32 bits of an indexed packed-struct element (`arr[k].addr = 64'h1234_5678_9abc_def0` with a run-time `k`) keeps all its bits; compiled code kept only the low 32 (§7.2.1, §10.7, #1699)
 - `%f`, `%e` and `%g` print a NaN's sign bit as C does: `0.0/0.0` is `-nan` on
   x86 (and `nan` on Arm, where that NaN has no sign), `-(0.0/0.0)` is `nan`;
   it was always `nan` (§21.2.1.1, #1701).
@@ -325,6 +336,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- A `for` loop whose variable starts at a run-time value (`for (int i = job_q[0].addr[2:0]; i < 8; i++)`) stays compiled when its body writes a part of a subroutine local, increments or decrements a variable, or stores to an element or a packed-struct member of a queue or dynamic array; the whole loop used to run in the interpreter. The issue's capture loop in the style of a memory model (queue of packed structs, byte merges through `tmp[(i*8)+:8]`) runs its hot region in about half the instructions (§7.5, §7.10, §11.4.2, §11.5.1, §12.7.1, #1699)
+- Increment and decrement statements in module processes (`q[0].cnt--`, `k++` on a task local) compile as the blocking assignments they stand for instead of running in the interpreter (§11.4.2, #1699)
+- A part-select store with a signed run-time base into a subroutine local (`tmp[(i*8)+:8] = v` with `int i`) compiles; it writes only the bits inside the local, as before (§11.5.1, #1699)
+- Blocking stores to an element of a queue or dynamic array, or to a member of a packed-struct element (`q[i] = v`, `q[i].m = v`), compile; the store itself still follows the interpreter's rules for growth at `size()` and ignored writes (§7.5, §7.10, #1699)
 - Associative arrays live in typed ordered tables, with logarithmic lookup and `first`/`next` and a constant-time `num()`; a string-keyed lookup loop takes 54% fewer instructions. Packed memory also holds 2-D, N-D and wide arrays, and `XEZIM_PACKED_MEM_MIN_CELLS` lowers its 100,000-cell floor (§7.4, §7.5, §7.8, §7.10, #1662, #1663, contributed by Thomasb81).
 - Whole-array, slice and row continuous assignments lower to bulk copies (§7.6, §10.3, #1662, contributed by Thomasb81).
 - The post-elaboration value checks keep one parameter table per distinct
