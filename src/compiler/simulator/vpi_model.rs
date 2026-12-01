@@ -4645,7 +4645,14 @@ pub(super) fn obj_handle(m: &mut VpiModel, sim: &mut Simulator, o: u32) -> VpiHa
             h.direction = v.dir;
             h
         }
-        OData::Param { sig: Some(id), .. } => VpiHandle::signal(*id, ty, &name, &full),
+        OData::Param { sig, .. } => {
+            let mut h = match sig {
+                Some(id) => VpiHandle::signal(*id, ty, &name, &full),
+                None => plain_obj_handle(m, o),
+            };
+            h.is_param = true;
+            h
+        }
         OData::Port(p) => {
             let low_sig = match p.low {
                 NONE => None,
@@ -5110,6 +5117,7 @@ fn select_chain(
         &format!("{}[{}]", leaf, idx),
         &format!("{}[{}]", elem_full, idx),
     );
+    h.is_param = matches!(m.objs[o as usize].d, OData::Param { .. });
     h.kind = VpiKind::Slice;
     h.lsb = phys as u32;
     h.width = 1;
@@ -5156,6 +5164,7 @@ fn element_handle(
     let mut et = t.clone();
     et.unpacked = rest.to_vec();
     let net = matches!(&m.objs[o as usize].d, OData::Var(v) if v.net_type != 0);
+    let is_param = matches!(m.objs[o as usize].d, OData::Param { .. });
     if !rest.is_empty() {
         // A sub-array.
         let id = {
@@ -5180,6 +5189,7 @@ fn element_handle(
             &vname,
         );
         h.kind = VpiKind::Memory;
+        h.is_param = is_param;
         h.width = fixed_count(&et).unwrap_or(0);
         return Some(h);
     }
@@ -5203,7 +5213,9 @@ fn element_handle(
     } else {
         m.var_type_code(&et)
     };
-    Some(VpiHandle::signal(id, ty, &leaf, &vname))
+    let mut h = VpiHandle::signal(id, ty, &leaf, &vname);
+    h.is_param = is_param;
+    Some(h)
 }
 
 /// `vpi_handle_by_index` on a model array or generate scope array.
@@ -6810,7 +6822,11 @@ pub(super) fn get_value(sim: &mut Simulator, h: &VpiHandle, vp: &mut s_vpi_value
 /// `vpi_put_value` on an object that cannot be written: true after
 /// reporting the error.
 pub(super) fn put_value_rejected(h: &VpiHandle) -> bool {
-    if matches!(h.kind, VpiKind::Obj | VpiKind::Scope) || h.type_code == c::NAMED_EVENT {
+    // §38.34 excludes parameters, even when backed by a writable signal slot.
+    if h.is_param
+        || matches!(h.kind, VpiKind::Obj | VpiKind::Scope)
+        || h.type_code == c::NAMED_EVENT
+    {
         vpi_error(
             vpi::ERROR,
             format!(
