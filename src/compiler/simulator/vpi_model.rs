@@ -1168,6 +1168,18 @@ fn collect_prop_decls(items: &[ModuleItem], out: &mut HashSet<String>) {
     }
 }
 
+/// The entries of sorted `v` that start with `prefix` (they are adjacent).
+fn with_prefix<'a, 'p, 'v>(
+    v: &'v [&'a str],
+    prefix: &'p str,
+) -> impl Iterator<Item = &'a str> + use<'a, 'p, 'v> {
+    let start = v.partition_point(|p| *p < prefix);
+    v[start..]
+        .iter()
+        .copied()
+        .take_while(move |p| p.starts_with(prefix))
+}
+
 /// Port information gathered before the port objects are made.
 struct PortDecl {
     name: String,
@@ -1188,6 +1200,17 @@ struct Builder<'a> {
     /// Names declared by `PackageItem::Property` in active packages or `$unit`.
     pkg_props: HashSet<String>,
     inst_by_path: HashMap<&'a str, InstIdx>,
+    /// The elements of each instance array, by the array's path
+    /// (`top.u` -> `top.u[0]`, `top.u[1]`, ...), in instance order: the
+    /// keys of `inst_by_path` whose last name component has a `[` after the
+    /// array's path. Made on first use.
+    array_elems: std::cell::OnceCell<HashMap<&'a str, Vec<InstIdx>>>,
+    /// The keys of `inst_by_path`, sorted, for prefix lookups. Made on
+    /// first use.
+    sorted_paths: std::cell::OnceCell<Vec<&'a str>>,
+    /// The signal-table names, sorted, for prefix lookups. Made on first
+    /// use (only a generate loop whose bounds do not evaluate here asks).
+    sorted_signals: std::cell::OnceCell<Vec<&'a str>>,
     attached: Vec<bool>,
     /// Parameters grouped by their flat scope prefix.
     params_by_prefix: HashMap<String, ParamList>,
@@ -1266,6 +1289,9 @@ impl<'a> Builder<'a> {
             def_props: HashMap::default(),
             pkg_props: HashSet::default(),
             inst_by_path: HashMap::default(),
+            array_elems: std::cell::OnceCell::new(),
+            sorted_paths: std::cell::OnceCell::new(),
+            sorted_signals: std::cell::OnceCell::new(),
             attached: vec![false; sim.module.instances.len()],
             params_by_prefix: HashMap::default(),
             global_params: HashMap::default(),
@@ -1537,6 +1563,51 @@ impl<'a> Builder<'a> {
 
     fn sig_of(&self, flat: &str) -> Option<usize> {
         self.sim.signal_name_to_id.get(flat).copied()
+    }
+
+    /// The elements of the instance array at `path`, in instance order.
+    fn array_elements(&self, path: &str) -> &[InstIdx] {
+        let index = self.array_elems.get_or_init(|| {
+            let mut index: HashMap<&'a str, Vec<InstIdx>> = HashMap::default();
+            for (&p, &i) in &self.inst_by_path {
+                let leaf = p.rfind('.').map_or(0, |d| d + 1);
+                for (k, _) in p[leaf..].match_indices('[') {
+                    index.entry(&p[..leaf + k]).or_default().push(i);
+                }
+            }
+            for v in index.values_mut() {
+                v.sort_by_key(|i| i.0);
+            }
+            index
+        });
+        index.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// The instance paths that start with `prefix`.
+    fn paths_with_prefix<'p>(
+        &self,
+        prefix: &'p str,
+    ) -> impl Iterator<Item = &'a str> + use<'a, 'p, '_> {
+        let sorted = self.sorted_paths.get_or_init(|| {
+            let mut v: Vec<&'a str> = self.inst_by_path.keys().copied().collect();
+            v.sort_unstable();
+            v
+        });
+        with_prefix(sorted, prefix)
+    }
+
+    /// The signal-table names that start with `prefix`.
+    fn signals_with_prefix<'p>(
+        &self,
+        prefix: &'p str,
+    ) -> impl Iterator<Item = &'a str> + use<'a, 'p, '_> {
+        let sim: &'a Simulator = self.sim;
+        let sorted = self.sorted_signals.get_or_init(|| {
+            let mut v: Vec<&'a str> = sim.signal_name_to_id.keys().map(|k| &**k).collect();
+            v.sort_unstable();
+            v
+        });
+        with_prefix(sorted, prefix)
     }
 
     // --- design --------------------------------------------------------
@@ -3413,15 +3484,11 @@ impl<'a> Builder<'a> {
                 found.push((i, path.clone()));
             } else if !hi.dimensions.is_empty() {
                 // An instance array: its elements `u[3]`, `u[2]`, ...
-                let pre = format!("{}[", path);
-                let mut v: Vec<(usize, String)> = self
-                    .inst_by_path
+                found = self
+                    .array_elements(&path)
                     .iter()
-                    .filter(|(p, _)| p.starts_with(&pre) && !p[pre.len()..].contains('.'))
-                    .map(|(p, &InstIdx(i))| (i, p.to_string()))
+                    .map(|&InstIdx(i)| (i, self.sim.module.instances[i].path.to_string()))
                     .collect();
-                v.sort_by_key(|(i, _)| *i);
-                found = v;
             }
             for (i, p) in found {
                 if self.attached[i] {
@@ -3781,7 +3848,7 @@ impl<'a> Builder<'a> {
             None => implicit.to_string(),
         };
         let ipre = format!("{}{}.", ctx.inst_prefix, name);
-        if self.inst_by_path.keys().any(|p| p.starts_with(&ipre)) {
+        if self.paths_with_prefix(&ipre).next().is_some() {
             return true;
         }
         let fpre = format!("{}{}.", ctx.flat_prefix, name);
@@ -3853,18 +3920,22 @@ impl<'a> Builder<'a> {
             let pre = format!("{}{}[", ctx.inst_prefix, name);
             let fpre = format!("{}{}[", ctx.flat_prefix, name);
             let mut set: std::collections::BTreeSet<i64> = Default::default();
-            for p in self.inst_by_path.keys() {
-                if let Some(r) = p.strip_prefix(&pre) {
-                    if let Some(n) = r.split(']').next().and_then(|n| n.parse().ok()) {
-                        set.insert(n);
-                    }
+            for p in self.paths_with_prefix(&pre) {
+                if let Some(n) = p[pre.len()..]
+                    .split(']')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                {
+                    set.insert(n);
                 }
             }
-            for k in self.sim.signal_name_to_id.keys() {
-                if let Some(r) = k.strip_prefix(fpre.as_str()) {
-                    if let Some(n) = r.split(']').next().and_then(|n| n.parse().ok()) {
-                        set.insert(n);
-                    }
+            for k in self.signals_with_prefix(&fpre) {
+                if let Some(n) = k[fpre.len()..]
+                    .split(']')
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                {
+                    set.insert(n);
                 }
             }
             values.extend(set);
