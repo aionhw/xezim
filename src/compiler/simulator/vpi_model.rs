@@ -4797,6 +4797,39 @@ pub(super) fn obj_instance_def(sim: &mut Simulator, obj: usize) -> Option<String
     .flatten()
 }
 
+/// §38.34: scaled delays use the declaring scope, including for selects.
+pub(super) fn put_timeunit(sim: &mut Simulator, h: &VpiHandle) -> i32 {
+    with_model(sim, |m, sim| {
+        let mut name = h.full_name.as_str();
+        let scope = loop {
+            match m.by_name.get(name) {
+                Some(&MRef::Obj(o)) => break m.objs[o as usize].scope,
+                Some(&MRef::Scope(s)) => break s,
+                None => {}
+            }
+            name = split_select(name)
+                .map(|(base, _)| base)
+                .or_else(|| name.rsplit_once('.').map(|(parent, _)| parent))?;
+        };
+        let inst = m.instance_of(scope);
+        let def = &m.scopes.get(inst as usize)?.def_name;
+        sim.module
+            .module_timescale_exp
+            .get(def)
+            .map(|&(unit, _)| unit)
+    })
+    .flatten()
+    .unwrap_or_else(|| {
+        let name = vpi_strip_top(sim, &h.full_name);
+        let scope = name.rsplit_once('.').map_or("", |(scope, _)| scope);
+        sim.scopes_to_instance(scope)
+            .find_map(|path| sim.instance_by_path(path))
+            .map_or(sim.module.timeunit_exp, |inst| {
+                sim.reported_timescale_exp(&inst.def_name).0
+            })
+    })
+}
+
 /// A bit or element handle (`w[3]`, `mem[1]`): its base object and index.
 fn split_select(full: &str) -> Option<(&str, i64)> {
     let s = full.strip_suffix(']')?;
