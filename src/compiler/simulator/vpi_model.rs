@@ -1225,6 +1225,15 @@ fn collect_prop_decls(items: &[ModuleItem], out: &mut HashSet<String>) {
     }
 }
 
+/// A genvar's value as a constant expression reads it: §27.4, a genvar is
+/// a signed integer, so a loop counting down (`g >= 0; g--`) ends at -1
+/// as the elaborator's does.
+fn genvar_param(v: i64) -> Value {
+    let mut val = Value::from_u64(v as u64 as u32 as u64, 32);
+    val.is_signed = true;
+    val
+}
+
 /// The entries of sorted `v` that start with `prefix` (they are adjacent).
 fn with_prefix<'a, 'p, 'v>(
     v: &'v [&'a str],
@@ -3801,7 +3810,7 @@ impl<'a> Builder<'a> {
             p.extend(own.iter().cloned());
         }
         if let Some((g, v)) = genvar {
-            p.insert(g.to_string(), Value::from_u64(v as u64, 32));
+            p.insert(g.to_string(), genvar_param(v));
         }
         ParamScope::over(p, &ctx.params)
     }
@@ -3953,7 +3962,7 @@ impl<'a> Builder<'a> {
         let eval = xezim_core::elaborate::const_eval_i64_with_params_env::<ParamScope>;
         let mut ok = true;
         for _ in 0..10000 {
-            p.own.insert(gf.var.clone(), Value::from_u64(i as u64, 32));
+            p.own.insert(gf.var.clone(), genvar_param(i));
             match eval(&gf.cond, Some(&p)) {
                 Some(0) => break,
                 Some(_) => values.push(i),
