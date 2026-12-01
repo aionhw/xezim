@@ -652,3 +652,6 @@ mod intra_delay_signed_exponent;
 
 #[path = "scheduling/delayed_generate_and_compound_lhs.rs"]
 mod delayed_generate_and_compound_lhs;
+
+#[path = "scheduling/suspended_task_local_name_1727.rs"]
+mod suspended_task_local_name_1727;
