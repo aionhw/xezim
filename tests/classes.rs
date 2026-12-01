@@ -1442,3 +1442,5 @@ mod null_handle_value_param;
 mod ctor_derived_init_after_super_new;
 #[path = "classes/shallow_copy_rand_and_vif.rs"]
 mod shallow_copy_rand_and_vif;
+#[path = "classes/shallow_copy_type_check.rs"]
+mod shallow_copy_type_check;

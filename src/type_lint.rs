@@ -2151,6 +2151,43 @@ impl<'a> Ck<'a> {
         if let Some(c) = typed_new_class(rhs) {
             self.check_ctor_call(c, rhs);
         }
+        // §8.12: `a = new src` — a shallow copy. The LHS must be a class
+        // handle and the source must be a class handle of an assignment-
+        // compatible type. Before, the source's type fell out of `ty_of` as
+        // Unknown, so unrelated classes (`A a = new b1`) and even a plain int
+        // (`int k = 1; a = new k`) were silently accepted, and the runtime
+        // shallow-copied whatever heap object sat at integer index `k`.
+        if let ExprKind::ShallowCopy { source } = &rhs.kind {
+            if matches!(lt, Ty::Class(_)) {
+                let rt = self.ty_of(peel_parens(source));
+                match &rt {
+                    Ty::Unknown => {}
+                    Ty::Class(_) => {
+                        if let Some(why) = self.incompatible(lt, &rt) {
+                            let what = what();
+                            self.report(
+                                source.span,
+                                format!(
+                                    "cannot shallow-copy {what} from a {} source: {why}",
+                                    rt.describe()
+                                ),
+                            );
+                        }
+                    }
+                    _ => {
+                        let what = what();
+                        self.report(
+                            source.span,
+                            format!(
+                                "a shallow copy source must be a class handle, not {}",
+                                rt.describe()
+                            ),
+                        );
+                    }
+                }
+            }
+            return;
+        }
         if is_new_call(rhs) {
             // §6.17: events are created by their declarations or aliased;
             // `new()` constructs a class, not a synchronization object.
