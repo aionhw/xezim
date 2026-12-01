@@ -200,3 +200,5 @@ mod class_collection_row_format;
 
 #[path = "strings/vpi_shortreal_force.rs"]
 mod vpi_shortreal_force;
+#[path = "strings/vpi_put_value_delay.rs"]
+mod vpi_put_value_delay;
