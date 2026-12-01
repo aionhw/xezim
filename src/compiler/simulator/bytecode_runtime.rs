@@ -2780,7 +2780,7 @@ impl Simulator {
                             let h = self.vm_regs[*hreg as usize].to_u64().unwrap_or(0) as usize;
                             let fitted = self.fit_class_prop(h, field, &v);
                             if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                                o.properties.insert(field.to_string(), fitted);
+                                o.write_prop(field.as_ref(), fitted);
                             }
                         }
                         CastDest::Scope => {
@@ -3139,7 +3139,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.properties.get(field.as_ref()))
+                        .and_then(|inst| inst.read_prop(field.as_ref()))
                         .cloned()
                         .unwrap_or_else(|| Value::zero(1));
                     self.vm_regs[*dest as usize] = value;
@@ -3157,7 +3157,7 @@ impl Simulator {
                         self.fit_class_prop(h, field, v)
                     };
                     if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                        o.properties.insert(field.to_string(), fitted);
+                        o.write_prop(field.as_ref(), fitted);
                     }
                 }
                 Insn::CallMethod(..)

@@ -281,7 +281,21 @@ pub(super) struct ClassLayout {
     /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
     /// `base_props` values computed by `inst_template`.
     pub(super) defaults: Vec<Value>,
+    /// Issue #1711 Part 2 item A (M2a): the condition-waiter write gate bit for
+    /// slot `i`, from the UNQUALIFIED property name (`Base::v` -> `v`). A
+    /// slot-indexed store calls `note_store_write(write_bits[i])` with no
+    /// String allocation; hashing the unqualified name matches how
+    /// `cond_gate_for`/`signal_key_bits` wake waiters (hashing `Base::v`
+    /// instead silently missed `wait(v)` on a shadowed property).
+    pub(super) write_bits: Vec<u64>,
 }
+
+/// Issue #1711 Part 2 item A (M2a) transient oracle: when set, slot-indexed
+/// `write_prop` stores ALSO mirror into the legacy `properties` map and assert
+/// the two stay equal (split-brain on any missed routed read/write fails
+/// loudly). Environment `XEZIM_CLASS_SHADOW=1` during the M2a transition.
+pub(super) static SHADOW_ENABLED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("XEZIM_CLASS_SHADOW").is_some());
 
 impl ClassLayout {
     #[inline]
@@ -307,18 +321,33 @@ impl ClassInstance {
         }
     }
 
-    /// Issue #1711 Part 2 item A (M2a): read instance property `key`, preferring
-    /// the slot-indexed `fields` (single source of truth for slotted scalar
-    /// properties) and falling back to the legacy `properties` map for keys with
-    /// no slot (value/localparams, unpacked-struct `.<member>` cells, and any
-    /// object whose `layout` was not attached). Mirrors the historical
-    /// `properties.get` behaviour for callers that read scalars.
+    /// Issue #1711 Part 2 item A (M2a): read instance property `key`. Under
+    /// Option B the legacy `properties` map is authoritative (it is fed by
+    /// `write_prop`/the constructor seed AND the not-yet-routed writer sites),
+    /// so this prefers it; `fields[slot]` is the mirrored single-source-of-truth
+    /// being validated for the later M2b flip. A key without a slot reads the
+    /// map as before.
+    ///
+    /// Under `XEZIM_CLASS_SHADOW` the read verifies the slot and the legacy
+    /// map agree, catching any writer that bypassed `write_prop`/`show_prop`.
     #[inline]
     pub(super) fn read_prop(&self, key: &str) -> Option<&Value> {
-        if let Some(layout) = &self.layout {
-            if let Some(slot) = layout.slot_of(key) {
-                return Some(&self.fields[slot as usize]);
+        if let Some(slot) = self.slot_for_key(key) {
+            if let Some(v) = self.properties.0.get(key) {
+                // M2a Option B: map is authoritative and mirrored in lockstep.
+                if *SHADOW_ENABLED
+                    && v != &self.fields[slot as usize]
+                    && self.layout.as_ref().is_some()
+                {
+                    let slot = slot as usize;
+                    debug_assert!(
+                        false,
+                        "XEZIM_CLASS_SHADOW: read of {key}: fields[{slot}] diverged from properties"
+                    );
+                }
+                return Some(v);
             }
+            return Some(&self.fields[slot as usize]);
         }
         self.properties.get(key)
     }
@@ -330,6 +359,100 @@ impl ClassInstance {
     #[inline]
     pub(super) fn slot_for_key(&self, key: &str) -> Option<u16> {
         self.layout.as_ref().and_then(|l| l.slot_of(key))
+    }
+
+    /// Whether instance property `key` is present, whether it owns a slot
+    /// (`fields`) or lives only in the legacy map. Mirrors the historical
+    /// `properties.contains_key` guard for writers that check before storing;
+    /// the layout-backed membership is O(slots) for a slotted key and is what
+    /// keeps M2a sound once slotted keys stop feeding the map.
+    #[inline]
+    pub(super) fn contains_prop(&self, key: &str) -> bool {
+        self.slot_for_key(key).is_some() || self.properties.0.contains_key(key)
+    }
+
+    /// Issue #1711 Part 2 item A (M2a) — M2a KEEPS the legacy `properties` map
+    /// mirrored (Option B: `properties` remains authoritative for the GC mark,
+    /// `%p`/formatting, checkpoints and the not-yet-routed AST/solver readers),
+    /// while the hot VM/AST store path writes `fields[slot]` with no String
+    /// allocation and no HashMap probe. Both stay equal: slotted stores are
+    /// tracked in `fields` AND mirrored into `properties` (with the SAME value
+    /// object, so no copy divergence). A `key` without a slot (value/localparam,
+    /// unpacked-struct `.<member>` cell) falls back to the legacy map exactly as
+    /// before. The condition-waiter gate uses the precomputed UNQUALIFIED write
+    /// bit so `wait(v)` wakes on a shadowed `Base::v` store too. Returns whether
+    /// a slot was used. Under `XEZIM_CLASS_SHADOW` a pre-write assert catches a
+    /// slotted key whose prior `fields` and `properties` values drifted (a
+    /// writer that bypassed this helper).
+    #[inline]
+    pub(super) fn write_prop(&mut self, key: &str, value: Value) -> bool {
+        if let Some(slot) = self.slot_for_key(key) {
+            let write_bit = self.layout.as_ref().unwrap().write_bits[slot as usize];
+            // M2a oracle: BEFORE overwriting, catch a prior slotted-key value
+            // that a bypassing writer already drifted (an unrouted
+            // `properties.insert`/`get_mut` on the same slotted key). This
+            // only fires under `XEZIM_CLASS_SHADOW`; normal runs skip it.
+            if *SHADOW_ENABLED
+                && let Some(old) = self.properties.0.get(key)
+                && old != &self.fields[slot as usize]
+            {
+                debug_assert!(
+                    false,
+                    "XEZIM_CLASS_SHADOW: writing {key}: fields[{slot}] ({:?}) != properties ({:?}) before store",
+                    self.fields[slot as usize], old
+                );
+            }
+            note_store_write(write_bit);
+            // Option B: `fields[slot]` is the hot write target; the legacy map
+            // is mirrored with the SAME value (no clone of the payload — the
+            // `Value` here is moved into the map, the box's heap chunk is
+            // shared by refcount, so the two hold the identical chunk).
+            self.fields[slot as usize] = value.clone();
+            self.properties.0.insert(key.to_string(), value);
+            true
+        } else {
+            note_store_write(name_bit(key));
+            self.properties.0.insert(key.to_string(), value);
+            false
+        }
+    }
+
+    /// Issue #1711 Part 2 item A (M2a): resize an existing scalar property's
+    /// packed width in place (e.g. `scan_prop_widths` re-resolving a property
+    /// whose range mentions a class parameter after the specialization's value
+    /// params are known). Keeps `fields[slot]` and the legacy map in lockstep;
+    /// a `key` with no slot touches only the map, as before.
+    pub(super) fn resize_prop(&mut self, key: &str, w: u32) {
+        if let Some(slot) = self.slot_for_key(key) {
+            let f = &mut self.fields[slot as usize];
+            if !f.is_real && f.width != w {
+                *f = f.clone().resize(w);
+            }
+            // Mirror the resize back onto the legacy map (M2a Option B).
+            if let Some(v) = self.properties.0.get_mut(key) {
+                if !v.is_real && v.width != w {
+                    *v = v.clone().resize(w);
+                }
+            }
+        } else if let Some(v) = self.properties.0.get_mut(key) {
+            if !v.is_real && v.width != w {
+                *v = v.clone().resize(w);
+            }
+        }
+    }
+
+    /// Issue #1711 Part 2 item A (M2a): remove instance property `key`. A
+    /// slotted scalar always owns a slot, so removal drops only the legacy map
+    /// entry (reads then fall back to `fields[slot]`, a reasonable "no value"
+    /// seed); a non-slotted key is removed from the map as before.
+    pub(super) fn remove_prop(&mut self, key: &str) {
+        if let Some(slot) = self.slot_for_key(key) {
+            note_store_write(self.layout.as_ref().unwrap().write_bits[slot as usize]);
+            self.properties.0.remove(key);
+        } else {
+            note_store_write(name_bit(key));
+            self.properties.0.remove(key);
+        }
     }
 }
 
@@ -566,7 +689,16 @@ mod tests {
                 Value::from_u64(2, 8),
                 Value::from_u64(3, 8),
             ],
+            write_bits: vec![
+                name_bit("z"),
+                name_bit("v"), // unqualified: shadowed Base::v wakes wait(v)
+                name_bit("w"),
+                name_bit("v"),
+            ],
         };
+        // Shadowed Base::v must wake the SAME waiters as the unqualified name.
+        assert_eq!(layout.write_bits[1], name_bit("v"));
+        assert_ne!(layout.write_bits[1], name_bit("Base::v"));
         let base_v = layout.slot_of("Base::v");
         let derived_v = layout.slot_of("v");
         let base_slot = base_v.expect("shadowed Base::v must have a slot") as usize;
@@ -595,6 +727,7 @@ mod tests {
         let layout = ClassLayout {
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
+            write_bits: vec![name_bit("x"), name_bit("w")],
         };
         // A real object: layout attached, fields seeded from the defaults.
         let mut obj = ClassInstance::shell("C".to_string(), String::new());

@@ -190,14 +190,14 @@ impl Simulator {
             VarKey::Prop(n) => {
                 let key = self.rand_var_key(csp.handle, n).into_owned();
                 if let Some(Some(inst)) = self.heap.get_mut(csp.handle) {
-                    inst.properties.insert(key, val);
+                    inst.write_prop(&key, val);
                 }
             }
             VarKey::Elem(k) => self.write_coll_elem(k, val),
             VarKey::Aux => {}
             VarKey::Sub(h, n) => {
                 if let Some(Some(inst)) = self.heap.get_mut(*h) {
-                    inst.properties.insert(n.clone(), val);
+                    inst.write_prop(&n, val);
                 }
             }
         }

@@ -211,7 +211,7 @@ impl Simulator {
                 // key count (§15.3.1) or the mailbox bound (§15.4.1).
                 let ch = self.alloc_builtin_container(kind, ctor_args);
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties.insert(slot, Value::from_u64(ch as u64, 32));
+                    inst.write_prop(&slot, Value::from_u64(ch as u64, 32));
                 }
                 continue;
             }
@@ -236,7 +236,7 @@ impl Simulator {
                         let value = self.instantiate_class(&cd2, ctor_args);
                         self.current_spec = saved;
                         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                            inst.properties.insert(slot, value);
+                            inst.write_prop(&slot, value);
                         }
                         continue;
                     }
@@ -254,7 +254,7 @@ impl Simulator {
                             let v = self.instantiate_class(&cd2, ctor_args);
                             self.current_spec = saved_spec;
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                                inst.properties.insert(slot, v);
+                                inst.write_prop(&slot, v);
                             }
                             continue;
                         }
@@ -278,7 +278,7 @@ impl Simulator {
                                 ta.as_deref(),
                             );
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                                inst.properties.insert(slot, v);
+                                inst.write_prop(&slot, v);
                             }
                             continue;
                         }
@@ -586,7 +586,7 @@ impl Simulator {
         };
         let value = self.fit_class_prop(handle, pname, &value);
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-            inst.properties.insert(pname.to_string(), value);
+            inst.write_prop(&pname, value);
         }
     }
 }

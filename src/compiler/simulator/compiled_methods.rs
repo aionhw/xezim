@@ -4790,7 +4790,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.properties.get(field.as_ref()))
+                        .and_then(|inst| inst.read_prop(field.as_ref()))
                         .cloned()
                         .unwrap_or_else(|| Value::zero(1));
                     let mut result = value;
@@ -4820,7 +4820,7 @@ impl Simulator {
                         self.fit_class_prop(handle, field.as_ref(), &v)
                     };
                     if let Some(o) = self.heap.get_mut(handle).and_then(|o| o.as_mut()) {
-                        o.properties.insert(field.to_string(), fitted);
+                        o.write_prop(field.as_ref(), fitted);
                     }
                     return Some(Value::zero(32));
                 }

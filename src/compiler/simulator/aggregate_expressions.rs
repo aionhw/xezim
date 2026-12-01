@@ -688,7 +688,7 @@ impl Simulator {
         match store {
             ClassPackedStore::Prop => {
                 if let Some(Some(inst)) = self.heap.get_mut(h) {
-                    inst.properties.insert(prop.to_string(), nv);
+                    inst.write_prop(&prop, nv);
                 } else {
                     return Some(false);
                 }

@@ -739,10 +739,10 @@ impl Simulator {
                 for (prop, value) in snap.properties {
                     match value {
                         Some(v) => {
-                            obj.properties.insert(prop, v);
+                            obj.write_prop(&prop, v);
                         }
                         None => {
-                            obj.properties.remove(&prop);
+                            obj.remove_prop(&prop);
                         }
                     }
                 }

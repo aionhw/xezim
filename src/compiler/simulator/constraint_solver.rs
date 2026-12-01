@@ -627,10 +627,10 @@ impl Simulator {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
             match saved {
                 Some(v) => {
-                    inst.properties.insert(name.to_string(), v);
+                    inst.write_prop(&name, v);
                 }
                 None => {
-                    inst.properties.remove(name);
+                    inst.remove_prop(&name);
                 }
             }
         }
@@ -1393,7 +1393,7 @@ impl Simulator {
                         acc
                     };
                     if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                        inst.properties.insert(name.clone(), v);
+                        inst.write_prop(&name, v);
                     }
                 }
                 let ok = constraints.iter().all(|con| {
@@ -1414,7 +1414,7 @@ impl Simulator {
             // No sample landed — restore and fall through to propagation.
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                 for (n, v) in backup {
-                    inst.properties.insert(n, v);
+                    inst.write_prop(&n, v);
                 }
             }
         }
@@ -2161,7 +2161,7 @@ impl Simulator {
                             // We need to update the instance properties during solving if eval_expr depends on them.
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                                 for (n, v) in &solved_props {
-                                    inst.properties.insert(n.clone(), v.clone());
+                                    inst.write_prop(n, v.clone());
                                 }
                             }
 
@@ -2250,7 +2250,7 @@ impl Simulator {
                             val = Value::from_f64(pick);
                             solved_props.insert(name.clone(), val.clone());
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                                inst.properties.insert(name.clone(), val);
+                                inst.write_prop(&name, val);
                             }
                             pids_to_solve.remove(i);
                             progress = true;
@@ -2290,7 +2290,7 @@ impl Simulator {
                                 val = Value::from_u64(pick, *width);
                                 solved_props.insert(name.clone(), val.clone());
                                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                                    inst.properties.insert(name.clone(), val);
+                                    inst.write_prop(&name, val);
                                 }
                                 pids_to_solve.remove(i);
                                 progress = true;
@@ -2355,7 +2355,7 @@ impl Simulator {
                         val.is_signed = sgn;
                         solved_props.insert(name.clone(), val.clone());
                         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                            inst.properties.insert(name.clone(), val);
+                            inst.write_prop(&name, val);
                         }
                         self.narrow_from_fired_implications(
                             handle,
@@ -2425,7 +2425,7 @@ impl Simulator {
                             }
                         }
                     }
-                    inst.properties.insert(name.clone(), v);
+                    inst.write_prop(&name, v);
                 }
             }
 
@@ -2498,7 +2498,7 @@ impl Simulator {
                             v.is_signed = s;
                             solved_props.insert(name.clone(), v.clone());
                             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                                inst.properties.insert(name, v);
+                                inst.write_prop(&name, v);
                             }
                         }
                     }
@@ -3124,7 +3124,7 @@ impl Simulator {
                     rand_csp::CspOutcome::Unsat if !sized && !pinned => {
                         if let Some(Some(inst)) = self.heap.get_mut(handle) {
                             for (name, val) in backup {
-                                inst.properties.insert(name, val);
+                                inst.write_prop(&name, val);
                             }
                         }
                         csp_unsat = true;
@@ -3148,7 +3148,7 @@ impl Simulator {
             if fixed_fe_fail_streak >= 12 {
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
                     for (name, val) in backup {
-                        inst.properties.insert(name, val);
+                        inst.write_prop(&name, val);
                     }
                 }
                 break;
@@ -3234,7 +3234,7 @@ impl Simulator {
     fn restore_instance_props(&mut self, handle: usize, saved: HashMap<String, Value>) {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
             for (name, val) in saved {
-                inst.properties.insert(name, val);
+                inst.write_prop(&name, val);
             }
         }
     }
@@ -4291,7 +4291,7 @@ impl Simulator {
                     };
                     v.is_signed = sig.is_signed;
                     if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                        inst.properties.insert(prop.clone(), v);
+                        inst.write_prop(&prop, v);
                     }
                     continue;
                 }
@@ -4309,7 +4309,7 @@ impl Simulator {
                     };
                     v.is_signed = self.class_prop_signed_of(handle, prop);
                     if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                        inst.properties.insert(prop.clone(), v);
+                        inst.write_prop(&prop, v);
                     }
                 } else if let Some(su) = self
                     .class_prop_struct(handle, prop)

@@ -641,6 +641,7 @@ impl Simulator {
         }
         let mut keys: Vec<String> = Vec::new();
         let mut defaults: Vec<Value> = Vec::new();
+        let mut write_bits: Vec<u64> = Vec::new();
         for cdef in chain.iter().rev() {
             // Deterministic iteration order: declaration order first, then any
             // remaining declared property names sorted by name.
@@ -672,11 +673,22 @@ impl Simulator {
                     if !keys.contains(&key) {
                         keys.push(key);
                         defaults.push(v.clone());
+                        // Condition-waiter write gate from the UNQUALIFIED
+                        // property name so a slot write wakes the same waiters
+                        // `wait(prop)` compiled against the bare name does
+                        // (shadowed `Base::v` must wake `wait(v)`).
+                        write_bits.push(name_bit(
+                            prop_name.rsplit("::").next().unwrap_or(prop_name),
+                        ));
                     }
                 }
             }
         }
-        ClassLayout { keys, defaults }
+        ClassLayout {
+            keys,
+            defaults,
+            write_bits,
+        }
     }
 
     /// `dt` followed through bare typedef names in `typedef_types`, by

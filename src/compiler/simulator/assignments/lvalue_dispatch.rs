@@ -215,11 +215,11 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|inst| inst.properties.contains_key(&member))
+                .is_some_and(|inst| inst.contains_prop(&member))
         {
             let fitted = self.fit_class_prop(h, &member, val);
             if let Some(Some(inst)) = self.heap.get_mut(h) {
-                inst.properties.insert(member, fitted);
+                inst.write_prop(&member, fitted);
                 return true;
             }
         }
@@ -367,11 +367,11 @@ impl Simulator {
                                     .heap
                                     .get(h)
                                     .and_then(|o| o.as_ref())
-                                    .is_some_and(|inst| inst.properties.contains_key(&field));
+                                    .is_some_and(|inst| inst.contains_prop(&field));
                                 if holds {
                                     let fitted = self.fit_class_prop(h, &field, val);
                                     if let Some(Some(inst)) = self.heap.get_mut(h) {
-                                        inst.properties.insert(field, fitted);
+                                        inst.write_prop(&field, fitted);
                                         return true;
                                     }
                                 }
@@ -407,11 +407,11 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .is_some_and(|inst| inst.properties.contains_key(&member.name));
+                            .is_some_and(|inst| inst.contains_prop(&member.name));
                         if holds {
                             let fitted = self.fit_class_prop(h, &member.name, val);
                             if let Some(Some(inst)) = self.heap.get_mut(h) {
-                                inst.properties.insert(member.name.clone(), fitted);
+                                inst.write_prop(&member.name, fitted);
                                 return true;
                             }
                         }
@@ -825,11 +825,11 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .is_some_and(|i| i.properties.contains_key(&key));
+                            .is_some_and(|i| i.contains_prop(&key));
                         if holds {
                             let fitted = self.fit_class_prop(handle, &key, val);
                             if let Some(Some(instance)) = self.heap.get_mut(handle) {
-                                instance.properties.insert(key, fitted);
+                                instance.write_prop(&key, fitted);
                                 return true;
                             }
                         }
@@ -951,7 +951,7 @@ impl Simulator {
                                         if !done {
                                             let fitted = self.fit_class_prop(cur, &mname, val);
                                             if let Some(Some(inst)) = self.heap.get_mut(cur) {
-                                                inst.properties.insert(mname, fitted);
+                                                inst.write_prop(&mname, fitted);
                                                 done = true;
                                             }
                                         }
@@ -1068,14 +1068,14 @@ impl Simulator {
                                 if holds && self.bare_name_is_class_channel(obj_name) {
                                     let fitted = self.fit_class_prop(cur_handle, member_name, val);
                                     if let Some(Some(inst)) = self.heap.get_mut(cur_handle) {
-                                        inst.properties.insert(member_name.clone(), fitted);
+                                        inst.write_prop(member_name, fitted);
                                         return true;
                                     }
                                 }
                                 break;
                             }
                             if let Some(Some(inst)) = self.heap.get(cur_handle) {
-                                if let Some(mval) = inst.properties.get(member_name) {
+                                if let Some(mval) = inst.read_prop(member_name) {
                                     cur_handle = mval.to_u64().unwrap_or(0) as usize;
                                 } else {
                                     break;

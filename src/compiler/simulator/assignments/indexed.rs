@@ -1469,7 +1469,7 @@ impl Simulator {
                             let changed = nv.copy_bits_from(lsb as usize, &piece, 0, w as usize);
                             if changed {
                                 if let Some(Some(inst)) = self.heap.get_mut(h) {
-                                    inst.properties.insert(prop, nv);
+                                    inst.write_prop(&prop, nv);
                                 }
                             }
                             return changed;
@@ -1891,7 +1891,7 @@ impl Simulator {
                                 if c {
                                     let mut nv = cur.clone();
                                     nv.set_bit(idx, nb);
-                                    inst.properties.insert(pname, nv);
+                                    inst.write_prop(&pname, nv);
                                 }
                                 return c;
                             }

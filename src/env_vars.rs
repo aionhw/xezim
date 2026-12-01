@@ -168,6 +168,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Class objects: reclaim unreachable objects between time slots (default on; 0 disables, stress collects at every time advance)",
     ),
     (
+        "XEZIM_CLASS_SHADOW",
+        "Class objects: enable the Issue #1711 slot-indexed `fields` consistency oracle — on each routed read/write, assert the slot value still matches the legacy `properties` mirror (debug diagnostics for the M2a migration)",
+    ),
+    (
         "XEZIM_CLKTREE_PROBE",
         "Clock tree: print the detected clock-tree roots and gating structure",
     ),

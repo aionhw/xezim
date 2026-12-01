@@ -739,7 +739,7 @@ impl Simulator {
                         bit as usize,
                         if on { LogicBit::One } else { LogicBit::Zero },
                     );
-                    inst.properties.insert(prop.to_string(), v);
+                    inst.write_prop(&prop, v);
                 }
             }
         }
@@ -794,7 +794,7 @@ impl Simulator {
     fn store_instance_prop(&mut self, handle: usize, name: &str, val: Value) -> bool {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
             if inst.properties.get(name).is_none_or(|cur| *cur != val) {
-                inst.properties.insert(name.to_string(), val);
+                inst.write_prop(&name, val);
                 return true;
             }
         }
@@ -1927,7 +1927,7 @@ impl Simulator {
                 let mut pv = Value::from_u64(*probe, width);
                 pv.is_signed = signed;
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties.insert(name.clone(), pv);
+                    inst.write_prop(&name, pv);
                 }
                 let (Some((lv, ..)), Some((rv, ..))) =
                     (self.exact_int(left), self.exact_int(right))
@@ -1939,7 +1939,7 @@ impl Simulator {
             }
             // Restore before deciding — a probe must never leak.
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.properties.insert(name.clone(), orig.clone());
+                inst.write_prop(&name, orig.clone());
             }
             if !ok {
                 continue;
@@ -4725,7 +4725,7 @@ impl Simulator {
                 nv.set_bit(lsb as usize + i, piece.get_bit(i));
             }
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.properties.insert(arr_name.to_string(), nv);
+                inst.write_prop(&arr_name, nv);
             }
             return;
         }

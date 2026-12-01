@@ -2063,7 +2063,7 @@ impl Simulator {
                         if let Some(old) = inst.properties.get(n) {
                             acc.is_signed = old.is_signed;
                         }
-                        inst.properties.insert(n.clone(), acc);
+                        inst.write_prop(&n, acc);
                     }
                 }
                 VarKey::Elem(k) => self.write_coll_elem(k, acc),

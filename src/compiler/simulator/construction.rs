@@ -2991,10 +2991,10 @@ impl Simulator {
                     if seed & SEED_X != 0 {
                         let mut v = Value::new(prop_sig.width.max(1));
                         v.is_signed = prop_sig.is_signed;
-                        instance.properties.insert(key, v);
+                        instance.write_prop(&key, v);
                         continue;
                     }
-                    instance.properties.insert(key, prop_sig.value.to_value());
+                    instance.write_prop(&key, prop_sig.value.to_value());
                 }
             }
             // Bind class VALUE parameters (§8.25): each parameter gets the
@@ -3081,17 +3081,13 @@ impl Simulator {
                     else {
                         continue;
                     };
-                    if let Some(v) = instance.properties.get_mut(prop) {
-                        if !v.is_real && v.width != w {
-                            *v = v.clone().resize(w);
-                        }
-                    } else if let Some(v) =
-                        instance.properties.get_mut(&format!("{}::{}", cdef.name, prop))
-                    {
-                        if !v.is_real && v.width != w {
-                            *v = v.clone().resize(w);
-                        }
-                    }
+                    // M2a: resize BOTH the slot `fields[slot]` and the legacy
+                    // map entry (the property's packed range may mention a
+                    // class parameter; the specialization's value params are
+                    // only complete now). `resize_prop` handles a slotted key
+                    // (unqualified, else `Owner::name`) and a plain map entry.
+                    instance.resize_prop(prop, w);
+                    instance.resize_prop(&format!("{}::{}", cdef.name, prop), w);
                 }
             }
         }
@@ -4102,7 +4098,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|inst| inst.properties.get(field.as_ref()))
+                                .and_then(|inst| inst.read_prop(field.as_ref()))
                                 .cloned()
                                 .unwrap_or_else(|| Value::zero(1));
                             let mut result = value;
@@ -4130,7 +4126,7 @@ impl Simulator {
                                 self.fit_class_prop(handle, field.as_ref(), &v)
                             };
                             if let Some(o) = self.heap.get_mut(handle).and_then(|o| o.as_mut()) {
-                                o.properties.insert(field.to_string(), fitted);
+                                o.write_prop(field.as_ref(), fitted);
                             }
                             return Value::zero(32);
                         }
