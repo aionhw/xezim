@@ -455,7 +455,6 @@ impl Simulator {
         }
         let has_value_params = chain.iter().any(|c| !c.param_defaults.is_empty());
         let mut base_props: HashMap<String, Value> = HashMap::default();
-        let mut layout_pairs: Vec<(String, Value)> = Vec::new();
         let mut shadowed_props: Vec<String> = Vec::new();
         // Parameter defaults are evaluated in a frame of the declaring
         // class's parameter names (§8.25). Only a descendant property with
@@ -525,11 +524,7 @@ impl Simulator {
                 if let Some(keys) = &mut property_seed_keys {
                     keys[ci].push(key.clone());
                 }
-                base_props.insert(key.clone(), v.clone());
-                // Issue #1711 Part 2 item A (M1): record the slot-indexed
-                // layout pair (key, pre-folded constant default) in chain
-                // (root-first) order, matching how `base_props` is keyed.
-                layout_pairs.push((key, v));
+                base_props.insert(key, v);
             }
         }
         let mut coll_candidates = Vec::new();
@@ -594,6 +589,7 @@ impl Simulator {
                 }
             }
         }
+        let layout = self.class_layout(chain, &base_props);
         let t = std::rc::Rc::new(InstTemplate {
             chain: chain.to_vec(),
             base_props,
@@ -603,10 +599,7 @@ impl Simulator {
             coll_candidates,
             struct_defaults,
             struct_cells,
-            layout: ClassLayout {
-                keys: layout_pairs.iter().map(|(k, _)| k.clone()).collect(),
-                defaults: layout_pairs.into_iter().map(|(_, v)| v).collect(),
-            },
+            layout,
         });
         // M1 invariant: the slot layout is built from the very keys/values
         // that seed `base_props`, so they must agree in count (every instance
@@ -621,6 +614,69 @@ impl Simulator {
             .borrow_mut()
             .insert(leaf.to_string(), t.clone());
         t
+    }
+
+    /// Issue #1711 Part 2 item A (M1): build the deterministic slot layout of
+    /// the chain's instance properties. The legacy `base_props` seed map is
+    /// populated by iterating `cdef.properties` (a `HashMap`, so randomized
+    /// per process); slot indices MUST NOT inherit that ordering, or a
+    /// checkpoint saved in one process would re-map slots in another. So the
+    /// layout enumerates the chain ROOT-first and each class's properties in
+    /// DECLARATION order (`property_order`, then any unlisted names in sorted
+    /// order — the same deterministic convention as
+    /// `property_initialization`), resolves shadowing to the exact runtime
+    /// key `base_props` uses, and emits only keys the seed map actually
+    /// holds. `defaults` mirrors the seed values so a slot-indexed store can
+    /// replay them.
+    fn class_layout(
+        &self,
+        chain: &[Arc<crate::compiler::elaborate::ElaboratedClass>],
+        base_props: &HashMap<String, Value>,
+    ) -> ClassLayout {
+        let mut leaf_declarer: HashMap<&str, &str> = HashMap::default();
+        for cdef in chain {
+            for p in cdef.properties.keys() {
+                leaf_declarer.entry(p.as_str()).or_insert(cdef.name.as_str());
+            }
+        }
+        let mut keys: Vec<String> = Vec::new();
+        let mut defaults: Vec<Value> = Vec::new();
+        for cdef in chain.iter().rev() {
+            // Deterministic iteration order: declaration order first, then any
+            // remaining declared property names sorted by name.
+            let mut ordered: Vec<&str> = cdef.property_order.iter().map(String::as_str).collect();
+            for name in cdef.properties.keys() {
+                if !cdef.property_order.iter().any(|p| p == name) {
+                    ordered.push(name.as_str());
+                }
+            }
+            ordered.sort_unstable();
+            ordered.dedup();
+            for prop_name in ordered {
+                // Skip the property kinds the seed map omits (static and
+                // associative-array instance members get no scalar field slot).
+                if cdef.static_properties.contains(prop_name)
+                    || cdef.assoc_properties.contains_key(prop_name)
+                {
+                    continue;
+                }
+                let redeclared = leaf_declarer
+                    .get(prop_name)
+                    .is_some_and(|l| *l != cdef.name.as_str());
+                let key = if redeclared {
+                    format!("{}::{prop_name}", cdef.name)
+                } else {
+                    prop_name.to_string()
+                };
+                if let Some(v) = base_props.get(&key) {
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                        defaults.push(v.clone());
+                    }
+                }
+            }
+        }
+        ClassLayout { keys, defaults }
     }
 
     /// `dt` followed through bare typedef names in `typedef_types`, by
