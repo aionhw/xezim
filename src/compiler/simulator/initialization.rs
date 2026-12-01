@@ -2502,8 +2502,16 @@ impl Simulator {
                     *per_proc_counts.entry(nm).or_insert(0) += 1;
                 }
             }
+            // §6.21, §13.3: the same holds for a local or formal of a task,
+            // which can sit suspended in another process with its type
+            // installed under the shared name (#1727).
+            let task_names = if per_proc_counts.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                Self::task_frame_names(&module, &|nm| per_proc_counts.contains_key(nm))
+            };
             for (nm, c) in per_proc_counts {
-                if c >= 2 || module_claims(&nm) {
+                if c >= 2 || module_claims(&nm) || task_names.contains(&nm) {
                     taken.insert(nm);
                 }
             }

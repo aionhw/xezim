@@ -555,6 +555,48 @@ impl Simulator {
         }
     }
 
+    /// §6.21, §13.3: the names `wanted` accepts that a task (of the module,
+    /// a package, an interface or a class) declares as a local or a formal.
+    /// A suspended task keeps its frame, and its declarations keep their
+    /// width, signedness and declared type in the tables keyed by the bare
+    /// name, which a frameless process local of the same name is typed by
+    /// too (#1727).
+    pub(super) fn task_frame_names(
+        module: &ElaboratedModule,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let mut visit = |td: &crate::ast::decl::TaskDeclaration| {
+            for p in &td.ports {
+                if wanted(&p.name.name) {
+                    out.insert(p.name.name.clone());
+                }
+            }
+            for s in td.items.iter() {
+                Self::for_each_decl_name(s, &mut |n, _| {
+                    if wanted(n) {
+                        out.insert(n.to_string());
+                    }
+                });
+            }
+        };
+        for td in module.tasks.values() {
+            visit(td);
+        }
+        let mut seen: HashSet<usize> = HashSet::default();
+        for cd in module.classes.values() {
+            if !seen.insert(std::sync::Arc::as_ptr(&cd.methods) as usize) {
+                continue;
+            }
+            for m in cd.methods.values() {
+                if let crate::ast::decl::ClassMethodKind::Task(td) = &m.kind {
+                    visit(td);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether `rename_nested_shadowed` may rename anything in `stmt`: some
     /// collection local named like a claimed name or like an earlier local
     /// of the body (a read-only scan, so a body without one is not cloned).
