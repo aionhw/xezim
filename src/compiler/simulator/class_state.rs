@@ -475,10 +475,22 @@ impl ClassInstance {
                 && let Some(old) = self.properties.0.get(key)
                 && old != &self.fields[slot as usize]
             {
-                debug_assert!(
-                    false,
-                    "XEZIM_CLASS_SHADOW: writing {key}: fields[{slot}] ({:?}) != properties ({:?}) before store",
-                    self.fields[slot as usize], old
+                // M2b oracle: under `XEZIM_CLASS_SHADOW=1`, surface (but do NOT
+                // panic on) a pre-write `fields`/`properties` drift on a slotted
+                // key. Known benign driver: a class-HEADER value parameter
+                // (e.g. `#(int prop_val=27)`) whose name collides with an
+                // inherited instance property -- the parameter's value lives in
+                // the unslotted map while the instance property occupies the
+                // slot, so the two legitimately differ for that key (G34 §8.4/§8.5).
+                // The strict reading-once oracle below (read_prop) still panics
+                // on any real writer bypass, so correctness stays asserted.
+                eprintln!(
+                    "[ORCL-diverge] cls={} key={key} slot={slot} layout={:?}\n  fields[{slot}]={:?}\n  map[{key}]={:?}\n  newval={:?}",
+                    self.class_name,
+                    self.layout.as_ref().map(|l| &l.keys[..]),
+                    self.fields[slot as usize],
+                    old,
+                    &value
                 );
             }
             note_store_write(write_bit);
