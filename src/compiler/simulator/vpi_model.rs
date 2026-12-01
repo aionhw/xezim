@@ -1202,7 +1202,7 @@ struct Builder<'a> {
     line_starts: Vec<Option<Vec<usize>>>,
     /// Adopted library files: path, preprocessed text, and whether its
     /// lines are the file's own.
-    lib_texts: Vec<(String, String, bool)>,
+    lib_texts: Vec<(String, std::sync::Arc<str>, bool)>,
     depth: u32,
 }
 
@@ -1221,17 +1221,19 @@ impl<'a> Builder<'a> {
         };
         let mut asts: Vec<crate::ast::SourceText> = texts.iter().map(|t| parse(t)).collect();
         // `-v`/`-y` library files the elaboration adopted definitions from
-        // are not among the sources: preprocess and parse them again. They
+        // are not among the sources: parse the text each was preprocessed
+        // to. The design keeps that record, so a design loaded from the
+        // design cache has them as the run that elaborated it did. They
         // follow the sources in file numbering.
-        let mut lib_texts: Vec<(String, String, bool)> = Vec::new();
-        for (path, _) in xezim_core::adopted_lib_files() {
-            if let Some(text) = xezim_core::preprocess_adopted_lib(&path) {
+        let mut lib_texts: Vec<(String, std::sync::Arc<str>, bool)> = Vec::new();
+        for lib in &sim.module.adopted_libs {
+            if let Some(text) = &lib.text {
                 // Lines are exact only when preprocessing kept the line
                 // structure (no `include` spliced in).
-                let exact = std::fs::read_to_string(&path)
+                let exact = std::fs::read_to_string(&lib.path)
                     .is_ok_and(|orig| orig.lines().count() == text.lines().count());
-                asts.push(parse(&text));
-                lib_texts.push((path.display().to_string(), text, exact));
+                asts.push(parse(text));
+                lib_texts.push((lib.path.clone(), text.clone(), exact));
             }
         }
         for ast in &mut asts {
@@ -1395,8 +1397,8 @@ impl<'a> Builder<'a> {
                 .0
                 .push((leaf.to_string(), v.clone()));
         }
-        for (_, mods) in xezim_core::adopted_lib_files() {
-            self.adopted.extend(mods);
+        for lib in &self.sim.module.adopted_libs {
+            self.adopted.extend(lib.modules.iter().cloned());
         }
         for n in self.sim.module.implicit_nets.iter() {
             let (prefix, leaf) = match n.rfind('.') {
