@@ -1448,3 +1448,6 @@ mod shallow_copy_rand_and_vif;
 mod shallow_copy_type_check;
 #[path = "classes/this_legality.rs"]
 mod this_legality;
+#[path = "classes/static_member_access.rs"]
+mod static_member_access;
+

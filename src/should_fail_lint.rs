@@ -1899,6 +1899,34 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
     // statement. (An `output`/`inout` port default is legal, §13.5.3 of
     // 1800-2023.)
     let has_base = c.extends.is_some();
+    // §8.10: a static method cannot access non-static members by bare name.
+    // Collect the non-static property and method names once per class.
+    let mut nonstatic_props: HashSet<&str> = HashSet::new();
+    let mut nonstatic_methods: HashSet<&str> = HashSet::new();
+    for it in &c.items {
+        match it {
+            ClassItem::Property(p) if !p.qualifiers.contains(&ClassQualifier::Static) => {
+                nonstatic_props.extend(p.declarators.iter().map(|d| d.name.name.as_str()));
+            }
+            ClassItem::Method(m)
+                if !m.qualifiers.contains(&ClassQualifier::Static)
+                    && !m.qualifiers.contains(&ClassQualifier::Extern) =>
+            {
+                match &m.kind {
+                    ClassMethodKind::Function(f)
+                        if f.name.name.name != "new" =>
+                    {
+                        nonstatic_methods.insert(f.name.name.name.as_str());
+                    }
+                    ClassMethodKind::Task(t) => {
+                        nonstatic_methods.insert(t.name.name.name.as_str());
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
     for item in &c.items {
         if let ClassItem::Method(m) = item {
             // §18.11: randomization callbacks are functions returning void
@@ -1932,18 +1960,60 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
             };
             if is_static {
                 let mut uses_this = false;
+                // §8.10 name resolution is lexical: a bare `Ident` that names
+                // a non-static member is illegal only when it is NOT shadowed
+                // by a formal or local declared in the same method. Collect
+                // the method's own names first.
+                let mut locals: HashSet<String> = HashSet::new();
+                match &m.kind {
+                    ClassMethodKind::Function(f) => locals.extend(
+                        f.ports.iter().map(|p| p.name.name.as_str().to_string()),
+                    ),
+                    ClassMethodKind::Task(t) => locals.extend(
+                        t.ports.iter().map(|p| p.name.name.as_str().to_string()),
+                    ),
+                    _ => {}
+                }
+                for st in method_items {
+                    for_each_stmt(st, &mut |s| {
+                        if let StatementKind::VarDecl { declarators, .. }
+                        | StatementKind::ParamDecl { declarators, .. } = &s.kind
+                        {
+                            locals.extend(
+                                declarators.iter().map(|d| d.name.name.as_str().to_string()),
+                            );
+                        }
+                    });
+                }
+                let mut nonstatic_hits: Vec<String> = Vec::new();
                 for st in method_items {
                     for_each_stmt_expr(st, &mut |e| {
                         for_each_expr(e, &mut |x| {
                             uses_this |= expr_is_this(x);
+                            nonstatic_hits.extend(expr_nonstatic_hits(
+                                x,
+                                &nonstatic_props,
+                                &nonstatic_methods,
+                                &locals,
+                            ));
                         });
                     });
                 }
                 if uses_this {
                     errs.push(format!(
                         "class '{}': a static method cannot reference 'this' \
-                         (IEEE 1800-2017 §8.10, §8.11)",
+                         (IEEE 1800-2023 §8.10, §8.11)",
                         c.name.name
+                    ));
+                }
+                nonstatic_hits.sort();
+                nonstatic_hits.dedup();
+                if !nonstatic_hits.is_empty() {
+                    errs.push(format!(
+                        "class '{}': a static method cannot access non-static member(s) {} \
+                         (IEEE 1800-2023 §8.10)",
+                        c.name.name,
+                        nonstatic_hits.join(", ")
                     ));
                 }
             }
@@ -5994,6 +6064,49 @@ fn expr_is_this(e: &Expression) -> bool {
             h.root.is_none() && h.path.first().is_some_and(|p| p.name.name == "this")
         }
         _ => false,
+    }
+}
+
+/// §8.10: in a static method a bare name that denotes a non-static property
+/// or a non-static method of the same class is an illegal access — unless the
+/// name is shadowed by a formal or local of the method itself. Returns the
+/// offending member names. (Qualified `C::x` / member reads through a
+/// receiver are handled elsewhere and are not bare-name accesses.)
+fn expr_nonstatic_hits(
+    e: &Expression,
+    nonstatic_props: &HashSet<&str>,
+    nonstatic_methods: &HashSet<&str>,
+    locals: &HashSet<String>,
+) -> Vec<String> {
+    match &e.kind {
+        ExprKind::Ident(h)
+            if h.root.is_none()
+                && h.path.len() == 1
+                && h.path[0].selects.is_empty() =>
+        {
+            let n = h.path[0].name.name.as_str();
+            if !locals.contains(n) && nonstatic_props.contains(n) {
+                vec![n.to_string()]
+            } else {
+                Vec::new()
+            }
+        }
+        ExprKind::Call { func, .. } => match &func.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty() =>
+            {
+                let n = h.path[0].name.name.as_str();
+                if !locals.contains(n) && nonstatic_methods.contains(n) {
+                    vec![format!("{n}()")]
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
 }
 
