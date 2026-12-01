@@ -980,7 +980,9 @@ impl Simulator {
             // they are refilled in place rather than replaced.
             let inline_bits = std::mem::take(&mut self.signal_inline_bits);
             let has_xz = std::mem::take(&mut self.signal_has_xz);
+            let vpi_put_seq = self.vpi_put_seq;
             self.checkpoint_decode_state(&mut fields)?;
+            self.restore_vpi_puts(vpi_put_seq);
             self.restore_class_width_ranges();
             // Resolve backend choices against this run's available native slots.
             // Keep two-state islands, which carry their portable instructions.
@@ -1773,6 +1775,8 @@ checkpoint_state!(
     vm_direct_calls,
     vm_regs,
     vpi_slot_started,
+    vpi_puts,
+    vpi_put_seq,
     wake_rank_buf,
     warn_x_count,
     warn_x_drivers,

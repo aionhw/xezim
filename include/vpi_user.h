@@ -62,6 +62,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiRealVar            47   /* real variable */
 #define vpiReg                48   /* scalar or vector reg (4-state) */
 #define vpiRegBit             49
+#define vpiSchedEvent         53   /* a vpi_put_value event */
 #define vpiTimeVar            63
 
 #define vpiConstant            7   /* a literal / computed argument value */
@@ -128,6 +129,8 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiPureTransportDelay  4
 #define vpiForceFlag           5
 #define vpiReleaseFlag         6
+#define vpiCancelEvent         7
+#define vpiReturnEvent    0x1000   /* bit mask, independent of the delay mode */
 
 /* --- vpi_get properties ----------------------------------------------- */
 #define vpiUndefined         (-1)
@@ -142,6 +145,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiScalar             17
 #define vpiVector             18
 #define vpiDirection          20
+#define vpiScheduled          46
 #define vpiSigned             65
 
 /* --- vpiDirection values --------------------------------------------- */
@@ -698,9 +702,10 @@ PLI_INT32 vpi_compare_objects(vpiHandle object1, vpiHandle object2);
  * Copy it out. */
 void vpi_get_value(vpiHandle expr, p_vpi_value value_p);
 
-/* Writes value_p to the object. flags selects vpiNoDelay (immediate),
- * vpiForceFlag or vpiReleaseFlag; the delay flags behave as vpiNoDelay
- * because xezim has no VPI event scheduling. Returns NULL. Every format
+/* Writes value_p immediately, forces/releases the object, or schedules a
+ * deposit after the relative delay in time_p. With vpiReturnEvent, a
+ * scheduled deposit returns an event handle that vpiCancelEvent can cancel.
+ * Otherwise returns NULL. Every format
  * but vpiObjTypeVal and vpiSuppressVal is accepted (vpiStrengthVal only for
  * a scalar object); an integral value put to a real object converts to
  * real, a real put to an integral object is rounded. A format xezim cannot
@@ -708,8 +713,10 @@ void vpi_get_value(vpiHandle expr, p_vpi_value value_p);
 vpiHandle vpi_put_value(vpiHandle object, p_vpi_value value_p,
                         p_vpi_time time_p, PLI_INT32 flags);
 
-/* Reads the current simulation time. `object` is accepted for IEEE
- * compatibility and currently ignored. `time_p->type` selects the format:
+/* Reads the current simulation time. As an xezim extension consistent with
+ * IEEE 1800-2023 section 38.13 time-queue queries, a pending vpiSchedEvent
+ * returns its due time in global simulation units. `time_p->type` selects
+ * the format:
  * vpiSimTime fills high/low, vpiScaledRealTime fills real. */
 void vpi_get_time(vpiHandle object, p_vpi_time time_p);
 

@@ -41,7 +41,7 @@ use libffi::middle::{Arg, Cif, CodePtr, Type};
 use libloading::Library;
 use rand::SeedableRng;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -4726,6 +4726,10 @@ pub struct Simulator {
     /// Time of the last slot whose start (cbNextSimTime, cbAtStartOfSimTime)
     /// has been processed; u64::MAX before the first.
     vpi_slot_started: u64,
+    vpi_puts: BTreeMap<(u64, u64), vpi_value::PendingPut>,
+    // Indexed by target for delay-policy cancellation. Rebuilt on restore.
+    vpi_put_targets: BTreeSet<(vpi_value::PutTarget, (u64, u64))>,
+    vpi_put_seq: u64,
     /// `$display` output written since the stdout sink was last synced, so a
     /// VPI callback's own output can be ordered after it cheaply.
     stdout_unsynced: bool,

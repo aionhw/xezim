@@ -1,5 +1,106 @@
-//! VPI value access (IEEE 1800 §38.16 and §38.35).
+//! VPI value access (IEEE 1800 §38.16 and §38.34).
 use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(super) struct PutTarget {
+    id: usize,
+    slice: Option<(u32, u32)>,
+}
+
+impl PutTarget {
+    fn new(h: &VpiHandle) -> Self {
+        Self {
+            id: h.signal_id,
+            slice: (h.kind == VpiKind::Slice).then_some((h.lsb, h.width)),
+        }
+    }
+
+    fn splice(self, sim: &Simulator, value: Value) -> Option<Value> {
+        match self.slice {
+            Some((lsb, width)) => vpi_slice_write(sim, self.id, lsb, width, &value),
+            None => Some(value),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct PendingPut {
+    target: PutTarget,
+    value: Value,
+}
+
+impl Simulator {
+    pub(super) fn restore_vpi_puts(&mut self, previous_seq: u64) {
+        // A VPI library can still hold event handles across $restart.
+        self.vpi_put_seq = self.vpi_put_seq.max(previous_seq);
+        self.vpi_put_targets = self
+            .vpi_puts
+            .iter()
+            .map(|(&key, put)| (put.target, key))
+            .collect();
+    }
+
+    pub(super) fn next_vpi_put_time(&self) -> Option<u64> {
+        self.vpi_puts.first_key_value().map(|(&(tick, _), _)| tick)
+    }
+
+    pub(super) fn vpi_put_due(&self) -> bool {
+        !self.vpi_puts.is_empty() && self.next_vpi_put_time().is_some_and(|tick| tick <= self.time)
+    }
+
+    pub(super) fn apply_due_vpi_puts(&mut self) -> bool {
+        let mut applied = false;
+        let first_new = self.vpi_put_seq;
+        let mut rearmed = 0;
+        while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
+            // A deposit can invoke VPI callbacks that change the pending queue.
+            let (key, PendingPut { target, value }) = self.vpi_puts.pop_first().unwrap();
+            self.vpi_put_targets.remove(&(target, key));
+            // A callback can keep the drain busy without returning to the
+            // scheduler's stall guard. Count its re-puts, not the initial batch.
+            if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
+                break;
+            }
+            if let Some(value) = target.splice(self, value) {
+                deposit(self, target.id, value);
+                applied = true;
+            }
+        }
+        applied
+    }
+
+    pub(super) fn continue_vpi_put_pass(&mut self, passes: &mut u64) -> bool {
+        if self.finished || self.zero_delay_defer_pending {
+            return false;
+        }
+        *passes += 1;
+        if self.stall_limit > 0 && *passes > self.stall_limit {
+            eprintln!(
+                "[xezim][error] simulation STALLED at time {} — delayed VPI puts keep re-arming (XEZIM_STALL_LIMIT={}).",
+                self.time, self.stall_limit
+            );
+            self.abort_run();
+        }
+        !self.finished
+    }
+}
+
+fn put_due_time(sim: &mut Simulator, h: &VpiHandle, time: &s_vpi_time) -> Option<u64> {
+    let delay = match time.type_ {
+        vpi::SIM_TIME => vpi_cb::time_to_ticks(time, 1.0),
+        vpi::SCALED_REAL_TIME if time.real.is_finite() && time.real >= 0.0 => {
+            let unit = vpi_model::put_timeunit(sim, h);
+            let tick = secs_to_exp(sim.module.tick_s);
+            let ticks = crate::elaborate::scale_pow10(time.real, unit - tick).round();
+            if ticks >= u64::MAX as f64 {
+                return None;
+            }
+            ticks as u64
+        }
+        _ => return None,
+    };
+    sim.time.checked_add(delay)
+}
 
 /// Read a signal value via VPI.
 ///
@@ -60,6 +161,7 @@ pub extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut s_vpi_v
             | VpiKind::Tchk
             | VpiKind::InterModPath
             | VpiKind::Callback
+            | VpiKind::SchedEvent(_)
     ) {
         vpi_error(
             vpi::ERROR,
@@ -205,15 +307,24 @@ pub(super) fn fill_vpi_value(
     }
 }
 
-/// Write a signal value via VPI (supports force/release).
+/// Write, force, release or schedule a deposit via VPI (§38.34).
 #[unsafe(no_mangle)]
 pub extern "C" fn vpi_put_value(
     handle: *mut libc::c_void,
     value_p: *mut s_vpi_value,
-    _time_p: *mut s_vpi_time,
+    time_p: *mut s_vpi_time,
     flags: libc::c_int,
 ) -> *mut libc::c_void {
+    let return_event = flags & vpi::RETURN_EVENT != 0;
+    let flags = flags & !vpi::RETURN_EVENT;
+    let delayed = matches!(
+        flags,
+        vpi::INERTIAL_DELAY | vpi::TRANSPORT_DELAY | vpi::PURE_TRANSPORT_DELAY
+    );
     if handle.is_null() {
+        if delayed || flags == vpi::CANCEL_EVENT {
+            vpi_error(vpi::ERROR, "vpi_put_value: null handle".into());
+        }
         return std::ptr::null_mut();
     }
 
@@ -224,7 +335,27 @@ pub extern "C" fn vpi_put_value(
         let Some(h) = (unsafe { vpi_deref(handle) }) else {
             return std::ptr::null_mut();
         };
+        if flags == vpi::CANCEL_EVENT {
+            if let VpiKind::SchedEvent(key) = h.kind {
+                let _ = try_active_sim("vpi_put_value", |sim| {
+                    if let Some(put) = sim.vpi_puts.remove(&key) {
+                        sim.vpi_put_targets.remove(&(put.target, key));
+                    }
+                });
+                vpi_free_object(handle);
+            } else {
+                vpi_error(vpi::ERROR, "vpi_put_value: expected a vpiSchedEvent".into());
+            }
+            return std::ptr::null_mut();
+        }
         if h.kind == VpiKind::SysTfCall {
+            if delayed {
+                vpi_error(
+                    vpi::ERROR,
+                    "vpi_put_value: a $systf return value cannot be delayed".into(),
+                );
+                return std::ptr::null_mut();
+            }
             if value_p.is_null() {
                 vpi_error(
                     vpi::ERROR,
@@ -292,7 +423,11 @@ pub extern "C" fn vpi_put_value(
         }
         if matches!(
             h.kind,
-            VpiKind::Module | VpiKind::Iterator | VpiKind::Memory | VpiKind::Callback
+            VpiKind::Module
+                | VpiKind::Iterator
+                | VpiKind::Memory
+                | VpiKind::Callback
+                | VpiKind::SchedEvent(_)
         ) {
             vpi_error(
                 vpi::ERROR,
@@ -354,6 +489,10 @@ pub extern "C" fn vpi_put_value(
             return std::ptr::null_mut();
         }
         let vp = unsafe { &*value_p };
+        if delayed && vpi_api::cell_width(sim, sig_id).is_none() {
+            vpi_error(vpi::ERROR, "vpi_put_value: invalid delayed target".into());
+            return std::ptr::null_mut();
+        }
         // §38.34 disallows vpiStringVal on real variables. Use the same
         // storage check as fit_put_value, including for real-typed nets.
         if vp.format == vpi::STRING_VAL
@@ -507,76 +646,105 @@ pub extern "C" fn vpi_put_value(
         // real one put to an integral object rounds to an integer.
         let value = vpi_api::fit_put_value(sim, h, value, w, is_signed);
 
-        // Splice a slice back into its parent before it hits the signal table.
-        let value = if h.kind == VpiKind::Slice {
-            match vpi_slice_write(sim, h, &value) {
-                Some(v) => v,
-                None => return std::ptr::null_mut(),
+        let target = PutTarget::new(h);
+        if delayed {
+            let Some(due) = (unsafe { time_p.as_ref() }).and_then(|t| put_due_time(sim, h, t)) else {
+                vpi_error(vpi::ERROR, "vpi_put_value: invalid delay time".into());
+                return std::ptr::null_mut();
+            };
+            // §38.34: limit cancellation to this target and the affected ticks.
+            let first_tick = match flags {
+                vpi::INERTIAL_DELAY => Some(0),
+                vpi::TRANSPORT_DELAY => due.checked_add(1),
+                _ => None,
+            };
+            if let Some(tick) = first_tick {
+                let range = (target, (tick, 0))..=(target, (u64::MAX, u64::MAX));
+                for (_, key) in sim.vpi_put_targets.extract_if(range, |_| true) {
+                    sim.vpi_puts.remove(&key);
+                }
             }
-        } else {
-            value
-        };
-
-        // A word of a packed-arena memory has no signal-table slot.
-        if is_packed_id(sig_id) {
-            if flags == vpi::FORCE_FLAG {
-                vpi_error(
-                    vpi::ERROR,
-                    "vpi_put_value: an element of a packed-arena memory cannot be forced".into(),
-                );
-            } else {
-                sim.cell_write(sig_id, &value);
+            let key = (due, sim.vpi_put_seq);
+            sim.vpi_put_seq += 1;
+            sim.vpi_put_targets.insert((target, key));
+            sim.vpi_puts.insert(key, PendingPut { target, value });
+            if return_event {
+                let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
+                event.kind = VpiKind::SchedEvent(key);
+                return event.into_raw();
             }
             return std::ptr::null_mut();
         }
 
+        let Some(value) = target.splice(sim, value) else {
+            return std::ptr::null_mut();
+        };
+
+        // A word of a packed-arena memory has no signal-table slot.
+        if flags != vpi::FORCE_FLAG {
+            deposit(sim, sig_id, value);
+            return std::ptr::null_mut();
+        }
+        if is_packed_id(sig_id) {
+            vpi_error(
+                vpi::ERROR,
+                "vpi_put_value: an element of a packed-arena memory cannot be forced".into(),
+            );
+            return std::ptr::null_mut();
+        }
+
         // For force: write value first, THEN add to forced_signals
-        if flags == vpi::FORCE_FLAG {
-            // §6.12 and §38.34: a force uses the destination's shortreal precision.
-            let value = if value.is_real && sim.shortreal_signals.contains(&sig_id) {
-                sim.fit_value_to_signal(sig_id, &value)
-            } else {
-                value
-            };
-            // Write directly to signal_table (bypass write_sig! which would skip)
-            if sig_id < sim.signal_table.len() {
-                sim.signal_table[sig_id] = value.clone();
-                sim.sync_mirror(sig_id);
-                if sig_id < sim.signal_has_xz.len() {
-                    sim.signal_has_xz[sig_id] = if value.raw_bits().1 != 0 { 1u8 } else { 0u8 };
-                }
-                if sig_id < sim.signal_inline_bits.len() {
-                    let (v, x) = value.raw_bits();
-                    sim.signal_inline_bits[sig_id] = [v, x];
-                }
-                sim.after_signal_write(sig_id);
-            }
-            sim.ctl_note_external_write(sig_id);
-            // Now mark as forced (after the write succeeded)
-            sim.forced_signals.insert(sig_id, value);
-            // §38.36.1 cbForce.
-            if sim.vpi_cb_mask != 0 {
-                sim.vpi_notify_override(vpi_cb::CB_FORCE, Some(sig_id));
-            }
+        // §6.12 and §38.34: a force uses the destination's shortreal precision.
+        let value = if value.is_real && sim.shortreal_signals.contains(&sig_id) {
+            sim.fit_value_to_signal(sig_id, &value)
         } else {
-            // Normal write - write_sig! will skip if signal is forced
-            write_sig!(sim, sig_id, value);
-            sim.ctl_note_external_write(sig_id);
-            // A VPI deposit is an EXTERNAL write: no HDL driver stands behind
-            // it, so nothing else marks the signal dirty or re-snapshots it for
-            // edge detection. Without this a cocotb-driven clock landed in the
-            // signal table and propagated nowhere — `always @(posedge clk)` and
-            // even `always @(clk)` never fired, so the DUT sat at x while the
-            // Python side saw its own writes read back correctly.
-            sim.after_signal_write(sig_id);
-            if sig_id < sim.dirty_signals.len() && !sim.dirty_signals[sig_id] {
-                sim.dirty_signals[sig_id] = true;
-                sim.dirty_list.push(sig_id);
+            value
+        };
+        // Write directly to signal_table (bypass write_sig! which would skip)
+        if sig_id < sim.signal_table.len() {
+            sim.signal_table[sig_id] = value.clone();
+            sim.sync_mirror(sig_id);
+            if sig_id < sim.signal_has_xz.len() {
+                sim.signal_has_xz[sig_id] = if value.raw_bits().1 != 0 { 1u8 } else { 0u8 };
             }
-            sim.dirty_any = true;
+            if sig_id < sim.signal_inline_bits.len() {
+                let (v, x) = value.raw_bits();
+                sim.signal_inline_bits[sig_id] = [v, x];
+            }
+            sim.after_signal_write(sig_id);
+        }
+        sim.ctl_note_external_write(sig_id);
+        // Now mark as forced (after the write succeeded)
+        sim.forced_signals.insert(sig_id, value);
+        // §38.36.1 cbForce.
+        if sim.vpi_cb_mask != 0 {
+            sim.vpi_notify_override(vpi_cb::CB_FORCE, Some(sig_id));
         }
 
         std::ptr::null_mut()
     })
     .unwrap_or(std::ptr::null_mut())
+}
+
+/// §38.34: a deposit changes the value without adding a driver.
+fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
+    if is_packed_id(sig_id) {
+        sim.cell_write(sig_id, &value);
+        return;
+    }
+    // Normal write - write_sig! will skip if signal is forced
+    write_sig!(sim, sig_id, value);
+    sim.ctl_note_external_write(sig_id);
+    // A VPI deposit is an EXTERNAL write: no HDL driver stands behind
+    // it, so nothing else marks the signal dirty or re-snapshots it for
+    // edge detection. Without this a cocotb-driven clock landed in the
+    // signal table and propagated nowhere — `always @(posedge clk)` and
+    // even `always @(clk)` never fired, so the DUT sat at x while the
+    // Python side saw its own writes read back correctly.
+    sim.after_signal_write(sig_id);
+    if sig_id < sim.dirty_signals.len() && !sim.dirty_signals[sig_id] {
+        sim.dirty_signals[sig_id] = true;
+        sim.dirty_list.push(sig_id);
+    }
+    sim.dirty_any = true;
 }
