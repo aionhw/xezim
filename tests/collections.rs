@@ -98,6 +98,8 @@ mod multidim_assoc_array;
 mod nested_assoc_entries;
 #[path = "collections/nested_assoc_under_outer_dim.rs"]
 mod nested_assoc_under_outer_dim;
+#[path = "collections/nested_assoc_row_copy.rs"]
+mod nested_assoc_row_copy;
 #[path = "collections/noparen_array_methods.rs"]
 mod noparen_array_methods;
 #[path = "collections/pp_queue_slice.rs"]
