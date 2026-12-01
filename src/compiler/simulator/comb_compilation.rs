@@ -3361,10 +3361,9 @@ impl Simulator {
                 succ_cursor[a as usize] += 1;
             }
             // Kahn's topological sort with a degree-bucketed selector. Always
-            // emits the lowest-indegree unplaced node: indegree 0 = a normal
-            // ready node; indegree >0 only when the remaining graph is fully
-            // cyclic, where the min-indegree node is the cheapest cycle edge to
-            // break (fewest residual back-edges → fewest extra settle passes).
+            // emits a ready (indegree 0) node while one is left; when none is,
+            // the remaining graph is cyclic and `CombCycleCutter` picks the
+            // node that breaks it.
             //
             // The previous version scanned all n entries for the min on every
             // stall (O(n) per cycle break → O(n²) on designs with many small
@@ -3383,6 +3382,14 @@ impl Simulator {
             }
             let mut min_d = 0usize;
             let mut n_placed = 0usize;
+            // §4.7 leaves the order of a cycle open. A stall used to place
+            // the lowest-indegree, highest-index node, often an instance
+            // that reads the cycle's driver (children are elaborated before
+            // their parent), or an entry downstream of the cycle, which then
+            // ran once on the driver's previous value. The cutter, built at
+            // the first stall, picks the driver of a cycle every outside
+            // writer of which is placed (`CombCycleCutter`).
+            let mut cutter: Option<CombCycleCutter> = None;
             while n_placed < n_nodes {
                 // Advance to the lowest bucket holding a live (unplaced,
                 // current-indegree-matches) node, discarding stale entries.
@@ -3394,7 +3401,6 @@ impl Simulator {
                             buckets[min_d].pop();
                         } else {
                             a = t;
-                            buckets[min_d].pop();
                             break;
                         }
                     }
@@ -3406,6 +3412,41 @@ impl Simulator {
                 if a == usize::MAX {
                     break;
                 }
+                let bucket_top = a;
+                if min_d > 0 {
+                    // A stall: no ready node is left.
+                    let cut = cutter.get_or_insert_with(|| {
+                        // Reads no combinational entry writes: the inputs
+                        // through which a change enters a cycle.
+                        let outside_reads: Vec<u32> = entries
+                            .iter()
+                            .map(|e| {
+                                let read = &e.cold.read_signal_ids;
+                                read.iter()
+                                    .filter(|&&sid| {
+                                        sid < num_signals
+                                            && writers_by_sig
+                                                .get(&sid)
+                                                .is_none_or(|w| w.len() > MAX_WRITERS_PER_NET)
+                                    })
+                                    .count() as u32
+                            })
+                            .collect();
+                        CombCycleCutter::new(
+                            n,
+                            &succ_offsets,
+                            &succ_entries,
+                            &placed,
+                            &outside_reads,
+                        )
+                    });
+                    if let Some(t) = cut.pick(&placed) {
+                        a = t;
+                    }
+                }
+                if a == bucket_top {
+                    buckets[min_d].pop();
+                }
                 placed[a] = true;
                 n_placed += 1;
                 if a < n {
@@ -3413,6 +3454,9 @@ impl Simulator {
                 }
                 let lo = succ_offsets[a] as usize;
                 let hi = succ_offsets[a + 1] as usize;
+                if let Some(cut) = cutter.as_mut() {
+                    cut.placed(a, &succ_entries[lo..hi]);
+                }
                 for &b_u32 in &succ_entries[lo..hi] {
                     let b = b_u32 as usize;
                     if placed[b] {
@@ -6918,6 +6962,286 @@ impl Simulator {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Where the combinational topological sort breaks a cycle (§4.4, §4.7).
+///
+/// Kahn's sort stalls when every unplaced entry waits for another one, and
+/// it must then place an entry ahead of a writer it reads. Built at the
+/// first stall from the strongly connected components of the unplaced
+/// graph, this picks that entry only from a component every outside writer
+/// of which is placed, so an entry downstream of a cycle is never run ahead
+/// of the cycle; within the component it picks an entry a change can enter
+/// through and after which most of the component's entries become ready,
+/// so the cycle's driver runs before its readers rather than a reader on
+/// the driver's previous value (see the ranking in `new`). The remaining
+/// tie-break is the highest entry index, as before.
+pub(super) struct CombCycleCutter {
+    /// Component of every node (entries and join nodes).
+    comp: Vec<u32>,
+    /// Edges into a component from unplaced nodes outside it.
+    outside_in: Vec<u32>,
+    /// Candidates of each cyclic component, best first (CSR over `comp`).
+    cand_offsets: Vec<u32>,
+    cand: Vec<u32>,
+    /// Next candidate to try in each cyclic component.
+    cursor: Vec<u32>,
+    /// Cyclic components with no unplaced outside writer, most recent last.
+    ready: Vec<u32>,
+}
+
+impl CombCycleCutter {
+    /// `n` real entries (nodes `0..n`) and join nodes after them, the
+    /// successor lists in CSR form, and the nodes placed so far.
+    #[inline(never)]
+    pub(super) fn new(
+        n: usize,
+        succ_offsets: &[u32],
+        succ_entries: &[u32],
+        placed: &[bool],
+        outside_reads: &[u32],
+    ) -> Self {
+        let n_nodes = placed.len();
+        let succ = |v: usize| &succ_entries[succ_offsets[v] as usize..succ_offsets[v + 1] as usize];
+        // Tarjan's algorithm over the unplaced nodes, iterative so a long
+        // chain cannot overflow the stack.
+        const NONE: u32 = u32::MAX;
+        let mut index = vec![NONE; n_nodes];
+        let mut low = vec![0u32; n_nodes];
+        let mut on_stack = vec![false; n_nodes];
+        let mut stack: Vec<u32> = Vec::new();
+        let mut call: Vec<(u32, u32)> = Vec::new();
+        let mut comp = vec![NONE; n_nodes];
+        let mut comp_size: Vec<u32> = Vec::new();
+        let mut next = 0u32;
+        for root in 0..n_nodes {
+            if placed[root] {
+                comp[root] = comp_size.len() as u32;
+                comp_size.push(1);
+                continue;
+            }
+            if index[root] != NONE {
+                continue;
+            }
+            index[root] = next;
+            low[root] = next;
+            next += 1;
+            stack.push(root as u32);
+            on_stack[root] = true;
+            call.push((root as u32, succ_offsets[root]));
+            while let Some(&mut (v, ref mut pos)) = call.last_mut() {
+                let v = v as usize;
+                if *pos < succ_offsets[v + 1] {
+                    let w = succ_entries[*pos as usize] as usize;
+                    *pos += 1;
+                    if placed[w] {
+                        continue;
+                    }
+                    if index[w] == NONE {
+                        index[w] = next;
+                        low[w] = next;
+                        next += 1;
+                        stack.push(w as u32);
+                        on_stack[w] = true;
+                        call.push((w as u32, succ_offsets[w]));
+                    } else if on_stack[w] && index[w] < low[v] {
+                        low[v] = index[w];
+                    }
+                    continue;
+                }
+                call.pop();
+                if let Some(&(p, _)) = call.last() {
+                    let p = p as usize;
+                    if low[v] < low[p] {
+                        low[p] = low[v];
+                    }
+                }
+                if low[v] == index[v] {
+                    let c = comp_size.len() as u32;
+                    let mut size = 0u32;
+                    while let Some(w) = stack.pop() {
+                        on_stack[w as usize] = false;
+                        comp[w as usize] = c;
+                        size += 1;
+                        if w as usize == v {
+                            break;
+                        }
+                    }
+                    comp_size.push(size);
+                }
+            }
+        }
+        drop((index, low, on_stack, stack, call));
+        let n_comp = comp_size.len();
+        let mut outside_in = vec![0u32; n_comp];
+        for a in (0..n_nodes).filter(|&a| !placed[a]) {
+            for &b in succ(a) {
+                let b = b as usize;
+                if !placed[b] && comp[b] != comp[a] {
+                    outside_in[comp[b] as usize] += 1;
+                }
+            }
+        }
+        // Candidates: the real entries of each cyclic component. First those
+        // with an input from outside the component (a signal no
+        // combinational entry writes, or an edge from another component):
+        // a change can enter the cycle only through one of them, while an
+        // entry that reads only the cycle would pass a stale value on.
+        // Then by how many of the component's entries become ready, without
+        // another cut, once the candidate is placed (the readers that then
+        // run on its new value), then by the edges it sends to its own
+        // component (an edge into a join node counts once per reader of the
+        // join in the component), then by the fewest edges it takes from it,
+        // then by the highest index.
+        let mut cand_offsets = vec![0u32; n_comp + 1];
+        for a in 0..n {
+            if comp_size[comp[a] as usize] > 1 {
+                cand_offsets[comp[a] as usize + 1] += 1;
+            }
+        }
+        for c in 0..n_comp {
+            cand_offsets[c + 1] += cand_offsets[c];
+        }
+        let mut fill = cand_offsets[..n_comp].to_vec();
+        let mut cand = vec![0u32; cand_offsets[n_comp] as usize];
+        // In-component indegree of every node of a cyclic component, and
+        // whether an entry has an input from outside its component.
+        let mut inner_in = vec![0u32; n_nodes];
+        let mut outside_input: Vec<bool> = (0..n).map(|a| outside_reads[a] > 0).collect();
+        for a in 0..n_nodes {
+            let c = comp[a];
+            for &b in succ(a) {
+                let b = b as usize;
+                if comp[b] == c {
+                    inner_in[b] += 1;
+                } else if b < n {
+                    outside_input[b] = true;
+                }
+            }
+        }
+        // (outside input, ready entries, edges out, edges in) per entry.
+        let mut rank: Vec<(bool, u32, u32, u32)> = vec![(false, 0, 0, 0); n];
+        let mut left = vec![0u32; n_nodes];
+        let mut stamp = vec![u32::MAX; n_nodes];
+        let mut work: Vec<u32> = Vec::new();
+        for a in 0..n {
+            let c = comp[a];
+            if comp_size[c as usize] <= 1 {
+                continue;
+            }
+            cand[fill[c as usize] as usize] = a as u32;
+            fill[c as usize] += 1;
+            let mut out = 0u32;
+            for &s in succ(a) {
+                let s = s as usize;
+                if comp[s] != c {
+                    continue;
+                }
+                if s < n {
+                    out += 1;
+                } else {
+                    out += succ(s).iter().filter(|&&r| comp[r as usize] == c).count() as u32;
+                }
+            }
+            // The cascade is cut off after a budget of edges, so a large
+            // component costs at most about a million edge visits in all.
+            let cands = (cand_offsets[c as usize + 1] - cand_offsets[c as usize]) as usize;
+            let mut budget = ((1usize << 20) / cands).max(64);
+            let mut ready = 0u32;
+            stamp[a] = a as u32;
+            left[a] = 0;
+            work.clear();
+            work.push(a as u32);
+            'cascade: while let Some(v) = work.pop() {
+                for &w in succ(v as usize) {
+                    let w = w as usize;
+                    if comp[w] != c || stamp[w] == a as u32 && left[w] == 0 {
+                        continue;
+                    }
+                    if budget == 0 {
+                        break 'cascade;
+                    }
+                    budget -= 1;
+                    if stamp[w] != a as u32 {
+                        stamp[w] = a as u32;
+                        left[w] = inner_in[w];
+                    }
+                    left[w] -= 1;
+                    if left[w] == 0 {
+                        if w < n {
+                            ready += 1;
+                        }
+                        work.push(w as u32);
+                    }
+                }
+            }
+            rank[a] = (outside_input[a], ready, out, inner_in[a]);
+        }
+        drop((left, stamp, work, inner_in, outside_input));
+        for c in 0..n_comp {
+            let (lo, hi) = (cand_offsets[c] as usize, cand_offsets[c + 1] as usize);
+            if hi - lo > 1 {
+                cand[lo..hi].sort_unstable_by(|&x, &y| {
+                    let (rx, ry) = (rank[x as usize], rank[y as usize]);
+                    ry.0.cmp(&rx.0)
+                        .then(ry.1.cmp(&rx.1))
+                        .then(ry.2.cmp(&rx.2))
+                        .then(rx.3.cmp(&ry.3))
+                        .then(y.cmp(&x))
+                });
+            }
+        }
+        let cursor = cand_offsets[..n_comp].to_vec();
+        let ready = (0..n_comp as u32)
+            .filter(|&c| comp_size[c as usize] > 1 && outside_in[c as usize] == 0)
+            .collect();
+        Self {
+            comp,
+            outside_in,
+            cand_offsets,
+            cand,
+            cursor,
+            ready,
+        }
+    }
+
+    /// The entry to place ahead of its writers at a stall, if any.
+    pub(super) fn pick(&mut self, placed: &[bool]) -> Option<usize> {
+        while let Some(&c) = self.ready.last() {
+            let c = c as usize;
+            let end = self.cand_offsets[c + 1];
+            while self.cursor[c] < end {
+                let a = self.cand[self.cursor[c] as usize] as usize;
+                if !placed[a] {
+                    return Some(a);
+                }
+                self.cursor[c] += 1;
+            }
+            self.ready.pop();
+        }
+        None
+    }
+
+    /// Note that node `a` was placed: the components it feeds lose an
+    /// outside writer.
+    #[inline]
+    pub(super) fn placed(&mut self, a: usize, succ: &[u32]) {
+        let ca = self.comp[a];
+        for &b in succ {
+            let cb = self.comp[b as usize];
+            if cb != ca {
+                let left = &mut self.outside_in[cb as usize];
+                if *left == 0 {
+                    continue;
+                }
+                *left -= 1;
+                if *left == 0 && self.cand_offsets[cb as usize] < self.cand_offsets[cb as usize + 1]
+                {
+                    self.ready.push(cb);
                 }
             }
         }
