@@ -2106,6 +2106,10 @@ impl Simulator {
         for block in &mut module.always_blocks {
             Self::rename_instance_locals(&mut block.stmt, &block.scope);
         }
+        // §24.3: a program's initial blocks are processes of its instance too.
+        for block in &mut module.program_initial_blocks {
+            Self::rename_instance_locals(&mut block.stmt, &block.scope);
+        }
         // Lazy always blocks (see `LazyAlways`) everywhere except where a
         // pass reads every always-block body before classification: code
         // coverage instruments them, and opt-in signal placement walks them.
@@ -2497,6 +2501,7 @@ impl Simulator {
                 DeferredAlways::Lazy { .. } => None,
             }));
             all_proc.extend(module.final_blocks.iter().map(|b| &b.stmt));
+            all_proc.extend(module.program_initial_blocks.iter().map(|b| &b.stmt));
             for st in all_proc.iter() {
                 for nm in frameless_locals(st) {
                     *per_proc_counts.entry(nm).or_insert(0) += 1;
@@ -2528,6 +2533,7 @@ impl Simulator {
                     DeferredAlways::Lazy { .. } => None,
                 }))
                 .chain(module.final_blocks.iter_mut().map(|b| &mut b.stmt))
+                .chain(module.program_initial_blocks.iter_mut().map(|b| &mut b.stmt))
             {
                 Self::rename_nested_shadowed(
                     b,
@@ -2579,6 +2585,15 @@ impl Simulator {
                     &format!("f{}", i),
                 ) {
                     fb.stmt = new_stmt;
+                }
+            }
+            for (i, pb) in module.program_initial_blocks.iter_mut().enumerate() {
+                if let Some(new_stmt) = super::elaborate::rename_process_shadowed_locals(
+                    &pb.stmt,
+                    &taken,
+                    &format!("r{}", i),
+                ) {
+                    pb.stmt = new_stmt;
                 }
             }
         }
