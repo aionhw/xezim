@@ -702,3 +702,6 @@ mod default_nettype_1635;
 
 #[path = "misc/ferror_status.rs"]
 mod ferror_status;
+
+#[path = "misc/power_negative_exp.rs"]
+mod power_negative_exp;
