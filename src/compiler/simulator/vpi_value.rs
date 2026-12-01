@@ -282,14 +282,14 @@ pub extern "C" fn vpi_put_value(
             );
             return std::ptr::null_mut();
         }
-        // VPI object model (vpi_model.rs): objects with no writable value.
-        if vpi_model::put_value_rejected(h) {
-            return std::ptr::null_mut();
-        }
     }
 
     try_active_sim("vpi_put_value", |sim| {
         let h = unsafe { &*(handle as *const VpiHandle) };
+        // VPI object model (vpi_model.rs): objects with no writable value.
+        if vpi_model::put_value_rejected(sim, h) {
+            return std::ptr::null_mut();
+        }
         if matches!(
             h.kind,
             VpiKind::Module | VpiKind::Iterator | VpiKind::Memory | VpiKind::Callback

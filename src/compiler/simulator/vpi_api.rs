@@ -1701,10 +1701,6 @@ pub extern "C" fn vpi_put_value_array(
         }
         let av = unsafe { &*arrayvalue_p };
         let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
-        // §38.35 permits only variable and net arrays.
-        if h.is_param {
-            return Err("parameter arrays cannot be written".into());
-        }
         let allowed = vc::PROPAGATE_OFF | vc::ONE_VALUE | vc::NO_DELAY;
         if av.flags & !allowed != 0 {
             return Err(format!(
@@ -1719,6 +1715,10 @@ pub extern "C" fn vpi_put_value_array(
         let one_value = av.flags & vc::ONE_VALUE != 0;
         let quiet = av.flags & vc::PROPAGATE_OFF != 0;
         try_active_sim("vpi_put_value_array", |sim| -> Result<(), String> {
+            // §38.35 permits only variable and net arrays.
+            if vpi_model::handle_is_param(sim, h) {
+                return Err("parameter arrays cannot be written".into());
+            }
             let (_, ids, kind, w) = array_section(sim, h, index_p, num)?;
             if !array_format_ok(format, kind, true) {
                 return Err(format!(

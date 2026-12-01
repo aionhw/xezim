@@ -6819,11 +6819,37 @@ pub(super) fn get_value(sim: &mut Simulator, h: &VpiHandle, vp: &mut s_vpi_value
     Some(ok)
 }
 
+/// A handle to a parameter or to a select or member of one (§37.28), however
+/// it was made: the object model marks its own handles, and a handle from the
+/// signal table is one when its name, or a name it selects from, is a
+/// parameter's.
+pub(super) fn handle_is_param(sim: &Simulator, h: &VpiHandle) -> bool {
+    if h.is_param || h.type_code == c::PARAMETER {
+        return true;
+    }
+    let mut name = vpi_strip_top(sim, &h.full_name);
+    while !name.is_empty() {
+        if sim.module.parameters.contains_key(name) {
+            return true;
+        }
+        // Names in one scope are unique, so a parameter that prefixes the
+        // name holds the object: drop a trailing select, then a member.
+        name = match name.strip_suffix(']').and_then(|s| s.rfind('[')) {
+            Some(open) => &name[..open],
+            None => match name.rsplit_once('.') {
+                Some((base, _)) => base,
+                None => break,
+            },
+        };
+    }
+    false
+}
+
 /// `vpi_put_value` on an object that cannot be written: true after
 /// reporting the error.
-pub(super) fn put_value_rejected(h: &VpiHandle) -> bool {
+pub(super) fn put_value_rejected(sim: &Simulator, h: &VpiHandle) -> bool {
     // §38.34 excludes parameters, even when backed by a writable signal slot.
-    if h.is_param
+    if handle_is_param(sim, h)
         || matches!(h.kind, VpiKind::Obj | VpiKind::Scope)
         || h.type_code == c::NAMED_EVENT
     {
