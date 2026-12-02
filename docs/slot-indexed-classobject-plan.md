@@ -1,7 +1,7 @@
 # Slot-Indexed `ClassObject` & `ClassLayout` — Implementation Plan
 
 Tracking: issue #1711, Part 2 (Performance & Memory Improvements), item A.
-Status: **plan / first milestone in progress**.
+Status: **active — M1–M2a complete, M2b-1 done, M2b-2 in progress** (Part 1 and Part 2 items A/B of Issue #1711). M3–M5 pending.
 
 ## Goal (from the issue)
 
@@ -65,6 +65,26 @@ is safe to land and can be benchmarked against the existing suite.
   (non-shadowed-at-runtime) case.
 - Keep `PropMap` as the fallback for dynamically materialized/param-drive properties.
 - Full suite green; benchmark `new`/member-access runtime on the existing bench harness.
+
+  **M2a (done, `4ebcb12e`…`df0c2685`/`b17a266c`)**: mirror ON — reads prefer the
+  map, writes mirror to both `fields` and the map; CSP rollback restores both
+  (snapshot/restore + identity tag, `b5010535`); whole-map consumers routed
+  through `iter_props`/`prop_keys` (`de3a8390`); writing-oracle trace-only
+  (`2f83295a`).
+
+  **M2b-1 (done, `16d78915`)**: all Group-(a) instance `.properties` reads routed
+  through `read_prop`/`contains_prop`/`prop_keys` (member/eval/solver/vif/agg/
+  events/collections/lifetime paths); Group-(b) value params and `<prop>.<member>`
+  struct cells stay on the map (no slot; §8.4/§8.5 param-hides-instance corner).
+  Checkpoint `save` flushes `fields`→map before encoding. Read-back oracle relaxed
+  to trace-only: with routing broad, a shadowed-name read on a derived object
+  whose header value-param shares the name legitimately diverges, so an
+  unconditional panic false-positives.
+
+  **M2b-2 (next)**: flip `read_prop`/`write_prop` to fields-authoritative for
+  slotted keys, stop mapping mirror-stores, make `properties` private, and stop
+  seeding the map for slotted keys on construction. Requires M2b-1 completeness
+  (done) so no slotted read is left behind.
 
 ### M3 — Move collections/arrays off the 45 global tables into per-object `collections`
 - Introduce `collections: Box<[ObjectCollection]>` slot-indexed by `ClassLayout`,
