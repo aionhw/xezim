@@ -3248,18 +3248,43 @@ impl Simulator {
             return;
         }
         self.sva_preponed_slot = Some(self.time);
-        self.sva_preponed.clear();
+        // §16.5.1: every cell a site samples keeps its entry from slot to
+        // slot and is refreshed in place, so a slot costs a comparison per
+        // distinct cell, not a hash insert and a copy per cell of each site
+        // (#1654). A cell no site samples any more keeps an entry that
+        // nothing reads.
+        let table = &self.signal_table;
+        for (&id, v) in self.sva_preponed.iter_mut() {
+            if let Some(cur) = table.get(id) {
+                if cur != v {
+                    v.clone_from(cur);
+                }
+            } else if is_packed_id(id) {
+                *v = self.packed.read(id);
+            }
+        }
+        // Sites registered since the last slot add their cells; the cells of
+        // a variable select move with its index and are taken again.
+        let resync = self.sva_preponed_sites != self.sva_sites.len();
+        self.sva_preponed_sites = self.sva_sites.len();
         self.sva_preponed_names.clear();
         for i in 0..self.sva_sites.len() {
-            if !self.sva_sites[i].sels.is_empty() {
+            let site = &self.sva_sites[i];
+            let sels = !site.sels.is_empty();
+            if !resync && !sels && site.sampled_names.is_empty() {
+                continue;
+            }
+            if sels {
                 self.sva_sel_cells(i);
             }
-            for j in 0..self.sva_sites[i].sampled_ids.len() {
-                let id = self.sva_sites[i].sampled_ids[j];
-                if id < self.signal_table.len() {
-                    self.sva_preponed.insert(id, self.signal_table[id].clone());
-                } else if is_packed_id(id) {
-                    self.sva_preponed.insert(id, self.packed.read(id));
+            if resync || sels {
+                for j in 0..self.sva_sites[i].sampled_ids.len() {
+                    let id = self.sva_sites[i].sampled_ids[j];
+                    if let Some(cur) = self.signal_table.get(id) {
+                        self.sva_preponed.insert(id, cur.clone());
+                    } else if is_packed_id(id) {
+                        self.sva_preponed.insert(id, self.packed.read(id));
+                    }
                 }
             }
             for j in 0..self.sva_sites[i].sampled_names.len() {

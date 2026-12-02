@@ -1298,6 +1298,10 @@ pub struct Simulator {
     /// runs once per slot (§4.4.2.1), so the later deltas of a slot (a VPI
     /// write from cbReadWriteSynch reopening the Active region) keep it.
     sva_preponed_slot: Option<u64>,
+    /// The number of sites whose cells `sva_preponed` holds an entry for;
+    /// a site registered since adds its own at the next slot. Derived, not
+    /// saved: a restored run takes every site's cells again.
+    sva_preponed_sites: usize,
     /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
     /// sva_guard_evals=…`): the sites visited, those whose clock events were
     /// evaluated, and the `disable iff` guards evaluated (#1654).

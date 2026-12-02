@@ -4627,6 +4627,7 @@ impl Simulator {
             sva_preponed: HashMap::default(),
             sva_preponed_names: HashMap::default(),
             sva_preponed_slot: None,
+            sva_preponed_sites: 0,
             sva_edge_counts: [0; 3],
             sva_owed: false,
             sva_abort_step: false,
