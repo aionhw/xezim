@@ -146,3 +146,58 @@ endmodule
         .collect();
     assert_eq!(lines, ["sum=6"]);
 }
+
+#[test]
+fn static_method_cannot_reference_super() {
+    let err = match xezim::simulate(
+        r#"
+class B;
+  int x = 5;
+endclass
+class D extends B;
+  static function int bad();
+    return super.x;
+  endfunction
+endclass
+module t;
+  initial $display("%0d", D::bad());
+endmodule
+"#,
+        100_000,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected rejection for `super` in static method"),
+    };
+    assert!(
+        err.contains("static method cannot reference 'super'"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn static_method_cannot_access_inherited_nonstatic_member() {
+    let err = match xezim::simulate(
+        r#"
+class B;
+  int bx = 5;
+  function int bm(); return 2; endfunction
+endclass
+class D extends B;
+  static function int bad();
+    return bx;
+  endfunction
+endclass
+module t;
+  initial $display("%0d", D::bad());
+endmodule
+"#,
+        100_000,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected rejection for inherited non-static property in static method"),
+    };
+    assert!(
+        err.contains("cannot access non-static member(s) bx"),
+        "unexpected error: {err}"
+    );
+}

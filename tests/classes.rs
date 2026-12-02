@@ -1454,4 +1454,6 @@ mod shallow_copy_type_check;
 mod this_legality;
 #[path = "classes/static_member_access.rs"]
 mod static_member_access;
+#[path = "classes/typed_new_legality.rs"]
+mod typed_new_legality;
 

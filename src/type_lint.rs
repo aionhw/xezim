@@ -659,9 +659,6 @@ impl<'a> Ck<'a> {
                 span,
             } => {
                 self.check_class_type_args(&name.name.name, type_args);
-                if !type_args.is_empty() {
-                    return Ty::Unknown;
-                }
                 let n = name.name.name.as_str();
                 let base = if name.has_scope() || n.contains("::") {
                     let mut path: Vec<String> =
@@ -675,6 +672,12 @@ impl<'a> Ck<'a> {
                 } else {
                     Ty::Unknown
                 };
+                if !type_args.is_empty() {
+                    return match base {
+                        Ty::Class(_) if dimensions.is_empty() => base,
+                        _ => Ty::Unknown,
+                    };
+                }
                 if dimensions.is_empty() {
                     base
                 } else {
@@ -1569,23 +1572,53 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// Walk a class's ancestry without bailing on parameterized classes.
+    /// Returns `None` only when any class on the chain is unknown (e.g. a
+    /// type parameter base `extends T`) or cyclic.
+    fn class_chain_any(&self, name: &str) -> Option<Vec<(String, Rc<ClassInfo>)>> {
+        let pkg = name.split_once("::").map(|(p, _)| p);
+        let mut out = Vec::new();
+        let mut cur = name.to_string();
+        loop {
+            let ci = self.class(&cur)?.clone();
+            if out.len() > 64 {
+                return None;
+            }
+            let next = ci.base.clone();
+            out.push((cur, ci));
+            match next {
+                Some(b) => {
+                    cur = match pkg {
+                        Some(p)
+                            if !b.contains("::") && self.class(&format!("{p}::{b}")).is_some() =>
+                        {
+                            format!("{p}::{b}")
+                        }
+                        _ => b,
+                    };
+                }
+                None => return Some(out),
+            }
+        }
+    }
+
     /// §8.15: is class `sub` the class `sup` or derived from it?
     fn derives(&self, sub: &str, sup: &str) -> Option<bool> {
         let sup_ci = self.class(sup)?;
-        if sup_ci.param || sup_ci.interface {
+        if sup_ci.interface {
             return None;
         }
-        let chain = self.chain(sub)?;
-        let mut cur = sub.to_string();
-        for ci in &chain {
-            if cur == sup {
+        let chain = self.class_chain_any(sub)?;
+        let sup_short = sup.rsplit("::").next();
+        for (c, _) in &chain {
+            if c == sup
+                || (sup_short.is_some_and(|s| c.rsplit("::").next() == Some(s))
+                    && self.is_class_name(sup_short.unwrap()))
+            {
                 return Some(true);
             }
-            if let Some(b) = &ci.base {
-                cur = b.clone();
-            }
         }
-        Some(cur == sup)
+        Some(false)
     }
 
     fn class_prop(&self, class: &str, member: &str) -> Ty {
@@ -1931,7 +1964,10 @@ impl<'a> Ck<'a> {
         if scopes.len() == 1
             && let Some(p) = self.env.packages.get(&scopes[0])
         {
-            return p.types.get(leaf).cloned();
+            return p.types.get(leaf).cloned().or_else(|| {
+                let qualified = format!("{}::{}", scopes[0], leaf);
+                self.class(&qualified).map(|_| Ty::Class(qualified.into()))
+            });
         }
         let qualified = scopes.join("::");
         let mut current = if self.class(&qualified).is_some() {
@@ -2148,8 +2184,8 @@ impl<'a> Ck<'a> {
         {
             self.check_ctor_call(c, rhs);
         }
-        if let Some(c) = typed_new_class(rhs) {
-            self.check_ctor_call(c, rhs);
+        if let Some(c) = self.typed_new_class(rhs) {
+            self.check_ctor_call(&c, rhs);
         }
         // §8.12: `a = new src` — a shallow copy. The LHS must be a class
         // handle and the source must be a class handle of an assignment-
@@ -2175,7 +2211,6 @@ impl<'a> Ck<'a> {
                         }
                     }
                     _ => {
-                        let what = what();
                         self.report(
                             source.span,
                             format!(
@@ -2255,8 +2290,8 @@ impl<'a> Ck<'a> {
             }
             return;
         }
-        let rt = match typed_new_class(rhs) {
-            Some(c) if self.is_class_name(c) => Ty::Class(c.into()),
+        let rt = match self.typed_new_class(rhs) {
+            Some(c) if self.class(&c).is_some() || self.is_class_name(&c) => Ty::Class(c.into()),
             Some(_) => return,
             // §7.6: `(x + 1)` is as scalar as `x + 1` to an unpacked array.
             None if matches!(lt, Ty::Unpacked { .. }) => self.ty_of(peel_parens(rhs)),
@@ -4491,6 +4526,55 @@ impl Ck<'_> {
             _ => {}
         }
     }
+
+    /// `C::new`, `C::new(args)`, `pkg::C::new`, `C#(T)::new`: the class it constructs.
+    fn typed_new_class(&self, e: &Expression) -> Option<String> {
+        let mut m = match &e.kind {
+            ExprKind::Call { func, .. } => func.as_ref(),
+            _ => e,
+        };
+        while let ExprKind::Specialization { base, .. } = &m.kind {
+            m = base.as_ref();
+        }
+        let ExprKind::MemberAccess { expr, member } = &m.kind else {
+            return None;
+        };
+        if member.name != "new" {
+            return None;
+        }
+        let mut recv = expr.as_ref();
+        while let ExprKind::Specialization { base, .. } = &recv.kind {
+            recv = base.as_ref();
+        }
+        match &recv.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                match h.path.as_slice() {
+                    [seg] => Some(seg.name.name.clone()),
+                    [pkg, cls] if self.env.packages.contains_key(&pkg.name.name) => {
+                        Some(format!("{}::{}", pkg.name.name, cls.name.name))
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::MemberAccess {
+                expr: pkg,
+                member: cls,
+            } => match &pkg.kind {
+                ExprKind::Ident(ph)
+                    if ph.root.is_none()
+                        && ph.path.len() == 1
+                        && ph.path[0].selects.is_empty()
+                        && self.env.packages.contains_key(&ph.path[0].name.name) =>
+                {
+                    Some(format!("{}::{}", ph.path[0].name.name, cls.name))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 fn ty_has_dynamic_or_handle(t: &Ty) -> bool {
@@ -4532,25 +4616,6 @@ fn peel_parens(mut e: &Expression) -> &Expression {
         e = inner;
     }
     e
-}
-
-/// `C::new` / `C::new(args)`: the class it constructs.
-fn typed_new_class(e: &Expression) -> Option<&str> {
-    let m = match &e.kind {
-        ExprKind::Call { func, .. } => func,
-        _ => e,
-    };
-    match &m.kind {
-        ExprKind::MemberAccess { expr, member } if member.name == "new" => match &expr.kind {
-            ExprKind::Ident(h)
-                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
-            {
-                Some(h.path[0].name.name.as_str())
-            }
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 fn expr_name(e: &Expression) -> String {

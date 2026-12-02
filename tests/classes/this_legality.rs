@@ -113,3 +113,74 @@ endmodule
         .collect();
     assert_eq!(lines, ["get=7"]);
 }
+
+#[test]
+fn nested_assigning_to_this_is_rejected() {
+    let err = match xezim::simulate(
+        r#"
+class C;
+  function void f(bit cond);
+    if (cond) begin
+      this = new();
+    end
+  endfunction
+endclass
+module t;
+  initial begin
+    C c = new();
+    c.f(1);
+  end
+endmodule
+"#,
+        100_000,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected rejection for nested assignment to `this`"),
+    };
+    assert!(err.contains("'this' cannot be assigned"), "unexpected error: {err}");
+}
+
+#[test]
+fn this_in_package_and_module_free_functions_is_rejected() {
+    let pkg_err = match xezim::simulate(
+        r#"
+package P;
+  class C; int x; endclass
+  function int free_fn();
+    return this.x;
+  endfunction
+endpackage
+module t;
+  initial $display("%0d", P::free_fn());
+endmodule
+"#,
+        100_000,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected rejection for `this` in package function"),
+    };
+    assert!(
+        pkg_err.contains("only valid inside a non-static class method"),
+        "unexpected error: {pkg_err}"
+    );
+
+    let mod_err = match xezim::simulate(
+        r#"
+class C; int x; endclass
+module t;
+  function int free_fn();
+    return this.x;
+  endfunction
+  initial $display("%0d", free_fn());
+endmodule
+"#,
+        100_000,
+    ) {
+        Err(e) => e,
+        Ok(_) => panic!("expected rejection for `this` in module function"),
+    };
+    assert!(
+        mod_err.contains("only valid inside a non-static class method"),
+        "unexpected error: {mod_err}"
+    );
+}

@@ -49,7 +49,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     let elaborated = elaborated_definitions(defs, elab);
     for def in defs {
         match def {
-            SourceDefinition::Class(c) => check_class(c, &mut errs),
+            SourceDefinition::Class(c) => check_class(c, &global, &mut errs),
             SourceDefinition::Typedef(t) => {
                 // §3.12.1: `$unit` folds in the top's table.
                 let unit = ConstScope {
@@ -79,12 +79,14 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 collect_local_type_names(&m.params, &m.items, &mut local_types);
                 check_subroutine_port_types(&m.items, &local_types, &pkg_names, elab, &mut errs);
                 let scope = ConstScope::of(elab, &m.name.name);
+                let classes = visible_classes(&global, &m.items);
                 check_items_in_scopes(
                     &m.name.name,
                     &m.items,
                     scope,
                     views,
                     &local_types,
+                    &classes,
                     &mut errs,
                 );
                 check_proc_net_assign(&m.name.name, &m.ports, &m.items, elab, &mut errs);
@@ -119,17 +121,20 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 collect_local_type_names(&m.params, &m.items, &mut local_types);
                 check_subroutine_port_types(&m.items, &local_types, &pkg_names, elab, &mut errs);
                 let scope = ConstScope::of(elab, &m.name.name);
+                let classes = visible_classes(&global, &m.items);
                 check_items_in_scopes(
                     &m.name.name,
                     &m.items,
                     scope,
                     views,
                     &local_types,
+                    &classes,
                     &mut errs,
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
+                check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
@@ -157,18 +162,21 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 collect_local_type_names(&m.params, &m.items, &mut local_types);
                 check_subroutine_port_types(&m.items, &local_types, &pkg_names, elab, &mut errs);
                 let scope = ConstScope::of(elab, &m.name.name);
+                let classes = visible_classes(&global, &m.items);
                 check_items_in_scopes(
                     &m.name.name,
                     &m.items,
                     scope,
                     views,
                     &local_types,
+                    &classes,
                     &mut errs,
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_program_items(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
+                check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, &mut errs);
@@ -189,12 +197,24 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     top: false,
                     inst: None,
                 };
+                let mut pkg_classes = global.clone();
+                for it in &p.items {
+                    if let PackageItem::Class(c) = it {
+                        pkg_classes.insert(c.name.name.as_str(), c);
+                    }
+                }
                 for it in &p.items {
                     match it {
-                        PackageItem::Class(c) => check_class(c, &mut errs),
+                        PackageItem::Class(c) => check_class(c, &pkg_classes, &mut errs),
                         PackageItem::Data(d) => check_enum_type(&d.data_type, scope, &mut errs),
                         PackageItem::Typedef(td) => {
                             check_enum_type(&td.data_type, scope, &mut errs)
+                        }
+                        PackageItem::Function(f) if f.name.scopes.is_empty() => {
+                            check_this_in_stmts(&p.name.name, &f.items, &mut errs);
+                        }
+                        PackageItem::Task(t) if t.name.scopes.is_empty() => {
+                            check_this_in_stmts(&p.name.name, &t.items, &mut errs);
                         }
                         _ => {}
                     }
@@ -269,19 +289,20 @@ fn check_unit<'a>(
 /// since an override may make one instance illegal. The same message from
 /// several instances is reported once. A definition nothing instantiates
 /// keeps the definition-only fold (`ConstScope::of`).
-fn check_items_in_scopes(
+fn check_items_in_scopes<'a>(
     name: &str,
-    items: &[ModuleItem],
+    items: &'a [ModuleItem],
     scope: ConstScope,
     views: &InstanceViews,
     local_types: &std::collections::HashSet<String>,
+    classes: &HashMap<&'a str, &'a ClassDeclaration>,
     errs: &mut Vec<String>,
 ) {
     let scoped = &views.scoped;
     let views = if scope.top { &[][..] } else { views.of(name) };
     if views.is_empty() {
         for it in items {
-            check_module_item(it, scope, local_types, true, errs);
+            check_module_item(it, scope, local_types, classes, true, errs);
         }
         return;
     }
@@ -290,7 +311,7 @@ fn check_items_in_scopes(
     for view in views {
         let scope = ConstScope::instance(scope.elab, view, scoped);
         for it in items {
-            check_module_item(it, scope, local_types, true, &mut found);
+            check_module_item(it, scope, local_types, classes, true, &mut found);
         }
         for e in found.drain(..) {
             if seen.insert(e.clone()) {
@@ -305,15 +326,16 @@ fn check_items_in_scopes(
 /// `live` is false inside a generate branch that is not (provably) the one
 /// elaborated: value-dependent checks (a zero-width select) are skipped there,
 /// since §27.5 never elaborates an unselected branch.
-fn check_module_item(
-    item: &ModuleItem,
+fn check_module_item<'a>(
+    item: &'a ModuleItem,
     scope: ConstScope,
     local_types: &std::collections::HashSet<String>,
+    classes: &HashMap<&'a str, &'a ClassDeclaration>,
     live: bool,
     errs: &mut Vec<String>,
 ) {
     match item {
-        ModuleItem::ClassDeclaration(c) => check_class(c, errs),
+        ModuleItem::ClassDeclaration(c) => check_class(c, classes, errs),
         ModuleItem::TypedefDeclaration(t) => check_typedef(t, scope, local_types, errs),
         ModuleItem::DataDeclaration(d) => {
             check_enum_type(&d.data_type, scope, errs);
@@ -375,7 +397,7 @@ fn check_module_item(
         // the library resolver's).
         ModuleItem::GenerateRegion(gr) => {
             for it in &gr.items {
-                check_module_item(it, scope, local_types, live, errs);
+                check_module_item(it, scope, local_types, classes, live, errs);
             }
         }
         ModuleItem::GenerateIf(gi) => {
@@ -397,19 +419,19 @@ fn check_module_item(
                 };
                 taken |= this_live;
                 for it in items {
-                    check_module_item(it, scope, local_types, this_live, errs);
+                    check_module_item(it, scope, local_types, classes, this_live, errs);
                 }
             }
         }
         ModuleItem::GenerateFor(gf) => {
             for it in &gf.items {
-                check_module_item(it, scope, local_types, live, errs);
+                check_module_item(it, scope, local_types, classes, live, errs);
             }
         }
         ModuleItem::GenerateCase(gc) => {
             for arm in &gc.arms {
                 for it in &arm.items {
-                    check_module_item(it, scope, local_types, false, errs);
+                    check_module_item(it, scope, local_types, classes, false, errs);
                 }
             }
         }
@@ -1876,7 +1898,11 @@ fn check_enum_values(et: &EnumType, scope: ConstScope, errs: &mut Vec<String>) {
 /// §8.20: a `pure virtual` method (or any method qualified `pure`) is legal
 /// only inside a *virtual* (abstract) class or an interface class. A concrete
 /// class declaring one is an error.
-fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
+fn check_class(
+    c: &ClassDeclaration,
+    classes: &HashMap<&str, &ClassDeclaration>,
+    errs: &mut Vec<String>,
+) {
     if !c.virtual_kw && !c.is_interface {
         for item in &c.items {
             if let ClassItem::Method(m) = item {
@@ -1900,32 +1926,52 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
     // 1800-2023.)
     let has_base = c.extends.is_some();
     // §8.10: a static method cannot access non-static members by bare name.
-    // Collect the non-static property and method names once per class.
+    // Collect non-static property and method names from this class and known
+    // base classes (stopping at any static declaration that hides an inherited
+    // non-static member of the same name).
     let mut nonstatic_props: HashSet<&str> = HashSet::new();
     let mut nonstatic_methods: HashSet<&str> = HashSet::new();
-    for it in &c.items {
-        match it {
-            ClassItem::Property(p) if !p.qualifiers.contains(&ClassQualifier::Static) => {
-                nonstatic_props.extend(p.declarators.iter().map(|d| d.name.name.as_str()));
-            }
-            ClassItem::Method(m)
-                if !m.qualifiers.contains(&ClassQualifier::Static)
-                    && !m.qualifiers.contains(&ClassQualifier::Extern) =>
-            {
-                match &m.kind {
-                    ClassMethodKind::Function(f)
-                        if f.name.name.name != "new" =>
-                    {
-                        nonstatic_methods.insert(f.name.name.name.as_str());
-                    }
-                    ClassMethodKind::Task(t) => {
-                        nonstatic_methods.insert(t.name.name.name.as_str());
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+    let mut seen_props: HashSet<&str> = HashSet::new();
+    let mut seen_methods: HashSet<&str> = HashSet::new();
+    let mut visited_classes: HashSet<&str> = HashSet::new();
+    let mut cur_cls: Option<&ClassDeclaration> = Some(c);
+    while let Some(cls) = cur_cls {
+        if !visited_classes.insert(cls.name.name.as_str()) || visited_classes.len() > 64 {
+            break;
         }
+        for it in &cls.items {
+            match it {
+                ClassItem::Property(p) => {
+                    let is_st = p.qualifiers.contains(&ClassQualifier::Static);
+                    for d in &p.declarators {
+                        if seen_props.insert(d.name.name.as_str()) && !is_st {
+                            nonstatic_props.insert(d.name.name.as_str());
+                        }
+                    }
+                }
+                ClassItem::Method(m) if !m.qualifiers.contains(&ClassQualifier::Extern) => {
+                    let is_st = m.qualifiers.contains(&ClassQualifier::Static);
+                    match &m.kind {
+                        ClassMethodKind::Function(f) if f.name.name.name != "new" => {
+                            if seen_methods.insert(f.name.name.name.as_str()) && !is_st {
+                                nonstatic_methods.insert(f.name.name.name.as_str());
+                            }
+                        }
+                        ClassMethodKind::Task(t) => {
+                            if seen_methods.insert(t.name.name.name.as_str()) && !is_st {
+                                nonstatic_methods.insert(t.name.name.name.as_str());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        cur_cls = cls
+            .extends
+            .as_ref()
+            .and_then(|e| classes.get(e.name.name.as_str()).copied());
     }
     for item in &c.items {
         if let ClassItem::Method(m) = item {
@@ -1950,7 +1996,7 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                     c.name.name, name
                 ));
             }
-            // §8.10 / §8.11: a static method has no `this` (or `super`)
+            // §8.10 / §8.11: a static method has no `this` or `super`
             // handle, and reassigning `this` is illegal in any method.
             let is_static = m.qualifiers.contains(&ClassQualifier::Static);
             let method_items = match &m.kind {
@@ -1960,6 +2006,7 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
             };
             if is_static {
                 let mut uses_this = false;
+                let mut uses_super = false;
                 // §8.10 name resolution is lexical: a bare `Ident` that names
                 // a non-static member is illegal only when it is NOT shadowed
                 // by a formal or local declared in the same method. Collect
@@ -1990,6 +2037,7 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                     for_each_stmt_expr(st, &mut |e| {
                         for_each_expr(e, &mut |x| {
                             uses_this |= expr_is_this(x);
+                            uses_super |= expr_is_super(x);
                             nonstatic_hits.extend(expr_nonstatic_hits(
                                 x,
                                 &nonstatic_props,
@@ -2006,6 +2054,13 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                         c.name.name
                     ));
                 }
+                if uses_super {
+                    errs.push(format!(
+                        "class '{}': a static method cannot reference 'super' \
+                         (IEEE 1800-2023 §8.10)",
+                        c.name.name
+                    ));
+                }
                 nonstatic_hits.sort();
                 nonstatic_hits.dedup();
                 if !nonstatic_hits.is_empty() {
@@ -2018,18 +2073,23 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                 }
             }
             // §8.11: `this = ...;` reassigns the handle and is illegal.
+            let mut assigns_this = false;
             for st in method_items {
-                if let StatementKind::BlockingAssign { lvalue, .. }
-                | StatementKind::NonblockingAssign { lvalue, .. } = &st.kind
-                {
-                    if expr_is_this(lvalue) {
-                        errs.push(format!(
-                            "class '{}': 'this' cannot be assigned (IEEE 1800-2017 §8.11)",
-                            c.name.name
-                        ));
-                        break;
+                for_each_stmt(st, &mut |s| {
+                    if let StatementKind::BlockingAssign { lvalue, .. }
+                    | StatementKind::NonblockingAssign { lvalue, .. } = &s.kind
+                    {
+                        if expr_is_this(lvalue) {
+                            assigns_this = true;
+                        }
                     }
-                }
+                });
+            }
+            if assigns_this {
+                errs.push(format!(
+                    "class '{}': 'this' cannot be assigned (IEEE 1800-2017 §8.11)",
+                    c.name.name
+                ));
             }
             let (body, is_new) = match &m.kind {
                 ClassMethodKind::Function(f) => (Some(&f.items), f.name.name.name == "new"),
@@ -2037,22 +2097,38 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
                 _ => continue,
             };
             // §8.7: `new` is a function with no return type. A constructor
-            // declared as a task or with a void (or any) return type is
-            // illegal and the reference simulator rejects it.
+            // declared as a task, with a void return type, or returning a
+            // value (`return expr;`) is illegal and rejected by the reference
+            // simulator.
             if is_new {
                 match &m.kind {
                     ClassMethodKind::Task(_) => errs.push(format!(
                         "class '{}': a constructor cannot be a task (LRM 1800-2017 §8.7)",
                         c.name.name
                     )),
-                    ClassMethodKind::Function(f)
-                        if matches!(f.return_type, DataType::Void(_)) =>
-                    {
-                        errs.push(format!(
-                            "class '{}': a constructor cannot have a void return type \
-                             (LRM 1800-2017 §8.7)",
-                            c.name.name
-                        ));
+                    ClassMethodKind::Function(f) => {
+                        if matches!(f.return_type, DataType::Void(_)) {
+                            errs.push(format!(
+                                "class '{}': a constructor cannot have a void return type \
+                                 (LRM 1800-2017 §8.7)",
+                                c.name.name
+                            ));
+                        }
+                        let mut returns_val = false;
+                        for st in &f.items {
+                            for_each_stmt(st, &mut |s| {
+                                if matches!(s.kind, StatementKind::Return(Some(_))) {
+                                    returns_val = true;
+                                }
+                            });
+                        }
+                        if returns_val {
+                            errs.push(format!(
+                                "class '{}': a constructor cannot return a value \
+                                 (IEEE 1800-2023 §8.7)",
+                                c.name.name
+                            ));
+                        }
                     }
                     _ => {}
                 }
@@ -2068,7 +2144,7 @@ fn check_class(c: &ClassDeclaration, errs: &mut Vec<String>) {
     // Recurse into nested classes regardless of this class's kind.
     for item in &c.items {
         if let ClassItem::Class(nested) = item {
-            check_class(nested, errs);
+            check_class(nested, classes, errs);
         }
     }
 }
@@ -6047,6 +6123,37 @@ fn check_this_in_module(name: &str, items: &[ModuleItem], errs: &mut Vec<String>
             hit |= expr_is_this(x);
         })
     });
+    for it in items {
+        let stmts = match it {
+            ModuleItem::FunctionDeclaration(f) if f.name.scopes.is_empty() => &f.items,
+            ModuleItem::TaskDeclaration(t) if t.name.scopes.is_empty() => &t.items,
+            _ => continue,
+        };
+        for st in stmts {
+            for_each_stmt_expr(st, &mut |e| {
+                for_each_expr(e, &mut |x| {
+                    hit |= expr_is_this(x);
+                })
+            });
+        }
+    }
+    if hit {
+        errs.push(format!(
+            "'this' is only valid inside a non-static class method; the module or scope '{name}' \
+             has no `this` handle (IEEE 1800-2017 §8.11)"
+        ));
+    }
+}
+
+fn check_this_in_stmts(name: &str, stmts: &[Statement], errs: &mut Vec<String>) {
+    let mut hit = false;
+    for st in stmts {
+        for_each_stmt_expr(st, &mut |e| {
+            for_each_expr(e, &mut |x| {
+                hit |= expr_is_this(x);
+            })
+        });
+    }
     if hit {
         errs.push(format!(
             "'this' is only valid inside a non-static class method; the module or scope '{name}' \
@@ -6062,6 +6169,16 @@ fn expr_is_this(e: &Expression) -> bool {
         ExprKind::This => true,
         ExprKind::Ident(h) => {
             h.root.is_none() && h.path.first().is_some_and(|p| p.name.name == "this")
+        }
+        _ => false,
+    }
+}
+
+/// True when `e` references `super`.
+fn expr_is_super(e: &Expression) -> bool {
+    match &e.kind {
+        ExprKind::Ident(h) => {
+            h.root.is_none() && h.path.first().is_some_and(|p| p.name.name == "super")
         }
         _ => false,
     }
