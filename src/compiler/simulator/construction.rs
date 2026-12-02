@@ -195,11 +195,39 @@ impl Simulator {
                 break;
             }
         }
+        let mut seen_props: HashSet<String> = HashSet::default();
         for cd in &classes {
+            // §8.12 item 2: "The object handle of an embedded covergroup shall
+            // be set to null in the new object."
+            let base = cd.name.split('#').next().unwrap_or(&cd.name);
+            for (prop, sig) in &cd.properties {
+                let is_first = seen_props.insert(prop.clone());
+                if sig.type_name.as_deref() == Some(prop)
+                    && self
+                        .module
+                        .covergroups
+                        .contains_key(&format!("{}::{}", base, prop))
+                {
+                    let key = if is_first {
+                        prop.clone()
+                    } else {
+                        format!("{}::{}", cd.name, prop)
+                    };
+                    if let Some(Some(inst)) = self.heap.get_mut(new_handle) {
+                        if inst.contains_prop(&key) {
+                            inst.write_prop(&key, Value::zero(32));
+                        }
+                    }
+                }
+            }
             for (prop, &(w, max)) in &cd.queue_properties {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                if cd.queue_property_names.contains(prop) {
+                if self.signed_class_colls.contains(&s_name) {
+                    class_metadata!(self.signed_class_colls, insert(n_name.clone()));
+                }
+                if cd.queue_property_names.contains(prop) || self.module.queue_vars.contains(&s_name)
+                {
                     class_metadata!(self.module.queue_vars, insert(n_name.clone()));
                 }
                 class_metadata!(self.module.dynamic_arrays, insert(n_name.clone()));

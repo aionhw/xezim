@@ -1446,6 +1446,8 @@ mod ctor_derived_init_after_super_new;
 mod ctor_legality;
 #[path = "classes/shallow_copy_rand_and_vif.rs"]
 mod shallow_copy_rand_and_vif;
+#[path = "classes/shallow_copy_cg_and_arrays.rs"]
+mod shallow_copy_cg_and_arrays;
 #[path = "classes/shallow_copy_type_check.rs"]
 mod shallow_copy_type_check;
 #[path = "classes/this_legality.rs"]
