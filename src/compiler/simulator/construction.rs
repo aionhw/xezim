@@ -1167,7 +1167,7 @@ impl Simulator {
         }
         // When the ACTIVE specialization DIRECTLY declares `tn`, its sig
         // argument is authoritative over an instance's cached binding. The
-        // cached `this.type_bindings` can be stale for a parameterized type
+        // cached `this.type_bindings()` can be stale for a parameterized type
         // built recursively: constructing `uvm_resource#(T)` inside
         // `uvm_config_db_default_implementation_t#(T=uvm_bitstream_t)` came up
         // with the OUTER instance bound as `T ->
@@ -1212,7 +1212,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.type_bindings.get(tn).cloned())
+                .and_then(|inst| inst.type_bindings().get(tn).cloned())
             {
                 return Some(c);
             }
@@ -2298,10 +2298,10 @@ impl Simulator {
             return None;
         }
         let inst = self.heap.get(h)?.as_ref()?;
-        if inst.spec.is_none() && inst.type_bindings.is_empty() {
+        if inst.spec().is_none() && inst.type_bindings().is_empty() {
             return None;
         }
-        let (cls, spec) = (inst.class_name.clone(), inst.spec.clone());
+        let (cls, spec) = (inst.class_name.clone(), inst.spec().cloned());
         // The class in `obj`'s chain that declares `m`, and its declared type.
         let mut cur = Some(cls.as_str());
         let mut decl = None;
@@ -3431,7 +3431,7 @@ impl Simulator {
                             arg_map
                                 .get(dflt)
                                 .and_then(Self::leaf_ident_name)
-                                .or_else(|| instance.type_bindings.get(dflt).cloned())
+                                .or_else(|| instance.type_bindings().get(dflt).cloned())
                                 .or_else(|| self.resolve_type_param_binding(dflt))
                                 .unwrap_or_else(|| dflt.to_string())
                         } else {
@@ -3443,7 +3443,7 @@ impl Simulator {
                 }
             }
             if let Some(resolved) = bound {
-                instance.type_bindings.insert(tp_name.clone(), resolved);
+                instance.type_bindings_mut().insert(tp_name.clone(), resolved);
             }
         }
         // Capture the active specialization on the instance when it targets
@@ -3460,17 +3460,17 @@ impl Simulator {
                 .next()
                 .unwrap_or(&class_name_owned);
             if active_targets_leaf || b == c_base {
-                instance.spec = Some((c_base.to_string(), sig.clone()));
+                instance.set_spec(Some((c_base.to_string(), sig.clone())));
             } else if self.class_extends(b, c_base) {
                 if let Some(anc_sig) = self.ancestor_spec(b, sig, c_base) {
                     let anc_sig = self.canonicalize_spec_sig(c_base, &anc_sig);
-                    instance.spec = Some((c_base.to_string(), anc_sig));
+                    instance.set_spec(Some((c_base.to_string(), anc_sig)));
                 }
             }
         }
         // §8.25: retain typed defaults before parameter fields initialize.
-        if caller_spec.is_some() && instance.spec.is_none() {
-            instance.spec = computed_spec.clone();
+        if caller_spec.is_some() && instance.spec().is_none() {
+            instance.set_spec(computed_spec.clone());
         }
         self.heap.push(Some(Box::new(instance)));
         // §8.25 / §6.20.2: the ELEMENT width of a fixed-array or queue member
@@ -3530,7 +3530,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.type_bindings.get(raw).cloned())
+                    .and_then(|i| i.type_bindings().get(raw).cloned())
                     .unwrap_or_else(|| raw.to_string());
                 let w = self
                     .module

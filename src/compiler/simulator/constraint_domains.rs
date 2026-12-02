@@ -246,15 +246,15 @@ impl Simulator {
                     if cd.name == decl || self.class_origin(&cd.name) == decl {
                         let k = n - 1;
                         if k == 0 {
-                            if let Some(b) = inst.type_bindings.get(tn) {
+                            if let Some(b) = inst.type_bindings().get(tn) {
                                 return Some(b.clone());
                             }
                             break;
                         }
                         if let Some(b) =
-                            Self::carried_type_binding(&inst.type_bindings, chain, k, tn)
+                            Self::carried_type_binding(inst.type_bindings(), chain, k, tn)
                         {
-                            if inst.type_bindings.get(&b).is_none()
+                            if inst.type_bindings().get(&b).is_none()
                                 && chain[0].type_param_names.iter().any(|t| *t == b)
                             {
                                 return None;
@@ -773,7 +773,7 @@ impl Simulator {
         }
         let static_of = match self.heap.get(handle) {
             Some(Some(inst)) if self.member_is_static_prop(&inst.class_name, name) => {
-                Some((inst.class_name.clone(), inst.spec.clone()))
+                Some((inst.class_name.clone(), inst.spec().cloned()))
             }
             _ => None,
         };

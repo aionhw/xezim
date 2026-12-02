@@ -109,7 +109,7 @@ impl Simulator {
                     // so fall back to the RECEIVER object's type bindings.
                     let h = self.this_stack.last().copied().flatten()?;
                     let inst = self.heap.get(h)?.as_ref()?;
-                    inst.type_bindings.get(&n).cloned()
+                    inst.type_bindings().get(&n).cloned()
                 });
             if let Some(bound) = bound {
                 if bound == "string" {
@@ -1999,7 +1999,7 @@ impl Simulator {
                     .heap
                     .get(handle.unwrap_or(0))
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.type_bindings.get(tn).cloned())
+                    .and_then(|i| i.type_bindings().get(tn).cloned())
                     .or_else(|| self.resolve_type_param_binding(tn))
                     .unwrap_or_else(|| tn.clone());
                 self.module

@@ -744,7 +744,7 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.spec.clone());
+                            .and_then(|i| i.spec().cloned());
                         self.resolve_type_param_with(&tn, &sp)
                     });
                     self.current_spec = saved_spec;
@@ -1091,7 +1091,7 @@ impl Simulator {
                         }
                         let oh = self.eval_ident_handle(&head.name.name)?;
                         let inst = self.heap.get(oh)?.as_ref()?;
-                        keyed(&inst.class_name, inst.spec.clone(), p)
+                        keyed(&inst.class_name, inst.spec().cloned(), p)
                     }
                     [_pkg, cls_seg, prop] => {
                         // §26.3: `pkg::C::p` — the parser keeps the package as
@@ -1126,12 +1126,12 @@ impl Simulator {
                         }
                         let oh = self.eval_ident_handle(&h.path[0].name.name)?;
                         let inst = self.heap.get(oh)?.as_ref()?;
-                        keyed(&inst.class_name, inst.spec.clone(), p)
+                        keyed(&inst.class_name, inst.spec().cloned(), p)
                     }
                     ExprKind::This => {
                         let th = self.this_stack.last().copied().flatten()?;
                         let inst = self.heap.get(th)?.as_ref()?;
-                        keyed(&inst.class_name, inst.spec.clone(), p)
+                        keyed(&inst.class_name, inst.spec().cloned(), p)
                     }
                     // §26.3: `pkg::C::p` — the class head is itself a member
                     // access whose OUTERMOST member names the class, the same
@@ -3137,7 +3137,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|o| o.spec.as_ref());
+                .and_then(|o| o.spec());
             return self
                 .static_vif_binding_of_scope(class_name, key, spec)
                 .map(|bound| (bound, modport));

@@ -3541,20 +3541,19 @@ impl Simulator {
         if let Some(h) = handle_opt {
             if let Some(inst) = self.heap.get(h).and_then(|o| o.as_ref()) {
                 let cn = inst.class_name.clone();
-                let bindings = inst.type_bindings.clone();
+                let bindings = inst.type_bindings().clone();
                 let differs = match self.current_spec.as_ref() {
                     None => true,
                     Some((b, s)) => {
                         *b != self.class_origin(&cn)
                             || inst
-                                .spec
-                                .as_ref()
+                                .spec()
                                 .is_some_and(|(ib, is)| ib != b || is != s)
                     }
                 };
                 if differs {
-                    if inst.spec.is_some() {
-                        spec = inst.spec.clone();
+                    if inst.spec().is_some() {
+                        spec = inst.spec().cloned();
                     } else if let Some(cd) = self.module.classes.get(&cn) {
                         let mut param_names = cd.param_order.clone();
                         if param_names.is_empty() {

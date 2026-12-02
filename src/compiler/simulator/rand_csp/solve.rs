@@ -862,12 +862,12 @@ impl Simulator {
         let _ = write!(key, "cls{}", inst.class_name);
         // The specialization, type bindings and creation scope an object
         // carries all steer how its constraint names and types resolve.
-        let mut binds: Vec<_> = inst.type_bindings.iter().collect();
+        let mut binds: Vec<_> = inst.type_bindings().iter().collect();
         binds.sort();
         let _ = write!(
             key,
             "|s:{:?}|t:{:?}|cs:{}",
-            inst.spec, binds, inst.creation_scope
+            inst.spec(), binds, inst.creation_scope()
         );
         let own: HashSet<String> = inst.prop_keys().into_iter().map(str::to_string).collect();
         let mut ext: Vec<&Expression> = Vec::new();

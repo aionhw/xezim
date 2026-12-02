@@ -832,9 +832,9 @@ impl Simulator {
                 .and_then(|(h, _)| h.split_once('#'))
                 .map(|(b, sig)| (b.to_string(), sig.to_string()));
             let bound = inst
-                .and_then(|i| i.type_bindings.get(&t).cloned())
+                .and_then(|i| i.type_bindings().get(&t).cloned())
                 .or_else(|| {
-                    let spec = inst.and_then(|i| i.spec.clone())?;
+                    let spec = inst.and_then(|i| i.spec().cloned())?;
                     self.resolve_type_param_with(&t, &Some(spec))
                 })
                 .or_else(|| self.resolve_type_param_binding(&t))

@@ -32,7 +32,7 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .map(|i| self.instance_relative_scope(&i.creation_scope))
+            .map(|i| self.instance_relative_scope(i.creation_scope()))
             .unwrap_or_default();
         let decl_module = self
             .module

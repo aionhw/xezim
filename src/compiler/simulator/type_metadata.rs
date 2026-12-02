@@ -1348,10 +1348,10 @@ impl Simulator {
             {
                 let inst = self.heap.get(h).and_then(|o| o.as_ref());
                 if let Some(inst) = inst {
-                    if let Some(bound) = inst.type_bindings.get(&concrete) {
+                    if let Some(bound) = inst.type_bindings().get(&concrete) {
                         concrete = bound.clone();
                     } else if let Some(bound) =
-                        self.carried_ancestor_param(&ctx, &inst.type_bindings, &concrete)
+                        self.carried_ancestor_param(&ctx, inst.type_bindings(), &concrete)
                     {
                         concrete = bound;
                     }

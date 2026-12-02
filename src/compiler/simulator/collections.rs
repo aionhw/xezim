@@ -2351,7 +2351,7 @@ impl Simulator {
                 };
                 let k = chain.len() - 1;
                 let carried =
-                    |name: &str| Self::carried_type_binding(&inst.type_bindings, &chain, k, name);
+                    |name: &str| Self::carried_type_binding(inst.type_bindings(), &chain, k, name);
                 let mut concrete = carried(kt).unwrap_or_else(|| kt.clone());
                 if let Some(c2) = carried(&concrete) {
                     concrete = c2;
@@ -2436,7 +2436,7 @@ impl Simulator {
             chain.push(cd.as_ref());
             if cn == owner {
                 let k = chain.len() - 1;
-                let c = Self::carried_type_binding(&inst.type_bindings, &chain, k, param)?;
+                let c = Self::carried_type_binding(inst.type_bindings(), &chain, k, param)?;
                 let base = c.split('#').next().unwrap_or(&c);
                 return self.module.classes.contains_key(base).then_some(c);
             }

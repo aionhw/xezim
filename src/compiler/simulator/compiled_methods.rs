@@ -1514,8 +1514,8 @@ impl Simulator {
         context.hash(&mut h);
         // §8.25: identical formal widths can still have different local T types.
         if let Some(inst) = self.heap.get(handle).and_then(|inst| inst.as_ref()) {
-            inst.spec.hash(&mut h);
-            let mut bindings: Vec<_> = inst.type_bindings.iter().collect();
+            inst.spec().hash(&mut h);
+            let mut bindings: Vec<_> = inst.type_bindings().iter().collect();
             bindings.sort_unstable_by(|a, b| a.0.cmp(b.0));
             bindings.hash(&mut h);
         }

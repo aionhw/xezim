@@ -242,7 +242,7 @@ impl Simulator {
             .map(|(b, sig)| (b.to_string(), sig.to_string()));
         let h = self.heap.len();
         let mut inst = ClassInstance::shell(decl, String::new());
-        inst.spec = spec;
+        inst.set_spec(spec);
         self.heap.push(Some(Box::new(inst)));
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
@@ -390,7 +390,7 @@ impl Simulator {
         if let Some(entries) = self.class_prop_struct_cache.borrow().get(&inst.class_name)
             && let Some((_, props)) = entries
                 .iter()
-                .find(|(bindings, _)| *bindings == inst.type_bindings)
+                .find(|(bindings, _)| bindings == inst.type_bindings())
             && let Some(su) = props.get(prop)
         {
             return Some(Rc::clone(su));
@@ -401,9 +401,9 @@ impl Simulator {
         let entries = cache.entry(inst.class_name.clone()).or_default();
         let index = entries
             .iter()
-            .position(|(bindings, _)| *bindings == inst.type_bindings)
+            .position(|(bindings, _)| bindings == inst.type_bindings())
             .unwrap_or_else(|| {
-                entries.push((inst.type_bindings.clone(), HashMap::default()));
+                entries.push((inst.type_bindings().clone(), HashMap::default()));
                 entries.len() - 1
             });
         entries[index].1.insert(prop.to_string(), Rc::clone(&su));
@@ -606,12 +606,12 @@ impl Simulator {
                     let k = chain.len() - 1;
                     if k > 0 {
                         if let Some(b) =
-                            Self::carried_type_binding(&inst.type_bindings, chain, k, tn)
+                            Self::carried_type_binding(inst.type_bindings(), chain, k, tn)
                         {
                             // A fragment naming a type parameter of the
                             // object's own class that the object leaves
                             // unbound stays unresolved, as before.
-                            if inst.type_bindings.get(&b).is_none()
+                            if inst.type_bindings().get(&b).is_none()
                                 && chain[0].type_param_names.iter().any(|t| *t == b)
                             {
                                 return None;
@@ -620,7 +620,7 @@ impl Simulator {
                         }
                         // `extends comp_base` with the argument left out:
                         // the parameter's declared default (§6.20.2).
-                        if let Some(b) = inst.type_bindings.get(tn.as_str()) {
+                        if let Some(b) = inst.type_bindings().get(tn.as_str()) {
                             return Some(b.clone());
                         }
                         return cd
@@ -630,7 +630,7 @@ impl Simulator {
                             .map(|(_, d)| d.trim().to_string())
                             .filter(|d| !d.is_empty() && !cd.type_param_names.contains(d));
                     }
-                    return inst.type_bindings.get(tn.as_str()).cloned();
+                    return inst.type_bindings().get(tn.as_str()).cloned();
                 }
                 return Some(tn.to_string());
             }
@@ -763,10 +763,10 @@ impl Simulator {
             if cd.name == decl {
                 let k = n - 1;
                 if k == 0 {
-                    return inst.type_bindings.get(tp).cloned();
+                    return inst.type_bindings().get(tp).cloned();
                 }
-                return Self::carried_type_binding(&inst.type_bindings, &buf[..n], k, tp)
-                    .or_else(|| inst.type_bindings.get(tp).cloned());
+                return Self::carried_type_binding(inst.type_bindings(), &buf[..n], k, tp)
+                    .or_else(|| inst.type_bindings().get(tp).cloned());
             }
             let e = cd.extends.as_deref()?;
             if n == buf.len() {
@@ -916,7 +916,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h)?.as_ref())
-                .is_some_and(|i| !i.type_bindings.is_empty())
+                .is_some_and(|i| !i.type_bindings().is_empty())
     }
 
     /// §8.25/§7.2: the width of a struct, union or enum type whose members
@@ -934,7 +934,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h)?.as_ref())
-                .is_some_and(|i| !i.type_bindings.is_empty());
+                .is_some_and(|i| !i.type_bindings().is_empty());
         if !in_param_class {
             return None;
         }
@@ -1195,7 +1195,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)?
                                 .as_ref()?
-                                .type_bindings
+                                .type_bindings()
                                 .get(&tn)?
                                 .clone();
                             ret = self.module.typedef_types.get(bound.as_str())?.clone();

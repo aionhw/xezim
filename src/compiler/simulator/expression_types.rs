@@ -744,7 +744,7 @@ impl Simulator {
                 .flatten()
                 .and_then(|h| self.heap.get(h))
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.spec.clone())
+                .and_then(|i| i.spec().cloned())
                 .filter(|(b, _)| *b == cls)
                 .map(|(_, s)| s);
             return Some(self.class_spec_typename(&cls, sig.as_deref()));

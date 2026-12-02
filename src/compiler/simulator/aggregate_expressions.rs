@@ -224,7 +224,7 @@ impl Simulator {
     fn class_param_extended(&self, handle: usize, class: &str) -> Option<HashMap<String, Value>> {
         let inst = self.heap.get(handle)?.as_ref()?;
         let leaf = inst.class_name.clone();
-        let spec = inst.spec.clone().or_else(|| {
+        let spec = inst.spec().cloned().or_else(|| {
             let lex = self.lexical_value_spec()?;
             (lex.0 == leaf).then_some(lex)
         });

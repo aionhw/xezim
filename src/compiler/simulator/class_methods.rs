@@ -1327,7 +1327,7 @@ impl Simulator {
         let saved = self.clone_spec_pooled();
         if let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) {
             let cn = &inst.class_name;
-            let bindings = &inst.type_bindings;
+            let bindings = inst.type_bindings();
             // Override the active spec with THIS instance's own
             // specialization when it differs from the active
             // spec's class. Prefer the instance's captured full
@@ -1364,13 +1364,12 @@ impl Simulator {
                 Some((b, s)) => {
                     b != self.class_origin(cn)
                         || inst
-                            .spec
-                            .as_ref()
+                            .spec()
                             .is_some_and(|(ib, is)| ib != b || is != s)
                 }
             };
             if differs {
-                if let Some(src) = inst.spec.as_ref() {
+                if let Some(src) = inst.spec() {
                     // Copied into the current buffers when there are
                     // any (same value as a fresh clone).
                     match self.current_spec.as_mut() {
@@ -1977,7 +1976,7 @@ impl Simulator {
                                         .heap
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
-                                        .and_then(|i| i.type_bindings.get(&tn.name.name).cloned())
+                                        .and_then(|i| i.type_bindings().get(&tn.name.name).cloned())
                                         .or_else(|| self.resolve_type_param_binding(&tn.name.name))
                                         .unwrap_or_else(|| tn.name.name.clone());
                                     self.module
@@ -2038,7 +2037,7 @@ impl Simulator {
                                         .heap
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
-                                        .and_then(|i| i.type_bindings.get(tn).cloned())
+                                        .and_then(|i| i.type_bindings().get(tn).cloned())
                                         .or_else(|| self.resolve_type_param_binding(tn))
                                         .unwrap_or_else(|| tn.clone());
                                     // CLASS-LOCAL typedef (`typedef int
@@ -2376,7 +2375,7 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.type_bindings.get(&type_name).cloned())
+                            .and_then(|i| i.type_bindings().get(&type_name).cloned())
                             .or_else(|| self.resolve_type_param_binding(&type_name))
                         {
                             // The receiver's own binding first: `current_spec`
@@ -2652,7 +2651,7 @@ impl Simulator {
                             self.heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.creation_scope.as_str())
+                                .map(|i| i.creation_scope())
                                 .unwrap_or_default(),
                         ),
                     };

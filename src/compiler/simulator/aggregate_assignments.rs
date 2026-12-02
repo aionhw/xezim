@@ -5293,7 +5293,7 @@ impl Simulator {
             .split_once('#')
             .and_then(|(h, _)| h.parse::<usize>().ok())
             .and_then(|h| self.heap.get(h)?.as_deref());
-        let cacheable = inst.is_none_or(|i| i.type_bindings.is_empty() && i.spec.is_none());
+        let cacheable = inst.is_none_or(|i| i.type_bindings().is_empty() && i.spec().is_none());
         let class = inst.map(|i| i.class_name.as_str());
         let hit = cacheable
             .then(|| {

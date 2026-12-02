@@ -10,7 +10,7 @@ impl Simulator {
         run: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let spec = self.heap.get(handle).and_then(|o| o.as_ref()).map(|o| {
-            o.spec.clone().unwrap_or_else(|| {
+            o.spec().cloned().unwrap_or_else(|| {
                 (
                     o.class_name.clone(),
                     self.canonicalize_spec_sig(&o.class_name, ""),

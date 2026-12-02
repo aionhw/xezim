@@ -30,7 +30,7 @@ impl Simulator {
             objs += 1;
             props += inst.prop_keys().len();
             key_bytes += inst.unslotted_key_bytes();
-            name_bytes += inst.class_name.len() + inst.creation_scope.len();
+            name_bytes += inst.class_name.len() + inst.creation_scope().len();
         }
         format!(
             "class heap: {} slots, {} live objects, {} properties ({:.1} MB of property-name bytes, {:.1} MB of class/scope name bytes)",

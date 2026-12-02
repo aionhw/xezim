@@ -343,7 +343,7 @@ impl Simulator {
                 // owning instance where possible.
                 if let Some(raw) = &tn {
                     let owner = self.heap.get(handle).and_then(|o| o.as_ref());
-                    let inst_binding = owner.and_then(|i| i.type_bindings.get(raw).cloned());
+                    let inst_binding = owner.and_then(|i| i.type_bindings().get(raw).cloned());
                     // Resolve a member type param against the instance's OWN
                     // class specialization FIRST (its concrete `extends #(...)`
                     // args), then the ambient `current_spec`. `current_spec` is
@@ -356,7 +356,7 @@ impl Simulator {
                     // The owner's own specialization (`W #(B) wb`) comes
                     // before the ambient one: inside a method of `W #(A)`,
                     // `other.h` of a `W #(B)` is a `B` (#596).
-                    let own_spec = owner.and_then(|i| i.spec.clone()).filter(|(b, _)| *b == cn);
+                    let own_spec = owner.and_then(|i| i.spec().cloned()).filter(|(b, _)| *b == cn);
                     let resolved = inst_binding
                         .clone()
                         .or_else(|| self.ancestor_type_param_binding(handle, &cn, raw))
@@ -487,7 +487,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.type_bindings.clone())
+            .map(|i| i.type_bindings().clone())
             .unwrap_or_default()
             .into_iter()
             .collect();

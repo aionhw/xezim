@@ -398,7 +398,7 @@ impl Simulator {
                 if parameter_site {
                     let bound = self.resolve_type_param_binding(leaf).or_else(|| {
                         let h = self.this_stack.last().copied().flatten()?;
-                        self.heap.get(h)?.as_ref()?.type_bindings.get(leaf).cloned()
+                        self.heap.get(h)?.as_ref()?.type_bindings().get(leaf).cloned()
                     });
                     if let Some(bound) = bound {
                         if bound == "string" {
@@ -886,7 +886,7 @@ impl Simulator {
         // an axi4Lite UVM run.
         let inst = self.heap.get(handle).and_then(|x| x.as_ref())?;
         let ctx: &str = inst.class_name.as_str();
-        let inst_spec = inst.spec.as_ref();
+        let inst_spec = inst.spec();
         // Per-(class, name) verdict: every step below except a type-parameter
         // binding depends on the class tables only.
         loop {
@@ -913,8 +913,8 @@ impl Simulator {
                         }
                         MemberCollKind::Plain { raws, unbound } => {
                             let bound = !raws.is_empty()
-                                && !inst.type_bindings.is_empty()
-                                && raws.iter().any(|r| inst.type_bindings.contains_key(r));
+                                && !inst.type_bindings().is_empty()
+                                && raws.iter().any(|r| inst.type_bindings().contains_key(r));
                             if !bound {
                                 return unbound.then(|| Self::handle_member_key(handle, name));
                             }
@@ -1094,7 +1094,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| &i.type_bindings);
+            .map(|i| i.type_bindings());
         self.prop_bound_collection_in(bindings, class_name, member)
     }
 
@@ -1291,7 +1291,7 @@ impl Simulator {
             // usual way": the store the class's own methods use for the bare
             // name (`instance_assoc_member`), keyed by the specialization the
             // object was built with (§8.25), not the caller's.
-            Some(self.spec_static_coll_key_in_class_with(member, cn, inst.spec.as_ref()))
+            Some(self.spec_static_coll_key_in_class_with(member, cn, inst.spec()))
         } else {
             // §8.9: a fixed-size static array member of the receiver's class
             // chain names the class-qualified shared store.
@@ -2510,7 +2510,7 @@ impl Simulator {
                             .heap
                             .get(o)
                             .and_then(|i| i.as_ref())
-                            .and_then(|i| i.type_bindings.get(t).cloned()),
+                            .and_then(|i| i.type_bindings().get(t).cloned()),
                         None => self.resolve_type_param_binding(t),
                     },
                     Some((_, false)) => {
@@ -2729,7 +2729,7 @@ impl Simulator {
                 // without this the dest type stayed unresolved and the cast
                 // was permissive, letting a wrong class slip through (§8.22).
                 if cd.type_param_names.iter().any(|n| n == tn) {
-                    if let Some(b) = inst.type_bindings.get(tn).cloned() {
+                    if let Some(b) = inst.type_bindings().get(tn).cloned() {
                         if let Some((base, sig)) = self.extract_spec_from_string(&b) {
                             if self.module.classes.contains_key(&base) {
                                 let b0 = base.clone();
@@ -3028,7 +3028,7 @@ impl Simulator {
             (Some(inst), Some((dc, dspec))) if self.class_is_a(&inst.class_name, &dc) => {
                 // The object knows its specialization; the declaration's
                 // spelling may still name type parameters (`this_type h;`).
-                let from_obj = match &inst.spec {
+                let from_obj = match inst.spec() {
                     Some((b, sig)) if *b == dc => Some((b.clone(), sig.clone())),
                     Some((b, sig)) => self
                         .ancestor_spec(b, sig, &dc)
@@ -3042,7 +3042,7 @@ impl Simulator {
                 let entry = self.chain_entry_of(&inst.class_name, &dc).unwrap_or(dc);
                 (entry, spec)
             }
-            (Some(inst), _) => (inst.class_name.clone(), inst.spec.clone()),
+            (Some(inst), _) => (inst.class_name.clone(), inst.spec().cloned()),
             (None, Some((dc, spec))) => {
                 // A class whose base is a type parameter: the declared
                 // specialization's own entry carries its base chain.
@@ -3461,7 +3461,7 @@ impl Simulator {
             return Some(v);
         }
         let cn = inst.map(|i| i.class_name.clone())?;
-        let spec = inst.and_then(|i| i.spec.as_ref());
+        let spec = inst.and_then(|i| i.spec());
         let key = self.static_prop_key_spec(&cn, member, spec)?;
         self.class_statics.get(&key).cloned()
     }
@@ -3538,7 +3538,7 @@ impl Simulator {
             return Some(h);
         }
         let cn = inst.map(|i| i.class_name.clone())?;
-        let spec = inst.and_then(|i| i.spec.as_ref());
+        let spec = inst.and_then(|i| i.spec());
         let key = self.static_prop_key_spec(&cn, member, spec)?;
         self.class_statics
             .get(&key)
@@ -4776,7 +4776,7 @@ impl Simulator {
                 continue;
             }
             let sval = match src_inst
-                .type_bindings
+                .type_bindings()
                 .get(tp)
                 .or_else(|| chain_args.get(*pos).filter(|a| !a.is_empty()))
             {
@@ -5497,7 +5497,7 @@ impl Simulator {
         method: &str,
     ) -> Option<(String, String)> {
         let inst = self.heap.get(handle)?.as_ref()?;
-        if inst.type_bindings.is_empty() {
+        if inst.type_bindings().is_empty() {
             return None;
         }
         let origin = self.class_origin(&inst.class_name).to_string();
@@ -5515,7 +5515,7 @@ impl Simulator {
         let sig = cd
             .param_order
             .iter()
-            .map(|p| inst.type_bindings.get(p).map(String::as_str))
+            .map(|p| inst.type_bindings().get(p).map(String::as_str))
             .collect::<Option<Vec<_>>>()?
             .join(",");
         Some((origin.clone(), self.canonicalize_spec_sig(&origin, &sig)))
@@ -5539,7 +5539,7 @@ impl Simulator {
         let spec = (handle != 0)
             .then(|| self.heap.get(handle).and_then(|o| o.as_ref()))
             .flatten()
-            .and_then(|inst| inst.spec.clone())
+            .and_then(|inst| inst.spec().cloned())
             .and_then(|(base, sig)| {
                 // The class in the receiver's chain that declares the method.
                 let mut cur = Some(class_name.to_string());

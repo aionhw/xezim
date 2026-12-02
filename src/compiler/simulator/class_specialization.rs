@@ -3544,7 +3544,7 @@ impl Simulator {
             self.heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.spec.clone())
+                .and_then(|inst| inst.spec().cloned())
         } else {
             self.current_spec.clone()
         };
@@ -3585,7 +3585,7 @@ impl Simulator {
         if self.class_origin(&inst.class_name) == origin {
             return None;
         }
-        if let Some((base, sig)) = &inst.spec {
+        if let Some((base, sig)) = inst.spec() {
             let inherited = self.ancestor_spec(base, sig, origin)?;
             return Some((
                 origin.to_string(),

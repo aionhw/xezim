@@ -198,32 +198,37 @@ pub(super) struct ClassPackedLayouts {
     pub(super) variants: Vec<(Vec<(String, Value)>, Rc<PackedAggregateLayout>)>,
 }
 
+static EMPTY_TYPE_BINDINGS: std::sync::LazyLock<HashMap<String, String>> =
+    std::sync::LazyLock::new(HashMap::default);
+
+/// Cold per-instance metadata boxed out of `ClassInstance` so ordinary
+/// unspecialized top-scope objects pay zero inline bytes or heap allocations
+/// when empty.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassInstanceExtra {
+    /// Maps a class TYPE-parameter name (e.g. `T` in `class Mk #(type T=Base)`)
+    /// to the concrete class name it was specialized with (e.g. `Base`).
+    pub(super) type_bindings: HashMap<String, String>,
+    /// Active specialization (`(base_class, sig)`) captured for virtual
+    /// method dispatch on parameterized instances.
+    pub(super) spec: Option<(String, String)>,
+    /// §23.8 / §23.10.1: instance scope whose process ran `new()`, empty at
+    /// top scope.
+    pub(super) creation_scope: String,
+}
+
+impl ClassInstanceExtra {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.type_bindings.is_empty() && self.spec.is_none() && self.creation_scope.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: String,
-    properties: PropMap,
-    /// Maps a class TYPE-parameter name (e.g. `T` in
-    /// `class Mk #(type T=Base)`) to the concrete class name it was
-    /// specialized with (e.g. `Base`). Populated by
-    /// `instantiate_class_with_type_args`. Used so an unqualified `obj = new()`
-    /// unqualified `obj = new()` whose declared type is a type parameter
-    /// constructs the bound concrete class (running its real `new`). Empty
-    /// for classes without type parameters / non-specialized instances.
-    pub(super) type_bindings: HashMap<String, String>,
-    /// The active specialization (`(base_class, sig)`) the instance was
-    /// constructed under, captured so a later VIRTUAL method call on the
-    /// instance can restore it (current_spec is otherwise lost once the
-    /// constructing static call returns). Used by the dispatch override in
-    /// `exec_method_in_class_hierarchy`. `None` for placeholder/stub
-    /// instances and unspecialized constructions.
-    pub(super) spec: Option<(String, String)>,
-    /// §23.8 / §23.10.1: the INSTANCE scope whose process ran `new()`.
-    /// Hierarchical names in this object's methods resolve upward from
-    /// here, not from the caller's scope — a checker class constructed
-    /// inside a bound module must see its binder's host even when the
-    /// method is invoked from the top level (e.g. through a handle held
-    /// in an associative array). Empty for objects built at top scope.
-    pub(super) creation_scope: String,
+    properties: Option<Box<PropMap>>,
+    extra: Option<Box<ClassInstanceExtra>>,
     /// Precomputed slot layout this instance was built under (resolved from its
     /// leaf class + params). `None` only for stubs/container shells that never
     /// got an `InstTemplate` (mailboxes, struct aggregates). Not serialized:
@@ -346,7 +351,7 @@ impl ClassLayout {
 pub(super) struct PropSnapshot {
     class: Option<Rc<ClassLayout>>,
     fields: Box<[Value]>,
-    properties: PropMap,
+    properties: Option<Box<PropMap>>,
 }
 
 impl ClassInstance {
@@ -355,15 +360,62 @@ impl ClassInstance {
     /// semaphore, aggregate-member stubs) whose scalar members are stored in
     /// `properties` as usual.
     pub(super) fn shell(class_name: String, creation_scope: String) -> ClassInstance {
+        let extra = if creation_scope.is_empty() {
+            None
+        } else {
+            Some(Box::new(ClassInstanceExtra {
+                creation_scope,
+                ..Default::default()
+            }))
+        };
         ClassInstance {
             class_name,
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
-            spec: None,
-            creation_scope,
+            properties: None,
+            extra,
             layout: None,
             fields: Box::new([]),
         }
+    }
+
+    #[inline]
+    pub(super) fn creation_scope(&self) -> &str {
+        self.extra
+            .as_deref()
+            .map_or("", |e| e.creation_scope.as_str())
+    }
+
+    #[inline]
+    pub(super) fn spec(&self) -> Option<&(String, String)> {
+        self.extra.as_deref().and_then(|e| e.spec.as_ref())
+    }
+
+    #[inline]
+    pub(super) fn set_spec(&mut self, spec: Option<(String, String)>) {
+        if spec.is_none() {
+            if let Some(extra) = &mut self.extra {
+                extra.spec = None;
+                if extra.is_empty() {
+                    self.extra = None;
+                }
+            }
+        } else {
+            self.extra.get_or_insert_with(Default::default).spec = spec;
+        }
+    }
+
+    #[inline]
+    pub(super) fn type_bindings(&self) -> &HashMap<String, String> {
+        self.extra
+            .as_deref()
+            .map_or(&*EMPTY_TYPE_BINDINGS, |e| &e.type_bindings)
+    }
+
+    #[inline]
+    pub(super) fn type_bindings_mut(&mut self) -> &mut HashMap<String, String> {
+        &mut self
+            .extra
+            .get_or_insert_with(Default::default)
+            .type_bindings
     }
 
     /// Read instance property `key`.
@@ -377,7 +429,7 @@ impl ClassInstance {
         if let Some(slot) = self.slot_for_key(key) {
             return Some(&self.fields[slot as usize]);
         }
-        self.properties.0.get(key)
+        self.properties.as_deref()?.0.get(key)
     }
 
     /// Insert an inherently unslotted key (class value/localparam, unpacked-
@@ -385,32 +437,34 @@ impl ClassInstance {
     /// interleaved fallback) into the instance's side map.
     #[inline]
     pub(super) fn insert_unslotted_prop(&mut self, key: String, value: Value) {
-        self.properties.insert(key, value);
+        self.properties
+            .get_or_insert_with(Default::default)
+            .insert(key, value);
     }
 
     /// Read an unslotted key directly from the side map.
     #[inline]
     pub(super) fn get_unslotted_prop(&self, key: &str) -> Option<&Value> {
-        self.properties.0.get(key)
+        self.properties.as_deref()?.0.get(key)
     }
 
     /// Mutably borrow an unslotted key directly from the side map (noting the
     /// write gate).
     #[inline]
     pub(super) fn get_unslotted_prop_mut(&mut self, key: &str) -> Option<&mut Value> {
-        self.properties.get_mut(key)
+        self.properties.as_deref_mut()?.get_mut(key)
     }
 
     /// Total key string bytes still carried in the unslotted side map (heap
     /// census reporting).
     #[inline]
     pub(super) fn unslotted_key_bytes(&self) -> usize {
-        self.properties
-            .0
-            .keys()
-            .filter(|k| self.slot_for_key(k).is_none())
-            .map(|k| k.len())
-            .sum()
+        self.properties.as_deref().map_or(0, |p| {
+            p.0.keys()
+                .filter(|k| self.slot_for_key(k).is_none())
+                .map(|k| k.len())
+                .sum()
+        })
     }
 
     /// Return the slot index for `key` when it has a slot in the instance's
@@ -425,7 +479,11 @@ impl ClassInstance {
     /// `fields` or lives only in the `properties` side map.
     #[inline]
     pub(super) fn contains_prop(&self, key: &str) -> bool {
-        self.slot_for_key(key).is_some() || self.properties.0.contains_key(key)
+        self.slot_for_key(key).is_some()
+            || self
+                .properties
+                .as_deref()
+                .is_some_and(|p| p.0.contains_key(key))
     }
 
     /// Opaque snapshot of BOTH stores for a `ClassInstance`: the slot-indexed
@@ -461,18 +519,21 @@ impl ClassInstance {
     /// shells).
     #[inline]
     pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
-        let mut out = Vec::with_capacity(self.fields.len() + self.properties.len());
+        let map_len = self.properties.as_deref().map_or(0, |p| p.len());
+        let mut out = Vec::with_capacity(self.fields.len() + map_len);
         if let Some(l) = self.layout.as_ref() {
             for (i, k) in l.keys.iter().enumerate() {
                 out.push((k.as_str(), &self.fields[i]));
             }
-            for (k, v) in self.properties.iter() {
-                if l.slot_of(k).is_none() {
-                    out.push((k.as_str(), v));
+            if let Some(props) = self.properties.as_deref() {
+                for (k, v) in props.iter() {
+                    if l.slot_of(k).is_none() {
+                        out.push((k.as_str(), v));
+                    }
                 }
             }
-        } else {
-            for (k, v) in self.properties.iter() {
+        } else if let Some(props) = self.properties.as_deref() {
+            for (k, v) in props.iter() {
                 out.push((k.as_str(), v));
             }
         }
@@ -484,14 +545,18 @@ impl ClassInstance {
     pub(super) fn prop_keys(&self) -> Vec<&str> {
         if let Some(l) = self.layout.as_ref() {
             let mut out: Vec<&str> = l.keys.iter().map(String::as_str).collect();
-            for (k, _) in self.properties.iter() {
-                if l.slot_of(k).is_none() {
-                    out.push(k.as_str());
+            if let Some(props) = self.properties.as_deref() {
+                for (k, _) in props.iter() {
+                    if l.slot_of(k).is_none() {
+                        out.push(k.as_str());
+                    }
                 }
             }
             out
+        } else if let Some(props) = self.properties.as_deref() {
+            props.keys().map(String::as_str).collect()
         } else {
-            self.properties.keys().map(String::as_str).collect()
+            Vec::new()
         }
     }
 
@@ -503,10 +568,13 @@ impl ClassInstance {
     pub(super) fn sync_fields_to_properties(&mut self) -> Vec<usize> {
         let mut synced = Vec::new();
         if let Some(l) = self.layout.as_ref() {
-            for (i, k) in l.keys.iter().enumerate() {
-                if !self.properties.0.contains_key(k.as_str()) {
-                    self.properties.0.insert(k.clone(), self.fields[i].clone());
-                    synced.push(i);
+            if !l.keys.is_empty() {
+                let props = self.properties.get_or_insert_with(Default::default);
+                for (i, k) in l.keys.iter().enumerate() {
+                    if !props.0.contains_key(k.as_str()) {
+                        props.0.insert(k.clone(), self.fields[i].clone());
+                        synced.push(i);
+                    }
                 }
             }
         }
@@ -517,11 +585,16 @@ impl ClassInstance {
     /// so continuing post-save simulation stays fields-authoritative.
     #[inline]
     pub(super) fn strip_synced_fields_from_properties(&mut self, slots: &[usize]) {
-        if let Some(l) = self.layout.as_ref() {
+        if let Some(l) = self.layout.as_ref()
+            && let Some(props) = self.properties.as_deref_mut()
+        {
             for &i in slots {
                 if let Some(k) = l.keys.get(i) {
-                    self.properties.0.remove(k.as_str());
+                    props.0.remove(k.as_str());
                 }
+            }
+            if props.0.is_empty() {
+                self.properties = None;
             }
         }
     }
@@ -540,7 +613,10 @@ impl ClassInstance {
             true
         } else {
             note_store_write(name_bit(key));
-            self.properties.0.insert(key.to_string(), value);
+            self.properties
+                .get_or_insert_with(Default::default)
+                .0
+                .insert(key.to_string(), value);
             false
         }
     }
@@ -582,7 +658,9 @@ impl ClassInstance {
             if !f.is_real && f.width != w {
                 *f = f.clone().resize(w);
             }
-        } else if let Some(v) = self.properties.0.get_mut(key) {
+        } else if let Some(props) = self.properties.as_deref_mut()
+            && let Some(v) = props.0.get_mut(key)
+        {
             if !v.is_real && v.width != w {
                 *v = v.clone().resize(w);
             }
@@ -595,10 +673,14 @@ impl ClassInstance {
     pub(super) fn remove_prop(&mut self, key: &str) {
         if let Some(slot) = self.slot_for_key(key) {
             note_store_write(self.layout.as_ref().unwrap().write_bits[slot as usize]);
-            self.properties.0.remove(key);
         } else {
             note_store_write(name_bit(key));
-            self.properties.0.remove(key);
+        }
+        if let Some(props) = self.properties.as_deref_mut() {
+            props.0.remove(key);
+            if props.0.is_empty() {
+                self.properties = None;
+            }
         }
     }
 }
@@ -888,9 +970,7 @@ mod tests {
             .clone()
             .into_boxed_slice();
         // A non-slotted key (e.g. an unpacked-struct cell) lives in `properties`.
-        let mut pm: HashMap<String, Value> = HashMap::default();
-        pm.insert("x.a".to_string(), Value::from_u64(3, 8));
-        obj.properties = PropMap(pm);
+        obj.insert_unslotted_prop("x.a".to_string(), Value::from_u64(3, 8));
 
         assert_eq!(obj.slot_for_key("x"), Some(0));
         assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(7));
@@ -925,7 +1005,7 @@ mod tests {
         assert!(obj.write_prop("x", Value::from_u64(42, 8)));
         assert_eq!(obj.fields[0].to_u64(), Some(42));
         assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
-        assert!(obj.properties.0.is_empty());
+        assert!(obj.properties.is_none());
         assert_eq!(obj.unslotted_key_bytes(), 0);
 
         // Non-slotted struct cell lives in `properties`.
@@ -1021,5 +1101,20 @@ mod tests {
         assert!(!obj.fit_and_write_slotted("dyn_t", &Value::from_u64(5, 32)));
         assert!(obj.fit_slotted("dyn_t", &Value::from_u64(5, 32)).is_none());
         assert!(!obj.fit_and_write_slotted("missing", &Value::from_u64(5, 32)));
+    }
+
+    #[test]
+    fn class_instance_header_fits_single_cache_line() {
+        assert!(
+            std::mem::size_of::<ClassInstance>() <= 64,
+            "ClassInstance grew to {} bytes (> 64 B)",
+            std::mem::size_of::<ClassInstance>()
+        );
+        let obj = ClassInstance::shell("Simple".to_string(), String::new());
+        assert!(obj.properties.is_none());
+        assert!(obj.extra.is_none());
+        assert_eq!(obj.creation_scope(), "");
+        assert!(obj.spec().is_none());
+        assert!(obj.type_bindings().is_empty());
     }
 }

@@ -885,7 +885,7 @@ impl Simulator {
                         return self.module.classes.contains_key(key_type).then_some(true);
                     }
                     let concrete = Self::carried_type_binding(
-                        &object.type_bindings,
+                        object.type_bindings(),
                         &chain,
                         chain.len() - 1,
                         key_type,
@@ -1146,7 +1146,7 @@ impl Simulator {
                             cursor = def.extends.as_deref();
                         }
                         return Self::carried_type_binding(
-                            &object.type_bindings,
+                            object.type_bindings(),
                             &chain,
                             depth,
                             param,

@@ -1417,7 +1417,7 @@ impl Simulator {
         if let [only] = paths[..] {
             return Some(only.to_string());
         }
-        let birth = self.heap.get(handle)?.as_ref()?.creation_scope.as_str();
+        let birth = self.heap.get(handle)?.as_ref()?.creation_scope();
         let birth = self.instance_relative_scope(birth);
         paths
             .into_iter()

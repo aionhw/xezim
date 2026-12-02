@@ -607,7 +607,7 @@ impl Simulator {
         let Some(inst) = self.heap.get(handle).and_then(|i| i.as_ref()) else {
             return false;
         };
-        let spec = inst.spec.clone().unwrap_or_else(|| {
+        let spec = inst.spec().cloned().unwrap_or_else(|| {
             (
                 inst.class_name.clone(),
                 self.canonicalize_spec_sig(&inst.class_name, ""),
