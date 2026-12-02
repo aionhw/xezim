@@ -313,6 +313,13 @@ impl Simulator {
             self.finished = false;
             for fb in finals {
                 let span = fb.stmt.span;
+                // §9.3.4: the outermost block is flattened away; its label
+                // still names the block for `%m` and `disable`, as for an
+                // initial procedure (see `process_m_label`).
+                let label = match &fb.stmt.kind {
+                    StatementKind::SeqBlock { name: Some(n), .. } => Some(n.name.clone()),
+                    _ => None,
+                };
                 let stmts = match fb.stmt.kind {
                     StatementKind::SeqBlock { stmts, .. } => stmts,
                     other => vec![Statement::new(other, fb.stmt.span)].into(),
@@ -328,6 +335,9 @@ impl Simulator {
                     self.current_scope.clear();
                 }
                 self.process_origin.insert(pid, (span, "final block"));
+                if let Some(l) = label {
+                    self.process_m_label.insert(pid, l);
+                }
                 self.run_process_stmts(pid, &ProcCont::from_vec(stmts.into_vec()));
                 // A final block's $finish should NOT stop subsequent finals;
                 // re-clear after each.
