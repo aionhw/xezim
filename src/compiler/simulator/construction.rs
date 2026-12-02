@@ -686,7 +686,7 @@ impl Simulator {
     }
 
     /// The plain identifiers the packed dimensions of `dt` read.
-    fn type_dim_idents(dt: &DataType, depth: u32, out: &mut Vec<String>) {
+    pub(super) fn type_dim_idents(dt: &DataType, depth: u32, out: &mut Vec<String>) {
         use crate::ast::types::PackedDimension;
         if depth > 8 {
             return;
