@@ -2040,6 +2040,16 @@ impl Simulator {
                 let (agg_l, agg_r) = (Self::peel_parens(left), Self::peel_parens(right));
                 let agg_cmp = PatternCmpMode::of(*op)
                     .filter(|_| self.may_be_aggregate(agg_l) && self.may_be_aggregate(agg_r));
+                // §11.3.2: the struct and collection probes below resolve each
+                // operand several times. Run a receiver call (`get().q`) once,
+                // left operand first, and hold its value for the comparison.
+                if agg_cmp.is_some()
+                    && let Some(base) = self.pin_stmt_recv_calls(&[agg_l, agg_r])
+                {
+                    let v = self.eval_expr_ctx_inner(expr, ctx_width, unsigned_context);
+                    self.recv_call_memo.truncate(base);
+                    return v;
+                }
                 if let Some((mode, want_eq)) = agg_cmp
                     && let Some(c) = self.compare_unpacked_structs(agg_l, agg_r, mode)
                 {
