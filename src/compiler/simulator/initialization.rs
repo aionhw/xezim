@@ -2106,6 +2106,10 @@ impl Simulator {
         for block in &mut module.always_blocks {
             Self::rename_instance_locals(&mut block.stmt, &block.scope);
         }
+        // §9.2.3: so are final procedures.
+        for block in &mut module.final_blocks {
+            Self::rename_instance_locals(&mut block.stmt, &block.scope);
+        }
         // §24.3: a program's initial blocks are processes of its instance too.
         for block in &mut module.program_initial_blocks {
             Self::rename_instance_locals(&mut block.stmt, &block.scope);
