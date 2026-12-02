@@ -995,6 +995,7 @@ impl Simulator {
         let Some(guard) = self.sva_sites[i].disable.take() else {
             return false;
         };
+        self.sva_edge_counts[2] += 1;
         let prev_active = self.active_sva_site.replace(i);
         let prev_scope = self.activation_scope.borrow().clone();
         *self.activation_scope.borrow_mut() = Some(self.sva_sites[i].scope.clone());
@@ -3464,7 +3465,9 @@ impl Simulator {
     /// Mark each site whose clock event happened since the last call, with
     /// its `iff` guard checked then.
     pub(super) fn sva_note_edges(&mut self) {
+        self.sva_edge_counts[0] += self.sva_sites.len() as u64;
         for i in 0..self.sva_sites.len() {
+            self.sva_edge_counts[1] += 1;
             let mut events = std::mem::take(&mut self.sva_sites[i].events);
             let fired = self.sva_events_fired(&mut events);
             self.sva_sites[i].events = events;

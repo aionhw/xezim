@@ -3218,6 +3218,12 @@ impl Simulator {
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
         chatter!(
+            "[PROF] sva_site_visits={} sva_event_evals={} sva_guard_evals={}",
+            self.sva_edge_counts[0],
+            self.sva_edge_counts[1],
+            self.sva_edge_counts[2]
+        );
+        chatter!(
             "[PROF] timing_conds compiled={} interpreted={}",
             self.timing_cond_evals[0],
             self.timing_cond_evals[1]

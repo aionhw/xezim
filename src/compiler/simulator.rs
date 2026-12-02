@@ -1298,6 +1298,10 @@ pub struct Simulator {
     /// runs once per slot (§4.4.2.1), so the later deltas of a slot (a VPI
     /// write from cbReadWriteSynch reopening the Active region) keep it.
     sva_preponed_slot: Option<u64>,
+    /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
+    /// sva_guard_evals=…`): the sites visited, those whose clock events were
+    /// evaluated, and the `disable iff` guards evaluated (#1654).
+    sva_edge_counts: [u64; 3],
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
     /// §16.12.14: `sva_advance` runs in a time step without a tick of the
