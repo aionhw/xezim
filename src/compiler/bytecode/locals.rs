@@ -511,33 +511,53 @@ impl<'a> BytecodeCompiler<'a> {
     /// §13.5.1: a function copies its output back before the next statement.
     /// A whole local used solely as that output cannot carry an old value
     /// into the rest of the block. Only simple positional actuals prove it.
+    /// The block's other declarations, and calls of the same shape that do
+    /// not name the local, may come first.
     fn first_call_copies_output(&self, local: &str, rest: &[Statement]) -> bool {
-        let Some(Statement {
+        for s in rest {
+            match &s.kind {
+                StatementKind::VarDecl { declarators, .. }
+                    if declarators.iter().all(|d| d.init.is_none()) => {}
+                _ => match self.call_writes_output(local, s) {
+                    Some(written) => return written,
+                    None => continue,
+                },
+            }
+        }
+        false
+    }
+
+    /// For a void function call statement with simple positional actuals:
+    /// `Some(true)` when it copies an output back to `local`, `Some(false)`
+    /// when it otherwise names `local`, and `None` when it does not name it.
+    /// `Some(false)` for any other statement.
+    fn call_writes_output(&self, local: &str, s: &Statement) -> Option<bool> {
+        let Statement {
             kind: StatementKind::Expr(call),
             ..
-        }) = rest.first()
+        } = s
         else {
-            return false;
+            return Some(false);
         };
         let ExprKind::Call { func, args } = &call.kind else {
-            return false;
+            return Some(false);
         };
         let ExprKind::Ident(h) = &func.kind else {
-            return false;
+            return Some(false);
         };
         if h.root.is_some() || h.path.iter().any(|seg| !seg.selects.is_empty()) {
-            return false;
+            return Some(false);
         }
         let name = Self::hier_raw_name(h);
         let Some(fd) = self.functions.and_then(|f| f.get(&name)) else {
-            return false;
+            return Some(false);
         };
         if fd.ports.len() != args.len()
             || !matches!(fd.return_type, crate::ast::types::DataType::Void(_))
         {
-            return false;
+            return Some(false);
         }
-        let mut written = false;
+        let mut written = None;
         for (port, actual) in fd.ports.iter().zip(args) {
             match &actual.kind {
                 ExprKind::Ident(h)
@@ -545,13 +565,13 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     if h.path[0].name.name == local {
                         if port.direction != PortDirection::Output {
-                            return false;
+                            return Some(false);
                         }
-                        written = true;
+                        written = Some(true);
                     }
                 }
                 ExprKind::Number(_) => {}
-                _ => return false,
+                _ => return Some(false),
             }
         }
         written
