@@ -2322,7 +2322,7 @@ impl Simulator {
     pub(super) fn is_unpacked_array_storage(&self, name: &str) -> bool {
         self.module.arrays.contains_key(name)
             || self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
     }
@@ -2457,7 +2457,7 @@ impl Simulator {
         let id = self.next_dyn_id;
         self.next_dyn_id += 1;
         let tmp = format!("@wb#{}", id);
-        if let Some(table) = self.assoc_tables.get(param).cloned() {
+        if let Some(table) = self.assoc_table(param).cloned() {
             let mut moved_entries = std::collections::BTreeMap::new();
             for (ak, entry) in table.entries {
                 match entry {

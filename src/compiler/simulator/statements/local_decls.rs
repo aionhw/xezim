@@ -2051,7 +2051,7 @@ impl Simulator {
                 if !d.dimensions.is_empty()
                     || self.module.arrays.contains_key(nm)
                     || self.module.dynamic_arrays.contains(nm)
-                    || self.module.associative_arrays.contains_key(nm)
+                    || self.has_assoc_entry(nm)
                 {
                     continue;
                 }

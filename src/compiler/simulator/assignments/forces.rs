@@ -601,7 +601,7 @@ impl Simulator {
                     if self.module.arrays.contains_key(&*bname)
                         && !self.module.dynamic_arrays.contains(&*bname)
                         && !self.module.queue_vars.contains(&*bname)
-                        && !self.module.associative_arrays.contains_key(&*bname)
+                        && !self.has_assoc_entry(&*bname)
                     {
                         let idx = self.eval_expr(index).to_i64()?;
                         if let Some(id) = self.get_array_elem_id(&bname, idx) {

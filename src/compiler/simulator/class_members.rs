@@ -2049,7 +2049,7 @@ impl Simulator {
         }
         if let Some(n) = self.flat_member_name(e)
             && (self.module.dynamic_arrays.contains(&n)
-                || self.module.associative_arrays.contains_key(&n)
+                || self.has_assoc_entry(&n)
                 || self.is_existing_row(&n)
                 || (self.struct_colls_possible() && self.ensure_struct_member_coll(&n)))
         {

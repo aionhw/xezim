@@ -530,7 +530,7 @@ impl Simulator {
                 && let Some(uq) = self
                     .dyn_name_lookup(seg.name.name.as_str())
                     .filter(|uq| *uq != seg.name.name.as_str())
-                && self.module.associative_arrays.contains_key(uq)
+                && self.has_assoc_entry(uq)
             {
                 return Some(uq.to_string());
             }
@@ -548,7 +548,7 @@ impl Simulator {
                     .contains_key(seg.name.name.as_str()),
                 _ => {
                     let n = Self::resolve_hier_name_static(h, &self.module);
-                    self.module.associative_arrays.contains_key(&n)
+                    self.has_assoc_entry(&n)
                 }
             } && !self.ident_shadowed_by_non_collection(h);
             if registered {
@@ -2629,7 +2629,7 @@ impl Simulator {
             } else {
                 for i in 0..picks.len() {
                     let row = format!("{tmp}[{i}]");
-                    if self.module.associative_arrays.contains_key(&row) {
+                    if self.has_assoc_entry(&row) {
                         rows.push(row);
                     }
                 }
@@ -3201,7 +3201,7 @@ impl Simulator {
             });
         };
         if self.is_associative_array(name) {
-            if let Some(table) = self.assoc_tables.get(name)
+            if let Some(table) = self.assoc_table(name)
                 && !table.entries.is_empty()
             {
                 for entry in table.entries.values() {
@@ -3648,7 +3648,7 @@ impl Simulator {
             return Some((cname, String::new()));
         }
         let caller_fixed = (!self.module.dynamic_arrays.contains(&*cname)
-            && !self.module.associative_arrays.contains_key(&*cname))
+            && !self.has_assoc_entry(&*cname))
         .then(|| self.module.arrays.get(&*cname).copied())
         .flatten()
         .map(|(lo, hi, w)| (lo, hi, w, self.module.descending_arrays.contains(&*cname)));
@@ -4184,7 +4184,7 @@ impl Simulator {
         // back elements in left-to-right order WITHOUT overwriting the caller's
         // fixed-array metadata or bounds.
         if !self.module.dynamic_arrays.contains(caller)
-            && !self.module.associative_arrays.contains_key(caller)
+            && !self.has_assoc_entry(caller)
             && let Some(&(clo, chi, _)) = self.module.arrays.get(caller)
         {
             let cap = (chi - clo + 1).max(0) as u64;
@@ -4473,7 +4473,7 @@ impl Simulator {
                     // str` formal beside a module `string str[$]`).
                     None if (self.module.dynamic_arrays.contains(obj_name)
                         || self.module.arrays.contains_key(obj_name)
-                        || self.module.associative_arrays.contains_key(obj_name))
+                        || self.has_assoc_entry(obj_name))
                         && self.scalar_hides_module_coll(obj_name) =>
                     {
                         return None;
@@ -5081,8 +5081,7 @@ impl Simulator {
                         return Some(Value::from_u64(0, 1));
                     };
                     if self
-                        .assoc_tables
-                        .get(obj_name)
+                        .assoc_table(obj_name)
                         .is_some_and(|t| t.entries.contains_key(&key))
                     {
                         return Some(Value::from_u64(1, 1));
@@ -5205,23 +5204,20 @@ impl Simulator {
             let is_str = self.is_string_keyed_array(obj_name);
             let is_wild = self.is_wildcard_assoc_array(obj_name);
             let table_has_keys = self
-                .assoc_tables
-                .get(obj_name)
+                .assoc_table(obj_name)
                 .is_some_and(|t| !t.entries.is_empty());
             if table_has_keys {
                 let found_key = if bm == BuiltinM::First {
-                    self.assoc_tables
-                        .get(obj_name)
+                    self.assoc_table(obj_name)
                         .and_then(|t| t.entries.keys().next().cloned())
                 } else if bm == BuiltinM::Last {
-                    self.assoc_tables
-                        .get(obj_name)
+                    self.assoc_table(obj_name)
                         .and_then(|t| t.entries.keys().next_back().cloned())
                 } else if let Some(arg) = args.first() {
                     let Some(cur_key) = self.eval_assoc_key(obj_name, arg) else {
                         return Some(Value::zero(32));
                     };
-                    self.assoc_tables.get(obj_name).and_then(|t| {
+                    self.assoc_table(obj_name).and_then(|t| {
                         use std::ops::Bound;
                         if bm == BuiltinM::Next {
                             t.entries

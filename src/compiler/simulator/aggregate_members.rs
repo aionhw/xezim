@@ -3721,7 +3721,7 @@ impl Simulator {
         // This arm requires fixed outer dimensions, not a collection's
         // allocated backing range.
         if self.module.dynamic_arrays.contains(&name)
-            || self.module.associative_arrays.contains_key(&name)
+            || self.has_assoc_entry(&name)
         {
             return None;
         }
@@ -3737,7 +3737,7 @@ impl Simulator {
             .iter()
             .fold(name.clone(), |n, d| Self::name_with_index(&n, d.0));
         if !self.module.dynamic_arrays.contains(&first)
-            && !self.module.associative_arrays.contains_key(&first)
+            && !self.has_assoc_entry(&first)
         {
             return None;
         }
@@ -3749,7 +3749,7 @@ impl Simulator {
     /// is one. Returns whether `name` is a registered collection afterwards.
     pub(super) fn ensure_struct_member_coll(&mut self, name: &str) -> bool {
         if self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
         {
             return true;
         }
@@ -3951,7 +3951,7 @@ impl Simulator {
             return None;
         };
         let bn = self.resolve_hier_name(bh).into_owned();
-        if !self.module.associative_arrays.contains_key(&bn) {
+        if !self.has_assoc_entry(&bn) {
             return None;
         }
         let m = m.to_string();
@@ -4089,7 +4089,7 @@ impl Simulator {
         let known = match kind {
             StructCollKind::Dynamic => self.module.dynamic_arrays.contains(&name),
             StructCollKind::Queue => self.module.queue_vars.contains(&name),
-            StructCollKind::Assoc => self.module.associative_arrays.contains_key(&name),
+            StructCollKind::Assoc => self.has_assoc_entry(&name),
         };
         if known {
             return;

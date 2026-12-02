@@ -1707,7 +1707,7 @@ impl Simulator {
                 .assoc_index_width_for(&mem_name)
                 .filter(|&(kw, _)| kw > 64);
             let mut words: Vec<(i128, Value)> = Vec::new();
-            if let Some(table) = self.assoc_tables.get(&mem_name) {
+            if let Some(table) = self.assoc_table(&mem_name) {
                 for (ak, entry) in &table.entries {
                     let parsed = match ak {
                         super::assoc_store::AssocKey::Int64(i) => {

@@ -1641,7 +1641,7 @@ impl Simulator {
                         && self.module.arrays.contains_key(bname.as_str())
                         && !self.module.dynamic_arrays.contains(&bname)
                         && !self.module.queue_vars.contains(&bname)
-                        && !self.module.associative_arrays.contains_key(&bname)
+                        && !self.has_assoc_entry(&bname)
                     {
                         let idx = self.eval_expr(index).to_i64()?;
                         if self.get_array_elem_id(&bname, idx).is_some() {
@@ -1657,14 +1657,13 @@ impl Simulator {
                             .is_none_or(|m| !m.contains_key(&bname))
                         && (self.module.dynamic_arrays.contains(&bname)
                             || self.module.queue_vars.contains(&bname)
-                            || self.module.associative_arrays.contains_key(&bname))
+                            || self.has_assoc_entry(&bname))
                     {
-                        if self.module.associative_arrays.contains_key(&bname) {
+                        if self.has_assoc_entry(&bname) {
                             let key = self.eval_assoc_key(&bname, index)?;
                             let canon = key.to_canon_string();
                             let in_table = self
-                                .assoc_tables
-                                .get(&bname)
+                                .assoc_table(&bname)
                                 .is_some_and(|t| t.entries.contains_key(&key));
                             if in_table {
                                 return Some(format!(
@@ -1729,7 +1728,7 @@ impl Simulator {
         if self.module.arrays.contains_key(name)
             || self.module.dynamic_arrays.contains(name)
             || self.module.queue_vars.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
         {
             return None;
         }

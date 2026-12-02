@@ -477,7 +477,7 @@ impl Simulator {
         }
         let assoc = match self.expr_assoc_name(expr) {
             Some(name) if self.is_associative_array(&name) => Some(name),
-            _ if !self.module.associative_arrays.is_empty()
+            _ if self.has_any_assoc_arrays()
                 && matches!(expr.kind, ExprKind::Ident(_)) =>
             {
                 self.ret_assoc_operand_name(expr)
@@ -668,7 +668,7 @@ impl Simulator {
         }
         usize::from(
             self.module.dynamic_arrays.contains(name)
-                || self.module.associative_arrays.contains_key(name),
+                || self.has_assoc_entry(name),
         )
     }
 
@@ -715,7 +715,7 @@ impl Simulator {
             || self.module.arrays_2d.contains_key(&*resolved)
             || self.module.arrays_nd.contains_key(&*resolved)
             || self.module.dynamic_arrays.contains(&*resolved)
-            || self.module.associative_arrays.contains_key(&*resolved)
+            || self.has_assoc_entry(&*resolved)
             || self.lookup_signal_width(&resolved).is_some()
             || self.get_signal_value_by_name(&seg.name.name).is_some()
         {
@@ -884,7 +884,7 @@ impl Simulator {
             return None;
         }
         let n = self.flat_member_name(base)?;
-        if self.module.associative_arrays.contains_key(&n) {
+        if self.has_assoc_entry(&n) {
             Some(n)
         } else {
             None
@@ -906,7 +906,7 @@ impl Simulator {
             None if level != root && self.module.dynamic_arrays.contains(level) => {
                 kv.to_i64().unwrap_or(0).to_string()
             }
-            None if self.module.associative_arrays.contains_key(level) => {
+            None if self.has_assoc_entry(level) => {
                 self.assoc_key_str(level, kv)
             }
             None => self.assoc_key_str(root, kv),
@@ -1126,7 +1126,7 @@ impl Simulator {
         rev: &[&Expression],
         min_outside: usize,
     ) -> Option<(String, String)> {
-        if self.module.associative_arrays.is_empty() {
+        if !self.has_any_assoc_arrays() {
             return None;
         }
         for j in (min_outside.max(1) - 1..rev.len()).rev() {
@@ -1140,7 +1140,7 @@ impl Simulator {
             let name = match &p.kind {
                 ExprKind::Index { .. } => self
                     .coll_elem_expr_key(p)
-                    .filter(|n| self.module.associative_arrays.contains_key(n))
+                    .filter(|n| self.has_assoc_entry(n))
                     .or_else(|| self.flat_member_name(p)),
                 // A struct member root (`s.m`, `a[0].m`), registered on first
                 // sight like any struct member collection.
@@ -1915,7 +1915,7 @@ impl Simulator {
                     }
                 } else if d.dimensions.len() == 1 && Self::coll_kind_of(&d.dimensions).is_some() {
                     if !self.module.dynamic_arrays.contains(&target)
-                        && !self.module.associative_arrays.contains_key(&target)
+                        && !self.has_assoc_entry(&target)
                     {
                         out.push(target);
                     }

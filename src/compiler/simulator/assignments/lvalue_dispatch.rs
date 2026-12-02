@@ -1240,7 +1240,7 @@ impl Simulator {
                     self.mark_dirty(&name);
                 }
                 self.signals.insert(name.to_string(), resized.clone());
-                if !self.module.associative_arrays.is_empty() && name.contains("].") {
+                if self.has_any_assoc_arrays() && name.contains("].") {
                     self.mark_struct_coll_owner_present(&name);
                 }
 
@@ -2590,7 +2590,7 @@ impl Simulator {
                             let registered = |s: &Self, c: &str| {
                                 s.module.dynamic_arrays.contains(c)
                                     || s.module.arrays.contains_key(c)
-                                    || s.module.associative_arrays.contains_key(c)
+                                    || s.has_assoc_entry(c)
                             };
                             let (cont_s, flat_s) = if registered(self, cont) {
                                 (cont.to_string(), flat.clone())
@@ -2638,7 +2638,7 @@ impl Simulator {
                                 };
                                 let changed = prev.as_ref() != Some(&fitted);
                                 self.set_signal_value_by_name(&flat_s, fitted);
-                                if !self.module.associative_arrays.is_empty() && flat_s.contains("].") {
+                                if self.has_any_assoc_arrays() && flat_s.contains("].") {
                                     self.mark_struct_coll_owner_present(&flat_s);
                                 }
                                 if changed {

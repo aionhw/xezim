@@ -1486,7 +1486,7 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.module.associative_arrays.contains_key(&spec_key)
+            if self.has_assoc_entry(&spec_key)
                 || self.module.dynamic_arrays.contains(&spec_key)
             {
                 continue;

@@ -496,7 +496,7 @@ impl Simulator {
         }
         let name = {
             let nm = self.resolve_hier_name(h);
-            if self.module.associative_arrays.contains_key(&*nm) {
+            if self.has_assoc_entry(&*nm) {
                 nm.into_owned()
             } else if self.this_stack.last().copied().flatten().is_none()
                 && !nm.bytes().any(|b| matches!(b, b'#' | b'.' | b':' | b'['))
@@ -758,7 +758,7 @@ impl Simulator {
     }
 
     pub(super) fn is_associative_array(&self, name: &str) -> bool {
-        if self.module.associative_arrays.contains_key(name) {
+        if self.has_assoc_entry(name) {
             return true;
         }
         // Every remaining branch needs a `#` (scoped member) or a trailing
@@ -995,7 +995,7 @@ impl Simulator {
             let (parent, row) = (&name[..ends[level - 1]], &name[..ends[level]]);
             let idx = &row[parent.len() + 1..row.len() - 1];
             let registered = self.module.dynamic_arrays.contains(row)
-                || self.module.associative_arrays.contains_key(row);
+                || self.has_assoc_entry(row);
             // A queue or dynamic parent holds the rows below its size, however
             // many it has registered (elaboration registers placeholders).
             let mut fresh = false;
@@ -1112,7 +1112,7 @@ impl Simulator {
                 shape.dims.get(level),
                 Some(Dim::Queue | Dim::Dyn | Dim::Assoc(_))
             ) && !self.module.dynamic_arrays.contains(row)
-                && !self.module.associative_arrays.contains_key(row)
+                && !self.has_assoc_entry(row)
             {
                 return None;
             }
@@ -2266,7 +2266,7 @@ impl Simulator {
     }
 
     pub(super) fn is_string_keyed_array(&self, name: &str) -> bool {
-        match self.module.associative_arrays.get(name) {
+        match self.assoc_string_keyed_opt(name) {
             Some(true) => return true,
             // §7.8.1: a NESTED element of a multidimensional associative
             // array (`v[0][A]` of `int v[2][string][string]`) is keyed like
@@ -2809,7 +2809,7 @@ impl Simulator {
     /// `assoc_top_level_keys`, shared and cached: `first`/`next`/`num` in a
     /// loop over an unchanged array no longer rescan and re-sort every key.
     pub(super) fn assoc_top_level_keys_shared(&self, obj_name: &str) -> Arc<Vec<String>> {
-        if let Some(table) = self.assoc_tables.get(obj_name)
+        if let Some(table) = self.assoc_table(obj_name)
             && !table.entries.is_empty()
         {
             return Arc::new(
@@ -3293,12 +3293,12 @@ impl Simulator {
                 return Some(v);
             }
         }
-        if !self.assoc_tables.is_empty()
+        if self.has_any_assoc_tables()
             && name.ends_with(']')
             && let Some((base, rest)) = name.rsplit_once('[')
         {
             let canon = &rest[..rest.len() - 1];
-            if let Some(table) = self.assoc_tables.get(base)
+            if let Some(table) = self.assoc_table(base)
                 && let Some((_, super::assoc_store::AssocEntry::Scalar(v))) = table
                     .entries
                     .iter()
@@ -3493,10 +3493,10 @@ impl Simulator {
             && let Some((base, rest)) = name.rsplit_once('[')
             && !base.is_empty()
             && !self.module.dynamic_arrays.contains(base)
-            && (self.assoc_tables.contains_key(base) || self.is_associative_array(base))
+            && (self.assoc_table_contains(base) || self.is_associative_array(base))
         {
             let canon = &rest[..rest.len() - 1];
-            let is_compound = self.assoc_tables.get(base).is_some_and(|t| {
+            let is_compound = self.assoc_table(base).is_some_and(|t| {
                 t.entries.iter().any(|(k, e)| {
                     k.to_canon_string() == canon
                         && matches!(e, super::assoc_store::AssocEntry::Compound(_))
@@ -3518,7 +3518,7 @@ impl Simulator {
         if let Some(base) = name.find('[').map(|i| &name[..i]) {
             if !base.is_empty()
                 && (self.module.dynamic_arrays.contains(base)
-                    || self.module.associative_arrays.contains_key(base))
+                    || self.has_assoc_entry(base))
             {
                 // §6.11.1: an element of a signed-element class collection
                 // keeps the element type's width and signedness, not the
@@ -3566,7 +3566,7 @@ impl Simulator {
         if let Some(base) = name.find('[').map(|i| &name[..i]) {
             if !base.is_empty()
                 && (self.module.dynamic_arrays.contains(base)
-                    || self.module.associative_arrays.contains_key(base))
+                    || self.has_assoc_entry(base))
             {
                 let base = base.to_string();
                 self.touch_queue(&base);
@@ -4425,7 +4425,7 @@ impl Simulator {
                 || self.is_string_keyed_array(prefix);
             let (kw, ks) = self.assoc_index_width_for(prefix).unwrap_or((32, true));
             (is_str, kw, ks)
-        } else if let Some(&row_str) = self.module.associative_arrays.get(prefix) {
+        } else if let Some(row_str) = self.assoc_string_keyed_opt(prefix) {
             // A row registered as an associative array of its own (see
             // `ensure_assoc_row`) keys its elements by its declared key type.
             let (kw, ks) = self.assoc_index_width_for(prefix).unwrap_or((32, true));
@@ -4478,7 +4478,7 @@ impl Simulator {
                 // (an int key 2 is the character 0x02), else by value (a
                 // string key "ab" is the number 0x6162).
                 let as_text = level > 0
-                    && !self.module.associative_arrays.contains_key(prefix)
+                    && !self.has_assoc_entry(prefix)
                     && (self.is_string_keyed_array(prefix)
                         || self.is_string_keyed_array(root)
                         || (!is_str && key.parse::<i128>().is_err()));
@@ -4733,7 +4733,7 @@ impl Simulator {
             .copied()
             .unwrap_or(false)
             || self.is_string_keyed_array(name);
-        if self.is_associative_array(name) || self.assoc_tables.contains_key(name) {
+        if self.is_associative_array(name) || self.assoc_table_contains(name) {
             return (self.assoc_top_level_keys(name), is_str);
         }
         let prefix = format!("{}[", name);

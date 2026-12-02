@@ -1307,7 +1307,7 @@ impl Simulator {
             && !self.module.arrays_2d.contains_key(n)
             && !self.module.arrays_nd.contains_key(n)
             && !self.module.dynamic_arrays.contains(n)
-            && !self.module.associative_arrays.contains_key(n)
+            && !self.has_assoc_entry(n)
             && !self.string_signals.contains(n);
         if !vector {
             return None;

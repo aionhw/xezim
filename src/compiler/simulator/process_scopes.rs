@@ -4300,7 +4300,7 @@ impl Simulator {
                         [Some(name), scoped].into_iter().flatten().any(|n| {
                             self.module.dynamic_arrays.contains(&n)
                                 || self.module.queue_vars.contains(&n)
-                                || self.module.associative_arrays.contains_key(&n)
+                                || self.has_assoc_entry(&n)
                         })
                     }
                     _ => true,
@@ -4415,7 +4415,7 @@ impl Simulator {
         if self.module.arrays.contains_key(&*name)
             || self.module.queue_vars.contains(&*name)
             || self.module.dynamic_arrays.contains(&*name)
-            || self.module.associative_arrays.contains_key(&*name)
+            || self.has_assoc_entry(&*name)
         {
             return false;
         }

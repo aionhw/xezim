@@ -143,7 +143,7 @@ impl Simulator {
                 let is_collection = self.module.arrays.contains_key(&*base)
                     || self.module.arrays.contains_key(bare.as_str())
                     || self.module.dynamic_arrays.contains(&*base)
-                    || self.module.associative_arrays.contains_key(&*base);
+                    || self.has_assoc_entry(&*base);
                 if let Some(pkey) = elem_key.filter(|_| !is_collection) {
                     let elem_w = *self.module.packed_signal_elem_widths.get(&pkey).unwrap();
                     let idx_v = self.eval_expr(index);
@@ -248,7 +248,7 @@ impl Simulator {
                     if let Some(&(first_id, lo, hi)) = self.array_first_id.get(name.as_ref()) {
                         if !self.module.queue_vars.contains(&*name)
                             && !self.module.dynamic_arrays.contains(&*name)
-                            && !self.module.associative_arrays.contains_key(&*name)
+                            && !self.has_assoc_entry(&*name)
                             // string elements are DYNAMIC-length; the
                             // resize-to-declared-width below would
                             // truncate them (a 200-char element came
@@ -603,7 +603,7 @@ impl Simulator {
                 // indexed: the keyed write below formats its key (§7.8).
                 if !self.signal_name_to_id.contains_key(base.as_ref())
                     && !self.signals.contains_key(&*base)
-                    && !self.module.associative_arrays.contains_key(base.as_ref())
+                    && !self.has_assoc_entry(base.as_ref())
                     && !member_shadows(self, &base)
                 {
                     let Some(i) = self.eval_expr(index).to_index() else {
@@ -1251,7 +1251,7 @@ impl Simulator {
                         // re-fire on an element write.
                         if let Some(b) = elem_name.find('[').map(|i| &elem_name[..i]) {
                             if self.module.dynamic_arrays.contains(b)
-                                || self.module.associative_arrays.contains_key(b)
+                                || self.has_assoc_entry(b)
                             {
                                 let b = b.to_string();
                                 self.touch_queue(&b);

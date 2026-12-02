@@ -818,6 +818,33 @@ impl Simulator {
                     trace.trace_value(value)?;
                 }
             }
+            if let (Some(layout), Some(colls)) =
+                (object.layout.as_deref(), object.collections.as_deref())
+            {
+                for (slot, coll) in colls.iter().enumerate() {
+                    match coll {
+                        ObjectCollection::Empty => {}
+                        ObjectCollection::Assoc(table) => {
+                            if !table.entries.is_empty() || table.evaluated_default.is_some() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_assoc_table(&mut trace, &name, table)?;
+                            }
+                        }
+                        ObjectCollection::Seq(elems) => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                        ObjectCollection::Fixed { elems, .. } => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(values) = self.mailboxes.get(&handle) {
                 for value in values {
                     if let Some(items) = self.mbx_pattern_items(value) {
@@ -937,8 +964,8 @@ impl Simulator {
             let scalar = match dim {
                 Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
                 Some(_) => true,
-                None => match self.module.associative_arrays.get(parent) {
-                    Some(&string_keyed) => {
+                None => match self.assoc_string_keyed_opt(parent) {
+                    Some(string_keyed) => {
                         string_keyed
                             || self.live_storage_owner(parent).is_none()
                                 && !parent.contains("::")
@@ -1011,8 +1038,8 @@ impl Simulator {
         let scalar_key = match dim {
             Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
             Some(_) => true,
-            None => match self.module.associative_arrays.get(name) {
-                Some(&string_keyed) => {
+            None => match self.assoc_string_keyed_opt(name) {
+                Some(string_keyed) => {
                     string_keyed
                         || self.live_storage_owner(name).is_none()
                             && !name.contains("::")

@@ -1067,7 +1067,7 @@ impl Simulator {
         let (root, name, steps) = self.frame_packed_chain(e)?;
         if self.module.arrays.contains_key(name)
             || self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
             || self.module.queue_vars.contains(name)
         {
             return None;
@@ -2765,7 +2765,7 @@ impl Simulator {
             2
         } else if self.module.arrays.contains_key(&*nm)
             || self.module.dynamic_arrays.contains(&*nm)
-            || self.module.associative_arrays.contains_key(&*nm)
+            || self.has_assoc_entry(&*nm)
         {
             1
         } else {
@@ -6031,7 +6031,7 @@ impl Simulator {
                 if let Some(scoped) = self.instance_assoc_member(&n)
                     && (self.has_fixed_array_dims(&scoped)
                         || self.coll_shape_of(&scoped).is_some()
-                        || self.module.associative_arrays.contains_key(&scoped)
+                        || self.has_assoc_entry(&scoped)
                         || self.module.dynamic_arrays.contains(&scoped))
                 {
                     n = std::borrow::Cow::Owned(scoped);
@@ -6134,7 +6134,7 @@ impl Simulator {
 
     fn eval_assoc_dim_query(&self, sn: &str, an: &str) -> Value {
         if sn == "$size" {
-            let count = if let Some(table) = self.assoc_tables.get(an)
+            let count = if let Some(table) = self.assoc_table(an)
                 && !table.entries.is_empty()
             {
                 table.entries.len() as u64
@@ -6170,7 +6170,7 @@ impl Simulator {
                 Self::signed_int32(max_val)
             }
             "$low" | "$high" => {
-                if let Some(table) = self.assoc_tables.get(an)
+                if let Some(table) = self.assoc_table(an)
                     && !table.entries.is_empty()
                 {
                     let key = if sn == "$low" {
@@ -6382,12 +6382,12 @@ impl Simulator {
                             || {
                                 self.has_fixed_array_dims(&rname)
                                     || self.module.dynamic_arrays.contains(&*rname)
-                                    || self.module.associative_arrays.contains_key(&*rname)
+                                    || self.has_assoc_entry(&*rname)
                             },
                             |s| {
                                 self.has_fixed_array_dims(&s)
                                     || self.module.dynamic_arrays.contains(&s)
-                                    || self.module.associative_arrays.contains_key(&s)
+                                    || self.has_assoc_entry(&s)
                             },
                         );
                 }

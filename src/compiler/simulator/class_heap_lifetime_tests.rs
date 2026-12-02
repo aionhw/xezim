@@ -140,7 +140,22 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     let live_array = format!("{live}#fixed_data");
     let dead_assoc = format!("{dead}#empty_assoc");
     let live_assoc = format!("{live}#empty_assoc");
-    assert!(sim.module.associative_arrays.contains_key(&dead_assoc));
+    let dead_assoc_data = format!("{dead}#assoc_data");
+    let live_assoc_data = format!("{live}#assoc_data");
+    // Slotted class associative arrays stay off the global `module.associative_arrays`
+    // and `assoc_tables` maps; they live in `ClassInstance::collections`.
+    assert!(!sim.module.associative_arrays.contains_key(&dead_assoc));
+    assert!(!sim.module.associative_arrays.contains_key(&live_assoc));
+    assert!(sim.has_assoc_entry(&dead_assoc));
+    assert!(sim.has_assoc_entry(&live_assoc));
+    assert_eq!(
+        sim.assoc_get_by_canon(&dead_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(43)
+    );
+    assert_eq!(
+        sim.assoc_get_by_canon(&live_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(42)
+    );
     assert!(sim.signals.elem_keys(&dead_assoc).is_empty());
     assert!(sim.class_metadata_keys_are_current());
 
@@ -165,8 +180,13 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert_eq!(sim.heap.len(), slots);
     assert!(sim.signals.elem_keys(&dead_array).is_empty());
     assert!(!sim.module.arrays.contains_key(&dead_array));
-    assert!(!sim.module.associative_arrays.contains_key(&dead_assoc));
-    assert!(sim.module.associative_arrays.contains_key(&live_assoc));
+    assert!(!sim.has_assoc_entry(&dead_assoc));
+    assert!(sim.has_assoc_entry(&live_assoc));
+    assert_eq!(sim.assoc_get_by_canon(&dead_assoc_data, "7"), None);
+    assert_eq!(
+        sim.assoc_get_by_canon(&live_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(42)
+    );
     assert!(!sim.event_obj_ids.contains_key(&dead_slot));
     assert_eq!(sim.event_obj_ids.get(&live_slot), Some(&101));
     assert_eq!(sim.event_obj_slots[&101], [live_slot]);

@@ -1805,7 +1805,7 @@ impl Simulator {
                             let recv_name = self.expr_assoc_name(&recv).or_else(|| {
                                 Self::plain_ident_name(&recv).filter(|name| {
                                     self.module.dynamic_arrays.contains(name)
-                                        || self.module.associative_arrays.contains_key(name)
+                                        || self.has_assoc_entry(name)
                                         || self.module.arrays.contains_key(name)
                                 })
                             });
@@ -3389,7 +3389,7 @@ impl Simulator {
                 }
                 // §11.5.1: a select past an associative array's unpacked
                 // dimensions selects into the element (`a[k][3]`).
-                if !self.module.associative_arrays.is_empty()
+                if self.has_any_assoc_arrays()
                     && let Some(v) = self.assoc_elem_select_read(expr, index)
                 {
                     return v;
@@ -4323,7 +4323,7 @@ impl Simulator {
                 }
                 // §11.5.1: a part-select into a multi-dimensional packed
                 // associative array element selects whole packed elements.
-                if !self.module.associative_arrays.is_empty()
+                if self.has_any_assoc_arrays()
                     && matches!(expr.kind, ExprKind::Index { .. })
                     && let Some(v) = self.assoc_elem_range_read(expr, left, right, *kind)
                 {
@@ -4702,7 +4702,7 @@ impl Simulator {
                     let recv_name = self.expr_assoc_name(recv).or_else(|| {
                         Self::plain_ident_name(recv).filter(|name| {
                             self.module.dynamic_arrays.contains(name)
-                                || self.module.associative_arrays.contains_key(name)
+                                || self.has_assoc_entry(name)
                                 || self.module.arrays.contains_key(name)
                         })
                     });

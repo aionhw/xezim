@@ -37,10 +37,10 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(&self.signal_table[id]);
         }
-        if !self.assoc_tables.is_empty()
+        if self.has_any_assoc_tables()
             && name.ends_with(']')
             && let Some((base, rest)) = name.rsplit_once('[')
-            && let Some(table) = self.assoc_tables.get(base)
+            && let Some(table) = self.assoc_table(base)
         {
             let canon = &rest[..rest.len() - 1];
             if let Some((_, super::assoc_store::AssocEntry::Scalar(v))) = table
@@ -73,10 +73,10 @@ impl Simulator {
                 self.signal_table[id].clone()
             });
         }
-        if !self.assoc_tables.is_empty()
+        if self.has_any_assoc_tables()
             && name.ends_with(']')
             && let Some((base, rest)) = name.rsplit_once('[')
-            && self.assoc_tables.contains_key(base)
+            && self.assoc_table_contains(base)
         {
             let canon = &rest[..rest.len() - 1];
             if let Some(v) = self.assoc_get_by_canon(base, canon) {

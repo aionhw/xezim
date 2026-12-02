@@ -1254,9 +1254,7 @@ impl Simulator {
                 self.assoc_clear(name, true);
                 if let Some(default) = default {
                     let fitted = self.fit_assoc_elem_val(name, default.clone());
-                    class_metadata!(self.assoc_tables, entry(name.to_string()))
-                        .or_default()
-                        .evaluated_default = Some(fitted);
+                    self.assoc_table_or_default(name).evaluated_default = Some(fitted);
                 } else {
                     class_metadata!(self.module.assoc_defaults, remove(name));
                 }

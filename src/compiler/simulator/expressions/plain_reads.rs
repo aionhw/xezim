@@ -443,7 +443,7 @@ impl Simulator {
             || self.module.packages.contains(n)
             || self.module.package_enum_members.contains_key(n)
             || self.module.packed_struct_fields.contains_key(n)
-            || self.module.associative_arrays.contains_key(n)
+            || self.has_assoc_entry(n)
             || self.active_union_tag.contains_key(n)
             || self.tagged_union_dt_of_name(n).is_some()
             || self.dyn_name_lookup(n).is_some()
@@ -623,7 +623,7 @@ impl Simulator {
         if self.module.packages.contains(n)
             || self.module.classes.contains_key(n)
             || self.module.dynamic_arrays.contains(n)
-            || self.module.associative_arrays.contains_key(n)
+            || self.has_assoc_entry(n)
             || self.module.arrays.contains_key(n)
             || self.coll_member_possible(n)
             || self.iface_alias_for(n).is_some()
@@ -772,7 +772,7 @@ impl Simulator {
         !(self.module.arrays.contains_key(&*r)
             || self.module.arrays_2d.contains_key(&*r)
             || self.module.arrays_nd.contains_key(&*r)
-            || self.module.associative_arrays.contains_key(&*r))
+            || self.has_assoc_entry(&*r))
     }
 
     /// Whether the comparison operand `e` may be an unpacked aggregate: not

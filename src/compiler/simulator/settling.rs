@@ -928,7 +928,7 @@ impl Simulator {
                         && !self.module.dynamic_arrays.contains(&dst)
                         && !self.module.arrays.contains_key(&dst)
                         && !self.names_nd_subarray(&dst)
-                        && !self.module.associative_arrays.contains_key(&dst)
+                        && !self.has_assoc_entry(&dst)
                     {
                         self.pending_ret_struct = None;
                         let v = self.eval_expr(rhs);

@@ -764,9 +764,135 @@ impl Simulator {
         fitted
     }
 
-    /// Read a scalar element from `assoc_tables[name]`.
+    /// Parse a top-level class instance collection name (`<handle>#<member>`,
+    /// excluding nested `[` / `.` sub-elements and `::` statics) into
+    /// `(handle, coll_slot)` when the instance's `ClassLayout` assigns it a slot.
+    #[inline]
+    pub(super) fn parse_class_coll_slot(&self, name: &str) -> Option<(usize, u16)> {
+        if !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let (h_str, member) = name.split_once('#')?;
+        if member
+            .as_bytes()
+            .iter()
+            .any(|&b| b == b'[' || b == b'.' || b == b':')
+        {
+            return None;
+        }
+        let handle = h_str.parse::<usize>().ok()?;
+        let inst = self.heap.get(handle)?.as_deref()?;
+        let slot = inst.layout.as_deref()?.coll_slot_of(member)?;
+        Some((handle, slot))
+    }
+
+    /// Parse a top-level slotted class associative array `<handle>#<member>`
+    /// into `(handle, coll_slot, is_string_key)`.
+    #[inline]
+    pub(super) fn parse_class_assoc_slot(&self, name: &str) -> Option<(usize, u16, bool)> {
+        let (handle, slot) = self.parse_class_coll_slot(name)?;
+        let def = &self.heap[handle].as_deref()?.layout.as_deref()?.coll_slots[slot as usize];
+        match def.kind {
+            CollSlotKind::Assoc { is_string_key } => Some((handle, slot, is_string_key)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn slotted_assoc_info(&self, name: &str) -> Option<bool> {
+        self.parse_class_assoc_slot(name).map(|(_, _, s)| s)
+    }
+
+    /// Drop-in replacement for `self.module.associative_arrays.contains_key(name)`
+    /// that also recognizes slotted per-object class associative arrays without
+    /// registering them in `module.associative_arrays`.
+    #[inline]
+    pub(super) fn has_assoc_entry(&self, name: &str) -> bool {
+        self.module.associative_arrays.contains_key(name)
+            || self.slotted_assoc_info(name).is_some()
+    }
+
+    /// Drop-in replacement for `self.module.associative_arrays.get(name).copied()`
+    /// that also recognizes slotted per-object class associative arrays.
+    #[inline]
+    pub(super) fn assoc_string_keyed_opt(&self, name: &str) -> Option<bool> {
+        self.module
+            .associative_arrays
+            .get(name)
+            .copied()
+            .or_else(|| self.slotted_assoc_info(name))
+    }
+
+    /// Whether any associative array exists in the simulation (module/local or
+    /// class-declared). Replaces `!self.module.associative_arrays.is_empty()`
+    /// fast-path guards now that slotted class AAs stay off the global map.
+    #[inline]
+    pub(super) fn has_any_assoc_arrays(&self) -> bool {
+        !self.module.associative_arrays.is_empty()
+            || !self.class_member_names().assoc_props.is_empty()
+    }
+
+    /// Whether any `AssocTable` may exist (in `self.assoc_tables` or in a
+    /// `ClassInstance::collections` slot).
+    #[inline]
+    pub(super) fn has_any_assoc_tables(&self) -> bool {
+        !self.assoc_tables.is_empty() || !self.class_member_names().assoc_props.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn assoc_table(&self, name: &str) -> Option<&AssocTable> {
+        if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
+            return self.heap[h].as_deref()?.assoc_coll(slot);
+        }
+        self.assoc_tables.get(name)
+    }
+
+    #[inline]
+    pub(super) fn assoc_table_mut(&mut self, name: &str) -> Option<&mut AssocTable> {
+        if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
+            return self.heap[h].as_deref_mut()?.assoc_coll_mut(slot);
+        }
+        self.assoc_tables.get_mut(name)
+    }
+
+    #[inline]
+    pub(super) fn assoc_table_or_default(&mut self, name: &str) -> &mut AssocTable {
+        if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
+            return self.heap[h]
+                .as_deref_mut()
+                .expect("live handle")
+                .assoc_coll_or_default(slot);
+        }
+        class_metadata!(self.assoc_tables, entry(name.to_string())).or_default()
+    }
+
+    #[inline]
+    pub(super) fn assoc_table_remove(&mut self, name: &str) -> Option<AssocTable> {
+        if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
+            return self.heap[h].as_deref_mut()?.take_assoc_coll(slot);
+        }
+        class_metadata!(self.assoc_tables, remove(name))
+    }
+
+    #[inline]
+    pub(super) fn assoc_table_insert(&mut self, name: String, table: AssocTable) {
+        if let Some((h, slot, _)) = self.parse_class_assoc_slot(&name) {
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                inst.set_assoc_coll(slot, table);
+            }
+            return;
+        }
+        class_metadata!(self.assoc_tables, insert(name, table));
+    }
+
+    #[inline]
+    pub(super) fn assoc_table_contains(&self, name: &str) -> bool {
+        self.assoc_table(name).is_some()
+    }
+
+    /// Read a scalar element from `name`'s associative table.
     pub(super) fn assoc_get_scalar(&self, name: &str, key: &AssocKey) -> Option<Value> {
-        let entry = self.assoc_tables.get(name)?.entries.get(key)?;
+        let entry = self.assoc_table(name)?.entries.get(key)?;
         match entry {
             AssocEntry::Scalar(v) => Some(v.clone()),
             AssocEntry::Compound(elem) => self.get_signal_value_by_name(elem),
@@ -775,7 +901,7 @@ impl Simulator {
 
     /// Compatibility lookup by canonical key string (`key.to_canon_string()`).
     pub(super) fn assoc_get_by_canon(&self, name: &str, canon: &str) -> Option<Value> {
-        if let Some(table) = self.assoc_tables.get(name) {
+        if let Some(table) = self.assoc_table(name) {
             if let Some(val) = table
                 .entries
                 .iter()
@@ -832,11 +958,10 @@ impl Simulator {
         Some(AssocKey::Str(decode_name_key(canon).into_owned()))
     }
 
-    /// Insert or update an element in `assoc_tables[name]` addressed by canonical key string.
+    /// Insert or update an element in `name`'s associative table addressed by canonical key string.
     pub(super) fn assoc_set_by_canon(&mut self, name: &str, canon: &str, val: Value) -> bool {
         let existing_key = self
-            .assoc_tables
-            .get(name)
+            .assoc_table(name)
             .and_then(|t| t.entries.keys().find(|k| k.to_canon_string() == canon).cloned());
         let Some(key) = existing_key.or_else(|| self.assoc_key_from_canon(name, canon)) else {
             return false;
@@ -855,17 +980,16 @@ impl Simulator {
                 break;
             }
             let canon = &rest[..rest.len() - 1];
-            if !self.is_associative_array(parent) && !self.assoc_tables.contains_key(parent) {
+            if !self.is_associative_array(parent) && !self.assoc_table_contains(parent) {
                 break;
             }
             let Some(pkey) = self.assoc_key_from_canon(parent, canon) else {
                 break;
             };
             let parent_was_empty = self
-                .assoc_tables
-                .get(parent)
+                .assoc_table(parent)
                 .is_none_or(|t| t.entries.is_empty());
-            let table = class_metadata!(self.assoc_tables, entry(parent.to_string())).or_default();
+            let table = self.assoc_table_or_default(parent);
             table
                 .entries
                 .entry(pkey)
@@ -877,13 +1001,12 @@ impl Simulator {
         }
     }
 
-    /// Insert or update a scalar AA element in `assoc_tables[name]`. Returns whether changed.
+    /// Insert or update a scalar AA element in `name`'s associative table. Returns whether changed.
     pub(super) fn assoc_set_scalar(&mut self, name: &str, key: AssocKey, val: Value) -> bool {
         let was_empty = self
-            .assoc_tables
-            .get(name)
+            .assoc_table(name)
             .is_none_or(|t| t.entries.is_empty());
-        let table = class_metadata!(self.assoc_tables, entry(name.to_string())).or_default();
+        let table = self.assoc_table_or_default(name);
         let changed = table.entries.get(&key) != Some(&AssocEntry::Scalar(val.clone()));
         table.entries.insert(key, AssocEntry::Scalar(val));
         if was_empty && (self.assoc_elem_colls.contains(name) || name.contains("].")) {
@@ -898,10 +1021,9 @@ impl Simulator {
     /// Record a compound AA element (`struct` / nested collection) whose children live under `prefix`.
     pub(super) fn assoc_mark_compound(&mut self, name: &str, key: AssocKey, prefix: String) {
         let was_empty = self
-            .assoc_tables
-            .get(name)
+            .assoc_table(name)
             .is_none_or(|t| t.entries.is_empty());
-        let table = class_metadata!(self.assoc_tables, entry(name.to_string())).or_default();
+        let table = self.assoc_table_or_default(name);
         table
             .entries
             .entry(key)
@@ -968,8 +1090,7 @@ impl Simulator {
     /// Delete one key from associative array `name`. Returns `true` if removed.
     pub(super) fn assoc_delete_key(&mut self, name: &str, key: &AssocKey) -> bool {
         let removed = self
-            .assoc_tables
-            .get_mut(name)
+            .assoc_table_mut(name)
             .and_then(|t| t.entries.remove(key));
         let canon = key.to_canon_string();
         let legacy_key = Self::name_with_key(name, &canon);
@@ -984,8 +1105,8 @@ impl Simulator {
             self.widths.remove(&legacy_key);
         }
         let had_nested = self.module.dynamic_arrays.contains(&legacy_key)
-            || self.module.associative_arrays.contains_key(&legacy_key)
-            || self.assoc_tables.contains_key(&legacy_key)
+            || self.has_assoc_entry(&legacy_key)
+            || self.assoc_table_contains(&legacy_key)
             || self.signals.any_key_with_prefix(&dot)
             || self.signals.any_key_with_prefix(&brk);
         if had_nested || (removed.is_none() && super::heap_gc::StorageOwner::of(name).is_some()) {
@@ -1011,7 +1132,7 @@ impl Simulator {
                 self.detach_all_qrefs(&q);
             }
         }
-        let compound_prefixes: Vec<String> = if let Some(table) = self.assoc_tables.get_mut(name) {
+        let compound_prefixes: Vec<String> = if let Some(table) = self.assoc_table_mut(name) {
             let old = std::mem::take(&mut table.entries);
             if clear_default {
                 table.evaluated_default = None;
@@ -1056,7 +1177,7 @@ impl Simulator {
 
     /// Number of populated top-level keys in associative array `name` (`O(1)` via `BTreeMap`).
     pub(super) fn assoc_len(&self, name: &str) -> usize {
-        if let Some(t) = self.assoc_tables.get(name) {
+        if let Some(t) = self.assoc_table(name) {
             if !t.entries.is_empty() {
                 return t.entries.len();
             }
@@ -1083,8 +1204,7 @@ impl Simulator {
     /// Evaluate (once) and return any explicit `default:` value on associative array `name` (§7.9.11).
     pub(super) fn assoc_default_val(&mut self, name: &str) -> Option<Value> {
         if let Some(v) = self
-            .assoc_tables
-            .get(name)
+            .assoc_table(name)
             .and_then(|t| t.evaluated_default.clone())
         {
             return Some(v);
@@ -1093,9 +1213,7 @@ impl Simulator {
             && let Some(v) = self.class_assoc_defaults.get(name).cloned()
         {
             let fitted = self.fit_assoc_elem_val(name, v);
-            class_metadata!(self.assoc_tables, entry(name.to_string()))
-                .or_default()
-                .evaluated_default = Some(fitted.clone());
+            self.assoc_table_or_default(name).evaluated_default = Some(fitted.clone());
             return Some(fitted);
         }
         if let Some(def_expr) = self.module.assoc_defaults.get(name).cloned() {
@@ -1104,9 +1222,7 @@ impl Simulator {
                 _ => self.eval_expr(&def_expr),
             };
             let fitted = self.fit_assoc_elem_val(name, v);
-            class_metadata!(self.assoc_tables, entry(name.to_string()))
-                .or_default()
-                .evaluated_default = Some(fitted.clone());
+            self.assoc_table_or_default(name).evaluated_default = Some(fitted.clone());
             return Some(fitted);
         }
         None
@@ -1230,8 +1346,7 @@ impl Simulator {
         su: &crate::ast::types::StructUnionType,
     ) {
         let already_exists = self
-            .assoc_tables
-            .get(base)
+            .assoc_table(base)
             .is_some_and(|t| t.entries.contains_key(&key))
             || self.signals.contains_key(elem_prefix);
         let mut string_leaves = HashSet::default();

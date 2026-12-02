@@ -351,6 +351,56 @@ impl ClassInstanceExtra {
     }
 }
 
+/// Declared metadata for a per-object collection slot on [`ClassLayout`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum CollSlotKind {
+    /// Per-instance associative array (`T aa[K]`).
+    Assoc {
+        is_string_key: bool,
+    },
+    /// Plain 1-D queue (`T q[$]` or `T q[$:max]`).
+    Queue {
+        elem_width: u32,
+        max_size: Option<usize>,
+        is_signed: bool,
+    },
+    /// Plain 1-D dynamic array (`T da[]`).
+    DynArray {
+        elem_width: u32,
+        is_signed: bool,
+    },
+    /// Plain 1-D fixed-size unpacked array (`T arr[lo:hi]`).
+    Fixed1D {
+        lo: i64,
+        hi: i64,
+        elem_width: u32,
+        fill: Value,
+    },
+}
+
+/// One collection member assigned a dense `u16` slot in [`ClassLayout::coll_slots`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CollSlotDef {
+    pub(super) name: String,
+    pub(super) kind: CollSlotKind,
+}
+
+/// Per-object storage for one slotted class collection member.
+/// Untouched collections stay [`ObjectCollection::Empty`] (and the owning
+/// `ClassInstance::collections` box stays `None` until first write, so `new()`
+/// allocates nothing for collections).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) enum ObjectCollection {
+    #[default]
+    Empty,
+    Assoc(Box<super::assoc_store::AssocTable>),
+    Seq(VecDeque<Value>),
+    Fixed {
+        lo: i64,
+        elems: Box<[Value]>,
+    },
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: ClassName,
@@ -359,16 +409,20 @@ pub(super) struct ClassInstance {
     /// Precomputed slot layout this instance was built under (resolved from its
     /// leaf class + params). `None` only for stubs/container shells that never
     /// got an `InstTemplate` (mailboxes, struct aggregates). Not serialized:
-    /// checkpoint save temporarily flushes slotted fields into `properties`,
-    /// and restore reconstructs `fields` from it.
+    /// checkpoint restore reattaches it from `inst_template`.
     #[serde(skip)]
     pub(super) layout: Option<std::rc::Rc<ClassLayout>>,
     /// The single source of truth for SCALAR instance properties that occupy
     /// a `ClassLayout` slot: `fields[i]` holds slot `i`. Keys NOT in the
     /// layout (value/localparams, unpacked-struct `.<member>` cells) stay in
-    /// `properties`. Not serialized — restored from `properties`.
-    #[serde(skip)]
+    /// `properties`. Serialized directly in checkpoints; `layout` is reattached
+    /// on restore.
     pub(super) fields: Box<[Value]>,
+    /// Lazily allocated per-object storage for slotted collection members
+    /// (`ClassLayout::coll_slots`). Thin 8-byte pointer keeps `ClassInstance`
+    /// within a single 64-byte cache line and costs zero heap allocations on
+    /// `new()` until a collection is written.
+    pub(super) collections: Option<Box<Vec<ObjectCollection>>>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -468,12 +522,24 @@ pub(super) struct ClassLayout {
     pub(super) write_bits: Vec<u64>,
     /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
     pub(super) fits: Vec<SlotFit>,
+    /// Slotted per-object collection members (associative arrays, plain 1-D
+    /// queues/dynamic arrays, and plain 1-D fixed arrays), indexed by dense
+    /// `u16` slot in `ClassInstance::collections`.
+    pub(super) coll_slots: Vec<CollSlotDef>,
 }
 
 impl ClassLayout {
     #[inline]
     pub(super) fn slot_of(&self, key: &str) -> Option<u16> {
         self.keys.iter().position(|k| k == key).map(|i| i as u16)
+    }
+
+    #[inline]
+    pub(super) fn coll_slot_of(&self, name: &str) -> Option<u16> {
+        self.coll_slots
+            .iter()
+            .position(|c| c.name == name)
+            .map(|i| i as u16)
     }
 }
 
@@ -483,6 +549,7 @@ pub(super) struct PropSnapshot {
     class: Option<Rc<ClassLayout>>,
     fields: Box<[Value]>,
     properties: Option<Box<PropMap>>,
+    collections: Option<Box<Vec<ObjectCollection>>>,
 }
 
 impl ClassInstance {
@@ -505,7 +572,91 @@ impl ClassInstance {
             extra,
             layout: None,
             fields: Box::new([]),
+            collections: None,
         }
+    }
+
+    #[inline]
+    pub(super) fn coll_slot_def(&self, name: &str) -> Option<(u16, &CollSlotDef)> {
+        let layout = self.layout.as_deref()?;
+        let slot = layout.coll_slot_of(name)?;
+        Some((slot, &layout.coll_slots[slot as usize]))
+    }
+
+    #[inline]
+    pub(super) fn coll_at(&self, slot: u16) -> Option<&ObjectCollection> {
+        self.collections.as_deref()?.get(slot as usize)
+    }
+
+    #[inline]
+    pub(super) fn coll_at_mut(&mut self, slot: u16) -> Option<&mut ObjectCollection> {
+        self.collections.as_deref_mut()?.get_mut(slot as usize)
+    }
+
+    #[inline]
+    pub(super) fn ensure_coll_slot(&mut self, slot: u16) -> &mut ObjectCollection {
+        let n = self
+            .layout
+            .as_deref()
+            .map_or(slot as usize + 1, |l| l.coll_slots.len().max(slot as usize + 1));
+        let colls = self
+            .collections
+            .get_or_insert_with(|| Box::new(vec![ObjectCollection::Empty; n]));
+        if colls.len() < n {
+            colls.resize_with(n, Default::default);
+        }
+        &mut colls[slot as usize]
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll(&self, slot: u16) -> Option<&super::assoc_store::AssocTable> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Assoc(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll_mut(
+        &mut self,
+        slot: u16,
+    ) -> Option<&mut super::assoc_store::AssocTable> {
+        match self.coll_at_mut(slot)? {
+            ObjectCollection::Assoc(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll_or_default(
+        &mut self,
+        slot: u16,
+    ) -> &mut super::assoc_store::AssocTable {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Assoc(_)) {
+            *entry = ObjectCollection::Assoc(Box::default());
+        }
+        match entry {
+            ObjectCollection::Assoc(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_assoc_coll(&mut self, slot: u16) -> Option<super::assoc_store::AssocTable> {
+        let entry = self.coll_at_mut(slot)?;
+        if !matches!(entry, ObjectCollection::Assoc(_)) {
+            return None;
+        }
+        match std::mem::take(entry) {
+            ObjectCollection::Assoc(t) => Some(*t),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_assoc_coll(&mut self, slot: u16, table: super::assoc_store::AssocTable) {
+        *self.ensure_coll_slot(slot) = ObjectCollection::Assoc(Box::new(table));
     }
 
     #[inline]
@@ -644,6 +795,7 @@ impl ClassInstance {
             class: self.layout.clone(),
             fields: self.fields.clone(),
             properties: self.properties.clone(),
+            collections: self.collections.clone(),
         }
     }
 
@@ -657,6 +809,7 @@ impl ClassInstance {
         }
         self.fields = snap.fields.clone();
         self.properties = snap.properties.clone();
+        self.collections = snap.collections.clone();
     }
 
     /// Yield every `(key, &value)` property the instance owns, in slot order
@@ -1100,6 +1253,7 @@ mod tests {
                 name_bit("v"),
             ],
             fits: vec![SlotFit::Dynamic; 4],
+            coll_slots: Vec::new(),
         };
         // Shadowed Base::v must wake the SAME waiters as the unqualified name.
         assert_eq!(layout.write_bits[1], name_bit("v"));
@@ -1136,6 +1290,7 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            coll_slots: Vec::new(),
         };
         // A real object: layout attached, fields seeded from the defaults.
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -1176,6 +1331,7 @@ mod tests {
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
             fits: vec![SlotFit::Dynamic; 2],
+            coll_slots: Vec::new(),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -1252,6 +1408,7 @@ mod tests {
                 },
                 SlotFit::Dynamic,
             ],
+            coll_slots: Vec::new(),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -1288,13 +1445,14 @@ mod tests {
     #[test]
     fn class_instance_header_fits_single_cache_line() {
         assert!(
-            std::mem::size_of::<ClassInstance>() <= 56,
-            "ClassInstance grew to {} bytes (> 56 B)",
+            std::mem::size_of::<ClassInstance>() <= 64,
+            "ClassInstance grew to {} bytes (> 64 B)",
             std::mem::size_of::<ClassInstance>()
         );
         let obj = ClassInstance::shell("Simple", String::new());
         assert!(obj.properties.is_none());
         assert!(obj.extra.is_none());
+        assert!(obj.collections.is_none());
         assert_eq!(obj.creation_scope(), "");
         assert!(obj.spec().is_none());
         assert!(obj.type_bindings().is_empty());
@@ -1320,6 +1478,7 @@ mod tests {
                     is_two_state: true,
                 },
             ],
+            coll_slots: Vec::new(),
         });
         let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();

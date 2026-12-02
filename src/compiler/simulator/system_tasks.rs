@@ -2183,7 +2183,7 @@ impl Simulator {
     pub(super) fn is_collection_store(&self, name: &str) -> bool {
         self.module.queue_vars.contains(name)
             || self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
             || self.module.arrays.contains_key(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
@@ -2390,7 +2390,7 @@ impl Simulator {
             || bare.is_some_and(|b| b != n && decl_is_string(b));
         let dims = if self.module.queue_vars.contains(n)
             || self.module.dynamic_arrays.contains(n)
-            || self.module.associative_arrays.contains_key(n)
+            || self.has_assoc_entry(n)
         {
             1
         } else {

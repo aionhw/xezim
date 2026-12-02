@@ -2621,7 +2621,7 @@ impl Simulator {
                 let unpacked = |name: &str| {
                     self.module.arrays.contains_key(name)
                         || self.module.dynamic_arrays.contains(name)
-                        || self.module.associative_arrays.contains_key(name)
+                        || self.has_assoc_entry(name)
                 };
                 if unpacked(&name) || scoped.as_deref().is_some_and(unpacked) {
                     return None;
@@ -3560,7 +3560,7 @@ impl Simulator {
     fn event_struct_collection(&self, name: &str) -> bool {
         self.module.dynamic_arrays.contains(name)
             || self.module.queue_vars.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
     }
 
     /// §11.2.1: every value operand of a fixed element index must be constant.
@@ -4995,7 +4995,7 @@ impl Simulator {
     pub(super) fn unpacked_dims_of(&self, bn: &str) -> usize {
         if self.module.queue_vars.contains(bn)
             || self.module.dynamic_arrays.contains(bn)
-            || self.module.associative_arrays.contains_key(bn)
+            || self.has_assoc_entry(bn)
         {
             return 0;
         }

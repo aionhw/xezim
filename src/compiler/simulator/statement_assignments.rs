@@ -552,7 +552,7 @@ impl Simulator {
                 || self.module.arrays_2d.contains_key(&*root_name)
                 || self.module.arrays_nd.contains_key(&*root_name)
                 || self.module.dynamic_arrays.contains(&*root_name)
-                || self.module.associative_arrays.contains_key(&*root_name)
+                || self.has_assoc_entry(&*root_name)
             {
                 return false;
             }
@@ -960,7 +960,7 @@ impl Simulator {
         // whole element: its entries are copied into it.
         // Evaluated as one value, the element kept no entries.
         let assoc_srcs: Vec<Option<String>> =
-            if self.module.associative_arrays.is_empty() {
+            if !self.has_any_assoc_arrays() {
                 Vec::new()
             } else {
                 items.iter().map(|e| self.assoc_value_operand(e)).collect()
@@ -1292,7 +1292,7 @@ impl Simulator {
         // spreading it member-wise would drop every element's leaves.
         if self.module.dynamic_arrays.contains(&dst)
             || self.module.arrays.contains_key(&dst)
-            || self.module.associative_arrays.contains_key(&dst)
+            || self.has_assoc_entry(&dst)
         {
             return (dst, None);
         }
@@ -2613,7 +2613,7 @@ impl Simulator {
                     // its declared type is the element's. The collection
                     // copies below own it.
                     let whole_coll = |sim: &Self, n: &str| {
-                        sim.module.associative_arrays.contains_key(n)
+                        sim.has_assoc_entry(n)
                             || sim.module.dynamic_arrays.contains(n)
                             || sim.module.arrays.contains_key(n)
                             || sim.names_nd_subarray(n)
@@ -2790,7 +2790,7 @@ impl Simulator {
                 let dst_is_collection = self.module.dynamic_arrays.contains(&dst)
                     || self.module.arrays.contains_key(&dst)
                     || self.names_nd_subarray(&dst)
-                    || self.module.associative_arrays.contains_key(&dst);
+                    || self.has_assoc_entry(&dst);
                 // Freeze only after the destination is known to be a struct;
                 // rejected speculative probes must not execute selectors. The
                 // LHS was already frozen by the assignment-entry path above.
@@ -2823,7 +2823,7 @@ impl Simulator {
                     && !self.module.dynamic_arrays.contains(&dst)
                     && !self.module.arrays.contains_key(&dst)
                     && !self.names_nd_subarray(&dst)
-                    && !self.module.associative_arrays.contains_key(&dst)
+                    && !self.has_assoc_entry(&dst)
                 {
                     self.assign_struct_memberwise(lvalue, rvalue, &su, 0);
                     self.settle_after_proc_write();
@@ -3684,13 +3684,13 @@ impl Simulator {
         // §7.9.9 / §7.10.2.5: a whole associative-array copy with a plain
         // variable on one side, or a popped associative element (see
         // `assoc_copy_with_plain_side`).
-        if !self.module.associative_arrays.is_empty()
+        if self.has_any_assoc_arrays()
             && (formal_operand
             || l_assoc.is_some() != r_assoc.is_some()
             // §7.9.9: plain associative assignment replaces all entries too.
             || (l_assoc.is_none() && r_assoc.is_none()
                 && matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.len() == 1
-                    && self.module.associative_arrays.contains_key(
+                    && self.has_assoc_entry(
                         self.dyn_name_lookup(&h.path[0].name.name).unwrap_or(&h.path[0].name.name)))
                 && matches!(&rvalue.kind, ExprKind::Ident(_)))
             || matches!(

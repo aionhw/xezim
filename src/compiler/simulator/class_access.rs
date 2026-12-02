@@ -403,7 +403,7 @@ impl Simulator {
             || self.module.arrays_2d.contains_key(&q)
             || self.module.arrays_nd.contains_key(&q)
             || self.module.dynamic_arrays.contains(&q)
-            || self.module.associative_arrays.contains_key(&q))
+            || self.has_assoc_entry(&q))
         .then_some(q)
     }
 
@@ -633,7 +633,7 @@ impl Simulator {
                 || self.module.arrays_2d.contains_key(raw.as_str())
                 || self.module.arrays_nd.contains_key(raw.as_str())
                 || self.module.dynamic_arrays.contains(raw.as_str())
-                || self.module.associative_arrays.contains_key(raw.as_str())
+                || self.has_assoc_entry(raw.as_str())
                 || self.module.struct_members.contains_key(raw.as_str())
             {
                 let _ = hier.cached_resolved_name.set(raw.clone());
@@ -778,7 +778,7 @@ impl Simulator {
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
             || self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+            || self.has_assoc_entry(name)
             || self.module.struct_members.contains_key(name)
     }
 
@@ -910,7 +910,7 @@ impl Simulator {
                         || self.module.arrays_2d.contains_key(bound.as_ref())
                         || self.module.arrays_nd.contains_key(bound.as_ref())
                         || self.module.dynamic_arrays.contains(bound.as_ref())
-                        || self.module.associative_arrays.contains_key(bound.as_ref())
+                        || self.has_assoc_entry(bound.as_ref())
                         || self.module.struct_members.contains_key(bound.as_ref())
                         || self.module.functions.contains_key(bound.as_ref())
                         || self.module.tasks.contains_key(bound.as_ref())
@@ -935,7 +935,7 @@ impl Simulator {
                     || self.module.arrays_nd.contains_key(&raw)
                     || self.module.dynamic_arrays.contains(&raw)
                     || self.module.queue_vars.contains(&raw)
-                    || self.module.associative_arrays.contains_key(&raw)
+                    || self.has_assoc_entry(&raw)
                     || self.module.struct_members.contains_key(&raw)
                     || self.module.functions.contains_key(&raw)
                     || self.module.tasks.contains_key(&raw));

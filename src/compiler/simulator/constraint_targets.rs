@@ -870,7 +870,7 @@ impl Simulator {
     /// The populated keys of an associative-array member, in numeric (or
     /// lexicographic, for string keys) order — the §7.8.4 iteration order.
     pub(super) fn assoc_key_strs(&self, scoped: &str) -> Vec<String> {
-        if let Some(table) = self.assoc_tables.get(scoped)
+        if let Some(table) = self.assoc_table(scoped)
             && !table.entries.is_empty()
         {
             return table

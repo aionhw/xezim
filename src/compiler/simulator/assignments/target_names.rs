@@ -130,7 +130,7 @@ impl Simulator {
                     .map(|shape| (key, shape))
             }) {
                 if query == "$bits" && !self.module.dynamic_arrays.contains(&key)
-                    && !self.module.associative_arrays.contains_key(&key)
+                    && !self.has_assoc_entry(&key)
                     && let Ok(count) = u32::try_from(shape.0.abs_diff(shape.1) + 1)
                     && let Some(total) = shape.2.checked_mul(count)
                 {

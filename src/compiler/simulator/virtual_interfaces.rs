@@ -1196,7 +1196,7 @@ impl Simulator {
                 || self.module.arrays_nd.contains_key(&d)
                 || self.module.dynamic_arrays.contains(&d)
                 || self.module.queue_vars.contains(&d)
-                || self.module.associative_arrays.contains_key(&d)
+                || self.has_assoc_entry(&d)
                 || self
                     .module
                     .var_decl_types
@@ -1280,7 +1280,7 @@ impl Simulator {
             || self.module.arrays_nd.contains_key(&name)
             || self.module.dynamic_arrays.contains(&name)
             || self.module.queue_vars.contains(&name)
-            || self.module.associative_arrays.contains_key(&name)
+            || self.has_assoc_entry(&name)
         {
             return None;
         }
@@ -1422,7 +1422,7 @@ impl Simulator {
                     let store = self.dyn_name_lookup(name).unwrap_or(name);
                     if self.module.arrays.contains_key(store)
                         || self.module.dynamic_arrays.contains(store)
-                        || self.module.associative_arrays.contains_key(store)
+                        || self.has_assoc_entry(store)
                         || self.module.queue_vars.contains(store)
                     {
                         return false;
@@ -4120,7 +4120,7 @@ impl Simulator {
                 .map(|s| s.name.name.as_str())
                 .collect::<Vec<_>>()
                 .join(".");
-            if self.module.associative_arrays.contains_key(&flat)
+            if self.has_assoc_entry(&flat)
                 || self.module.dynamic_arrays.contains(&flat)
                 || self.module.queue_vars.contains(&flat)
                 || self.module.arrays.contains_key(&flat)

@@ -465,7 +465,7 @@ impl Simulator {
                         }
                     }
                     if (self.module.dynamic_arrays.contains(&recv_name)
-                        || self.module.associative_arrays.contains_key(&recv_name)
+                        || self.has_assoc_entry(&recv_name)
                         || self.module.arrays.contains_key(&recv_name))
                         // §8.4/§23.9: in a method, a property of `this`
                         // (`s.q` of a struct property `s`) hides a
@@ -908,7 +908,7 @@ impl Simulator {
             {
                 if let Some(qn) = self.flat_member_name(expr) {
                     if self.module.dynamic_arrays.contains(&qn)
-                        || self.module.associative_arrays.contains_key(&qn)
+                        || self.has_assoc_entry(&qn)
                     {
                         if let Some(res) = self.eval_builtin_method(&qn, mname, args) {
                             return res;
@@ -923,7 +923,7 @@ impl Simulator {
                     // A queue/dyn row, or an associative element of an
                     // array-of-collections class property (`aa[0].exists(k)`).
                     if self.module.dynamic_arrays.contains(&row)
-                        || self.module.associative_arrays.contains_key(&row)
+                        || self.has_assoc_entry(&row)
                     {
                         if let Some(res) = self.eval_builtin_method(&row, mname, args) {
                             return res;
@@ -2133,7 +2133,7 @@ impl Simulator {
                     let root = path[0].name.name.as_str();
                     !self.module.queue_vars.contains(root)
                         && !self.module.dynamic_arrays.contains(root)
-                        && !self.module.associative_arrays.contains_key(root)
+                        && !self.has_assoc_entry(root)
                         && self.class_of_var(root).is_some()
                 })
             {

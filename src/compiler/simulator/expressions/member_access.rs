@@ -471,7 +471,7 @@ impl Simulator {
                     let member_store = (!cont.is_empty()
                         && (self.module.dynamic_arrays.contains(&cont)
                             || self.module.arrays.contains_key(&cont)
-                            || self.module.associative_arrays.contains_key(&cont))
+                            || self.has_assoc_entry(&cont))
                         && self.this_stack.last().copied().flatten().is_some())
                     .then(|| self.instance_assoc_member(&cont))
                     .flatten();
@@ -480,7 +480,7 @@ impl Simulator {
                     } else if !cont.is_empty()
                         && !self.module.dynamic_arrays.contains(&cont)
                         && !self.module.arrays.contains_key(&cont)
-                        && !self.module.associative_arrays.contains_key(&cont)
+                        && !self.has_assoc_entry(&cont)
                         && self
                             .get_signal_value_by_name(&format!("{}.{}", base_flat, member.name))
                             .is_none()

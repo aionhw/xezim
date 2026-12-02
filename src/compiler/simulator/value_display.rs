@@ -378,7 +378,7 @@ impl Simulator {
                     // when the element is a registered collection; otherwise
                     // it renders as the scalar element type.
                     if self.module.dynamic_arrays.contains(&elem)
-                        || self.module.associative_arrays.contains_key(&elem)
+                        || self.has_assoc_entry(&elem)
                         || self.module.arrays.contains_key(&elem)
                     {
                         if let Some(nested) = self.render_p_var(&elem) {
@@ -396,7 +396,7 @@ impl Simulator {
     pub(super) fn render_p_typed(&mut self, name: &str, dt: &DataType) -> String {
         if let Some((base, rest)) = name.rsplit_once('[')
             && rest.ends_with(']')
-            && let Some(table) = self.assoc_tables.get(base)
+            && let Some(table) = self.assoc_table(base)
         {
             let canon = &rest[..rest.len() - 1];
             if let Some(super::assoc_store::AssocEntry::Scalar(v)) = table
@@ -680,7 +680,7 @@ impl Simulator {
             return false;
         };
         self.module.dynamic_arrays.contains(&flat)
-            || self.module.associative_arrays.contains_key(&flat)
+            || self.has_assoc_entry(&flat)
             || self.module.arrays.contains_key(&flat)
             || self.module.arrays_2d.contains_key(&flat)
             || self.module.arrays_nd.contains_key(&flat)
@@ -1406,7 +1406,7 @@ impl Simulator {
         let vname = &h.path[0].name.name;
         if self.module.arrays.contains_key(vname)
             || self.module.dynamic_arrays.contains(vname)
-            || self.module.associative_arrays.contains_key(vname)
+            || self.has_assoc_entry(vname)
         {
             return false;
         }
@@ -1429,7 +1429,7 @@ impl Simulator {
         // it as a single aggregate here.
         if self.module.arrays.contains_key(&vname)
             || self.module.dynamic_arrays.contains(&vname)
-            || self.module.associative_arrays.contains_key(&vname)
+            || self.has_assoc_entry(&vname)
         {
             return None;
         }

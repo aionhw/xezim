@@ -393,7 +393,7 @@ impl Simulator {
                     && !self.module.dynamic_arrays.contains(base_name.as_str())
                     && !self.module.arrays.contains_key(base_name.as_str())
                     && !self.names_nd_subarray(base_name.as_str())
-                    && !self.module.associative_arrays.contains_key(base_name.as_str());
+                    && !self.has_assoc_entry(base_name.as_str());
                 if !base_is_struct {
                     return None;
                 }
@@ -822,7 +822,7 @@ impl Simulator {
         if self.module.arrays.contains_key(root)
             || self.module.dynamic_arrays.contains(root)
             || self.module.queue_vars.contains(root)
-            || self.module.associative_arrays.contains_key(root)
+            || self.has_assoc_entry(root)
             || self
                 .local_stack
                 .last()
@@ -848,7 +848,7 @@ impl Simulator {
         if self.module.arrays.contains_key(root)
             || self.module.dynamic_arrays.contains(root)
             || self.module.queue_vars.contains(root)
-            || self.module.associative_arrays.contains_key(root)
+            || self.has_assoc_entry(root)
             || self
                 .local_stack
                 .last()
@@ -6562,7 +6562,7 @@ impl Simulator {
             let n = cand.as_str();
             if self.module.dynamic_arrays.contains(n)
                 || self.module.queue_vars.contains(n)
-                || self.module.associative_arrays.contains_key(n)
+                || self.has_assoc_entry(n)
                 || self.module.resolved_net_kinds.contains_key(n)
             {
                 return None;

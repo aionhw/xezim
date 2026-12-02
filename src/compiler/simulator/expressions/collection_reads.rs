@@ -76,7 +76,7 @@ impl Simulator {
             || !self.module.var_decl_types.contains_key(&name)
             || self.module.dynamic_arrays.contains(&name)
             || self.module.queue_vars.contains(&name)
-            || self.module.associative_arrays.contains_key(&name)
+            || self.has_assoc_entry(&name)
             || self.module.arrays_2d.contains_key(&name)
             || self.module.arrays_nd.contains_key(&name)
         {

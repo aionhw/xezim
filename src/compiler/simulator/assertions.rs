@@ -3455,7 +3455,7 @@ impl Simulator {
             if let Some(pre) = self.sva_preponed_names.get(name).cloned() {
                 if name.ends_with(']')
                     && let Some((base, rest)) = name.rsplit_once('[')
-                    && self.assoc_tables.contains_key(base)
+                    && self.assoc_table_contains(base)
                 {
                     let canon = &rest[..rest.len() - 1];
                     let live = self.assoc_get_by_canon(base, canon);
@@ -3476,7 +3476,7 @@ impl Simulator {
         for (name, v) in saved.into_iter().rev() {
             if name.ends_with(']')
                 && let Some((base, rest)) = name.rsplit_once('[')
-                && self.assoc_tables.contains_key(base)
+                && self.assoc_table_contains(base)
             {
                 let canon = &rest[..rest.len() - 1];
                 if let Some(v) = v {
@@ -3890,7 +3890,7 @@ impl Simulator {
                     || self.module.arrays_2d.contains_key(&name)
                     || self.module.arrays_nd.contains_key(&name)
                     || self.module.dynamic_arrays.contains(&name)
-                    || self.module.associative_arrays.contains_key(&name)
+                    || self.has_assoc_entry(&name)
                     || self.string_signals.contains(&name)
                 {
                     return;

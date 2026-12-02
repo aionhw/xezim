@@ -57,7 +57,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::mixed_local_two_state, ::tagged_union_strings, ::packed_seg_deps / ::packed_seg_dirty /
 // ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
 // §38.34: Simulator::vpi_puts and ::vpi_put_seq, the pending delayed VPI puts.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2b";
+// §8.3–§8.12: ClassInstance serializes slotted fields and per-object collections directly.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2c";
 
 #[derive(Default)]
 struct Session {
@@ -878,29 +879,45 @@ impl Simulator {
         refill_in_place(&mut self.signal_inline_bits, kept, "signal_inline_bits")
     }
 
-    /// Temporarily mirror every live class instance's slotted `fields` onto its
-    /// `properties` map for keys not already present in `properties`, returning
-    /// `(handle, synced_slots)` so `strip_synced_class_fields_from_properties`
-    /// can restore cleanliness after checkpoint encoding.
-    fn sync_all_class_fields_to_properties(&mut self) -> Vec<(usize, Vec<usize>)> {
-        let mut synced = Vec::new();
+    /// Reattach `ClassLayout` to every restored live class instance that was
+    /// built from an `InstTemplate`, restoring slot-indexed `fields` and
+    /// `collections` access without touching `properties`.
+    fn reattach_class_layouts(&mut self) {
         let len = self.heap.len();
         for handle in 0..len {
-            let Some(Some(inst)) = self.heap.get_mut(handle) else {
+            let Some((cn, fields_len, colls_len)) =
+                self.heap.get(handle).and_then(|o| o.as_deref()).map(|i| {
+                    (
+                        i.class_name.to_string(),
+                        i.fields.len(),
+                        i.collections.as_deref().map(Vec::len),
+                    )
+                })
+            else {
                 continue;
             };
-            let slots = inst.sync_fields_to_properties();
-            if !slots.is_empty() {
-                synced.push((handle, slots));
+            let mut chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>> = Vec::new();
+            let mut cur: Option<&str> = Some(cn.as_str());
+            while let Some(name) = cur {
+                if chain.len() >= 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(name) else {
+                    break;
+                };
+                chain.push(Arc::clone(cd));
+                cur = cd.extends.as_deref();
             }
-        }
-        synced
-    }
-
-    fn strip_synced_class_fields_from_properties(&mut self, synced: Vec<(usize, Vec<usize>)>) {
-        for (handle, slots) in synced {
-            if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.strip_synced_fields_from_properties(&slots);
+            if chain.is_empty() {
+                continue;
+            }
+            let tpl = self.inst_template(&chain);
+            if tpl.property_seed_keys.is_none()
+                && fields_len == tpl.layout.keys.len()
+                && colls_len.is_none_or(|n| n == tpl.layout.coll_slots.len())
+                && let Some(Some(inst)) = self.heap.get_mut(handle)
+            {
+                inst.layout = Some(std::rc::Rc::clone(&tpl.layout));
             }
         }
     }
@@ -919,15 +936,8 @@ impl Simulator {
                 "blocking_cont_cache".into(),
                 enc(&self.checkpoint_cont_cache())?,
             )];
-            // The checkpoint wire format serializes each ClassInstance's
-            // `properties` map (`fields`/`layout` are `#[serde(skip)]`).
-            // Temporarily flush live slot values into `properties` around
-            // encoding so saved checkpoints capture current state, then strip
-            // those temporary entries afterward.
-            let synced = self.sync_all_class_fields_to_properties();
             self.checkpoint_encode_state(&mut out)?;
             self.checkpoint_encode_cells(&mut out)?;
-            self.strip_synced_class_fields_from_properties(synced);
             out.push((
                 "named_block_frames".into(),
                 enc(&self.checkpoint_named_frames())?,
@@ -1041,6 +1051,7 @@ impl Simulator {
                 .map_err(|_| "static_local_first: wrong length".to_string())?;
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             keep_shared(&mut self.module.classes, dec(&b)?);
+            self.reattach_class_layouts();
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             let toggle: Option<code_cov::Toggle> = dec(&b)?;
             if let Some(cov) = self.code_cov.as_mut() {

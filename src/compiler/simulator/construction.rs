@@ -273,12 +273,46 @@ impl Simulator {
             for (prop, &is_str) in &cd.assoc_properties {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                class_metadata!(
-                    self.module.associative_arrays,
-                    insert(n_name.clone(), is_str)
-                );
+                let slotted = self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Assoc { .. }));
+                if !slotted {
+                    class_metadata!(
+                        self.module.associative_arrays,
+                        insert(n_name.clone(), is_str)
+                    );
+                }
                 if let Some(&kw) = self.module.assoc_index_widths.get(&s_name) {
                     class_metadata!(self.module.assoc_index_widths, insert(n_name.clone(), kw));
+                }
+                if slotted {
+                    let s_pre = format!("{}[", s_name);
+                    let has_compound = self
+                        .assoc_table(&s_name)
+                        .is_some_and(|t| {
+                            t.entries
+                                .values()
+                                .any(|e| matches!(e, super::assoc_store::AssocEntry::Compound(_)))
+                        });
+                    let has_legacy_rows = self.signals.any_key_with_prefix(&s_pre);
+                    let has_ext_default = self.class_assoc_defaults.contains_key(&s_name)
+                        || self.module.assoc_defaults.contains_key(&s_name);
+                    if !has_compound && !has_legacy_rows && !has_ext_default {
+                        // Fast path: `src_inst.clone()` already copied the per-object
+                        // `AssocTable` (including `evaluated_default`) in place.
+                        continue;
+                    }
+                    // Clear the cloned slot on `new_handle` before `copy_assoc_entries`
+                    // runs `assoc_clear`, so cloned `Compound` prefixes pointing at
+                    // `src_handle` are never swept from the source object.
+                    if let Some(Some(inst)) = self.heap.get_mut(new_handle)
+                        && let Some((slot, _)) = inst.coll_slot_def(prop)
+                    {
+                        inst.take_assoc_coll(slot);
+                    }
                 }
                 // Preserve row registrations for nested queue/dynamic-array rows before copying.
                 let s_pre = format!("{}[", s_name);
@@ -3100,6 +3134,16 @@ impl Simulator {
         for (ci, cdef) in classes_to_init.iter().enumerate() {
             for (prop, &is_str) in &cdef.assoc_properties {
                 if hidden_collections.contains(prop.as_str()) {
+                    continue;
+                }
+                if instance
+                    .coll_slot_def(prop)
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Assoc { .. }))
+                {
+                    // Slotted per-object associative array: metadata lives on
+                    // `ClassLayout::coll_slots` and entries live lazily inside
+                    // `ClassInstance::collections`, so `new()` does zero global
+                    // map inserts.
                     continue;
                 }
                 class_metadata!(

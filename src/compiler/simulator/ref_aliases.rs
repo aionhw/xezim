@@ -243,7 +243,7 @@ impl Simulator {
             return;
         }
         let bname = bh.path[0].name.name.as_str();
-        if !self.module.associative_arrays.contains_key(bname)
+        if !self.has_assoc_entry(bname)
             || self
                 .local_stack
                 .last()
@@ -259,8 +259,7 @@ impl Simulator {
             return;
         };
         if self
-            .assoc_tables
-            .get(bname)
+            .assoc_table(bname)
             .is_some_and(|t| t.entries.contains_key(&key))
         {
             return;
@@ -360,8 +359,7 @@ impl Simulator {
         if let Some((aname, canon)) = Self::aref_parts(storage) {
             let fitted = self.fit_assoc_elem_val(aname, val.clone());
             let key = self
-                .assoc_tables
-                .get(aname)
+                .assoc_table(aname)
                 .and_then(|t| t.entries.keys().find(|k| k.to_canon_string() == canon).cloned());
             if let Some(ak) = key {
                 let changed = self.assoc_set_scalar(aname, ak, fitted);
@@ -519,7 +517,7 @@ impl Simulator {
         while let ExprKind::Paren(inner) = &arg.kind {
             arg = inner;
         }
-        if !self.module.associative_arrays.is_empty() {
+        if self.has_any_assoc_arrays() {
             self.ref_alloc_assoc_actual(arg);
         }
         if let ExprKind::Index { expr, index } = &arg.kind {
@@ -562,7 +560,7 @@ impl Simulator {
                         !(self.module.arrays.contains_key(flat.as_str())
                             || self.module.dynamic_arrays.contains(flat)
                             || self.module.queue_vars.contains(flat)
-                            || self.module.associative_arrays.contains_key(flat))
+                            || self.has_assoc_entry(flat))
                     });
                 }
             },
@@ -702,7 +700,7 @@ impl Simulator {
         if self.module.arrays.contains_key(flat.as_str())
             || self.module.dynamic_arrays.contains(&flat)
             || self.module.queue_vars.contains(&flat)
-            || self.module.associative_arrays.contains_key(&flat)
+            || self.has_assoc_entry(&flat)
         {
             return None;
         }

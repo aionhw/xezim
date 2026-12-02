@@ -81,7 +81,7 @@ impl Simulator {
         for &(lo, _) in &dims {
             first.push_str(&format!("[{lo}]"));
         }
-        if !self.module.associative_arrays.contains_key(&first)
+        if !self.has_assoc_entry(&first)
             && !self.module.dynamic_arrays.contains(&first)
         {
             return None;
@@ -177,7 +177,7 @@ impl Simulator {
             first.push_str(&format!("[{lo}]"));
         }
         if self.module.dynamic_arrays.contains(&first)
-            || self.module.associative_arrays.contains_key(&first)
+            || self.has_assoc_entry(&first)
             || self.signals.contains_key(&format!("{first}.size"))
         {
             return None;
@@ -981,7 +981,7 @@ impl Simulator {
                         self.module.arrays.get(&an).filter(|&&(lo, hi, _)| {
                             hi >= lo
                                 && !self.module.dynamic_arrays.contains(&an)
-                                && !self.module.associative_arrays.contains_key(&an)
+                                && !self.has_assoc_entry(&an)
                         })
                     {
                         // §12.7.3: a FIXED class-member array iterates its
@@ -1579,8 +1579,7 @@ impl Simulator {
                     let (kw, ks_sign) = self.assoc_index_width_for(&name).unwrap_or((32, false));
                     let struct_dt = self.assoc_struct_key_type(&name);
                     let typed_keys: Option<Vec<super::assoc_store::AssocKey>> = self
-                        .assoc_tables
-                        .get(&*name)
+                        .assoc_table(&*name)
                         .filter(|t| !t.entries.is_empty())
                         .map(|t| t.entries.keys().cloned().collect());
                     if let Some(tkeys) = typed_keys {

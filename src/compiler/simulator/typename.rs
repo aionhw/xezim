@@ -625,7 +625,7 @@ impl Simulator {
         if self.module.dynamic_arrays.contains(base) {
             return vec![TnDim::Unsized];
         }
-        if let Some(&string_keyed) = self.module.associative_arrays.get(base) {
+        if let Some(string_keyed) = self.assoc_string_keyed_opt(base) {
             let key = if string_keyed {
                 "string".to_string()
             } else {

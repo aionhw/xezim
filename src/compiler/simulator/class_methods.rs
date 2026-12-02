@@ -728,6 +728,34 @@ impl Simulator {
                 }
             }
         }
+        // Populate per-object collection slots (leaf-first with `hidden_collections`,
+        // matching `allocate_class_instance` so derived properties hide base ones).
+        let mut coll_slots: Vec<CollSlotDef> = Vec::new();
+        let mut hidden_collections: HashSet<&str> = HashSet::default();
+        for cdef in chain {
+            let mut assoc_names: Vec<(&String, bool)> = cdef
+                .assoc_properties
+                .iter()
+                .filter(|(p, _)| {
+                    !hidden_collections.contains(p.as_str())
+                        && !p
+                            .as_bytes()
+                            .iter()
+                            .any(|&b| b == b'[' || b == b'.' || b == b':')
+                })
+                .map(|(p, &is_str)| (p, is_str))
+                .collect();
+            assoc_names.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (prop, is_string_key) in assoc_names {
+                coll_slots.push(CollSlotDef {
+                    name: prop.clone(),
+                    kind: CollSlotKind::Assoc { is_string_key },
+                });
+            }
+            if chain.len() > 1 {
+                hidden_collections.extend(cdef.properties.keys().map(String::as_str));
+            }
+        }
         let id = self.next_class_id.get();
         self.next_class_id.set(id.wrapping_add(1));
         ClassLayout {
@@ -737,6 +765,7 @@ impl Simulator {
             defaults,
             write_bits,
             fits,
+            coll_slots,
         }
     }
 
