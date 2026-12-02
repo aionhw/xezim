@@ -2615,6 +2615,32 @@ impl Simulator {
                 return value;
             }
 
+            // When `C` is a typedef alias (e.g. `typedef base_seq#(T) my_sqr`)
+            // whose class declares no `type_id`, resolve the alias through
+            // `typedef_types` and instantiate the parameterised target. The
+            // plain form `C::type_id::create(...)` is deliberately NOT
+            // intercepted here so it reaches the real UVM factory, which
+            // applies type and instance overrides and counts their use.
+            if len >= 3
+                && path[len - 1].name.name == "create"
+                && path[len - 2].name.name == "type_id"
+            {
+                let class_name = path[len - 3].name.name.clone();
+                if let Some(DataType::TypeReference {
+                    name, type_args, ..
+                }) = self.module.typedef_types.get(&class_name).cloned()
+                {
+                    if let Some(class_def) = self.module.classes.get(&name.name.name).cloned() {
+                        let ta: Option<&[Expression]> = if type_args.is_empty() {
+                            None
+                        } else {
+                            Some(&type_args)
+                        };
+                        return self.instantiate_class_with_type_args(&class_def, args, ta);
+                    }
+                }
+            }
+
             // §6.19.6: enum method with ARGS through a scoped/flattened path —
             // `P::e.next(1)` flattens to `[P, e, next]`. The no-parens form is
             // handled at the hier-read site; the CALL form fell through to the
