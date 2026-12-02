@@ -4959,6 +4959,16 @@ impl Simulator {
         if self.signal_is_string.get(id).copied().unwrap_or(false) && !val.is_real {
             return val.clone();
         }
+        // So does a `string` member cell of an unpacked struct.
+        if width == super::string_members::STRING_CELL_WIDTH
+            && val.width > width
+            && self
+                .id_to_name
+                .get(id)
+                .is_some_and(|n| self.member_text_overflows(n, width, val))
+        {
+            return val.clone();
+        }
         let mut v = if val.is_real {
             Self::real_to_int(val.to_f64(), width)
         } else {

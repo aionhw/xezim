@@ -1272,11 +1272,18 @@ impl Simulator {
         let su = self.unpacked_struct_of(&ret)?;
         suffix.reverse();
         let want = format!("X{}", suffix.concat());
-        let (_, off, w, leaf_is_real) = self
-            .struct_leaf_layout("X", &su)
-            .into_iter()
-            .find(|(k, ..)| *k == want)?;
+        let fields = self.struct_leaf_layout("X", &su);
+        let at = fields.iter().position(|(k, ..)| *k == want)?;
+        let (_, off, w, leaf_is_real) = fields[at].clone();
         let v = self.eval_expr(cur);
+        // §6.16: a `string` member longer than its cell, from the tail.
+        if let Some((_, t)) = self
+            .struct_value_texts(&su, &fields, 1, &v)
+            .into_iter()
+            .find(|(p, _)| *p == at)
+        {
+            return Some(Value::from_string(&t.to_sv_string()));
+        }
         let mut out = v.range_select((off + w - 1) as usize, off as usize);
         // `struct_leaf_layout` already knows which leaves are `real`; that flag
         // was dropped here, so a real member projected out of a call result
@@ -1778,6 +1785,8 @@ impl Simulator {
         let mut any = false;
         let mut res = Value::zero(total);
         let mut off = 0u32;
+        let mut layout: Vec<(String, u32, u32, bool)> = Vec::with_capacity(cells.len());
+        let mut overflow: Vec<(usize, Value)> = Vec::new();
         // Reverse declaration order: the LAST leaf sits at the LSB end.
         for (suffix, w) in cells.iter().rev() {
             let key = format!("{}{}", prop, suffix);
@@ -1786,8 +1795,17 @@ impl Simulator {
                 for b in 0..*w {
                     res.set_bit((off + b) as usize, fv.get_bit(b as usize));
                 }
+                if *w == super::string_members::STRING_CELL_WIDTH && fv.width > *w && !fv.is_real {
+                    overflow.push((layout.len(), fv.clone()));
+                }
             }
+            layout.push((suffix.clone(), off, *w, false));
             off += *w;
+        }
+        // §6.16: a longer `string` member rides in the text tail.
+        if !overflow.is_empty() {
+            let pos = self.struct_string_leaf_positions(&su, &layout, 0);
+            res = Self::append_struct_string_tail(res, total, &pos, &overflow);
         }
         any.then_some(res)
     }
@@ -5468,17 +5486,18 @@ impl Simulator {
                     Some(p) if p.is_real => Value::from_f64(val.to_f64()),
                     Some(p) if val.is_real => Self::real_into_slot(&p, val.to_f64()),
                     Some(p) => {
-                        let mut v = val.resize_for_assign(*w);
+                        let mut v = self.fit_member_cell(key, *w, val);
                         v.is_signed = p.is_signed;
                         v
                     }
-                    None => val.resize_for_assign(*w),
+                    None => self.fit_member_cell(key, *w, val),
                 };
                 self.write_leaf_by_name(key, fitted);
                 self.get_signal_value_by_name(key) != before
             }
             ClassAggRef::Unpacked { handle, key, w } => {
-                let nv = val.resize_for_assign((*w).max(1));
+                // §6.16: a `string` member keeps a longer text whole.
+                let nv = self.fit_member_cell(key, (*w).max(1), val);
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
                     let changed = inst.properties.get(key) != Some(&nv);
                     inst.properties.insert(key.clone(), nv);

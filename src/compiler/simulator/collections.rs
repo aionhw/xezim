@@ -3365,6 +3365,15 @@ impl Simulator {
                 let fitted = match self.frame_get(name) {
                     Some(p) if p.is_real && !val.is_real => Value::from_f64(val.to_f64()),
                     // §6.11.3: the leaf keeps its member's signedness.
+                    // §6.16: a `string` member keeps a longer text whole.
+                    Some(p)
+                        if !p.is_real
+                            && !val.is_real
+                            && p.width > 0
+                            && self.member_text_overflows(name, p.width, &val) =>
+                    {
+                        val
+                    }
                     Some(p) if !p.is_real && !val.is_real && p.width > 0 => {
                         let mut v = val.resize(p.width);
                         v.is_signed = p.is_signed;
@@ -3414,7 +3423,8 @@ impl Simulator {
                 return;
             }
             let w = self.signal_widths[id];
-            let is_str = self.signal_is_string.get(id).copied().unwrap_or(false);
+            let is_str = self.signal_is_string.get(id).copied().unwrap_or(false)
+                || self.member_text_overflows(name, w, &val);
             let mut resized = if is_str {
                 val
             } else {
@@ -3594,7 +3604,15 @@ impl Simulator {
         // it chops the text. This is the path `push_back` takes, so without
         // it a `string q[$]` element was still clamped to 128 characters
         // after scalar strings had been fixed.
-        let is_str = self.signal_is_string.get(id).copied().unwrap_or(false);
+        // §6.16: so does a `string` member cell the elaborator did not flag
+        // (one made at run time), for a text longer than its placeholder.
+        let is_str = self.signal_is_string.get(id).copied().unwrap_or(false)
+            || (w == super::string_members::STRING_CELL_WIDTH
+                && val.width > w
+                && self
+                    .id_to_name
+                    .get(id)
+                    .is_some_and(|n| self.member_text_overflows(n, w, &val)));
         let mut resized = if w == 0 || is_str {
             val
         } else {

@@ -687,6 +687,7 @@ mod signal_width_table;
 pub use signal_width_table::SignalWidths;
 mod statement_assignments;
 mod statements;
+mod string_members;
 mod system_tasks;
 mod time0_effects;
 mod two_state;
@@ -1048,6 +1049,10 @@ pub struct Simulator {
     /// §7.2 unpacked-struct variables for the bytecode compiler's member-wise
     /// struct copy (`BytecodeCompiler::set_unpacked_structs`).
     unpacked_struct_leaves: super::bytecode::UnpackedStructLeaves,
+    /// §6.16, §7.2: member names some unpacked struct declares `string`, each
+    /// with whether another struct declares the name with another type (see
+    /// `string_members.rs`). Built at setup from the design's types.
+    string_member_names: HashMap<String, bool>,
     /// Every signal under each unpacked-struct variable, by the variable's
     /// name (`build_unpacked_struct_sens`): what a whole-struct read depends on.
     unpacked_struct_sens: HashMap<String, Vec<usize>>,

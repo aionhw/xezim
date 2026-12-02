@@ -4576,6 +4576,7 @@ impl Simulator {
             signal_signed: signal_signed_vec,
             signal_real: signal_real_vec,
             unpacked_struct_leaves: HashMap::default(),
+            string_member_names: HashMap::default(),
             unpacked_struct_sens: HashMap::default(),
             signal_two_state,
             signal_gate_driven,
@@ -5754,6 +5755,7 @@ impl Simulator {
             comb_direct_eval: false,
         };
         sim.unpacked_struct_leaves = sim.build_unpacked_struct_leaves();
+        sim.string_member_names = sim.build_string_member_names();
         sim.has_coll_rows = !sim.module.coll_shapes.is_empty()
             || sim
                 .module

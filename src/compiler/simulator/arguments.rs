@@ -1412,12 +1412,21 @@ impl Simulator {
         }
         let mut out = Value::new(total);
         let mut any = false;
-        for (key, off, w, _is_real) in fields {
-            let Some(v) = self.get_signal_value_by_name(&key) else {
+        let mut overflow: Vec<(usize, Value)> = Vec::new();
+        for (i, (key, off, w, is_real)) in fields.iter().enumerate() {
+            let Some(v) = self.get_signal_value_by_name(key) else {
                 continue;
             };
             any = true;
-            Self::copy_leaf_bits(&mut out, off, &v, 0, w);
+            Self::copy_leaf_bits(&mut out, *off, &v, 0, *w);
+            if *w == super::string_members::STRING_CELL_WIDTH && v.width > *w && !is_real {
+                overflow.push((i, v));
+            }
+        }
+        // §6.16: a longer `string` member rides in the text tail.
+        if !overflow.is_empty() {
+            let pos = self.struct_string_leaf_positions(su, &fields, base.len());
+            out = Self::append_struct_string_tail(out, total, &pos, &overflow);
         }
         any.then_some(out)
     }
@@ -1476,7 +1485,8 @@ impl Simulator {
         }
         let mut out = Value::new(total);
         let mut any = false;
-        for (key, off, w, _is_real) in fields {
+        let mut overflow: Vec<(usize, Value)> = Vec::new();
+        for (i, (key, off, w, is_real)) in fields.iter().enumerate() {
             let cell = format!("{}{}", prop, &key[1..]);
             let Some(v) = self
                 .heap
@@ -1488,7 +1498,15 @@ impl Simulator {
                 continue;
             };
             any = true;
-            Self::copy_leaf_bits(&mut out, off, &v, 0, w);
+            Self::copy_leaf_bits(&mut out, *off, &v, 0, *w);
+            if *w == super::string_members::STRING_CELL_WIDTH && v.width > *w && !is_real {
+                overflow.push((i, v));
+            }
+        }
+        // §6.16: a longer `string` member rides in the text tail.
+        if !overflow.is_empty() {
+            let pos = self.struct_string_leaf_positions(su, &fields, 1);
+            out = Self::append_struct_string_tail(out, total, &pos, &overflow);
         }
         any.then_some(out)
     }
@@ -1504,7 +1522,13 @@ impl Simulator {
         if fields.is_empty() {
             return false;
         }
-        for (leaf, off, w, is_real) in fields {
+        let texts = self.struct_value_texts(su, &fields, dst.len(), v);
+        for (i, (leaf, off, w, is_real)) in fields.into_iter().enumerate() {
+            // §6.16: a `string` member longer than its cell, from the tail.
+            if let Some(t) = texts.iter().find(|(p, _)| *p == i).map(|(_, t)| t.clone()) {
+                self.write_leaf_by_name(&leaf, t);
+                continue;
+            }
             let mut mv = Value::new(w);
             Self::copy_leaf_bits(&mut mv, 0, v, off, w);
             if is_real {
@@ -1533,8 +1557,14 @@ impl Simulator {
         v: &Value,
     ) -> Vec<(String, Value)> {
         let fields = self.struct_leaf_layout(base, su);
+        let texts = self.struct_value_texts(su, &fields, base.len(), v);
         let mut out = Vec::with_capacity(fields.len());
-        for (leaf, off, w, is_real) in fields {
+        for (i, (leaf, off, w, is_real)) in fields.into_iter().enumerate() {
+            // §6.16: a `string` member longer than its cell, from the tail.
+            if let Some(t) = texts.iter().find(|(p, _)| *p == i).map(|(_, t)| t.clone()) {
+                out.push((leaf, t));
+                continue;
+            }
             let mut mv = Value::new(w);
             Self::copy_leaf_bits(&mut mv, 0, v, off, w);
             if is_real {
