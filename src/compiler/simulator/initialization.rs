@@ -4537,6 +4537,8 @@ impl Simulator {
             class_prop_struct_neg: std::cell::RefCell::new(HashMap::default()),
             class_prop_struct_cache: std::cell::RefCell::new(HashMap::default()),
             class_packed_layout_cache: std::cell::RefCell::new(HashMap::default()),
+            decl_type_memo: HashMap::default(),
+            decl_type_memo_gen: 0,
             aggregate_type_work: Default::default(),
             decl_param_rows: Default::default(),
             aggregate_type_generation: Default::default(),
