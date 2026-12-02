@@ -3492,6 +3492,20 @@ impl Simulator {
     pub(super) fn sva_note_edges(&mut self) {
         self.sva_edge_counts[0] += self.sva_sites.len() as u64;
         for i in 0..self.sva_sites.len() {
+            // §16.5: no clock event without a clock that moved. A scalar
+            // clock cell whose bit is the one the site saw last cannot have
+            // an edge or a change, and its `iff` is not looked at (#1654).
+            let site = &self.sva_sites[i];
+            if site.events.iter().all(|e| {
+                e.scalar_clock_id.is_some_and(|id| {
+                    self.signal_table[id].get_bit_code(0) == e.previous.get_bit_code(0)
+                })
+            }) {
+                if !site.quiet_disable || !site.attempts.is_empty() || !site.matured.is_empty() {
+                    self.sva_cancel_disabled(i);
+                }
+                continue;
+            }
             self.sva_edge_counts[1] += 1;
             let mut events = std::mem::take(&mut self.sva_sites[i].events);
             let fired = self.sva_events_fired(&mut events);
