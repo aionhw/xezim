@@ -1614,7 +1614,8 @@ impl Simulator {
     /// selects of it resolve: a packed struct's field layout, or the
     /// dimensions of a multidimensional packed array.
     pub(super) fn formal_meta_has_selects(&self, name: &str) -> bool {
-        self.module.packed_struct_fields.contains_key(name)
+        self.module.struct_members.contains_key(name)
+            || self.module.packed_struct_fields.contains_key(name)
             || self.module.packed_signal_elem_widths.contains_key(name)
             || self
                 .module
@@ -1643,17 +1644,15 @@ impl Simulator {
         let frames = std::mem::take(&mut self.task_cleanup);
         for c in &frames {
             for (name, own) in &c.struct_formal_meta {
-                let same = self
-                    .module
-                    .packed_struct_fields
-                    .get(name)
-                    .map(|f| f.as_slice())
-                    == own.packed_fields.as_deref()
+                let same = self.module.struct_members.get(name).map(|m| m.as_slice())
+                    == own.struct_members.as_deref()
                     && self
                         .module
-                        .packed_full_dims
+                        .packed_struct_fields
                         .get(name)
-                        .map(|d| d.as_slice())
+                        .map(|f| f.as_slice())
+                        == own.packed_fields.as_deref()
+                    && self.module.packed_full_dims.get(name).map(|d| d.as_slice())
                         == own.packed_dimensions.as_deref()
                     && self.module.packed_signal_elem_widths.get(name).copied()
                         == own
@@ -1676,7 +1675,7 @@ impl Simulator {
         }
     }
 
-    /// Formal-metadata write barrier: called before any write to the six
+    /// Formal-metadata write barrier: called before any write to the
     /// tables `snapshot_formal_parts` reads, with the written key. Every open
     /// class-method save (see `MetaFrame`) that names the key's base and has
     /// no snapshot yet takes it now.
@@ -1774,6 +1773,7 @@ impl Simulator {
         };
         FormalMetaParts {
             declared_type: self.module.var_decl_types.get_shared(name).cloned(),
+            struct_members: self.module.struct_members.get(name).map(|m| m.to_vec()),
             packed_fields: self
                 .module
                 .packed_struct_fields
@@ -1790,6 +1790,7 @@ impl Simulator {
     pub(super) fn clear_formal_metadata(&mut self, name: &str) {
         self.meta_note(name);
         class_metadata!(self.module.var_decl_types, remove(name));
+        class_metadata!(self.module.struct_members, remove(name));
         class_metadata!(self.module.packed_struct_fields, remove(name));
         self.clear_formal_elem_widths(name);
         class_metadata!(self.module.packed_full_dims, remove(name));
@@ -1978,6 +1979,8 @@ impl Simulator {
             name: name.to_string(),
             parts: FormalMetaParts {
                 declared_type: class_metadata!(self.module.var_decl_types, remove(name)),
+                struct_members: class_metadata!(self.module.struct_members, remove(name))
+                    .map(|m| m.to_vec()),
                 packed_fields: class_metadata!(self.module.packed_struct_fields, remove(name))
                     .map(|f| f.to_vec()),
                 packed_element_widths,
@@ -2041,6 +2044,7 @@ impl Simulator {
             && !m.packed_full_dims.contains_key(name)
             && !m.packed_signal_elem_widths.contains_key(name)
             && !m.packed_struct_fields.contains_key(name)
+            && !m.struct_members.contains_key(name)
         {
             return;
         }
@@ -2147,6 +2151,7 @@ impl Simulator {
                 }
             };
         }
+        put_shared!(struct_members, saved.struct_members);
         put_shared!(packed_struct_fields, saved.packed_fields);
         let mut elem_widths = saved.packed_element_widths;
         if elem_widths.iter().all(|(key, _)| key == name) && !self.elem_base_has_dotted(name) {
@@ -2217,6 +2222,14 @@ impl Simulator {
     ) {
         // `clear_formal_metadata` notes `name` before any write.
         self.clear_formal_metadata(name);
+        if let Some(members) = super::elaborate::struct_member_names(dt, &self.module.typedef_types)
+            && !members.is_empty()
+        {
+            class_metadata!(
+                self.module.struct_members,
+                insert(name.to_string(), members)
+            );
+        }
         class_metadata!(
             self.module.var_decl_types,
             insert(name.to_string(), dt.clone())
