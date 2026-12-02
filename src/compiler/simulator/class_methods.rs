@@ -823,11 +823,14 @@ impl Simulator {
                 .collect();
             fixed_props.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (prop, lo, hi, width) in fixed_props {
-                if let Some((elem_width, _)) =
+                if let Some((elem_width, is_signed)) =
                     self.slottable_1d_seq_meta(cdef, chain, prop, width)
                 {
-                    let (fill, elem_su) = self.class_array_elem_fill(cdef, prop, elem_width);
+                    let (mut fill, elem_su) = self.class_array_elem_fill(cdef, prop, elem_width);
                     if elem_su.is_none() {
+                        if is_signed && !fill.is_real {
+                            fill.is_signed = true;
+                        }
                         coll_slots.push(CollSlotDef {
                             name: prop.clone(),
                             kind: CollSlotKind::Fixed1D {

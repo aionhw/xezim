@@ -3525,10 +3525,9 @@ impl Simulator {
                     // §13.4.1: the shared snapshot holds values already converted by
                     // the callee. Its consumer metadata may describe an earlier call.
                     val
-                } else if !self.signed_class_colls.is_empty()
-                    && !val.is_real
+                } else if !val.is_real
                     && !val.is_signed
-                    && self.signed_class_colls.contains(base)
+                    && self.signed_class_coll(base)
                 {
                     self.fit_signed_class_coll_elem(base, val)
                 } else if !base
