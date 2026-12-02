@@ -2406,6 +2406,179 @@ impl Simulator {
         local
     }
 
+    /// Whether class `start` or a class it extends declares a value parameter
+    /// or a constant (`parameter`/`localparam`) in its body.
+    pub(super) fn class_chain_has_params_or_consts(&self, start: &str) -> bool {
+        let mut cur = Some(start);
+        for _ in 0..64 {
+            let Some(cd) = cur.and_then(|c| self.module.classes.get(c)) else {
+                break;
+            };
+            if !cd.param_defaults.is_empty() {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
+    /// §6.18, §7.4.1, §8.25: `dt`, the declared type of a local or formal of a
+    /// method of a class with value parameters, when it names a typedef of
+    /// the class (or of one it extends) whose packed ranges read those
+    /// parameters or the class's constants: the typedef's type with each such
+    /// range folded to the integers it has for the object the method runs
+    /// on. A select or member read through the declared type evaluates its
+    /// ranges against the design's parameter table, where a class parameter
+    /// is absent (`logic [W-1:0]` is one bit wide there), so the member of an
+    /// element of a queue or array local sat at the wrong place. `None` for
+    /// any other type, or when no range changes.
+    pub(super) fn class_specialized_decl_type(&mut self, dt: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return None;
+        };
+        if name.has_scope() || !type_args.is_empty() || !dimensions.is_empty() {
+            return None;
+        }
+        let Some(Some(ctx)) = self.class_context_stack.last().cloned() else {
+            return None;
+        };
+        if !self.class_chain_has_params_or_consts(&ctx) {
+            return None;
+        }
+        let (owner, target) = self
+            .follow_class_local_typedef(&ctx, dt)
+            .map(|(owner, target)| (owner.to_string(), target.clone()))?;
+        // The values the declaring class's ranges read, as the layout of a
+        // local of this type is sized with them.
+        let mut top: HashMap<String, Value> = HashMap::default();
+        self.populate_class_chain_params(&ctx, &mut top);
+        if let Some(spec_map) = self.class_spec_value_params() {
+            top.extend(spec_map);
+        }
+        if let Some(h) = self.this_stack.last().copied().flatten() {
+            top.extend(self.instance_value_params(h));
+        }
+        if owner != ctx
+            && let Some((base, sig)) = self.current_spec.clone()
+            && let Some(spec) = self.class_typedef_spec_params(&base, &sig, &owner)
+        {
+            top.extend(spec);
+        }
+        // Design parameters the ranges also name.
+        let mut names: Vec<String> = Vec::new();
+        Self::type_dim_idents(&target, 0, &mut names);
+        for n in names {
+            if !top.contains_key(&n)
+                && let Some(v) = self.module.parameters.get(&n)
+            {
+                top.insert(n, v.clone());
+            }
+        }
+        // A target whose ranges are already integers (a class constant folded
+        // where the class was elaborated) is still the type to use: the
+        // design-wide table holds the typedef sized without those constants.
+        Self::fold_packed_ranges(&target, &top).or_else(|| {
+            matches!(
+                target,
+                DataType::Struct(_) | DataType::IntegerVector { .. } | DataType::Implicit { .. }
+            )
+            .then_some(target)
+        })
+    }
+
+    /// `dt` with every packed range that needs `params` to evaluate replaced
+    /// by integer literals (members of a struct included); `None` when no
+    /// range changes.
+    fn fold_packed_ranges(dt: &DataType, params: &HashMap<String, Value>) -> Option<DataType> {
+        use crate::ast::expr::{ExprKind, NumberBase, NumberLiteral, UnaryOp};
+        use crate::ast::types::PackedDimension;
+        let lit = |n: i64, span: crate::ast::Span| {
+            let num = Expression::new(
+                ExprKind::Number(NumberLiteral::Integer {
+                    size: None,
+                    signed: false,
+                    base: NumberBase::Decimal,
+                    value: n.unsigned_abs().to_string(),
+                    cached_val: crate::ast::cache::LiteralCache::new(None),
+                }),
+                span,
+            );
+            Box::new(if n < 0 {
+                Expression::new(
+                    ExprKind::Unary {
+                        op: UnaryOp::Minus,
+                        operand: Box::new(num),
+                    },
+                    span,
+                )
+            } else {
+                num
+            })
+        };
+        let fold_dims = |dims: &[PackedDimension]| -> Option<Vec<PackedDimension>> {
+            let mut out: Option<Vec<PackedDimension>> = None;
+            for (i, d) in dims.iter().enumerate() {
+                if let PackedDimension::Range { left, right, span } = d
+                    && (super::elaborate::const_eval_i64_with_params(left, None).is_none()
+                        || super::elaborate::const_eval_i64_with_params(right, None).is_none())
+                    && let (Some(l), Some(r)) = (
+                        super::elaborate::const_eval_i64_with_params(left, Some(params)),
+                        super::elaborate::const_eval_i64_with_params(right, Some(params)),
+                    )
+                {
+                    out.get_or_insert_with(|| dims.to_vec())[i] = PackedDimension::Range {
+                        left: lit(l, left.span),
+                        right: lit(r, right.span),
+                        span: *span,
+                    };
+                }
+            }
+            out
+        };
+        match dt {
+            DataType::IntegerVector {
+                kind,
+                signing,
+                dimensions,
+                span,
+            } => fold_dims(dimensions).map(|dimensions| DataType::IntegerVector {
+                kind: *kind,
+                signing: *signing,
+                dimensions,
+                span: *span,
+            }),
+            DataType::Implicit {
+                signing,
+                dimensions,
+                span,
+            } => fold_dims(dimensions).map(|dimensions| DataType::Implicit {
+                signing: *signing,
+                dimensions,
+                span: *span,
+            }),
+            DataType::Struct(su) => {
+                let mut out = fold_dims(&su.dimensions).map(|dims| {
+                    let mut s = su.clone();
+                    s.dimensions = dims;
+                    s
+                });
+                for (i, m) in su.members.iter().enumerate() {
+                    if let Some(inner) = Self::fold_packed_ranges(&m.data_type, params) {
+                        out.get_or_insert_with(|| su.clone()).members[i].data_type = inner;
+                    }
+                }
+                out.map(DataType::Struct)
+            }
+            _ => None,
+        }
+    }
+
     fn populate_class_chain_params(&self, cls_name: &str, params: &mut HashMap<String, Value>) {
         let mut chain = Vec::new();
         let mut c = Some(cls_name.to_string());
