@@ -4955,6 +4955,7 @@ impl Simulator {
             }),
             timescale_scope_override: None,
             pending_ret_collection: None,
+            pending_call_static_class: None,
             vm_ret_coll: None,
             vm_ret_vals: None,
             fn_ret_collection_stack: Vec::new(),

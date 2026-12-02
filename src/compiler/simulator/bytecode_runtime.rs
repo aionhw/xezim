@@ -2122,8 +2122,9 @@ impl Simulator {
         use super::bytecode::{CastDest, Insn};
         let mut local_count = 0;
         match insn {
-            Insn::CallMethod(dest, handle_reg, method, arg_start, n_args) => {
-                let method: &str = &method.0;
+            Insn::CallMethod(dest, handle_reg, mref, arg_start, n_args) => {
+                let method: &str = &mref.method;
+                let static_class = mref.static_class.as_deref();
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
@@ -2132,7 +2133,8 @@ impl Simulator {
                 // materialization (the sized-hex round-trip) and the
                 // interpreter's binding loop. Guards inside return
                 // None for every shape the interpreter handles
-                // specially; the historic path below is unchanged.
+                // specially (including omitted default arguments, which
+                // fall back below with `static_class`).
                 if let Some(v) = self.vm_try_direct_call(handle, method, base, n) {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
@@ -2161,7 +2163,8 @@ impl Simulator {
                             (a, false)
                         }
                     };
-                    let result = self.exec_method_call(handle, method, &args);
+                    let result =
+                        self.exec_method_call_with_static(handle, method, &args, static_class);
                     if temps {
                         self.vm_drain_arg_temps(base, n);
                     }

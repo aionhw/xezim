@@ -2257,6 +2257,9 @@ pub struct Simulator {
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
     pending_ret_collection: Option<String>,
+    /// Static receiver class of an in-flight virtual method call so omitted
+    /// default arguments evaluate using the static handle type (§8.20).
+    pending_call_static_class: Option<String>,
     /// The collection the last compiled call instruction got back through
     /// `pending_ret_collection` (None for a plain value return). Only the
     /// `AssignPendingColl` that may follow the call reads it.

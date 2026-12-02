@@ -3895,12 +3895,27 @@ impl Simulator {
         None
     }
 
+    pub(super) fn exec_method_call_with_static(
+        &mut self,
+        handle: usize,
+        method_name: &str,
+        args: &[Expression],
+        static_class: Option<&str>,
+    ) -> Value {
+        let prev = self.pending_call_static_class.take();
+        self.pending_call_static_class = static_class.map(str::to_string);
+        let res = self.exec_method_call(handle, method_name, args);
+        self.pending_call_static_class = prev;
+        res
+    }
+
     pub(super) fn exec_method_call(
         &mut self,
         handle: usize,
         method_name: &str,
         args: &[Expression],
     ) -> Value {
+        let call_static_class = self.pending_call_static_class.take();
         // Ctor-time binding: a call on the object UNDER CONSTRUCTION starts
         // its search at the constructing class, not the runtime leaf.
         if method_name != "new" {
@@ -4227,6 +4242,7 @@ impl Simulator {
                 }
             }
         }
+        self.pending_call_static_class = call_static_class;
         self.exec_method_in_class_hierarchy(handle, &class_name, method_name, args)
     }
 }

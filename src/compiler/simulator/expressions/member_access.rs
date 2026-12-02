@@ -313,8 +313,25 @@ impl Simulator {
                 && h.path[0].selects.is_empty()
                 && self.module.classes.contains_key(&h.path[0].name.name)
             {
-                if let Some(v) = self.class_scoped_const(&h.path[0].name.name, &member.name) {
+                let cls = &h.path[0].name.name;
+                if let Some(v) = self.class_scoped_const(cls, &member.name) {
                     return v;
+                }
+                // §8.23: `Base::prop` inside a derived class method reads the
+                // inherited (possibly shadowed) non-static property on `this`.
+                if let Some(Some(this_h)) = self.this_stack.last().copied()
+                    && this_h != 0
+                    && let Some(inst) = self.heap.get(this_h).and_then(|o| o.as_ref())
+                    && (inst.class_name.as_str() == cls.as_str()
+                        || self.class_is_a(inst.class_name.as_str(), cls))
+                    && !self.member_is_static_prop(cls, &member.name)
+                {
+                    let key = self
+                        .shadowed_prop_key_in(cls, this_h, &member.name)
+                        .unwrap_or_else(|| member.name.clone());
+                    if let Some(v) = inst.read_prop(&key) {
+                        return v.clone();
+                    }
                 }
             }
         }

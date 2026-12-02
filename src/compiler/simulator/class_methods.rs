@@ -1916,6 +1916,7 @@ impl Simulator {
         args: &[Expression],
     ) -> Value {
         use crate::ast::decl::ClassMethodKind;
+        let call_static_class = self.pending_call_static_class.take();
         if method_name == "new"
             && let Some(value) = self.try_implicit_class_constructor(handle, start_class, args)
         {
@@ -1986,13 +1987,62 @@ impl Simulator {
                 let mut locals: HashMap<String, Value> = self.take_pooled_frame();
                 // The callee frame's type overlay, pushed together with `locals`.
                 let mut frame_types = self.take_pooled_types();
+                // §8.20: when a virtual method is invoked through a static handle
+                // type whose own (base) declaration differs from `cname`, any
+                // omitted argument evaluates the static handle class's default
+                // value (IEEE 1800-2023 §8.20) instead of the override's.
+                let static_default_override: Option<(
+                    String,
+                    Vec<crate::ast::decl::FunctionPort>,
+                )> = if method_name != "new"
+                    && let Some(sc) = call_static_class
+                        .as_deref()
+                        .filter(|&sc| sc != cname.as_str())
+                    && self.nonvirtual_target_class(sc, method_name).is_none()
+                    && self.class_is_a(cname, sc)
+                {
+                    let mut out = None;
+                    let mut probe = Some(sc.to_string());
+                    let mut hops = 0;
+                    while let Some(cn) = probe {
+                        hops += 1;
+                        if hops > 64 {
+                            break;
+                        }
+                        if let Some(m) = self.cached_class_method(&cn, method_name) {
+                            let sp = match &m.kind {
+                                ClassMethodKind::Function(f)
+                                | ClassMethodKind::PureVirtual(f)
+                                | ClassMethodKind::Extern(f) => Some(f.ports.clone()),
+                                ClassMethodKind::Task(t) => Some(t.ports.clone()),
+                            };
+                            if let Some(sp) = sp {
+                                out = Some((cn, sp));
+                            }
+                            break;
+                        }
+                        probe = self
+                            .module
+                            .classes
+                            .get(&cn)
+                            .and_then(|cd| cd.extends.clone());
+                    }
+                    out
+                } else {
+                    None
+                };
                 // §13.5.3: reorder named args into formal order and fill any
                 // omitted (`.name()` / positional `,,`) slot from the formal's
                 // default before positional binding below.
-                let normalized = Self::normalize_call_args(ports, args);
+                let norm_ports = static_default_override
+                    .as_ref()
+                    .map(|(_, sp)| sp.as_slice())
+                    .filter(|sp| sp.len() == ports.len())
+                    .unwrap_or(ports.as_slice());
+                let normalized = Self::normalize_call_args(norm_ports, args);
                 let supplied = normalized
                     .as_ref()
-                    .map(|_| Self::supplied_argument_mask(ports, args));
+                    .map(|_| Self::supplied_argument_mask(norm_ports, args));
                 let args: &[Expression] = normalized.as_deref().unwrap_or(args);
                 let arg_supplied = |i: usize| {
                     i < args.len()
@@ -2408,10 +2458,18 @@ impl Simulator {
                             },
                         };
                         self.vif_argument_value_resolved(is_vif_formal, false, &args[i], value)
-                    } else if let Some(def) = &port.default {
-                        let saved_spec = self.seed_callee_spec_from_instance(handle, cname);
+                    } else if let Some((def, def_owner)) = static_default_override
+                        .as_ref()
+                        .and_then(|(so, sp)| {
+                            sp.get(i)
+                                .and_then(|p| p.default.as_deref())
+                                .map(|d| (d, so.as_str()))
+                        })
+                        .or_else(|| port.default.as_deref().map(|d| (d, cname.as_str())))
+                    {
+                        let saved_spec = self.seed_callee_spec_from_instance(handle, def_owner);
                         self.this_stack.push(Some(handle));
-                        self.class_context_stack.push(Some(cname.clone()));
+                        self.class_context_stack.push(Some(def_owner.to_string()));
                         self.local_iface_aliases.push(None);
                         self.push_local_frame_typed(locals.clone(), frame_types.clone());
                         self.push_pending_formal_dyn(&formal_dyn);
@@ -2805,7 +2863,13 @@ impl Simulator {
                         if formal_vif == Some(true) {
                             let bound = if matches!(port.direction, PortDirection::Output) {
                                 String::new()
-                            } else if supplied_arg.is_some() || port.default.is_some() {
+                            } else if supplied_arg.is_some()
+                                || static_default_override
+                                    .as_ref()
+                                    .and_then(|(_, sp)| sp.get(i))
+                                    .is_some_and(|p| p.default.is_some())
+                                || port.default.is_some()
+                            {
                                 locals
                                     .get(&port.name.name)
                                     .and_then(|v| v.to_u64())

@@ -1464,4 +1464,6 @@ mod typed_new_legality;
 mod ch8_legality_checks;
 #[path = "classes/lrm_ch8_inheritance_ctor_cast.rs"]
 mod lrm_ch8_inheritance_ctor_cast;
+#[path = "classes/lrm_ch8_encap_virtual_scope.rs"]
+mod lrm_ch8_encap_virtual_scope;
 

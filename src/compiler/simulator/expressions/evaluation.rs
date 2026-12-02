@@ -1347,6 +1347,20 @@ impl Simulator {
                             if let Some(v) = self.class_static_get(cls, prop) {
                                 return v;
                             }
+                            if let Some(Some(this_h)) = self.this_stack.last().copied()
+                                && this_h != 0
+                                && let Some(inst) = self.heap.get(this_h).and_then(|o| o.as_ref())
+                                && (inst.class_name.as_str() == cls.as_str()
+                                    || self.class_is_a(inst.class_name.as_str(), cls))
+                                && !self.member_is_static_prop(cls, prop)
+                            {
+                                let key = self
+                                    .shadowed_prop_key_in(cls, this_h, prop)
+                                    .unwrap_or_else(|| prop.clone());
+                                if let Some(v) = inst.read_prop(&key) {
+                                    return v.clone();
+                                }
+                            }
                         }
                     }
                     // Check local stack for dotted names like "item.index"

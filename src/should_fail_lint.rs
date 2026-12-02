@@ -2045,25 +2045,18 @@ fn check_class(
                 };
                 let is_virt = m.qualifiers.contains(&ClassQualifier::Virtual);
                 if let Some(spec) = specifier {
-                    use xezim_core::ast::decl::MethodSpecifier;
-                    match spec {
-                        MethodSpecifier::Initial if !is_virt => {
-                            errs.push(format!(
-                                "class '{}': ':initial' specifier on method '{}' requires \
-                                 'virtual' (IEEE 1800-2023 §8.20.5)",
-                                c.name.name, mname
-                            ));
-                        }
-                        MethodSpecifier::Extends | MethodSpecifier::Final
-                            if !is_virt && !has_base =>
-                        {
-                            errs.push(format!(
-                                "class '{}': method specifier on non-virtual method '{}' \
-                                 requires a base class or 'virtual' (IEEE 1800-2023 §8.20.5)",
-                                c.name.name, mname
-                            ));
-                        }
-                        _ => {}
+                    if spec.is_initial() && !is_virt {
+                        errs.push(format!(
+                            "class '{}': ':initial' specifier on method '{}' requires \
+                             'virtual' (IEEE 1800-2023 §8.20.5)",
+                            c.name.name, mname
+                        ));
+                    } else if (spec.is_extends() || spec.is_final()) && !is_virt && !has_base {
+                        errs.push(format!(
+                            "class '{}': method specifier on non-virtual method '{}' \
+                             requires a base class or 'virtual' (IEEE 1800-2023 §8.20.5)",
+                            c.name.name, mname
+                        ));
                     }
                 }
             }

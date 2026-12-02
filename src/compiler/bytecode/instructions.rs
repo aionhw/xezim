@@ -440,7 +440,7 @@ pub enum Insn {
     /// full AST semantics (virtual dispatch, defaults, output/ref/string);
     /// `class-perf` bridges a compiled caller's method call back to the
     /// battle-tested interpreter — correctness pilot, not the end-state.
-    CallMethod(RegId, RegId, Box<Name>, RegId, u32), // (dest, handle_reg, method, arg_start, n_args)
+    CallMethod(RegId, RegId, Box<MethodCallTarget>, RegId, u32), // (dest, handle_reg, target, arg_start, n_args)
 
     /// class-perf Step 9f: STATIC class-method dispatch with the
     /// resolution-chain START CLASS baked at compile time. Two surfaces:
@@ -800,6 +800,15 @@ impl ArrayOperand {
 /// `Box<str>` is a 16 B fat pointer).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Name(pub Box<str>);
+
+/// Target metadata for `Insn::CallMethod` — carries the method name plus the
+/// optional compile-time declared receiver class so virtual calls with omitted
+/// default arguments resolve defaults from the static handle type (§8.20).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MethodCallTarget {
+    pub method: Box<str>,
+    pub static_class: Option<Box<str>>,
+}
 
 /// One boxed `(name, name)` pair — the 2-string payloads of the class
 /// call/static insns. Grouping them keeps `Insn` at 24 B: two separate

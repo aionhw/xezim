@@ -3298,13 +3298,49 @@ impl Simulator {
             .is_some_and(|class| self.module.classes.contains_key(&class))
     }
 
-    /// §9.4.2: a signal-only waiter cannot follow a selected handle's property.
+    fn event_is_class_scoped_static(&self, e: &Expression) -> bool {
+        let e = Self::peel_parens(e);
+        match &e.kind {
+            ExprKind::MemberAccess { expr: base, .. } => {
+                if let ExprKind::Ident(h) = &Self::peel_parens(base).kind
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && self.module.classes.contains_key(&h.path[0].name.name)
+                {
+                    return true;
+                }
+                if let Some(cls) = Self::expr_scoped_chain_key(base)
+                    && self.module.classes.contains_key(&cls)
+                {
+                    return true;
+                }
+                false
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                self.module.classes.contains_key(&h.path[0].name.name)
+                    || {
+                        let resolved = self.resolve_hier_name(h);
+                        let prefix = resolved.split('.').next().unwrap_or("");
+                        let cls_part = prefix.split("::").next().unwrap_or("");
+                        (!cls_part.is_empty() && self.module.classes.contains_key(cls_part))
+                            || resolved
+                                .rsplit_once("::")
+                                .is_some_and(|(cls, _)| self.module.classes.contains_key(cls))
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// §9.4.2: a signal-only waiter cannot follow a selected handle's property
+    /// or a class-scoped static event (`@(Class::static_ev)`).
     pub(super) fn event_needs_indexed_class_waiter(&self, event: &EventControl) -> bool {
         if self.module.classes.is_empty() {
             return false;
         }
         let selected = |expr: &Expression| {
-            Self::event_expr_needs_value_wait(expr) && self.event_member_of_class_handle(expr)
+            (Self::event_expr_needs_value_wait(expr) && self.event_member_of_class_handle(expr))
+                || self.event_is_class_scoped_static(expr)
         };
         match event {
             EventControl::EventExpr(terms) => terms.iter().any(|term| selected(&term.expr)),

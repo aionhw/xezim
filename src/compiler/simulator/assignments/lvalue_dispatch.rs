@@ -275,6 +275,33 @@ impl Simulator {
                     ) {
                         return ok;
                     }
+                    // §8.23: `Base::prop = val` inside a derived method writes
+                    // the inherited (possibly shadowed) non-static property on `this`.
+                    if self.module.classes.contains_key(&obj)
+                        && let Some(Some(this_h)) = self.this_stack.last().copied()
+                        && this_h != 0
+                        && self.heap.get(this_h).and_then(|o| o.as_ref()).is_some_and(|inst| {
+                            inst.class_name.as_str() == obj.as_str()
+                                || self.class_is_a(inst.class_name.as_str(), &obj)
+                        })
+                        && !self.member_is_static_prop(&obj, &prop)
+                    {
+                        let key = self
+                            .shadowed_prop_key_in(&obj, this_h, &prop)
+                            .unwrap_or_else(|| prop.clone());
+                        let holds = self
+                            .heap
+                            .get(this_h)
+                            .and_then(|o| o.as_ref())
+                            .is_some_and(|i| i.contains_prop(&key));
+                        if holds {
+                            let fitted = self.fit_class_prop(this_h, &key, val);
+                            if let Some(Some(inst)) = self.heap.get_mut(this_h) {
+                                inst.write_prop(&key, fitted);
+                                return true;
+                            }
+                        }
+                    }
                 }
                 let cn = if obj == "this" {
                     self.this_stack

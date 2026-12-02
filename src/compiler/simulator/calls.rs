@@ -2043,34 +2043,23 @@ impl Simulator {
                 // chain with a real body, and NO definition in the chain is
                 // virtual (an override of a virtual method is virtual even
                 // without the keyword, §8.20).
+                let mut static_cls: Option<String> = None;
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 && h.path[0].selects.is_empty() {
                         if let Some(decl_cls) = self.class_of_var(&h.path[0].name.name) {
                             let decl_base =
                                 decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                            let runtime = self
+                                .heap
+                                .get(handle)
+                                .and_then(|o| o.as_ref())
+                                .map(|i| i.class_name.to_string());
+                            let on_chain = runtime
+                                .as_deref()
+                                .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
                             if let Some(target) =
                                 self.nonvirtual_target_class(&decl_base, &member.name)
                             {
-                                let runtime = self
-                                    .heap
-                                    .get(handle)
-                                    .and_then(|o| o.as_ref())
-                                    .map(|i| i.class_name.to_string());
-                                // §8.9: a STATIC-member receiver (`m_modified`
-                                // of `uvm_report_catcher`) makes `class_of_var`
-                                // resolve the DECLARING class of the static,
-                                // not the member's own VALUE type. Binding a
-                                // NON-virtual method to that declaring class
-                                // (e.g. `uvm_report_catcher::get_severity` — a
-                                // real, non-virtual method that collides with
-                                // `uvm_report_message::get_severity`) dispatches
-                                // the wrong method onto a live object of an
-                                // unrelated type, reading zeroed fields. Only
-                                // honor the declared target when it is the
-                                // runtime object's class or an ANCESTOR of it;
-                                // otherwise the static-type info is bogus and
-                                // the runtime (virtual) dispatch through the
-                                // live handle's class is correct.
                                 let target_on_chain = runtime
                                     .as_deref()
                                     .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
@@ -2082,11 +2071,24 @@ impl Simulator {
                                         args,
                                     );
                                 }
+                            } else if on_chain {
+                                static_cls = Some(decl_base);
                             }
                         }
                     }
                 }
-                return self.exec_method_call(handle, &member.name, args);
+                if static_cls.is_none()
+                    && let Some(decl) = self.receiver_static_class(expr, 0)
+                {
+                    let decl_base = decl.split('#').next().unwrap_or(&decl).to_string();
+                    static_cls = Some(decl_base);
+                }
+                return self.exec_method_call_with_static(
+                    handle,
+                    &member.name,
+                    args,
+                    static_cls.as_deref(),
+                );
             }
             // §8.4: a non-virtual method through a null receiver runs on the
             // declared class (see `call_on_null_receiver`); it returned a
@@ -3443,32 +3445,17 @@ impl Simulator {
                             if let Some(decl_cls) = self.class_of_var(obj_name) {
                                 let decl_base =
                                     decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                                let runtime = self
+                                    .heap
+                                    .get(handle)
+                                    .and_then(|o| o.as_ref())
+                                    .map(|i| i.class_name.to_string());
+                                let on_chain = runtime.as_deref().is_some_and(|rt| {
+                                    decl_base == rt || self.class_is_a(rt, &decl_base)
+                                });
                                 if let Some(target) =
                                     self.nonvirtual_target_class(&decl_base, method_name)
                                 {
-                                    let runtime = self
-                                        .heap
-                                        .get(handle)
-                                        .and_then(|o| o.as_ref())
-                                        .map(|i| i.class_name.to_string());
-                                    // §8.20: a non-virtual method binds to the
-                                    // DECLARED type of the receiver. `decl_cls`
-                                    // here can be a STALE value from the flat
-                                    // `var_class_types` map when a same-named
-                                    // local in another scope (e.g. a UVM
-                                    // method's `uvm_factory f`) overwrote the
-                                    // user variable's recorded type (here
-                                    // `uvm_factory` polluted to
-                                    // `uvm_default_report_server`). Binding
-                                    // then dispatches `f.print()` to an
-                                    // unrelated class's `print` (e.g.
-                                    // `uvm_object`), not the object's real
-                                    // method. Only honor the resolved target
-                                    // when it is the runtime object's class or
-                                    // an ANCESTOR of it; otherwise the declared
-                                    // type is bogus and the runtime (virtual)
-                                    // dispatch through the live class is
-                                    // correct.
                                     let target_on_chain = runtime.as_deref().is_some_and(|rt| {
                                         target == rt.to_string() || self.class_is_a(rt, &target)
                                     });
@@ -3482,6 +3469,13 @@ impl Simulator {
                                             args,
                                         );
                                     }
+                                } else if on_chain {
+                                    return self.exec_method_call_with_static(
+                                        handle,
+                                        method_name,
+                                        args,
+                                        Some(&decl_base),
+                                    );
                                 }
                             }
                             return self.exec_method_call(handle, method_name, args);
@@ -3565,7 +3559,15 @@ impl Simulator {
                             || h as u64 >= PROCESS_HANDLE_BASE)
                     {
                         let mname = hier.path.last().unwrap().name.name.clone();
-                        return self.exec_method_call(h, &mname, args);
+                        let static_cls = self
+                            .receiver_static_class(&recv_expr, 0)
+                            .map(|d| d.split('#').next().unwrap_or(&d).to_string());
+                        return self.exec_method_call_with_static(
+                            h,
+                            &mname,
+                            args,
+                            static_cls.as_deref(),
+                        );
                     }
                     // §8.4: `c.m()` on a class variable that holds null. The
                     // remaining fallbacks (static call, constructor, DPI,
@@ -3684,7 +3686,12 @@ impl Simulator {
                                 );
                             }
                         }
-                        return self.exec_method_call(this_handle, name, args);
+                        return self.exec_method_call_with_static(
+                            this_handle,
+                            name,
+                            args,
+                            Some(&ctx),
+                        );
                     }
                     if let Some(v) = self.exec_static_method(&ctx, name, args) {
                         return v;

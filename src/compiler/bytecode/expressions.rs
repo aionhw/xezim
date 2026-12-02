@@ -3262,10 +3262,16 @@ impl<'a> BytecodeCompiler<'a> {
                                 Some((target.as_str(), member.name.as_str())),
                             )?;
                         } else {
+                            let static_class = rc_decl.as_deref().map(|rc| {
+                                rc.split('#').next().unwrap_or(rc).to_owned().into_boxed_str()
+                            });
                             self.emit(Insn::CallMethod(
                                 dest,
                                 handle_reg,
-                                Box::new(Name(member.name.clone().into_boxed_str())),
+                                Box::new(super::instructions::MethodCallTarget {
+                                    method: member.name.clone().into_boxed_str(),
+                                    static_class,
+                                }),
                                 arg_start,
                                 n,
                             ));
@@ -3443,7 +3449,12 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::CallMethod(
                             dest,
                             this_reg,
-                            Box::new(Name(h.path[0].name.name.clone().into_boxed_str())),
+                            Box::new(super::instructions::MethodCallTarget {
+                                method: h.path[0].name.name.clone().into_boxed_str(),
+                                static_class: this_cls.as_deref().map(|c| {
+                                    c.split('#').next().unwrap_or(c).to_owned().into_boxed_str()
+                                }),
+                            }),
                             arg_start,
                             n,
                         ));
