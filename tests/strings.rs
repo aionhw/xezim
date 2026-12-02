@@ -207,3 +207,6 @@ mod vpi_shortreal_force;
 
 #[path = "strings/vpi_model_sources.rs"]
 mod vpi_model_sources;
+
+#[path = "strings/struct_string_member_whole_text.rs"]
+mod struct_string_member_whole_text;
