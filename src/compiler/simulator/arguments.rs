@@ -811,7 +811,7 @@ impl Simulator {
                         self.heap
                             .get(h)
                             .and_then(|x| x.as_ref())
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                     })
                 });
             while let Some(cn) = cur {

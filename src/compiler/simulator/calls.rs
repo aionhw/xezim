@@ -64,7 +64,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())
+            .map(|i| i.class_name.to_string())
         else {
             return false;
         };
@@ -826,7 +826,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone());
+                            .map(|i| i.class_name.to_string());
                         if let Some(cn) = cn {
                             if self.class_has_method(&cn, mname) {
                                 return self.exec_method_call(h, mname, args);
@@ -871,7 +871,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone());
+                            .map(|i| i.class_name.to_string());
                         if let Some(cn) = cn {
                             if self.class_has_method(&cn, mname) {
                                 return self.exec_method_call(h, mname, args);
@@ -1310,7 +1310,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     if let Some(cn) = cn {
                         if self.class_has_method(&cn, mname) {
                             return self.exec_method_call(h, mname, args);
@@ -1661,7 +1661,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                     {
                         if self.class_has_method(&cn, mname) {
                             return self.exec_method_call(h, mname, args);
@@ -2055,7 +2055,7 @@ impl Simulator {
                                     .heap
                                     .get(handle)
                                     .and_then(|o| o.as_ref())
-                                    .map(|i| i.class_name.clone());
+                                    .map(|i| i.class_name.to_string());
                                 // §8.9: a STATIC-member receiver (`m_modified`
                                 // of `uvm_report_catcher`) makes `class_of_var`
                                 // resolve the DECLARING class of the static,
@@ -3355,7 +3355,7 @@ impl Simulator {
                         self.heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                             .or_else(|| decl_cls_opt.clone())
                     } else {
                         decl_cls_opt
@@ -3450,7 +3450,7 @@ impl Simulator {
                                         .heap
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
-                                        .map(|i| i.class_name.clone());
+                                        .map(|i| i.class_name.to_string());
                                     // §8.20: a non-virtual method binds to the
                                     // DECLARED type of the receiver. `decl_cls`
                                     // here can be a STALE value from the flat
@@ -3674,7 +3674,7 @@ impl Simulator {
                                 .heap
                                 .get(this_handle)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             if runtime.as_deref() != Some(target.as_str()) {
                                 return self.exec_method_in_class_hierarchy(
                                     this_handle,

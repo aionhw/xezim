@@ -1310,7 +1310,7 @@ impl Simulator {
         let inst = self.heap.get(handle)?.as_ref()?;
         // Walk the inheritance chain, then emit base-first.
         let mut chain: Vec<String> = Vec::new();
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         while let Some(c) = cur {
             if chain.contains(&c) {
                 break; // defensive: cyclic extends

@@ -2290,7 +2290,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     let decl = class_name.and_then(|cls| {
                         let cdef = self.module.classes.get(&cls)?;
                         let dt = cdef.property_types.get(&prop)?.clone();
@@ -2950,7 +2950,7 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone());
+                            .map(|i| i.class_name.to_string());
                         let mut mtn: Option<String> = None;
                         let mut decl_cn: Option<String> = None;
                         let mut cur = hcn;
@@ -3076,7 +3076,7 @@ impl Simulator {
                                     self.heap
                                         .get(h)
                                         .and_then(|o| o.as_ref())
-                                        .map(|i| i.class_name.clone())
+                                        .map(|i| i.class_name.to_string())
                                 })
                                 .and_then(|mut cn| {
                                     loop {
@@ -3221,7 +3221,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|x| x.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             let mut cur = hcn;
                             while let Some(cn) = cur {
                                 if let Some(cd) = self.module.classes.get(&cn) {

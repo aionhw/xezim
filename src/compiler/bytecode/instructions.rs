@@ -1,6 +1,25 @@
 //! Bytecode instructions, operands, and instruction stream relocation.
 use super::*;
 
+/// Class-member operand for `LoadClassMember` / `StoreClassMember`: carries
+/// the field name plus an optional static `ClassLayout` slot hint (`u16::MAX`
+/// when unknown) for O(1) indexed access into `ClassInstance::fields`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ClassMemberRef {
+    pub field: Box<str>,
+    pub slot_hint: u16,
+}
+
+impl ClassMemberRef {
+    #[inline]
+    pub fn new(field: impl Into<Box<str>>, slot_hint: u16) -> Self {
+        Self {
+            field: field.into(),
+            slot_hint,
+        }
+    }
+}
+
 /// Which binary operator an [`Insn::BinOpConst`] applies to its register
 /// operand and its embedded constant.
 ///
@@ -410,9 +429,9 @@ pub enum Insn {
     /// signal namespace) resolve `this.<field>` to this. `class-perf` tier-1
     /// opcode; always rendered as a bytecode op but only reachable from the
     /// (gated) method-body compile path.
-    LoadClassMember(RegId, RegId, Box<str>), // (dest, this_handle_reg, field)
-    /// Write a field of the object whose handle is in a register: `heap[handle].properties[field] = value`.
-    StoreClassMember(RegId, RegId, Box<str>), // (this_handle_reg, value_reg, field)
+    LoadClassMember(RegId, RegId, Box<ClassMemberRef>), // (dest, this_handle_reg, field+slot_hint)
+    /// Write a field of the object whose handle is in a register: `heap[handle].fields[slot] = value`.
+    StoreClassMember(RegId, RegId, Box<ClassMemberRef>), // (this_handle_reg, value_reg, field+slot_hint)
     /// class-perf tier-2: call a method on the object whose handle is in
     /// `handle_reg`, passing the `n_args` actuals already computed into the
     /// contiguous registers `arg_start..arg_start+n_args`. Writes the scalar

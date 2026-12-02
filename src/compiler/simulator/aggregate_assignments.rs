@@ -34,7 +34,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|entry| entry.as_ref())
-            .map(|instance| instance.class_name.clone())
+            .map(|instance| instance.class_name.to_string())
         else {
             return false;
         };
@@ -342,7 +342,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())
+            .map(|i| i.class_name.to_string())
         else {
             return false;
         };
@@ -1408,7 +1408,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -3354,7 +3354,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     while let Some(cn) = cur {
                         let Some(cd) = self.module.classes.get(&cn) else {
                             break;

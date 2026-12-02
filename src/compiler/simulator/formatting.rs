@@ -1099,7 +1099,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(leaf);
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;

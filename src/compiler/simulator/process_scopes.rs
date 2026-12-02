@@ -4077,7 +4077,7 @@ impl Simulator {
                 .last()
                 .copied()
                 .flatten()
-                .and_then(|th| self.heap.get(th)?.as_ref().map(|i| i.class_name.clone()))
+                .and_then(|th| self.heap.get(th)?.as_ref().map(|i| i.class_name.to_string()))
                 .is_some_and(|cn| self.class_vif_decl(&cn, name).is_some())
     }
 
@@ -4256,7 +4256,7 @@ impl Simulator {
                                 .heap
                                 .get(this_h)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             let is_vif = cls_name
                                 .as_ref()
                                 .is_some_and(|cn| self.class_vif_decl(cn, prop).is_some());
@@ -4707,7 +4707,7 @@ impl Simulator {
                 .heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             if cls_name
                 .as_ref()
                 .is_some_and(|cn| self.class_vif_decl(cn, head).is_some())
@@ -4873,7 +4873,7 @@ impl Simulator {
                         val.to_u64()
                             .and_then(|h| self.heap.get(h as usize))
                             .and_then(|o| o.as_ref())
-                            .map(|o| o.class_name.clone())
+                            .map(|o| o.class_name.to_string())
                     });
                     let mut frame: HashMap<String, Value> = HashMap::default();
                     let mut types = self.take_pooled_types();

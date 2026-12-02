@@ -5445,7 +5445,7 @@ impl Simulator {
                 .get(h)
                 .and_then(|o| o.as_ref())?
                 .class_name
-                .clone(),
+                .to_string(),
             None => self.class_context_stack.last().cloned().flatten()?,
         };
         if !Self::cond_triggered_monotone(cond)

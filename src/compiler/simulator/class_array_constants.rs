@@ -609,7 +609,7 @@ impl Simulator {
         };
         let spec = inst.spec().cloned().unwrap_or_else(|| {
             (
-                inst.class_name.clone(),
+                inst.class_name.to_string(),
                 self.canonicalize_spec_sig(&inst.class_name, ""),
             )
         });

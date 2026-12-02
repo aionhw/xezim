@@ -198,6 +198,133 @@ pub(super) struct ClassPackedLayouts {
     pub(super) variants: Vec<(Vec<(String, Value)>, Rc<PackedAggregateLayout>)>,
 }
 
+/// Dense identifier assigned per `ClassLayout` when elaborated/instantiated.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize,
+    serde::Deserialize,
+)]
+pub(super) struct ClassId(pub(super) u32);
+
+/// Interned, reference-counted class name (16 B inline, zero heap allocation
+/// on `new()` via `Rc::clone` from `ClassLayout`).
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct ClassName(std::rc::Rc<str>);
+
+impl ClassName {
+    #[inline]
+    pub(super) fn new(s: &str) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+
+    #[inline]
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ClassName {
+    fn default() -> Self {
+        Self(std::rc::Rc::from(""))
+    }
+}
+
+impl std::ops::Deref for ClassName {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ClassName {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ClassName {
+    #[inline]
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ClassName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::fmt::Debug for ClassName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl From<String> for ClassName {
+    #[inline]
+    fn from(s: String) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+}
+
+impl From<&str> for ClassName {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+}
+
+impl PartialEq<str> for ClassName {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ClassName {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+
+impl PartialEq<String> for ClassName {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        &*self.0 == other.as_str()
+    }
+}
+
+impl PartialEq<ClassName> for String {
+    #[inline]
+    fn eq(&self, other: &ClassName) -> bool {
+        self.as_str() == &*other.0
+    }
+}
+
+impl PartialEq<ClassName> for &str {
+    #[inline]
+    fn eq(&self, other: &ClassName) -> bool {
+        *self == &*other.0
+    }
+}
+
+impl serde::Serialize for ClassName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ClassName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(Self(std::rc::Rc::from(s)))
+    }
+}
+
 static EMPTY_TYPE_BINDINGS: std::sync::LazyLock<HashMap<String, String>> =
     std::sync::LazyLock::new(HashMap::default);
 
@@ -226,7 +353,7 @@ impl ClassInstanceExtra {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
-    pub(super) class_name: String,
+    pub(super) class_name: ClassName,
     properties: Option<Box<PropMap>>,
     extra: Option<Box<ClassInstanceExtra>>,
     /// Precomputed slot layout this instance was built under (resolved from its
@@ -323,6 +450,10 @@ impl SlotFit {
 /// `HashMap`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassLayout {
+    /// Dense identifier for this class layout.
+    pub(super) class_id: ClassId,
+    /// Shared interned leaf class name cloned into instances on `new()`.
+    pub(super) class_name: ClassName,
     /// `slot_of[k] = slot` for each layout key (see below).
     pub(super) keys: Vec<String>,
     /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
@@ -359,7 +490,7 @@ impl ClassInstance {
     /// and no `fields` must be created. These are synthetic classes (mailbox,
     /// semaphore, aggregate-member stubs) whose scalar members are stored in
     /// `properties` as usual.
-    pub(super) fn shell(class_name: String, creation_scope: String) -> ClassInstance {
+    pub(super) fn shell(class_name: impl Into<ClassName>, creation_scope: String) -> ClassInstance {
         let extra = if creation_scope.is_empty() {
             None
         } else {
@@ -369,7 +500,7 @@ impl ClassInstance {
             }))
         };
         ClassInstance {
-            class_name,
+            class_name: class_name.into(),
             properties: None,
             extra,
             layout: None,
@@ -430,6 +561,21 @@ impl ClassInstance {
             return Some(&self.fields[slot as usize]);
         }
         self.properties.as_deref()?.0.get(key)
+    }
+
+    /// O(1) slot-hinted read for bytecode `LoadClassMember`: checks `slot_hint`
+    /// directly before falling back to linear key lookup / unslotted map.
+    #[inline]
+    pub(super) fn read_prop_hinted(&self, key: &str, slot_hint: u16) -> Option<&Value> {
+        if slot_hint != u16::MAX
+            && let Some(l) = self.layout.as_deref()
+            && l.keys
+                .get(slot_hint as usize)
+                .is_some_and(|k| k.as_str() == key)
+        {
+            return Some(&self.fields[slot_hint as usize]);
+        }
+        self.read_prop(key)
     }
 
     /// Insert an inherently unslotted key (class value/localparam, unpacked-
@@ -647,6 +793,34 @@ impl ClassInstance {
         note_store_write(write_bit);
         self.fields[slot as usize] = fitted;
         true
+    }
+
+    /// O(1) slot-hinted fit-and-write for bytecode `StoreClassMember`: avoids
+    /// scanning `layout.keys` when `slot_hint` matches `key`.
+    #[inline]
+    pub(super) fn fit_and_write_slotted_hinted(
+        &mut self,
+        key: &str,
+        slot_hint: u16,
+        val: &Value,
+    ) -> bool {
+        if slot_hint != u16::MAX
+            && let Some(layout) = self.layout.as_deref()
+            && layout
+                .keys
+                .get(slot_hint as usize)
+                .is_some_and(|k| k.as_str() == key)
+        {
+            let slot = slot_hint as usize;
+            let (fit, write_bit) = (layout.fits[slot], layout.write_bits[slot]);
+            let Some(fitted) = fit.apply(val) else {
+                return false;
+            };
+            note_store_write(write_bit);
+            self.fields[slot] = fitted;
+            return true;
+        }
+        self.fit_and_write_slotted(key, val)
     }
 
     /// Resize an existing scalar property's packed width in place (e.g.
@@ -905,6 +1079,8 @@ mod tests {
     fn class_layout_resolves_shadowed_members_to_distinct_slots() {
         // Root-first order is how `inst_template` records layout pairs.
         let layout = ClassLayout {
+            class_id: ClassId(1),
+            class_name: ClassName::new("Derived"),
             keys: vec![
                 "z".to_string(),
                 "Base::v".to_string(), // shadowed: the base declares it too
@@ -954,6 +1130,8 @@ mod tests {
     #[test]
     fn instance_read_prop_prefers_slot_fields_with_map_fallback() {
         let layout = ClassLayout {
+            class_id: ClassId(1),
+            class_name: ClassName::new("Derived"),
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
@@ -992,6 +1170,8 @@ mod tests {
     #[test]
     fn fields_authoritative_and_checkpoint_roundtrip() {
         let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(2),
+            class_name: ClassName::new("C"),
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
@@ -1050,6 +1230,8 @@ mod tests {
     #[test]
     fn slot_fit_applies_width_signedness_real_and_two_state() {
         let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(2),
+            class_name: ClassName::new("C"),
             keys: vec![
                 "byte_s".to_string(),
                 "pass_real".to_string(),
@@ -1106,15 +1288,51 @@ mod tests {
     #[test]
     fn class_instance_header_fits_single_cache_line() {
         assert!(
-            std::mem::size_of::<ClassInstance>() <= 64,
-            "ClassInstance grew to {} bytes (> 64 B)",
+            std::mem::size_of::<ClassInstance>() <= 56,
+            "ClassInstance grew to {} bytes (> 56 B)",
             std::mem::size_of::<ClassInstance>()
         );
-        let obj = ClassInstance::shell("Simple".to_string(), String::new());
+        let obj = ClassInstance::shell("Simple", String::new());
         assert!(obj.properties.is_none());
         assert!(obj.extra.is_none());
         assert_eq!(obj.creation_scope(), "");
         assert!(obj.spec().is_none());
         assert!(obj.type_bindings().is_empty());
+    }
+
+    #[test]
+    fn slot_hinted_read_and_write_hit_and_fallback() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(3),
+            class_name: ClassName::new("C"),
+            keys: vec!["a".to_string(), "b".to_string()],
+            defaults: vec![Value::from_u64(1, 8), Value::from_u64(2, 8)],
+            write_bits: vec![name_bit("a"), name_bit("b")],
+            fits: vec![
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: false,
+                    is_two_state: true,
+                },
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: false,
+                    is_two_state: true,
+                },
+            ],
+        });
+        let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Exact hint hit.
+        assert_eq!(obj.read_prop_hinted("b", 1).and_then(|v| v.to_u64()), Some(2));
+        assert!(obj.fit_and_write_slotted_hinted("b", 1, &Value::from_u64(0x1ab, 16)));
+        assert_eq!(obj.read_prop_hinted("b", 1).and_then(|v| v.to_u64()), Some(0xab));
+
+        // Stale/wrong hint safely falls back to key lookup.
+        assert_eq!(obj.read_prop_hinted("b", 0).and_then(|v| v.to_u64()), Some(0xab));
+        assert!(obj.fit_and_write_slotted_hinted("a", 1, &Value::from_u64(77, 16)));
+        assert_eq!(obj.read_prop_hinted("a", u16::MAX).and_then(|v| v.to_u64()), Some(77));
     }
 }

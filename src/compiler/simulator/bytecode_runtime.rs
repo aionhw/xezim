@@ -2145,7 +2145,7 @@ impl Simulator {
                     let callee_class = self
                         .heap
                         .get(handle)
-                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
+                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
                     let (args, temps) = match callee_class {
                         Some(cn) => self.vm_args_with_writeback(&cn, method, base, n),
                         None => {
@@ -2451,7 +2451,7 @@ impl Simulator {
                 let callee_class = self
                     .heap
                     .get(handle)
-                    .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
+                    .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
                 let (mut args, mut temps) = (Vec::with_capacity(n), false);
                 match callee_class {
                     Some(cn) => {
@@ -3170,10 +3170,10 @@ impl Simulator {
                 // held in the `this_handle` VM register slot that the method-
                 // body prologue seeds. Missing object / missing member yield
                 // a zero value and a no-op drop write respectively.
-                Insn::LoadClassMember(dest, handle, field) => {
+                Insn::LoadClassMember(dest, handle, mref) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
-                    if h == 0 && self.null_this_property_fault(0, field.as_ref()) {
+                    if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
                         self.vm_regs[*dest as usize] = Value::new(32);
                         break;
                     }
@@ -3181,15 +3181,15 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.read_prop(field.as_ref()))
+                        .and_then(|inst| inst.read_prop_hinted(mref.field.as_ref(), mref.slot_hint))
                         .cloned()
                         .unwrap_or_else(|| Value::zero(1));
                     self.vm_regs[*dest as usize] = value;
                 }
-                Insn::StoreClassMember(handle, value, field) => {
+                Insn::StoreClassMember(handle, value, mref) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
-                    if h == 0 && self.null_this_property_fault(0, field.as_ref()) {
+                    if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
                         break;
                     }
                     // Fit the value to the member's DECLARED width and
@@ -3202,11 +3202,13 @@ impl Simulator {
                         .heap
                         .get_mut(h)
                         .and_then(|o| o.as_mut())
-                        .is_some_and(|o| o.fit_and_write_slotted(field.as_ref(), v));
+                        .is_some_and(|o| {
+                            o.fit_and_write_slotted_hinted(mref.field.as_ref(), mref.slot_hint, v)
+                        });
                     if !wrote_slotted {
-                        let fitted = self.fit_class_prop(h, field, v);
+                        let fitted = self.fit_class_prop(h, &mref.field, v);
                         if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                            o.write_prop(field.as_ref(), fitted);
+                            o.write_prop(mref.field.as_ref(), fitted);
                         }
                     }
                 }

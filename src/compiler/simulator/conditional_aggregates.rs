@@ -566,7 +566,7 @@ impl Simulator {
         if let Some(instance) = self.heap.get(handle).and_then(|o| o.as_ref()) {
             class_metadata!(
                 self.var_class_types,
-                insert(name.clone(), instance.class_name.clone())
+                insert(name.clone(), instance.class_name.to_string())
             );
         }
         self.signals.insert(name.clone(), value);

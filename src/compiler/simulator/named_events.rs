@@ -587,7 +587,7 @@ impl Simulator {
         let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
             return false;
         };
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         while let Some(cn) = cur {
             if !seen.insert(cn.clone()) {
@@ -1367,7 +1367,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|o| o.class_name.clone())?;
+                .map(|o| o.class_name.to_string())?;
             // Own or inherited (§8.13), instance or static.
             if self.class_vif_decl(&cn, segs[i]).is_some() {
                 let (bound, _) = self.vif_prop_target(&cn, handle, segs[i])?;

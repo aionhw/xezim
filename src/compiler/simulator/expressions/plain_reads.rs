@@ -656,7 +656,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone());
+                    .map(|i| i.class_name.to_string());
                 let target_on_chain = runtime
                     .as_deref()
                     .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
@@ -1121,7 +1121,7 @@ impl Simulator {
             .parse::<usize>()
             .ok()
             .and_then(|h| self.heap.get(h)?.as_ref())
-            .map(|o| o.class_name.clone())
+            .map(|o| o.class_name.to_string())
         else {
             return false;
         };

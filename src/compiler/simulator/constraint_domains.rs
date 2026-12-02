@@ -586,7 +586,7 @@ impl Simulator {
                 // collection pipeline; only a PACKED scalar property (or
                 // plain state vector) takes this path.
                 let cls = match self.heap.get(handle).and_then(|o| o.as_ref()) {
-                    Some(i) => i.class_name.clone(),
+                    Some(i) => i.class_name.to_string(),
                     None => return,
                 };
                 let is_fixed_array = self
@@ -773,7 +773,7 @@ impl Simulator {
         }
         let static_of = match self.heap.get(handle) {
             Some(Some(inst)) if self.member_is_static_prop(&inst.class_name, name) => {
-                Some((inst.class_name.clone(), inst.spec().cloned()))
+                Some((inst.class_name.to_string(), inst.spec().cloned()))
             }
             _ => None,
         };
@@ -1761,7 +1761,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let mut guard = 0;
         while let Some(cname) = cur {
             guard += 1;
@@ -2393,7 +2393,7 @@ impl Simulator {
             _ => return false,
         };
         let cn = match self.heap.get(handle).and_then(|o| o.as_ref()) {
-            Some(inst) => inst.class_name.clone(),
+            Some(inst) => inst.class_name.to_string(),
             None => return false,
         };
         let mut cur = Some(cn);
@@ -3372,7 +3372,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|x| x.as_ref())
-                    .map(|i| i.class_name.clone())
+                    .map(|i| i.class_name.to_string())
                 {
                     Some(c) => c,
                     None => return false,
@@ -4824,7 +4824,7 @@ impl Simulator {
         // Dynamic arrays and queues of a referenced configuration object
         // have runtime bounds; they are not fixed or packed properties.
         if let [last] = rest {
-            let mut cn = self.heap.get(h)?.as_ref()?.class_name.clone();
+            let mut cn = self.heap.get(h)?.as_ref()?.class_name.to_string();
             loop {
                 let cd = self.module.classes.get(&cn)?;
                 if cd.queue_properties.contains_key(last) {
@@ -4996,7 +4996,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         loop {
             let cd = self.module.classes.get(&cn)?;
             if let Some(&(lo, hi, w)) = cd.array_properties.get(arr_name) {
@@ -5141,7 +5141,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if cd.assoc_properties.contains_key(name)

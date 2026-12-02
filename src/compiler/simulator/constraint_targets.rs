@@ -261,7 +261,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if let Some(c) = cd.constraints.get(name) {
@@ -331,7 +331,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if let Some(sig) = cd.properties.get(prop) {
@@ -411,7 +411,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if cd.properties.contains_key(prop) {
@@ -482,7 +482,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut binds: HashMap<String, String> = self
             .heap
             .get(handle)
@@ -580,7 +580,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -1073,7 +1073,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur_cls: Option<String> = Some(cn);
         while let Some(c) = cur_cls {
             let Some(cd) = self.module.classes.get(&c) else {
@@ -1131,7 +1131,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 return false;
@@ -3565,7 +3565,7 @@ impl Simulator {
         }
         let idx_var = idx_names[0].as_deref()?;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let class_name = inst.class_name.clone();
+        let class_name = inst.class_name.to_string();
         let mut checks = Vec::new();
         self.try_compile_foreach_item(handle, &class_name, &c.prop, idx_var, body, &mut checks)?;
         let outer = self.coll_outer_size(c) as i64;
@@ -4697,7 +4697,7 @@ impl Simulator {
                         .heap
                         .get(root)
                         .and_then(|o| o.as_ref())
-                        .map(|o| o.class_name.clone())
+                        .map(|o| o.class_name.to_string())
                 {
                     self.class_context_stack.push(Some(root_class.clone()));
                     for constraint in self.active_constraints(root) {

@@ -293,7 +293,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(name) = cn {
             let cd = self.module.classes.get(&name)?;
             if cd.queue_properties.contains_key(prop) {
@@ -526,7 +526,7 @@ impl Simulator {
                 .heap
                 .get(child)
                 .and_then(|o| o.as_ref())
-                .map(|o| o.class_name.clone());
+                .map(|o| o.class_name.to_string());
             let constraints = self.active_constraints(child);
             self.class_context_stack.push(class);
             let chain = self.rand_solve_chain.len();
@@ -904,13 +904,13 @@ impl Simulator {
         receiver: Option<String>,
         items: &[ConstraintItem],
     ) -> Option<Vec<ConstraintItem>> {
-        let obj_class = self.heap.get(handle)?.as_ref()?.class_name.clone();
+        let obj_class = self.heap.get(handle)?.as_ref()?.class_name.to_string();
         let caller_class = match self.this_stack.last().copied().flatten() {
             Some(h) => self
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone()),
+                .map(|i| i.class_name.to_string()),
             None => self.class_context_stack.last().cloned().flatten(),
         };
         let cx = CallerScope {
@@ -2545,7 +2545,7 @@ impl Simulator {
         handle: usize,
         items: &[ConstraintItem],
     ) -> Option<Vec<ConstraintItem>> {
-        let class = self.heap.get(handle)?.as_ref()?.class_name.clone();
+        let class = self.heap.get(handle)?.as_ref()?.class_name.to_string();
         let hides = |name: &str| -> Option<String> {
             let (_, leaf) = name.rsplit_once('.')?;
             self.class_chain_declares(Some(&class), leaf)
@@ -2815,7 +2815,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -2842,7 +2842,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(c) = cn {
             let Some(cd) = self.module.classes.get(&c) else {
                 break;
@@ -2997,7 +2997,7 @@ impl Simulator {
                 .heap
                 .get(sub)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             let constraints = self.active_constraints(sub);
             self.this_stack.push(Some(sub));
             self.class_context_stack.push(class);

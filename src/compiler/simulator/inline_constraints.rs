@@ -63,7 +63,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|o| o.class_name.clone());
+            .map(|o| o.class_name.to_string());
         self.class_context_stack.push(class);
         self.expand_fixed_foreach_items(&mut items, true);
         self.class_context_stack.pop();
@@ -1198,7 +1198,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             if let Some(cd) = self.module.classes.get(&cn) {
                 for p in &cd.random_properties {
@@ -4233,7 +4233,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone())
+                .map(|i| i.class_name.to_string())
             {
                 if let Some(tn) = self.class_prop_type_named(&cls, vname) {
                     if self.module.enum_members.contains_key(&tn) {

@@ -1052,7 +1052,7 @@ impl Simulator {
             // the current `this` instance.
             if let Some(Some(this_h)) = self.this_stack.last() {
                 let cls_name = if let Some(Some(inst)) = self.heap.get(*this_h) {
-                    Some(inst.class_name.clone())
+                    Some(inst.class_name.to_string())
                 } else {
                     None
                 };
@@ -1083,7 +1083,7 @@ impl Simulator {
                     let handle = v.to_u64().unwrap_or(0) as usize;
                     if handle != 0 && handle < self.heap.len() {
                         if let Some(Some(inst)) = self.heap.get(handle) {
-                            let cn = inst.class_name.clone();
+                            let cn = inst.class_name.to_string();
                             let cls_has_vif = self.class_vif_decl(&cn, segs[1]).is_some();
                             if cls_has_vif {
                                 if let Some((bound, _mp)) = self

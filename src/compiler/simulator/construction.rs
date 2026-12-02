@@ -181,7 +181,7 @@ impl Simulator {
             Some(Some(i)) => i.clone(),
             _ => return Value::zero(32),
         };
-        let class_name = src_inst.class_name.clone();
+        let class_name = src_inst.class_name.to_string();
         let new_handle = self.heap.len();
         self.heap.push(Some(src_inst));
         // Walk the class hierarchy to clone instance-scoped collections.
@@ -2107,8 +2107,8 @@ impl Simulator {
             .get(h)
             .and_then(|o| o.as_ref())?
             .class_name
-            .clone();
-        let mut cur = self.module.classes.get(&class_name).cloned();
+            .as_str();
+        let mut cur = self.module.classes.get(class_name).cloned();
         while let Some(c) = cur {
             if let Some(ta) = c.property_type_args.get(prop_name) {
                 return Some(ta.clone());
@@ -2195,7 +2195,7 @@ impl Simulator {
         if owner == 0 {
             return None;
         }
-        let mut cur = Some(self.heap.get(owner)?.as_ref()?.class_name.clone());
+        let mut cur = Some(self.heap.get(owner)?.as_ref()?.class_name.to_string());
         for _ in 0..64 {
             let cn = cur?;
             let cd = self.module.classes.get(&cn)?;
@@ -2250,10 +2250,10 @@ impl Simulator {
             .get(h)
             .and_then(|o| o.as_ref())?
             .class_name
-            .clone();
+            .as_str();
         let mut cur = Some(this_cn);
         while let Some(cn) = cur {
-            let cd = self.module.classes.get(&cn)?;
+            let cd = self.module.classes.get(cn)?;
             if let Some(prop) = cd.properties.get(&leaf) {
                 if let Some(raw) = &prop.type_name {
                     // `raw` is the declared type name. If it is a typedef
@@ -2265,7 +2265,7 @@ impl Simulator {
                 }
                 return None;
             }
-            cur = cd.extends.clone();
+            cur = cd.extends.as_deref();
         }
         None
     }
@@ -2301,7 +2301,7 @@ impl Simulator {
         if inst.spec().is_none() && inst.type_bindings().is_empty() {
             return None;
         }
-        let (cls, spec) = (inst.class_name.clone(), inst.spec().cloned());
+        let (cls, spec) = (inst.class_name.to_string(), inst.spec().cloned());
         // The class in `obj`'s chain that declares `m`, and its declared type.
         let mut cur = Some(cls.as_str());
         let mut decl = None;
@@ -2685,8 +2685,6 @@ impl Simulator {
             .or(spec_entry.as_deref())
             .unwrap_or(class_def);
         let handle = self.heap.len();
-        let mut instance =
-            ClassInstance::shell(class_def.name.clone(), self.active_instance_scope());
         // §8.25: map the specialization's `#(...)` args onto the leaf
         // class's parameters BY NAME (type and value params interleave in
         // `param_order`), so value-parameter overrides land on the right
@@ -2745,6 +2743,11 @@ impl Simulator {
                 owned_chain = chain;
                 &owned_chain
             };
+        let inst_name = match tpl.as_ref() {
+            Some(t) => t.layout.class_name.clone(),
+            None => ClassName::new(&class_def.name),
+        };
+        let mut instance = ClassInstance::shell(inst_name, self.active_instance_scope());
         let chain_has_params = match tpl.as_ref() {
             Some(t) => t.has_value_params,
             None => classes_to_init.iter().any(|c| !c.param_defaults.is_empty()),
@@ -4054,7 +4057,7 @@ impl Simulator {
             }
         }
         let class_name = if let Some(Some(inst)) = self.heap.get(handle) {
-            inst.class_name.clone()
+            inst.class_name.to_string()
         } else {
             // §8.4: calling a method through a null handle dereferences
             // null; the reference simulator reports it and aborts. This

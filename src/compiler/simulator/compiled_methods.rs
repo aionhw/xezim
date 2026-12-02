@@ -2928,6 +2928,35 @@ impl Simulator {
                             .collect();
                         facts.instance_field_signed.insert(class.clone(), signed);
                         facts.instance_field_widths.insert(class.clone(), widths);
+                        if let Some(cd) = self.module.classes.get(class.as_str()) {
+                            let mut chain = vec![std::sync::Arc::clone(cd)];
+                            let mut cur_e = cd.extends.as_deref();
+                            let mut seen = vec![class.as_str()];
+                            while let Some(cn) = cur_e {
+                                if seen.contains(&cn) {
+                                    break;
+                                }
+                                seen.push(cn);
+                                if let Some(acd) = self.module.classes.get(cn) {
+                                    chain.push(std::sync::Arc::clone(acd));
+                                    cur_e = acd.extends.as_deref();
+                                } else {
+                                    break;
+                                }
+                            }
+                            let tpl = self.inst_template(&chain);
+                            if tpl.property_seed_keys.is_none() {
+                                let mut slots: HashMap<String, u16> = HashMap::default();
+                                for (i, k) in tpl.layout.keys.iter().enumerate() {
+                                    if !k.contains("::") && i < u16::MAX as usize {
+                                        slots.insert(k.clone(), i as u16);
+                                    }
+                                }
+                                if !slots.is_empty() {
+                                    facts.instance_field_slots.insert(class.clone(), slots);
+                                }
+                            }
+                        }
                         facts.instance_fields.insert(class.clone(), fields);
                         let strings = self.class_string_coll_member_names(class);
                         let packed = self.class_coll_elem_packed_dims(class);
@@ -4044,23 +4073,23 @@ impl Simulator {
             .collect();
         let getter_field = if coerce.is_empty() {
             match meaningful.as_slice() {
-                [Insn::LoadClassMember(d, h, field)]
+                [Insn::LoadClassMember(d, h, mref)]
                     if *h == rc_entry.this_reg && *d == rc_entry.result_reg =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
-                [Insn::LoadClassMember(d, h, field), Insn::Move(rd, s)]
+                [Insn::LoadClassMember(d, h, mref), Insn::Move(rd, s)]
                     if *h == rc_entry.this_reg && *rd == rc_entry.result_reg && *s == *d =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
-                [Insn::LoadClassMember(d, h, field), Insn::Resize(rd, _)]
+                [Insn::LoadClassMember(d, h, mref), Insn::Resize(rd, _)]
                     if *h == rc_entry.this_reg && *rd == rc_entry.result_reg && *rd == *d =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
                 [
-                    Insn::LoadClassMember(d, h, field),
+                    Insn::LoadClassMember(d, h, mref),
                     Insn::Move(rd, s),
                     Insn::Resize(rrd, _),
                 ] if *h == rc_entry.this_reg
@@ -4068,7 +4097,7 @@ impl Simulator {
                     && *s == *d
                     && *rrd == *rd =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
                 _ => None,
             }
@@ -4077,15 +4106,15 @@ impl Simulator {
         };
         let setter_field = if coerce.len() == 1 {
             match meaningful.as_slice() {
-                [Insn::StoreClassMember(h, v, field)]
+                [Insn::StoreClassMember(h, v, mref)]
                     if *h == rc_entry.this_reg && *v == rc_entry.this_reg + 1 =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
-                [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, field)]
+                [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, mref)]
                     if *h == rc_entry.this_reg && *v1 == rc_entry.this_reg + 1 && *v == *v2 =>
                 {
-                    Some(field.as_ref())
+                    Some(mref.field.as_ref())
                 }
                 _ => None,
             }
@@ -4771,7 +4800,7 @@ impl Simulator {
         // the receiver's declared class (`MethodAdmission::nonvirtual_targets`).
         let leaf = match start {
             Some(s) => s.to_string(),
-            None => inst.class_name.clone(),
+            None => inst.class_name.to_string(),
         };
         if Self::proc_handle_to_pid(handle as u64).is_some() {
             return None;
@@ -5329,7 +5358,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(c) = cur {
             let Some(cd) = self.module.classes.get(&c) else {
                 break;

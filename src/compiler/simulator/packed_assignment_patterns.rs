@@ -770,7 +770,7 @@ impl Simulator {
         let (class, name) = match prop.split_once("::") {
             Some((c, n)) => (c.to_string(), n.to_string()),
             None => (
-                self.heap.get(handle)?.as_ref()?.class_name.clone(),
+                self.heap.get(handle)?.as_ref()?.class_name.to_string(),
                 prop.clone(),
             ),
         };

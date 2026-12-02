@@ -318,7 +318,7 @@ impl Simulator {
                 .heap
                 .get(sub)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             let mut seen = HashSet::default();
             while let Some(cn) = cur {
                 let Some(cd) = self.module.classes.get(&cn) else {
@@ -498,7 +498,7 @@ impl Simulator {
         hold_sub_sizes: bool,
         held_wide: &mut Vec<(usize, Value)>,
     ) -> Option<(Vec<ConstraintItem>, bool)> {
-        let class_name = self.heap.get(sub)?.as_ref()?.class_name.clone();
+        let class_name = self.heap.get(sub)?.as_ref()?.class_name.to_string();
         let rand_disabled = self
             .rand_mode_disabled
             .get(&sub)

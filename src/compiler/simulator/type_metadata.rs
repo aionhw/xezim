@@ -1925,7 +1925,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone())?;
+                    .map(|i| i.class_name.to_string())?;
                 let prop = hier.path[1].name.name.as_str();
                 let mut cur = Some(cn);
                 let mut found = None;

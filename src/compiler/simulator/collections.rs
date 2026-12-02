@@ -668,7 +668,7 @@ impl Simulator {
             && let Ok(handle) = h.parse::<usize>()
         {
             // A class member collection.
-            let mut cls = self.heap.get(handle)?.as_ref()?.class_name.clone();
+            let mut cls = self.heap.get(handle)?.as_ref()?.class_name.to_string();
             let mut found = None;
             for _ in 0..64 {
                 let cd = self.module.classes.get(&cls)?;
@@ -737,7 +737,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             let mut found = None;
             for _ in 0..64 {
                 let Some(cd) = cls.as_deref().and_then(|c| self.module.classes.get(c)) else {
@@ -2687,7 +2687,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone())?;
+                .map(|i| i.class_name.to_string())?;
             let mut cur = Some(cn);
             while let Some(c) = cur {
                 if let Some(cd) = self.module.classes.get(&c) {
@@ -3910,7 +3910,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(cn);
         while let Some(c) = cur {
             if let Some(cd) = self.module.classes.get(&c) {
@@ -3943,7 +3943,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|inst| inst.class_name.clone());
+                        .map(|inst| inst.class_name.to_string());
                     if let Some(cn) = cn {
                         let mut cur = Some(cn);
                         while let Some(c) = cur {
@@ -6122,7 +6122,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             receiver
                 .as_deref()
                 .and_then(|r| self.var_view_class(r))
@@ -6183,7 +6183,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             if let Some(cd) = self.module.classes.get(&cn) {
                 for (nm, con) in cd.constraints.iter() {

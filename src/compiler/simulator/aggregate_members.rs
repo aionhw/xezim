@@ -150,7 +150,7 @@ impl Simulator {
             if !self.static_struct_names.is_empty()
                 && self.static_struct_names.contains(prop.as_str())
             {
-                let cls = self.heap.get(h)?.as_ref()?.class_name.clone();
+                let cls = self.heap.get(h)?.as_ref()?.class_name.to_string();
                 if let Some(sh) = self.static_struct_holder(&cls, &prop) {
                     return Some((sh, prop));
                 }
@@ -185,7 +185,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone()),
+                    .map(|i| i.class_name.to_string()),
                 None => self.class_context_stack.last().cloned().flatten(),
             };
             if let Some(cls) = cls
@@ -309,7 +309,7 @@ impl Simulator {
                 (self.this_stack.last().copied().flatten()?, prop)
             }
         };
-        let class = self.heap.get(h)?.as_ref()?.class_name.clone();
+        let class = self.heap.get(h)?.as_ref()?.class_name.to_string();
         let key = (class, prop);
         if let Some(hit) = self.class_prop_dim_cache.borrow().get(&key) {
             return *hit;
@@ -387,7 +387,7 @@ impl Simulator {
             self.aggregate_type_generation.set(self.type_tables_gen);
         }
         let inst = self.heap.get(handle)?.as_ref()?;
-        if let Some(entries) = self.class_prop_struct_cache.borrow().get(&inst.class_name)
+        if let Some(entries) = self.class_prop_struct_cache.borrow().get(inst.class_name.as_str())
             && let Some((_, props)) = entries
                 .iter()
                 .find(|(bindings, _)| bindings == inst.type_bindings())
@@ -398,7 +398,7 @@ impl Simulator {
         let su = Rc::new(self.class_prop_struct_uncached(handle, prop)?);
         self.aggregate_type_work[0].set(self.aggregate_type_work[0].get() + 1);
         let mut cache = self.class_prop_struct_cache.borrow_mut();
-        let entries = cache.entry(inst.class_name.clone()).or_default();
+        let entries = cache.entry(inst.class_name.to_string()).or_default();
         let index = entries
             .iter()
             .position(|(bindings, _)| bindings == inst.type_bindings())
@@ -1152,7 +1152,7 @@ impl Simulator {
                     if h == 0 {
                         return None;
                     }
-                    (h, self.heap.get(h)?.as_ref()?.class_name.clone())
+                    (h, self.heap.get(h)?.as_ref()?.class_name.to_string())
                 };
                 let member = &method_name;
                 // Find the method's declaring class along the extends chain.
@@ -1339,7 +1339,7 @@ impl Simulator {
         };
         let handle = obj?;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut guard = 0;
         while let Some(cn) = cur {
             guard += 1;
@@ -1942,7 +1942,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .and_then(|i| self.module.classes.get(&i.class_name));
+            .and_then(|i| self.module.classes.get(i.class_name.as_str()));
         for _ in 0..=self.module.classes.len() {
             let Some(cd) = cur else {
                 return false;
@@ -4352,7 +4352,7 @@ impl Simulator {
         // const-evaluating, and is BORROWED outright when the class chain
         // contributes no overrides (the common case).
         let mut param_overrides: Vec<(String, Value)> = Vec::new();
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         let mut decl: Option<&crate::ast::types::DataType> = None;
         // The declaring class, whose local typedefs an ALIAS-typed property
@@ -4476,7 +4476,7 @@ impl Simulator {
         let cached = self
             .class_value_param_names
             .borrow()
-            .get(&inst.class_name)
+            .get(inst.class_name.as_str())
             .cloned();
         let names = cached.unwrap_or_else(|| {
             let mut names = Vec::new();
@@ -4499,7 +4499,7 @@ impl Simulator {
             let names = Rc::new(names);
             self.class_value_param_names
                 .borrow_mut()
-                .insert(inst.class_name.clone(), Rc::clone(&names));
+                .insert(inst.class_name.to_string(), Rc::clone(&names));
             names
         });
         // Read values every time: only declarations are shared, not object
@@ -5759,7 +5759,7 @@ impl Simulator {
     ) -> Option<crate::ast::types::StructUnionType> {
         use crate::ast::types::DataType;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         while let Some(cn) = cur {
             if !seen.insert(cn.clone()) {

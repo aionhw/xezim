@@ -1349,7 +1349,7 @@ impl Simulator {
                     let is_vif = self
                         .heap
                         .get(this_h)
-                        .and_then(|o| o.as_ref().map(|i| i.class_name.clone()))
+                        .and_then(|o| o.as_ref().map(|i| i.class_name.to_string()))
                         .is_some_and(|cn| self.class_vif_decl(&cn, seg0).is_some());
                     if is_vif {
                         if let Some((bound, _mp)) = self
@@ -1433,7 +1433,7 @@ impl Simulator {
         let static_class: Option<String> = if member_static {
             None
         } else if handle != 0 && handle < self.heap.len() {
-            self.heap[handle].as_ref().map(|i| i.class_name.clone())
+            self.heap[handle].as_ref().map(|i| i.class_name.to_string())
         } else if let ExprKind::Ident(h) = &expr.kind {
             let n = self.resolve_hier_name(h);
             self.class_of_var(&n)
@@ -1506,7 +1506,7 @@ impl Simulator {
             // no-argument function `f`. The member matched no
             // property, so dispatch to a same-named parameterless
             // function if the class declares one (e.g. `if (port.size < 1)`).
-            let cls = self.heap[handle].as_ref().map(|i| i.class_name.clone());
+            let cls = self.heap[handle].as_ref().map(|i| i.class_name.to_string());
             match cls {
                 Some(cn) if self.class_bare_method(&cn, &member.name) => {
                     let res = self.exec_method_call(handle, &member.name, &[]);

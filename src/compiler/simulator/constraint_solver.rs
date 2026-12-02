@@ -792,7 +792,7 @@ impl Simulator {
         self.randc_wide_pending.clear();
         use rand::Rng;
         let class_name = if let Some(Some(inst)) = self.heap.get(handle) {
-            inst.class_name.clone()
+            inst.class_name.to_string()
         } else {
             return Value::zero(32);
         };
@@ -1701,7 +1701,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone());
+                    .map(|i| i.class_name.to_string());
                 while let (false, Some(c)) = (is_coll, cn) {
                     let Some(cd) = self.module.classes.get(&c) else {
                         break;
@@ -3750,7 +3750,7 @@ impl Simulator {
             .heap
             .get(sub)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(sub_class);
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
@@ -3854,7 +3854,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let mut guard = 0;
         while let Some(cn) = cur {
             guard += 1;
@@ -3930,7 +3930,7 @@ impl Simulator {
                 .heap
                 .get(sub)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone())
+                .map(|i| i.class_name.to_string())
             else {
                 continue;
             };
@@ -3965,7 +3965,7 @@ impl Simulator {
                 self.heap
                     .get(sub)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone()),
+                    .map(|i| i.class_name.to_string()),
             );
             let mut ok = true;
             for item in &items {

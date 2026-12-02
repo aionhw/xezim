@@ -111,7 +111,7 @@ impl Simulator {
                         .filter(|&x| x != 0)
                         .and_then(|x| self.heap.get(x))
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                     {
                         if let Some(t) =
                             self.class_prop_type_named(&cn, &hier.path[n - 1].name.name)
@@ -138,7 +138,7 @@ impl Simulator {
                                 .heap
                                 .get(h)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone())
+                                .map(|i| i.class_name.to_string())
                             {
                                 if let Some(t) = self.class_prop_type_named(&cn, field) {
                                     return Some(t);
@@ -368,7 +368,7 @@ impl Simulator {
                     // for `Base#(myitem)`), not a null/empty handle.
                     if let Some(h) = self.this_stack.last().copied().flatten() {
                         if let Some(inst) = self.heap.get(h).and_then(|o| o.as_ref()) {
-                            let this_cn = inst.class_name.clone();
+                            let this_cn = inst.class_name.to_string();
                             let base = self
                                 .extract_spec_from_string(&this_cn)
                                 .map(|(b, _)| b)
@@ -415,7 +415,7 @@ impl Simulator {
                 if matches!(base.kind, ExprKind::This) {
                     if let Some(Some(h)) = self.this_stack.last().copied() {
                         if let Some(Some(inst)) = self.heap.get(h) {
-                            let cn = inst.class_name.clone();
+                            let cn = inst.class_name.to_string();
                             return self.class_prop_type_named(&cn, &member.name);
                         }
                     }
@@ -432,7 +432,7 @@ impl Simulator {
                         let handle = self.eval_ident_handle(bname).unwrap_or(0);
                         if handle != 0 {
                             if let Some(Some(inst)) = self.heap.get(handle) {
-                                let cn = inst.class_name.clone();
+                                let cn = inst.class_name.to_string();
                                 return self.class_prop_type_named(&cn, &member.name);
                             }
                         }

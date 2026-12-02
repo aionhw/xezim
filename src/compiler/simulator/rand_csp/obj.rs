@@ -574,7 +574,7 @@ impl Simulator {
             .get(&sub)
             .cloned()
             .unwrap_or_default();
-        let mut cur = self.heap.get(sub)?.as_ref().map(|i| i.class_name.clone());
+        let mut cur = self.heap.get(sub)?.as_ref().map(|i| i.class_name.to_string());
         let mut members: Vec<String> = Vec::new();
         let mut arrays: Vec<String> = Vec::new();
         let mut hops = 0;

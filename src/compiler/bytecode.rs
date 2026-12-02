@@ -118,6 +118,9 @@ pub(crate) struct MethodAdmission {
     /// the context width of a compiled `recv.field = rhs`. Strings, reals,
     /// handles and parameter-sized fields are absent (stored self-determined).
     pub instance_field_widths: HashMap<String, HashMap<String, u32>>,
+    /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
+    /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
+    pub instance_field_slots: HashMap<String, HashMap<String, u16>>,
     /// The `instance_field_widths` fields declared signed (§11.8.1: a
     /// member operand's signedness types the expression it is in).
     pub instance_field_signed: HashMap<String, HashSet<String>>,

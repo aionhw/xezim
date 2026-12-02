@@ -431,7 +431,7 @@ impl Simulator {
                                 self.heap
                                     .get(hh)
                                     .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.clone())
+                                    .map(|inst| inst.class_name.to_string())
                             })
                             .is_some_and(|cls| self.class_has_method(&cls, &nm));
                         if is_free_task || is_this_method {
@@ -454,7 +454,7 @@ impl Simulator {
                                 self.heap
                                     .get(hh)
                                     .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.clone())
+                                    .map(|inst| inst.class_name.to_string())
                             })
                             .is_some_and(|cls| self.class_has_method(&cls, &member.name));
                         if recv_ok {
@@ -479,7 +479,7 @@ impl Simulator {
                                 self.heap
                                     .get(hh)
                                     .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.clone())
+                                    .map(|inst| inst.class_name.to_string())
                             })
                             .is_some_and(|cls| self.class_has_method(&cls, &mn));
                         if recv_ok {
@@ -543,7 +543,7 @@ impl Simulator {
                                     .copied()
                                     .flatten()
                                     .and_then(|hh| self.heap.get(hh).and_then(|o| o.as_ref()))
-                                    .map(|inst| inst.class_name.clone())
+                                    .map(|inst| inst.class_name.to_string())
                                     .is_some_and(|cls| self.class_has_method(&cls, tname))
                                     // §8.10: in a static method a bare name binds
                                     // to the class's methods before any
@@ -833,7 +833,7 @@ impl Simulator {
                                 self.heap
                                     .get(rh)
                                     .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.clone())
+                                    .map(|inst| inst.class_name.to_string())
                             };
                             if let Some(cls) = cls {
                                 if let Some((tm, mclass)) = self.resolve_class_task(&cls, &mn) {

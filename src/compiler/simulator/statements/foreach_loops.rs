@@ -404,7 +404,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     let mut seen: HashSet<String> = HashSet::default();
                     while let Some(cn) = cur {
                         if !seen.insert(cn.clone()) {

@@ -12,7 +12,7 @@ impl Simulator {
         let spec = self.heap.get(handle).and_then(|o| o.as_ref()).map(|o| {
             o.spec().cloned().unwrap_or_else(|| {
                 (
-                    o.class_name.clone(),
+                    o.class_name.to_string(),
                     self.canonicalize_spec_sig(&o.class_name, ""),
                 )
             })

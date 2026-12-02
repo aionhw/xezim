@@ -283,7 +283,7 @@ impl Simulator {
                         .flatten()
                         .and_then(|h| self.heap.get(h))
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                 } else {
                     // A named reference was resolved above, by its
                     // declared type.
@@ -946,7 +946,7 @@ impl Simulator {
                                             .heap
                                             .get(cur)
                                             .and_then(|o| o.as_ref())
-                                            .map(|inst| inst.class_name.clone());
+                                            .map(|inst| inst.class_name.to_string());
                                         if let Some(cn) = cn {
                                             if self.static_prop_key(&cn, &mname).is_some()
                                                 && self.class_static_set(&cn, &mname, val.clone())
@@ -2713,7 +2713,7 @@ impl Simulator {
                                 let cls_name = self
                                     .heap
                                     .get(this_h)
-                                    .and_then(|o| o.as_ref().map(|i| i.class_name.clone()));
+                                    .and_then(|o| o.as_ref().map(|i| i.class_name.to_string()));
                                 let is_vif = cls_name.as_ref().is_some_and(|cn| {
                                     self.class_vif_decl(cn, &prop_base).is_some()
                                 });
@@ -2793,7 +2793,7 @@ impl Simulator {
                     {
                         if let Some(Some(this_h)) = self.this_stack.last() {
                             let cls_name = if let Some(Some(inst)) = self.heap.get(*this_h) {
-                                Some(inst.class_name.clone())
+                                Some(inst.class_name.to_string())
                             } else {
                                 None
                             };

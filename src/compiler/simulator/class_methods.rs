@@ -62,7 +62,7 @@ impl Simulator {
                     self.heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                 })
             })?;
         self.module
@@ -728,7 +728,11 @@ impl Simulator {
                 }
             }
         }
+        let id = self.next_class_id.get();
+        self.next_class_id.set(id.wrapping_add(1));
         ClassLayout {
+            class_id: ClassId(id),
+            class_name: ClassName::new(&chain[0].name),
             keys,
             defaults,
             write_bits,
@@ -1379,7 +1383,7 @@ impl Simulator {
                         }
                         None => self.current_spec = Some(src.clone()),
                     }
-                } else if let Some(cd) = self.module.classes.get(cn) {
+                } else if let Some(cd) = self.module.classes.get(cn.as_str()) {
                     let param_names: &[String] = if cd.param_order.is_empty() {
                         &cd.type_param_names
                     } else {
@@ -1399,7 +1403,7 @@ impl Simulator {
                             })
                             .collect();
                         if sig_frags.len() == param_names.len() {
-                            self.current_spec = Some((cn.clone(), sig_frags.join(",")));
+                            self.current_spec = Some((cn.to_string(), sig_frags.join(",")));
                         }
                     }
                 }

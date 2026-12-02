@@ -613,12 +613,28 @@ impl<'a> BytecodeCompiler<'a> {
         // element value (a class handle here).
         let handle_reg = self.compile_member_coll_elem_read(coll_base, index, 0)?;
         let dest = self.alloc_reg();
+        let hint = self.member_slot_hint(Some(elem_class.as_str()), member);
         self.emit(Insn::LoadClassMember(
             dest,
             handle_reg,
-            member.to_string().into_boxed_str(),
+            Box::new(ClassMemberRef::new(member, hint)),
         ));
         Some(dest)
+    }
+
+    /// Look up the static `ClassLayout` slot hint for `field` on `class`
+    /// (`u16::MAX` when unknown or shadowed).
+    #[inline]
+    pub(super) fn member_slot_hint(&self, class: Option<&str>, field: &str) -> u16 {
+        let Some(cls) = class else {
+            return u16::MAX;
+        };
+        self.method_admission
+            .as_deref()
+            .and_then(|a| a.instance_field_slots.get(cls))
+            .and_then(|m| m.get(field))
+            .copied()
+            .unwrap_or(u16::MAX)
     }
 
     /// class-perf method-mode: when `base` denotes the receiving object
@@ -663,10 +679,11 @@ impl<'a> BytecodeCompiler<'a> {
                 if self.bare_member_names.contains(name) && self.member_class_names.contains(name) {
                     let this = self.method_this_reg?;
                     let r = self.alloc_reg();
+                    let hint = self.member_slot_hint(self.method_class.as_deref(), name);
                     self.emit(Insn::LoadClassMember(
                         r,
                         this,
-                        name.to_string().into_boxed_str(),
+                        Box::new(ClassMemberRef::new(name, hint)),
                     ));
                     return Some(r);
                 }

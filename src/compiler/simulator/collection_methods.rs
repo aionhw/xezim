@@ -1513,7 +1513,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                     && let Some((dt, unpacked)) = self.class_property_decl_type(&cn, &prop)
                     && unpacked.is_empty()
                     && let Some(su) = self.resolve_tagged_su(&dt)
@@ -2802,18 +2802,18 @@ impl Simulator {
             return Some(kt);
         }
         let (h, member) = arr.split_once('#')?;
-        let mut cur = self
+        let mut cur: &str = self
             .heap
             .get(h.parse::<usize>().ok()?)?
             .as_ref()?
             .class_name
-            .clone();
+            .as_str();
         for _ in 0..16 {
-            let cd = self.module.classes.get(&cur)?;
+            let cd = self.module.classes.get(cur)?;
             if let Some(kt) = cd.assoc_key_types.get(member) {
                 return Some(kt.clone());
             }
-            cur = cd.extends.clone()?;
+            cur = cd.extends.as_deref()?;
         }
         None
     }
@@ -2868,7 +2868,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         while let Some(cn) = cur {
             if !seen.insert(cn.clone()) {
@@ -4751,7 +4751,7 @@ impl Simulator {
                     .heap
                     .get(h as usize)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone());
+                    .map(|i| i.class_name.to_string());
                 if let Some(cn) = cn {
                     if self.class_has_method(&cn, mname) {
                         return None;

@@ -625,7 +625,7 @@ impl Simulator {
             return None;
         }
         if self.member_is_static_prop(&inst.class_name, prop) {
-            let class = inst.class_name.clone();
+            let class = inst.class_name.to_string();
             return self.ref_static_alias_target(&class, prop);
         }
         if !inst.contains_prop(prop)

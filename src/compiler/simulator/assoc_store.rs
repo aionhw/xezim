@@ -397,7 +397,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             while let Some(c) = cur {
                 if let Some(cd) = self.module.classes.get(&c) {
                     if cd.wildcard_assoc_props.contains(member) {
@@ -459,7 +459,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             while let Some(c) = cur {
                 if let Some(cd) = self.module.classes.get(&c) {
                     if let Some(dt) = cd.assoc_key_struct_props.get(member) {
@@ -487,7 +487,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             while let Some(c) = cur {
                 if let Some(cd) = self.module.classes.get(&c) {
                     if let Some(kn) = cd.assoc_key_types.get(member) {

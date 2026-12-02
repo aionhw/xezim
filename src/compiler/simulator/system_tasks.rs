@@ -1882,7 +1882,7 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let class_prop = |cn: &str, prop: &str| -> Option<Ty> {
             let mut cur = Some(cn.to_string());
             while let Some(c) = cur {
@@ -2247,7 +2247,7 @@ impl Simulator {
                             .heap
                             .get(hd)
                             .and_then(|c| c.as_ref())
-                            .map(|i| i.class_name.clone()),
+                            .map(|i| i.class_name.to_string()),
                         None => self.class_context_stack.last().cloned().flatten(),
                     };
                     if let Some(c) = cls {
@@ -2607,7 +2607,7 @@ impl Simulator {
         self.heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|inst| inst.class_name.clone())
+            .map(|inst| inst.class_name.to_string())
     }
 
     /// Format a string and report how many of `args` the format
@@ -3374,7 +3374,7 @@ impl Simulator {
                                             .heap
                                             .get(h)
                                             .and_then(|o| o.as_ref())
-                                            .map(|i| i.class_name.clone());
+                                            .map(|i| i.class_name.to_string());
                                         let mut range: Option<(i64, i64)> = None;
                                         let mut guard = 0;
                                         while let Some(c) = cur {

@@ -386,7 +386,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let mut cur = class;
         let mut found = None;
         while let Some(cn) = cur {

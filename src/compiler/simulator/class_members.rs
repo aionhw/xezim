@@ -130,7 +130,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur_cn = Some(cn);
         let mut found = false;
         while let Some(c) = cur_cn {
@@ -687,7 +687,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(c) = cur {
             let Some(cd) = self.module.classes.get(&c) else {
                 break;
@@ -772,7 +772,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(c) = cur {
             let Some(cd) = self.module.classes.get(&c) else {
                 break;
@@ -2544,7 +2544,7 @@ impl Simulator {
                 .heap
                 .get(o)
                 .and_then(|i| i.as_ref())
-                .map(|i| i.class_name.clone()),
+                .map(|i| i.class_name.to_string()),
             None => self.class_context_stack.last().cloned().flatten(),
         };
         let mut params: Vec<(String, bool)> = Vec::new();
@@ -3042,7 +3042,7 @@ impl Simulator {
                 let entry = self.chain_entry_of(&inst.class_name, &dc).unwrap_or(dc);
                 (entry, spec)
             }
-            (Some(inst), _) => (inst.class_name.clone(), inst.spec().cloned()),
+            (Some(inst), _) => (inst.class_name.to_string(), inst.spec().cloned()),
             (None, Some((dc, spec))) => {
                 // A class whose base is a type parameter: the declared
                 // specialization's own entry carries its base chain.
@@ -3217,7 +3217,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-                .map(|o| o.class_name.clone())
+                .map(|o| o.class_name.to_string())
                 .or_else(|| self.class_context_stack.last().cloned().flatten())
             && self.static_prop_key(&cls, names[0]).is_some()
         {
@@ -3460,7 +3460,7 @@ impl Simulator {
         if let Some(v) = inst.and_then(|i| i.read_prop(member).cloned()) {
             return Some(v);
         }
-        let cn = inst.map(|i| i.class_name.clone())?;
+        let cn = inst.map(|i| i.class_name.to_string())?;
         let spec = inst.and_then(|i| i.spec());
         let key = self.static_prop_key_spec(&cn, member, spec)?;
         self.class_statics.get(&key).cloned()
@@ -3537,7 +3537,7 @@ impl Simulator {
         {
             return Some(h);
         }
-        let cn = inst.map(|i| i.class_name.clone())?;
+        let cn = inst.map(|i| i.class_name.to_string())?;
         let spec = inst.and_then(|i| i.spec());
         let key = self.static_prop_key_spec(&cn, member, spec)?;
         self.class_statics
@@ -4236,7 +4236,7 @@ impl Simulator {
             return true; // null assigns through
         }
         let src_class = match self.heap.get(h).and_then(|o| o.as_ref()) {
-            Some(i) => i.class_name.clone(),
+            Some(i) => i.class_name.to_string(),
             None => return true, // not a live class object — don't enforce
         };
         // A module-scope class handle is not in `var_class_types` (only
@@ -4924,7 +4924,7 @@ impl Simulator {
                 .heap
                 .get(runtime_handle)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone())
+                .map(|i| i.class_name.to_string())
             {
                 return Some(cn);
             }
@@ -5392,7 +5392,7 @@ impl Simulator {
                 .heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             if let Some(rt) = this_cls
                 && this_h != 0
                 && self.class_is_a(&rt, class_name)
@@ -5501,7 +5501,7 @@ impl Simulator {
             return None;
         }
         let origin = self.class_origin(&inst.class_name).to_string();
-        let cd = self.module.classes.get(&inst.class_name)?;
+        let cd = self.module.classes.get(inst.class_name.as_str())?;
         if !cd.methods.contains_key(method)
             || self.class_origin(class_name) != origin
             || cd.param_order.is_empty()

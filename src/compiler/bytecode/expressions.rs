@@ -401,10 +401,11 @@ impl<'a> BytecodeCompiler<'a> {
                         {
                             // Resolve `return parent;` to `this.parent`.
                             let dest = self.alloc_reg();
+                            let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                             self.emit(Insn::LoadClassMember(
                                 dest,
                                 self.method_this_reg.expect("this in method_mode"),
-                                bare.to_string().into_boxed_str(),
+                                Box::new(ClassMemberRef::new(bare, hint)),
                             ));
                             return Some(dest);
                         }
@@ -2783,10 +2784,12 @@ impl<'a> BytecodeCompiler<'a> {
                             return None;
                         }
                         let dest = self.alloc_reg();
+                        let recv_cls = self.method_handle_chain_class(base);
+                        let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
                         self.emit(Insn::LoadClassMember(
                             dest,
                             handle_reg,
-                            member.name.clone().into_boxed_str(),
+                            Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
                         ));
                         return Some(dest);
                     }

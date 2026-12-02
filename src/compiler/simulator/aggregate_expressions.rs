@@ -146,7 +146,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(cn);
         while let Some(c) = cur {
             let cd = self.module.classes.get(&c)?;
@@ -223,7 +223,7 @@ impl Simulator {
     /// object instead of the lexical scope.
     fn class_param_extended(&self, handle: usize, class: &str) -> Option<HashMap<String, Value>> {
         let inst = self.heap.get(handle)?.as_ref()?;
-        let leaf = inst.class_name.clone();
+        let leaf = inst.class_name.to_string();
         let spec = inst.spec().cloned().or_else(|| {
             let lex = self.lexical_value_spec()?;
             (lex.0 == leaf).then_some(lex)
@@ -328,7 +328,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(cn);
         while let Some(c) = cur {
             let cd = self.module.classes.get(&c)?;
@@ -565,7 +565,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let dt = loop {
             let cd = self.module.classes.get(&cn)?;
             if let Some(dt) = cd.property_types.get(prop) {
@@ -3699,7 +3699,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         for _ in 0..64 {
             let cd = self.module.classes.get(cur.as_deref()?)?;
             if cd.string_properties.contains(&field) || cd.static_properties.contains(&field) {
@@ -4051,7 +4051,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                             .unwrap_or_else(|| "<not-an-object>".into());
                         let dest_cls = match &args[0].kind {
                             ExprKind::Ident(hh) if hh.path.len() == 1 => {
@@ -4243,7 +4243,7 @@ impl Simulator {
                         // its own value — exactly as `$bits(this.name)` does.
                         if let Some(this_h) = self.this_stack.last().copied().flatten() {
                             if let Some(inst) = self.heap.get(this_h).and_then(|o| o.as_ref()) {
-                                let mut cur = Some(inst.class_name.clone());
+                                let mut cur = Some(inst.class_name.to_string());
                                 let mut found_member = false;
                                 while let Some(cn) = &cur {
                                     if let Some(cd) = self.module.classes.get(cn) {

@@ -1264,7 +1264,7 @@ mod state_collection_tests {
             .find_map(|(h, o)| {
                 o.as_ref()
                     .filter(|o| o.class_name.ends_with("txn"))
-                    .map(|o| (h, o.class_name.clone()))
+                    .map(|o| (h, o.class_name.to_string()))
             })
             .unwrap();
         let constraints: Vec<_> = sim.module.classes[&class_name]

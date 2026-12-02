@@ -648,7 +648,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             if let Some(cn) = cls {
                                 if self.class_bare_method(&cn, &member) {
                                     let r = self.exec_method_call(handle, &member, &[]);
@@ -1178,7 +1178,7 @@ impl Simulator {
                     // dispatches here.
                     if let Some(Some(this_h)) = self.this_stack.last().copied() {
                         if let Some(inst) = self.heap.get(this_h).and_then(|o| o.as_ref()) {
-                            let cname = inst.class_name.clone();
+                            let cname = inst.class_name.to_string();
                             if self.class_parameterless_function(&cname, name)
                                 && !self.is_static_method(&cname, name)
                             {

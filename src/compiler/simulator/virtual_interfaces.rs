@@ -55,7 +55,7 @@ impl Simulator {
                 self.heap
                     .get(th)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone())
+                    .map(|i| i.class_name.to_string())
             })
             .or_else(|| self.class_context_stack.last().cloned().flatten())
     }
@@ -1075,7 +1075,7 @@ impl Simulator {
                                 if inst.contains_prop(n) {
                                     return None;
                                 }
-                                inst.class_name.clone()
+                                inst.class_name.to_string()
                             }
                             None => self.class_context_stack.last().cloned().flatten()?,
                         };
@@ -1752,7 +1752,7 @@ impl Simulator {
         };
         // The owner's class: the object's, else the class scope of a static.
         let class_name: String = match self.heap.get(handle).and_then(|o| o.as_ref()) {
-            Some(inst) if handle != 0 => inst.class_name.clone(),
+            Some(inst) if handle != 0 => inst.class_name.to_string(),
             _ => match static_scope {
                 Some(c) => c,
                 None => return false,

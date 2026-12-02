@@ -1420,7 +1420,7 @@ impl Simulator {
                                 .heap
                                 .get(this_h)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone())?;
+                                .map(|i| i.class_name.to_string())?;
                             self.class_vif_decl(&cls_name, vif_prop).map(|_| ()).and(
                                 self.virtual_iface_bindings
                                     .get(&(this_h, vif_prop.to_string()))

@@ -5011,6 +5011,7 @@ impl Simulator {
             spec_clone_origin: HashMap::default(),
             dep_typedefs: HashSet::default(),
             inst_templates: std::cell::RefCell::new(HashMap::default()),
+            next_class_id: std::cell::Cell::new(1),
             inst_key_scratch: String::new(),
             settling: false,
             in_edge_block: false,

@@ -1250,10 +1250,11 @@ impl<'a> BytecodeCompiler<'a> {
                 let Some(this) = self.method_this_reg else {
                     return false;
                 };
+                let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                 self.emit(Insn::StoreClassMember(
                     this,
                     val_reg,
-                    bare.to_string().into_boxed_str(),
+                    Box::new(ClassMemberRef::new(bare, hint)),
                 ));
                 return true;
             }
@@ -1275,10 +1276,12 @@ impl<'a> BytecodeCompiler<'a> {
                     None => return false,
                 },
             };
+            let recv_cls = self.method_handle_chain_class(base);
+            let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
             self.emit(Insn::StoreClassMember(
                 handle_reg,
                 val_reg,
-                member.name.clone().into_boxed_str(),
+                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
             ));
             return true;
         }
@@ -1846,10 +1849,12 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("method_member_noload");
                 return false;
             }
+            let recv_cls = self.method_handle_chain_class(base);
+            let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
             self.emit(Insn::StoreClassMember(
                 handle_reg,
                 val_reg,
-                member.name.clone().into_boxed_str(),
+                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
             ));
             return true;
         }
@@ -2136,10 +2141,11 @@ impl<'a> BytecodeCompiler<'a> {
                             self.bail("blocking_target");
                             return false;
                         };
+                        let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                         self.emit(Insn::StoreClassMember(
                             this,
                             val_reg,
-                            bare.to_string().into_boxed_str(),
+                            Box::new(ClassMemberRef::new(bare, hint)),
                         ));
                         return true;
                     }

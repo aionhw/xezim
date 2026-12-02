@@ -470,7 +470,7 @@ impl Simulator {
                 self.heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone())
+                    .map(|i| i.class_name.to_string())
             })
             .or_else(|| self.class_context_stack.last().cloned().flatten());
         let mut cur = ctx;

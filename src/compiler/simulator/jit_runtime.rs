@@ -1104,7 +1104,7 @@ impl Simulator {
             let live_cls = self
                 .heap
                 .get(self.this_stack.last().copied().flatten().unwrap_or(0))
-                .and_then(|o| o.as_ref().map(|i| i.class_name.clone()))
+                .and_then(|o| o.as_ref().map(|i| i.class_name.to_string()))
                 .or_else(|| self.class_context_stack.last().and_then(|c| c.clone()));
             // The vif property is the RECEIVER (`vif` in `vif.data`), not the
             // member being read.
@@ -1159,7 +1159,7 @@ impl Simulator {
         };
         fn this_cls(sim: &mut Simulator) -> Option<(usize, String)> {
             let h = sim.this_stack.last().copied().flatten()?;
-            let cls = sim.heap.get(h)?.as_ref()?.class_name.clone();
+            let cls = sim.heap.get(h)?.as_ref()?.class_name.to_string();
             Some((h, cls))
         }
         let (handle, cls) = match base {
@@ -1188,7 +1188,7 @@ impl Simulator {
                         if h == 0 {
                             return None;
                         }
-                        (Some(h), self.heap.get(h)?.as_ref()?.class_name.clone())
+                        (Some(h), self.heap.get(h)?.as_ref()?.class_name.to_string())
                     }
                 }
                 _ => return None,

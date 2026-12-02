@@ -3540,7 +3540,7 @@ impl Simulator {
         let mut spec = None;
         if let Some(h) = handle_opt {
             if let Some(inst) = self.heap.get(h).and_then(|o| o.as_ref()) {
-                let cn = inst.class_name.clone();
+                let cn = inst.class_name.to_string();
                 let bindings = inst.type_bindings().clone();
                 let differs = match self.current_spec.as_ref() {
                     None => true,

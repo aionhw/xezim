@@ -144,7 +144,7 @@ mod tests {
     use super::*;
 
     fn object(name: &str) -> Slot {
-        Some(Box::new(ClassInstance::shell(name.into(), String::new())))
+        Some(Box::new(ClassInstance::shell(name, String::new())))
     }
 
     #[test]
