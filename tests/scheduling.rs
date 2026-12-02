@@ -237,6 +237,9 @@ mod preprocessor_github_issues;
 mod procedural_loop_stall;
 #[path = "scheduling/process_block_local_shadowing.rs"]
 mod process_block_local_shadowing;
+
+#[path = "scheduling/generate_block_procedures_1651.rs"]
+mod generate_block_procedures_1651;
 #[path = "scheduling/pure_inline_loop_body.rs"]
 mod pure_inline_loop_body;
 #[path = "scheduling/randcase_blocking_branch.rs"]
