@@ -491,6 +491,8 @@ mod package_const_fn_params;
 mod package_property_assertions;
 #[path = "misc/packed_mem_nba_region.rs"]
 mod packed_mem_nba_region;
+#[path = "misc/pragma_protect_begin.rs"]
+mod pragma_protect_begin;
 #[path = "misc/preprocessor_directives.rs"]
 mod preprocessor_directives;
 #[path = "misc/process_status_name.rs"]
