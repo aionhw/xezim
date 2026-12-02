@@ -334,8 +334,7 @@ impl Simulator {
         self.heap
             .get(handle)?
             .as_ref()?
-            .properties
-            .get(name)
+            .read_prop(name)
             .cloned()
     }
 

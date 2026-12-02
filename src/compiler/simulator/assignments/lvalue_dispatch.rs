@@ -815,6 +815,9 @@ impl Simulator {
                     // Check 'this' properties
                     if let Some(Some(handle)) = self.this_stack.last() {
                         let handle = *handle;
+                        if handle == 0 && self.null_this_property_fault(0, name) {
+                            return false;
+                        }
                         // §8.10: a base method's write to a shadowed name must
                         // land in the base's own copy, or it silently leaks
                         // into the derived's.
@@ -3212,6 +3215,10 @@ impl Simulator {
                         // set_prop_if_changed stamps the declared signedness.
                         let fitted = self.fit_class_prop(handle, &member.name, val);
                         return self.set_prop_if_changed(handle, &member.name, fitted);
+                    } else if matches!(expr.kind, ExprKind::This)
+                        && self.null_this_property_fault(handle, &member.name)
+                    {
+                        return false;
                     }
                 }
                 false

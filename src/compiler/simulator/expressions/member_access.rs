@@ -1481,6 +1481,12 @@ impl Simulator {
                 if self.null_deref_fatal(&n, &member.name) {
                     return Value::new(32);
                 }
+            } else if matches!(expr.kind, ExprKind::This) {
+                // `this.x` inside a method running on a null receiver: the
+                // null receiver is `this` itself, so the read dereferences it.
+                if self.null_this_property_fault(handle, &member.name) {
+                    return Value::new(32);
+                }
             }
             Value::zero(32)
         } else {

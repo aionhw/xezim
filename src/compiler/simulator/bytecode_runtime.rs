@@ -3135,6 +3135,10 @@ impl Simulator {
                 Insn::LoadClassMember(dest, handle, field) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
+                    if h == 0 && self.null_this_property_fault(0, field.as_ref()) {
+                        self.vm_regs[*dest as usize] = Value::new(32);
+                        break;
+                    }
                     let value = self
                         .heap
                         .get(h)
@@ -3147,6 +3151,9 @@ impl Simulator {
                 Insn::StoreClassMember(handle, value, field) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
+                    if h == 0 && self.null_this_property_fault(0, field.as_ref()) {
+                        break;
+                    }
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`
                     // write does (`fit_class_prop`) — otherwise a compiled

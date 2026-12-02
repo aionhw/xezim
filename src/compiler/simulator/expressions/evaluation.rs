@@ -1114,6 +1114,9 @@ impl Simulator {
                     };
                     if !is_static_prop {
                         if let Some(Some(handle)) = self.this_stack.last().copied() {
+                            if self.null_this_property_fault(handle, name) {
+                                return Value::new(32);
+                            }
                             // §8.10: a shadowed property resolves to the copy
                             // the EXECUTING method's class declares, not the
                             // leaf's.

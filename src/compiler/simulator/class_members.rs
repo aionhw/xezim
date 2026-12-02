@@ -3375,6 +3375,64 @@ impl Simulator {
         self.class_statics.get(&key).cloned()
     }
 
+    /// §8.4: a non-virtual method invoked through a null handle still runs
+    /// (bound to the receiver's declared class), but a bare or `this.`
+    /// non-static property access inside its body dereferences the null `this`.
+    /// The reference simulator faults; we report and abort. Returns true when
+    /// `handle` is 0 while `this` is the null receiver (`this_stack` top is
+    /// `Some(0)`) and `name` is a declared non-static instance property of the
+    /// class in scope — the access must not silently succeed or drop.
+    pub(super) fn null_this_property_fault(&mut self, handle: usize, name: &str) -> bool {
+        if handle != 0 || self.this_stack.last().copied().flatten() != Some(0) {
+            return false;
+        }
+        let Some(Some(cn)) = self.class_context_stack.last().cloned() else {
+            return false;
+        };
+        if !self.class_declares_instance_prop(&cn, name) {
+            return false;
+        }
+        let key = format!("{}.{}", cn, name);
+        if self.reported_null_derefs.insert(key.clone()) {
+            let m = format!(
+                "[xezim][fatal] null object dereference: '{}' accessed through a \
+                 null handle (t={})",
+                key, self.time
+            );
+            self.record_output(m.clone());
+            self.stdout_writeln(&m);
+        }
+        self.abort_run();
+        true
+    }
+
+    /// Whether `name`'s nearest declaration up `cn`'s `extends` chain is a
+    /// non-static instance property (not a static property or class parameter).
+    fn class_declares_instance_prop(&self, cn: &str, name: &str) -> bool {
+        let base = cn.split('#').next().unwrap_or(cn).to_string();
+        let mut cur = Some(base);
+        let mut guard = 0;
+        while let Some(c) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(&c) else {
+                break;
+            };
+            if cd.static_properties.contains(name)
+                || cd.param_defaults.iter().any(|(pn, _)| pn == name)
+            {
+                return false;
+            }
+            if cd.properties.contains_key(name) {
+                return true;
+            }
+            cur = cd.extends.clone();
+        }
+        false
+    }
+
     /// Resolve a handle for `handle.member`: try the instance property first,
     /// then fall back to the instance's CLASS static cell (§8.25: a static
     /// property accessed through an instance handle refers to the class's

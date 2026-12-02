@@ -661,6 +661,8 @@ mod nested_rand_joint_solve;
 mod cast_defaulted_extends_type_argument;
 #[path = "classes/null_deref_fatal.rs"]
 mod null_deref_fatal;
+#[path = "classes/null_this_nonvirtual_read.rs"]
+mod null_this_nonvirtual_read;
 #[path = "classes/shadowed_property_initializers.rs"]
 mod shadowed_property_initializers;
 #[path = "classes/std_randomize_object_member.rs"]
