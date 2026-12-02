@@ -3189,12 +3189,17 @@ impl Simulator {
                     // write does (`fit_class_prop`) — otherwise a compiled
                     // store could leave a differently-sized value in the heap
                     // than the AST path, diverging on the next read.
-                    let fitted = {
-                        let v = &self.vm_regs[*value as usize];
-                        self.fit_class_prop(h, field, v)
-                    };
-                    if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                        o.write_prop(field.as_ref(), fitted);
+                    let v = &self.vm_regs[*value as usize];
+                    let wrote_slotted = self
+                        .heap
+                        .get_mut(h)
+                        .and_then(|o| o.as_mut())
+                        .is_some_and(|o| o.fit_and_write_slotted(field.as_ref(), v));
+                    if !wrote_slotted {
+                        let fitted = self.fit_class_prop(h, field, v);
+                        if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
+                            o.write_prop(field.as_ref(), fitted);
+                        }
                     }
                 }
                 Insn::CallMethod(..)

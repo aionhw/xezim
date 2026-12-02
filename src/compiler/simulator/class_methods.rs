@@ -646,6 +646,7 @@ impl Simulator {
         let mut keys: Vec<String> = Vec::new();
         let mut defaults: Vec<Value> = Vec::new();
         let mut write_bits: Vec<u64> = Vec::new();
+        let mut fits: Vec<SlotFit> = Vec::new();
         for cdef in chain.iter().rev() {
             // Deterministic iteration order: declaration order first, then any
             // remaining declared property names sorted by name.
@@ -675,6 +676,44 @@ impl Simulator {
                 };
                 if let Some(v) = base_props.get(&key) {
                     if !keys.contains(&key) {
+                        let fit = match self.class_prop_width_fixed(&cdef.name, prop_name) {
+                            Some(opt_w) => {
+                                let dt_opt = cdef.property_types.get(prop_name).map(|dt| match dt {
+                                    DataType::TypeReference { name, .. } => {
+                                        cdef.typedef_targets.get(&name.name.name).unwrap_or(dt)
+                                    }
+                                    _ => dt,
+                                });
+                                let type_param_dependent = dt_opt.is_some_and(|dt| {
+                                    self.bind_type_params_in(dt, &|name| {
+                                        chain
+                                            .iter()
+                                            .any(|c| c.type_param_names.iter().any(|t| t == name))
+                                            .then(String::new)
+                                    })
+                                    .is_some()
+                                });
+                                if type_param_dependent {
+                                    SlotFit::Dynamic
+                                } else {
+                                    let is_two_state = dt_opt.is_some_and(|dt| {
+                                        super::elaborate::is_type_two_state_resolved(
+                                            dt,
+                                            &self.module.typedef_types,
+                                        )
+                                    });
+                                    SlotFit::Fixed {
+                                        width: opt_w.unwrap_or(0),
+                                        is_signed: cdef
+                                            .properties
+                                            .get(prop_name)
+                                            .is_some_and(|s| s.is_signed),
+                                        is_two_state,
+                                    }
+                                }
+                            }
+                            None => SlotFit::Dynamic,
+                        };
                         keys.push(key);
                         defaults.push(v.clone());
                         // Condition-waiter write gate from the UNQUALIFIED
@@ -684,6 +723,7 @@ impl Simulator {
                         write_bits.push(name_bit(
                             prop_name.rsplit("::").next().unwrap_or(prop_name),
                         ));
+                        fits.push(fit);
                     }
                 }
             }
@@ -692,6 +732,7 @@ impl Simulator {
             keys,
             defaults,
             write_bits,
+            fits,
         }
     }
 

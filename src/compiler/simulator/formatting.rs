@@ -1116,6 +1116,14 @@ impl Simulator {
     }
 
     pub(super) fn fit_class_prop(&self, handle: usize, prop: &str, val: &Value) -> Value {
+        if let Some(fitted) = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .and_then(|inst| inst.fit_slotted(prop, val))
+        {
+            return fitted;
+        }
         // §10.7: every integral store takes the destination's signedness,
         // including stores whose width already matches the declaration.
         if val.is_real {

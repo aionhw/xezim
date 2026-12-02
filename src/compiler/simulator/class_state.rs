@@ -257,6 +257,57 @@ pub(super) struct MethodDef {
 /// `InstTemplate::seed` flag: seed the property with x (`prop_seeds_x`).
 pub(super) const SEED_X: u8 = 4;
 
+/// Precomputed store coercion metadata for a slotted class property,
+/// matching `Simulator::fit_class_prop` without walking `module.classes`
+/// on every property store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum SlotFit {
+    /// Width, signedness, or 2-state status depends on per-object parameter
+    /// bindings; fall back to `Simulator::fit_class_prop`.
+    Dynamic,
+    /// Fixed at class-layout time (`width == 0` passes `real`/handle/`string`
+    /// values through without resizing).
+    Fixed {
+        width: u32,
+        is_signed: bool,
+        is_two_state: bool,
+    },
+}
+
+impl SlotFit {
+    #[inline]
+    pub(super) fn apply(&self, val: &Value) -> Option<Value> {
+        let SlotFit::Fixed {
+            width,
+            is_signed,
+            is_two_state,
+        } = *self
+        else {
+            return None;
+        };
+        if val.is_real {
+            return if width > 0 {
+                let mut f = Simulator::real_to_int(val.to_f64(), width);
+                f.is_signed = is_signed;
+                Some(f)
+            } else {
+                Some(val.clone())
+            };
+        }
+        let mut fitted = if width > 0 {
+            let mut f = val.resize_for_assign(width);
+            f.is_signed = is_signed;
+            f
+        } else {
+            val.clone()
+        };
+        if fitted.has_xz() && is_two_state {
+            fitted = fitted.to_two_state();
+        }
+        Some(fitted)
+    }
+}
+
 /// Precomputed, slot-indexed layout of a class's INSTANCE property fields,
 /// built alongside `InstTemplate` from its `extends` chain. Each property is
 /// assigned a dense `u16` slot, resolving a shadowed `Base::v` vs `Derived::v`
@@ -279,6 +330,8 @@ pub(super) struct ClassLayout {
     /// waiters (hashing `Base::v` instead silently missed `wait(v)` on a
     /// shadowed property).
     pub(super) write_bits: Vec<u64>,
+    /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
+    pub(super) fits: Vec<SlotFit>,
 }
 
 impl ClassLayout {
@@ -490,6 +543,34 @@ impl ClassInstance {
             self.properties.0.insert(key.to_string(), value);
             false
         }
+    }
+
+    /// Fit `val` using the precomputed `SlotFit` for slotted property `key`.
+    /// Returns `None` if `key` is unslotted or requires dynamic parameter lookup.
+    #[inline]
+    pub(super) fn fit_slotted(&self, key: &str, val: &Value) -> Option<Value> {
+        let slot = self.slot_for_key(key)?;
+        self.layout.as_ref()?.fits[slot as usize].apply(val)
+    }
+
+    /// Fit and write slotted property `key` in one lookup with zero
+    /// `module.classes` traversal and zero `String` allocation. Returns `false`
+    /// when `key` is unslotted or `SlotFit::Dynamic`.
+    #[inline]
+    pub(super) fn fit_and_write_slotted(&mut self, key: &str, val: &Value) -> bool {
+        let Some(slot) = self.slot_for_key(key) else {
+            return false;
+        };
+        let (fit, write_bit) = {
+            let layout = self.layout.as_ref().unwrap();
+            (layout.fits[slot as usize], layout.write_bits[slot as usize])
+        };
+        let Some(fitted) = fit.apply(val) else {
+            return false;
+        };
+        note_store_write(write_bit);
+        self.fields[slot as usize] = fitted;
+        true
     }
 
     /// Resize an existing scalar property's packed width in place (e.g.
@@ -760,6 +841,7 @@ mod tests {
                 name_bit("w"),
                 name_bit("v"),
             ],
+            fits: vec![SlotFit::Dynamic; 4],
         };
         // Shadowed Base::v must wake the SAME waiters as the unqualified name.
         assert_eq!(layout.write_bits[1], name_bit("v"));
@@ -793,6 +875,7 @@ mod tests {
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
+            fits: vec![SlotFit::Dynamic; 2],
         };
         // A real object: layout attached, fields seeded from the defaults.
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -832,6 +915,7 @@ mod tests {
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
             write_bits: vec![name_bit("x"), name_bit("w")],
+            fits: vec![SlotFit::Dynamic; 2],
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -881,5 +965,61 @@ mod tests {
         );
         assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
         assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+    }
+
+    #[test]
+    fn slot_fit_applies_width_signedness_real_and_two_state() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            keys: vec![
+                "byte_s".to_string(),
+                "pass_real".to_string(),
+                "dyn_t".to_string(),
+            ],
+            defaults: vec![Value::zero(8), Value::from_f64(0.0), Value::zero(32)],
+            write_bits: vec![name_bit("byte_s"), name_bit("pass_real"), name_bit("dyn_t")],
+            fits: vec![
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: true,
+                    is_two_state: true,
+                },
+                SlotFit::Fixed {
+                    width: 0,
+                    is_signed: false,
+                    is_two_state: false,
+                },
+                SlotFit::Dynamic,
+            ],
+        });
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Integral truncation + signedness + 2-state X/Z drop.
+        assert!(obj.fit_and_write_slotted("byte_s", &Value::from_u64(0x1ff, 16)));
+        assert_eq!(obj.fields[0].width, 8);
+        assert!(obj.fields[0].is_signed);
+        assert_eq!(obj.fields[0].to_u64(), Some(0xff));
+
+        let mut xz = Value::new(16); // all X
+        xz.set_bit(0, LogicBit::One);
+        assert!(obj.fit_and_write_slotted("byte_s", &xz));
+        assert!(!obj.fields[0].has_xz());
+        assert_eq!(obj.fields[0].to_u64(), Some(1));
+
+        // Real-to-int conversion.
+        assert!(obj.fit_and_write_slotted("byte_s", &Value::from_f64(-2.7)));
+        assert!(!obj.fields[0].is_real);
+        assert_eq!(obj.fields[0].to_i64(), Some(-3));
+
+        // width == 0 passes real values through unchanged.
+        assert!(obj.fit_and_write_slotted("pass_real", &Value::from_f64(1.25)));
+        assert!(obj.fields[1].is_real);
+        assert_eq!(obj.fields[1].to_f64(), 1.25);
+
+        // Dynamic and unslotted keys decline so caller falls back to full lookup.
+        assert!(!obj.fit_and_write_slotted("dyn_t", &Value::from_u64(5, 32)));
+        assert!(obj.fit_slotted("dyn_t", &Value::from_u64(5, 32)).is_none());
+        assert!(!obj.fit_and_write_slotted("missing", &Value::from_u64(5, 32)));
     }
 }
