@@ -511,6 +511,8 @@ mod nettype_struct_variable_driver;
 mod nettype_stateless_resolver;
 #[path = "types/nettype_undriven.rs"]
 mod nettype_undriven;
+#[path = "types/nettype_array_element_drivers.rs"]
+mod nettype_array_element_drivers;
 #[path = "types/package_data_members_in_subroutine.rs"]
 mod package_data_members_in_subroutine;
 #[path = "types/package_param_declared_signedness.rs"]
