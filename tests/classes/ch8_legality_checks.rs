@@ -121,6 +121,23 @@ endmodule
         "got `{err_t}`"
     );
 
+    let err_t_paren = must_fail(
+        r#"
+class V #(type T = int);
+endclass
+module t;
+  V #(int) v;
+  int x;
+  initial x = (v.T)'(3.45);
+endmodule
+"#,
+        "(v.T)'(3.45)",
+    );
+    assert!(
+        err_t_paren.contains("cannot access type parameter or typedef 'T'"),
+        "got `{err_t_paren}`"
+    );
+
     let err_td = must_fail(
         r#"
 class V;
@@ -137,6 +154,24 @@ endmodule
     assert!(
         err_td.contains("cannot access type parameter or typedef 'my_t'"),
         "got `{err_td}`"
+    );
+
+    let err_td_paren = must_fail(
+        r#"
+class V;
+  typedef int my_t;
+endclass
+module t;
+  V v;
+  int x;
+  initial x = (v.my_t)'(3.45);
+endmodule
+"#,
+        "(v.my_t)'(3.45)",
+    );
+    assert!(
+        err_td_paren.contains("cannot access type parameter or typedef 'my_t'"),
+        "got `{err_td_paren}`"
     );
 }
 
