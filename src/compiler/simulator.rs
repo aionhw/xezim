@@ -210,7 +210,8 @@ thread_local! {}
 // variable drops x/z first (#1725); §6.18: a forward-declared class resolves as a class in every
 // typedef lookup, so its formals, locals and element stores compile as those of a class declared
 // once (#1722).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3192;
+// §7.4.1, §11.5.1: singleton packed lanes keep their width; multi-dim packed free functions decline.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3194;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -597,7 +598,8 @@ macro_rules! write_sig {
 // §11.4.3, §6.11.2: a constant power folds by Table 11-4, and a select store into a 2-state
 // variable drops x/z first (#1725); §6.21: an always block's local named like a task's local or
 // formal has storage of its own (#1727).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB091";
+// §7.4.1, §11.5.1: singleton packed lanes keep their width; lane indices are bounds-checked first.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB093";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
