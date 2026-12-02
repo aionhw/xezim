@@ -2492,6 +2492,104 @@ impl Simulator {
         })
     }
 
+    /// `class_specialized_decl_type` of the declared type of local `var`, for
+    /// every select on a local of a class method (§7.2.1, §8.25), remembered
+    /// per class and typedef name: building the type walks the class chain
+    /// and copies and folds the typedef's tree, which costs far more than
+    /// the select it serves. `None` when `var` is no local of a class
+    /// typedef, or the type needs no specialization.
+    ///
+    /// The type is a function of the class, the typedef name and the values
+    /// `class_specialized_decl_type` reads: `current_spec`, the caller
+    /// specializations on `spec_scope_stack` a value-parameter lookup falls
+    /// back to, and the value parameters of the object the method runs on
+    /// (`this_stack`, the whole of the object's own and every ancestor's).
+    /// The class and the typedef name are the two map levels; the rest is
+    /// compared with each remembered state, in full. The design's parameter
+    /// table and the class table do not change while the design runs, except
+    /// where a procedural type or enum declaration advances
+    /// `type_tables_gen`, which empties the memo. A lookup made while a value
+    /// parameter is being resolved (a cycle guard answers differently there)
+    /// is neither read from nor written to the memo.
+    pub(super) fn class_local_specialized_decl_type(&mut self, var: &str) -> Option<Rc<DataType>> {
+        let Some(Some(ctx)) = self.class_context_stack.last() else {
+            return None;
+        };
+        if !self.class_chain_has_params_or_consts(ctx) {
+            return None;
+        }
+        let Some(
+            dt @ DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            },
+        ) = self.module.var_decl_types.get(var)
+        else {
+            return None;
+        };
+        if name.has_scope()
+            || !dimensions.is_empty()
+            || !type_args.is_empty()
+            || self.class_local_typedef(ctx, &name.name.name).is_none()
+        {
+            return None;
+        }
+        if self.decl_type_memo_gen != self.type_tables_gen {
+            self.decl_type_memo.clear();
+            self.decl_type_memo_gen = self.type_tables_gen;
+        }
+        let tname = name.name.name.as_str();
+        let this = self.this_stack.last().copied().flatten();
+        let resolving = VALPARAM_RESOLVING.with(|r| !r.borrow().is_empty());
+        if !resolving
+            && let Some(hit) = self
+                .decl_type_memo
+                .get(ctx.as_str())
+                .and_then(|by_name| by_name.get(tname))
+                .and_then(|states| {
+                    states.iter().find(|s| {
+                        s.spec == self.current_spec
+                            && s.scope == self.spec_scope_stack
+                            && self.instance_value_params_are(this, &s.instance)
+                    })
+                })
+        {
+            return hit.result.clone();
+        }
+        let dt = dt.clone();
+        let ctx = ctx.clone();
+        let gen_before = self.type_tables_gen;
+        let spec = self.current_spec.clone();
+        let scope = self.spec_scope_stack.clone();
+        let instance = this
+            .map(|h| self.instance_value_params(h))
+            .unwrap_or_default();
+        let result = self.class_specialized_decl_type(&dt).map(Rc::new);
+        if !resolving && self.type_tables_gen == gen_before {
+            let DataType::TypeReference { name, .. } = dt else {
+                return result;
+            };
+            let states = self
+                .decl_type_memo
+                .entry(ctx)
+                .or_default()
+                .entry(name.name.name)
+                .or_default();
+            if states.len() >= DECL_TYPE_MEMO_WAYS {
+                states.remove(0);
+            }
+            states.push(DeclTypeMemoEntry {
+                spec,
+                scope,
+                instance,
+                result: result.clone(),
+            });
+        }
+        result
+    }
+
     /// `dt` with every packed range that needs `params` to evaluate replaced
     /// by integer literals (members of a struct included); `None` when no
     /// range changes.
