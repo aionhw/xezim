@@ -705,3 +705,6 @@ mod ferror_status;
 
 #[path = "misc/power_negative_exp.rs"]
 mod power_negative_exp;
+
+#[path = "misc/string_line_cont.rs"]
+mod string_line_cont;
