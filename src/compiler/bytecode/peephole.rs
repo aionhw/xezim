@@ -41,6 +41,7 @@ impl<'a> BytecodeCompiler<'a> {
             | Insn::LoadSignal(..)
             | Insn::LoadSignalSigned(..)
             | Insn::LoadProcessLocal(..)
+            | Insn::LoadStaticLocal(..)
             | Insn::LoadSignalRange(..)
             | Insn::LoadSignalBit(..)
             | Insn::NbaAssignConst(..)
@@ -103,6 +104,7 @@ impl<'a> BytecodeCompiler<'a> {
             // Step 9g: a static-property READ has no register inputs.
             Insn::LoadClassStatic(..) => {}
             Insn::StoreClassStatic(_, src) => f(*src),
+            Insn::StoreStaticLocal(_, src) => f(*src),
             Insn::CallCollMethod(_, h, _, a, n, _) => {
                 f(*h);
                 for x in *a as usize..*a as usize + *n as usize {
@@ -542,6 +544,7 @@ impl<'a> BytecodeCompiler<'a> {
             | Insn::LoadSignal(d, _)
             | Insn::LoadSignalSigned(d, _)
             | Insn::LoadProcessLocal(d, _)
+            | Insn::LoadStaticLocal(d, _)
             | Insn::LoadProcessStatus(d, _)
             | Insn::LoadSignalRange(d, _, _, _)
             | Insn::LoadSignalBit(d, _, _)
@@ -1407,6 +1410,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::LoadSignal(d, _)
                 | Insn::LoadSignalSigned(d, _)
                 | Insn::LoadProcessLocal(d, _)
+                | Insn::LoadStaticLocal(d, _)
                 | Insn::LoadProcessStatus(d, _)
                 | Insn::Resize(d, _)
                 | Insn::Add(d, _, _)
@@ -1479,6 +1483,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::BlockingAssignString(..)
                 | Insn::StmtFallback(..)
                 | Insn::StoreDynElem(..)
+                | Insn::StoreStaticLocal(..)
                 | Insn::InitLocalColl(..)
                 | Insn::WaitDelayReg(..)
                 | Insn::WaitEdge(..)
@@ -1968,6 +1973,8 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 }
                 Insn::LoadClassStatic(d, ..) => store(&mut rw, *d, None),
+                Insn::LoadStaticLocal(d, ..) => store(&mut rw, *d, None),
+                Insn::StoreStaticLocal(..) => {}
                 // Step 9g: static store defines no SSA value; a fresh
                 // object handle has runtime-determined width (bare store).
                 Insn::StoreClassStatic(..) => {}

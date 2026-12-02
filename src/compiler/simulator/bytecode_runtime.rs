@@ -100,6 +100,10 @@ impl Simulator {
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                 }
+                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                    debug_assert!(false, "static-local insn in isolated exec");
+                    break;
+                }
                 Insn::Resize(reg, width) => {
                     let r = *reg as usize;
                     if vm_regs[r].width != *width {
@@ -909,6 +913,10 @@ impl Simulator {
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                     unsupported = true;
+                }
+                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                    unsupported = true;
+                    break;
                 }
                 Insn::Resize(reg, width) => {
                     let r = *reg as usize;
@@ -3118,6 +3126,26 @@ impl Simulator {
                         .cloned()
                         .unwrap_or_else(|| Value::new(1));
                     self.vm_regs[*dest as usize] = value;
+                }
+                // §6.21: a process block's static variable lives in the
+                // interpreter's cell of its name; the compiled block works on
+                // a register between these two.
+                Insn::LoadStaticLocal(dest, cell) => {
+                    let value = self
+                        .signals
+                        .get(cell.0.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| cell.1.clone());
+                    self.vm_regs[*dest as usize] = value;
+                }
+                Insn::StoreStaticLocal(name, src) => {
+                    let value = self.vm_regs[*src as usize].clone();
+                    match self.signals.get_mut(name.as_ref()) {
+                        Some(slot) => *slot = value,
+                        None => {
+                            self.signals.insert(name.to_string(), value);
+                        }
+                    }
                 }
                 Insn::LoadProcessStatus(dest, handle) => {
                     let hreg = *handle as usize;

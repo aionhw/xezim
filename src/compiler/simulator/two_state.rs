@@ -7732,6 +7732,8 @@ impl Simulator {
                         BcInsn::StmtFallback(..)
                         | BcInsn::CovHit(..)
                         | BcInsn::EvalExprFallback(..)
+                        | BcInsn::LoadStaticLocal(..)
+                        | BcInsn::StoreStaticLocal(..)
                         | BcInsn::LoadDynElem(..)
                         | BcInsn::QueuePop(..)
                         | BcInsn::StoreDynElem(..)

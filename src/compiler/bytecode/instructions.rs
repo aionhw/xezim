@@ -205,6 +205,12 @@ pub enum Insn {
     LoadSignalSigned(RegId, SigId),
     /// Load a value from the active process's innermost local frame.
     LoadProcessLocal(RegId, Box<str>),
+    /// §6.21: load a process block's static variable from its cell, the
+    /// storage the interpreter keeps under the same name; the declared
+    /// default when there is no cell yet.
+    LoadStaticLocal(RegId, Box<(Box<str>, Value)>),
+    /// §6.21: write a register back to a process block's static variable.
+    StoreStaticLocal(Box<str>, RegId),
     /// §9.7: Query the status of a process from its handle.
     LoadProcessStatus(RegId, RegId),
     /// Resize register to given width.
@@ -1093,6 +1099,8 @@ impl Insn {
             // non-offsettable (side effects / interpreter re-entry).
             LoadClassStatic(a, _) => *a += rb,
             LoadProcessLocal(..)
+            | LoadStaticLocal(..)
+            | StoreStaticLocal(..)
             | LoadProcessStatus(..)
             | Format(..)
             | CaseMaskJump(..)
@@ -1184,6 +1192,8 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::CallScopedMethod(..) => "CallScp,",
         Insn::CallFreeFunction(..) => "CallFre,",
         Insn::LoadClassStatic(..) => "LoadSta,",
+        Insn::LoadStaticLocal(..) => "LoadStLoc,",
+        Insn::StoreStaticLocal(..) => "StorStLoc,",
         Insn::StoreClassStatic(..) => "StorSta,",
         Insn::ConstructObject(..) => "NewObj,",
         Insn::CallStaticScoped(..) => "CallStatScp,",

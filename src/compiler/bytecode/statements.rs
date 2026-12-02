@@ -1327,16 +1327,21 @@ impl<'a> BytecodeCompiler<'a> {
             }
             StatementKind::SeqBlock { name, stmts } => {
                 // §6.21: a static local of a process block keeps its value
-                // between activations, which a register seeded at the
-                // declaration cannot do. Leave the block to the interpreter
-                // when such a local can be observed doing so.
-                if !self.method_mode
-                    && self.inlining_stack.is_empty()
-                    && Self::block_has_carried_static(stmts, Some(self))
-                {
-                    self.bail("static_block_local");
-                    return false;
-                }
+                // between activations. The block works on it in a register
+                // seeded from the variable's cell after its declaration and
+                // written back where the block ends (`static_cells_fit`);
+                // any other shape stays with the interpreter.
+                let carried: Vec<String> = if !self.method_mode && self.inlining_stack.is_empty() {
+                    let decls = Self::carried_static_decls(stmts, Some(self));
+                    if !decls.is_empty() && !self.static_cells_fit(stmts, name.as_ref(), &decls) {
+                        self.bail("static_block_local");
+                        return false;
+                    }
+                    decls.iter().map(|d| d.name.name.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                let mut cells: Vec<(String, RegId)> = Vec::new();
                 let saved_locals = self.local_var_regs.clone();
                 let saved_decl_locals = self.decl_local_regs.clone();
                 // A block's declarations re-type their names only inside it.
@@ -1355,7 +1360,37 @@ impl<'a> BytecodeCompiler<'a> {
                         ok = false;
                         break;
                     }
+                    if let StatementKind::VarDecl {
+                        declarators,
+                        data_type,
+                        ..
+                    } = &s.kind
+                        && !carried.is_empty()
+                    {
+                        for d in declarators
+                            .iter()
+                            .filter(|d| carried.contains(&d.name.name))
+                        {
+                            match self.static_cell_reg(&d.name.name, data_type) {
+                                Some((reg, default)) => {
+                                    self.emit(Insn::LoadStaticLocal(
+                                        reg,
+                                        Box::new((d.name.name.as_str().into(), default)),
+                                    ));
+                                    cells.push((d.name.name.clone(), reg));
+                                }
+                                None => {
+                                    self.bail("static_block_local");
+                                    ok = false;
+                                }
+                            }
+                        }
+                        if !ok {
+                            break;
+                        }
+                    }
                 }
+                // A `disable` of this block jumps to the write-backs.
                 if let Some(n) = name {
                     if let Some(patches) = self.named_block_patches.remove(&n.name) {
                         let end = self.insns.len() as u32;
@@ -1365,6 +1400,11 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     if let Some(prev) = prev_block_patches {
                         self.named_block_patches.insert(n.name.clone(), prev);
+                    }
+                }
+                if ok {
+                    for (nm, reg) in &cells {
+                        self.emit(Insn::StoreStaticLocal(nm.as_str().into(), *reg));
                     }
                 }
                 self.m_labels.truncate(m_depth);
