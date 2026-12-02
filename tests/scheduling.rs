@@ -659,3 +659,5 @@ mod delayed_generate_and_compound_lhs;
 
 #[path = "scheduling/suspended_task_local_name_1727.rs"]
 mod suspended_task_local_name_1727;
+#[path = "scheduling/scope_time_positions.rs"]
+mod scope_time_positions;
