@@ -441,7 +441,18 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return Err("fb_inline_scope_name");
         }
-        self.fb_carry(&scan)
+        let locals = self.fb_carry(&scan)?;
+        // §6.21: a static local of a process block declared in the fragment
+        // would be created in the carried frame, afresh at every entry; the
+        // enclosing block then stays with the interpreter whole.
+        if !locals.is_empty()
+            && !self.method_mode
+            && self.inlining_stack.is_empty()
+            && declares_static(stmt)
+        {
+            return Err("fb_static_block_local");
+        }
+        Ok(locals)
     }
 
     /// §6.21, §13.3.1: does a static subroutine body, or any block nested in
@@ -910,4 +921,67 @@ impl<'a> BytecodeCompiler<'a> {
         let mut cover = dt.and_then(Cover::of);
         seq(name, rest, cover.as_mut()) == Use::Read
     }
+}
+
+/// The statements directly inside `s`; false for a statement with a
+/// body this walk does not follow.
+fn stmt_children(s: &Statement, f: &mut dyn FnMut(&Statement)) -> bool {
+    match &s.kind {
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            stmts.iter().for_each(f)
+        }
+        StatementKind::If {
+            then_stmt,
+            else_stmt,
+            ..
+        } => {
+            f(then_stmt);
+            if let Some(e) = else_stmt {
+                f(e);
+            }
+        }
+        StatementKind::Case { items, .. } => items.iter().for_each(|it| f(&it.stmt)),
+        StatementKind::For { body, .. }
+        | StatementKind::Foreach { body, .. }
+        | StatementKind::While { body, .. }
+        | StatementKind::DoWhile { body, .. }
+        | StatementKind::Repeat { body, .. }
+        | StatementKind::Forever { body }
+        | StatementKind::TimingControl { stmt: body, .. }
+        | StatementKind::Wait { stmt: body, .. } => f(body),
+        // An immediate assertion runs its action in place.
+        StatementKind::Assertion(a) if !a.is_property && a.deferred.is_none() => {
+            a.action.iter().chain(&a.else_action).for_each(|x| f(x))
+        }
+        StatementKind::ForeachTail(_)
+        | StatementKind::ForeverTail { .. }
+        | StatementKind::RandCase { .. }
+        | StatementKind::Assertion(_)
+        | StatementKind::RsAction { .. }
+        | StatementKind::WaitOrder { .. } => return false,
+        _ => {}
+    }
+    true
+}
+
+/// §6.21: whether `s` declares, in a block at any depth, a variable that is
+/// not `automatic` (a static local of a process block); true for a body
+/// `stmt_children` does not follow.
+fn declares_static(s: &Statement) -> bool {
+    match &s.kind {
+        StatementKind::VarDecl { lifetime, .. } => {
+            return !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic));
+        }
+        StatementKind::Assertion(a) => {
+            return a
+                .action
+                .iter()
+                .chain(&a.else_action)
+                .any(|x| declares_static(x));
+        }
+        _ => {}
+    }
+    let mut out = false;
+    let known = stmt_children(s, &mut |c| out |= declares_static(c));
+    out || !known
 }
