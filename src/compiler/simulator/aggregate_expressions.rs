@@ -1904,30 +1904,12 @@ impl Simulator {
                 // §8.25: a local or formal of a method of a class with value
                 // parameters is sized by the object's specialization, not by
                 // the design's table, where those parameters are absent.
-                let specialized: Option<DataType> = if let Some(Some(ctx)) =
-                    self.class_context_stack.last()
-                    && self.class_chain_has_params_or_consts(ctx)
-                    && let Some(
-                        dt @ DataType::TypeReference {
-                            name: type_name,
-                            dimensions,
-                            type_args,
-                            ..
-                        },
-                    ) = self.module.var_decl_types.get(&name)
-                    && dimensions.is_empty()
-                    && type_args.is_empty()
-                    && self
-                        .class_local_typedef(ctx, &type_name.name.name)
-                        .is_some()
-                {
-                    let dt = dt.clone();
-                    self.class_specialized_decl_type(&dt)
-                } else {
-                    None
-                };
+                let specialized = self.class_local_specialized_decl_type(&name);
                 let recorded_type;
-                let dt = match (&specialized, self.module.var_decl_types.get(&name)) {
+                let dt = match (
+                    specialized.as_deref(),
+                    self.module.var_decl_types.get(&name),
+                ) {
                     (Some(dt), _) | (None, Some(dt)) => dt,
                     (None, None) => {
                         recorded_type = self.recorded_vector_type(&name)?;
