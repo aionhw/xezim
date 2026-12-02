@@ -1497,7 +1497,7 @@ impl Simulator {
                     let prefix = format!("{}.", member.name);
                     self.heap[handle]
                         .as_ref()
-                        .and_then(|i| i.properties.get(&format!("{}m_type", prefix)).cloned())
+                        .and_then(|i| i.get_unslotted_prop(&format!("{}m_type", prefix)).cloned())
                 });
             if let Some(v) = prop {
                 return v;

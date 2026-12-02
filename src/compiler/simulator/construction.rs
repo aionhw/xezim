@@ -128,7 +128,7 @@ impl Simulator {
                         break;
                     };
                     for (pname, _) in &c.param_defaults {
-                        if let Some(v) = instance.properties.get(pname) {
+                        if let Some(v) = instance.get_unslotted_prop(pname) {
                             params.entry(pname.clone()).or_insert_with(|| v.clone());
                         }
                     }
@@ -2378,9 +2378,8 @@ impl Simulator {
                     names.push(n.clone());
                 }
                 if let Some(v) = instance.and_then(|inst| {
-                    inst.properties
-                        .get(&format!("{}::{}", cd.name, n))
-                        .or_else(|| inst.properties.get(n))
+                    inst.read_prop(&format!("{}::{}", cd.name, n))
+                        .or_else(|| inst.read_prop(n))
                 }) {
                     map.entry(n.clone()).or_insert_with(|| v.clone());
                 }
@@ -2420,7 +2419,7 @@ impl Simulator {
         let mut frame = self.take_pooled_frame();
         for c in chain {
             for (pn, _) in &c.param_defaults {
-                if let Some(v) = instance.properties.get(pn) {
+                if let Some(v) = instance.get_unslotted_prop(pn) {
                     frame.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -2511,7 +2510,7 @@ impl Simulator {
                     )
                 }
             } else {
-                let v = inst.properties.get(p)?;
+                let v = inst.get_unslotted_prop(p)?;
                 if v.has_xz() {
                     return None;
                 }
@@ -2686,15 +2685,8 @@ impl Simulator {
             .or(spec_entry.as_deref())
             .unwrap_or(class_def);
         let handle = self.heap.len();
-        let mut instance = ClassInstance {
-            class_name: class_def.name.clone(),
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
-            spec: None,
-            creation_scope: self.active_instance_scope(),
-            layout: None,
-            fields: Box::new([]),
-        };
+        let mut instance =
+            ClassInstance::shell(class_def.name.clone(), self.active_instance_scope());
         // §8.25: map the specialization's `#(...)` args onto the leaf
         // class's parameters BY NAME (type and value params interleave in
         // `param_order`), so value-parameter overrides land on the right
@@ -2929,32 +2921,15 @@ impl Simulator {
             // The object is not on the heap yet, so no parked waiter reads
             // these properties: seeding them notes no name.
             if t.property_seed_keys.is_none() {
-                instance.properties = PropMap(t.base_props.clone());
-                // Issue #1711 Part 2 item A (M2a): attach the slot layout and
-                // seed `fields` from the pre-folded per-slot defaults, which
-                // mirror `base_props` exactly (slot `i` == key `keys[i]`). Only
-                // the NON-interleaved (no value-param hiding) path attaches the
-                // layout: when a derived property hides an ancestor parameter
-                // (`property_seed_keys` is Some) seeding is done per-class in
-                // the loop below and `fields` must not be used (safe fallback:
-                // the legacy `properties` stays authoritative).
-                instance.layout = Some(std::rc::Rc::new(t.layout.clone()));
+                // Attach the shared layout and seed `fields` directly from
+                // `t.layout.defaults` without cloning `t.base_props` into
+                // `instance.properties`.
+                instance.layout = Some(std::rc::Rc::clone(&t.layout));
                 instance.fields = t.layout.defaults.clone().into_boxed_slice();
-                // M2a invariant (debug suite): every slotted key must be
-                // present in the legacy `properties` seed (so a reader that
-                // falls back to it sees the same value `fields` holds), and
-                // every layout slot must map to a seeded key.
-                debug_assert!(
-                    t.layout
-                        .keys
-                        .iter()
-                        .all(|k| instance.properties.contains_key(k)),
-                    "M2a slotted key missing from properties seed"
-                );
                 debug_assert_eq!(
                     instance.fields.len(),
                     t.layout.keys.len(),
-                    "M2a fields/keys length mismatch"
+                    "ClassLayout fields/keys length mismatch"
                 );
             }
         }
@@ -2969,9 +2944,7 @@ impl Simulator {
             if let Some(t) = tpl.as_ref() {
                 if let Some(keys) = &t.property_seed_keys {
                     for key in &keys[ci] {
-                        instance
-                            .properties
-                            .insert(key.clone(), t.base_props[key].clone());
+                        instance.insert_unslotted_prop(key.clone(), t.base_props[key].clone());
                     }
                 }
             } else {
@@ -3046,7 +3019,7 @@ impl Simulator {
                     && arg_map.get(pname).is_none()
                     && let Some(v) = self.resolve_value_param_from_spec(pname)
                 {
-                    instance.properties.insert(pname.clone(), v);
+                    instance.insert_unslotted_prop(pname.clone(), v);
                     continue;
                 }
                 // An ancestor's parameter supplied by the `extends B#(..)`
@@ -3056,13 +3029,13 @@ impl Simulator {
                         .get(&cdef.name)
                         .and_then(|m| m.get(pname))
                     {
-                        instance.properties.insert(pname.clone(), v.clone());
+                        instance.insert_unslotted_prop(pname.clone(), v.clone());
                         continue;
                     }
                 }
                 if let Some(a) = arg_map.get(pname).filter(|_| is_leaf) {
                     let v = self.eval_expr(a);
-                    instance.properties.insert(pname.clone(), v);
+                    instance.insert_unslotted_prop(pname.clone(), v);
                 } else if let Some(e) = pdefault {
                     let v = if matches!(e.kind, ExprKind::Number(_) | ExprKind::StringLiteral(_)) {
                         self.eval_expr(e)
@@ -3074,7 +3047,7 @@ impl Simulator {
                             &computed_spec,
                         )
                     };
-                    instance.properties.insert(pname.clone(), v);
+                    instance.insert_unslotted_prop(pname.clone(), v);
                 }
             }
         }
@@ -3109,11 +3082,9 @@ impl Simulator {
                     else {
                         continue;
                     };
-                    // M2a: resize BOTH the slot `fields[slot]` and the legacy
-                    // map entry (the property's packed range may mention a
-                    // class parameter; the specialization's value params are
-                    // only complete now). `resize_prop` handles a slotted key
-                    // (unqualified, else `Owner::name`) and a plain map entry.
+                    // Resize the property's packed width in `fields[slot]` (or
+                    // the unslotted side map) once the specialization's value
+                    // parameters are known.
                     instance.resize_prop(prop, w);
                     instance.resize_prop(&format!("{}::{}", cdef.name, prop), w);
                 }
@@ -3179,7 +3150,7 @@ impl Simulator {
                     // are read from the instance being built.
                     let mut overrides: HashMap<String, Value> = HashMap::default();
                     for (pn, _) in &cdef.param_defaults {
-                        if let Some(v) = instance.properties.get(pn) {
+                        if let Some(v) = instance.get_unslotted_prop(pn) {
                             overrides.insert(pn.clone(), v.clone());
                         }
                     }
@@ -3196,7 +3167,7 @@ impl Simulator {
                             if let Some(value) = ancestor_value_args
                                 .get(&cdef.name)
                                 .and_then(|args| args.get(name))
-                                .or_else(|| instance.properties.get(name))
+                                .or_else(|| instance.get_unslotted_prop(name))
                             {
                                 bindings.insert(name.clone(), value.clone());
                             }
@@ -3277,7 +3248,7 @@ impl Simulator {
                             &mut cells,
                         );
                         for (k, v) in cells {
-                            instance.properties.insert(k, v);
+                            instance.insert_unslotted_prop(k, v);
                         }
                     }
                     if !shared_width {
@@ -3335,7 +3306,7 @@ impl Simulator {
                             let cell = format!("{}{}", prop, &name[scoped.len()..]);
                             self.struct_leaf_plain_defaults(&cell, su, 0, &mut cells);
                             for (k, v) in cells {
-                                instance.properties.insert(k, v);
+                                instance.insert_unslotted_prop(k, v);
                             }
                         }
                         self.widths.insert(name.clone(), width);
@@ -3586,7 +3557,7 @@ impl Simulator {
         if let Some(t) = tpl.as_ref().filter(|t| !t.struct_cells.is_empty()) {
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                 for (key, v) in &t.struct_cells {
-                    inst.properties.insert(key.clone(), v.clone());
+                    inst.insert_unslotted_prop(key.clone(), v.clone());
                 }
             }
         }
@@ -3639,7 +3610,7 @@ impl Simulator {
                 let signed = self.type_is_signed_concrete(&mdt);
                 let v = Self::fit_local_decl_init(raw, w, &mdt, two_state, is_real, signed);
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties.insert(key, v);
+                    inst.insert_unslotted_prop(key, v);
                 }
             }
         }

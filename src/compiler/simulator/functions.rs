@@ -3566,7 +3566,7 @@ impl Simulator {
                                 .filter_map(|p| {
                                     if let Some(b) = bindings.get(p) {
                                         Some(b.clone())
-                                    } else if let Some(v) = inst.properties.get(p) {
+                                    } else if let Some(v) = inst.get_unslotted_prop(p) {
                                         Some(v.to_string())
                                     } else {
                                         None

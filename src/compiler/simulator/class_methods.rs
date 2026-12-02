@@ -457,14 +457,19 @@ impl Simulator {
         let mut base_props: HashMap<String, Value> = HashMap::default();
         let mut shadowed_props: Vec<String> = Vec::new();
         // Parameter defaults are evaluated in a frame of the declaring
-        // class's parameter names (§8.25). Only a descendant property with
-        // one of those names can change that frame or overwrite its seed.
+        // class's parameter names (§8.25). Any collision between a value
+        // parameter and an instance property anywhere on the chain (derived
+        // property hiding a base parameter, or derived parameter hiding an
+        // inherited instance property) uses the unslotted `properties` map so
+        // root-to-leaf seeding and runtime writes stay coherent.
         let interleaved_seeds = has_value_params
-            && chain.iter().enumerate().any(|(ci, cdef)| {
+            && chain.iter().any(|cdef| {
                 cdef.param_defaults.iter().any(|(name, _)| {
-                    chain[..ci]
-                        .iter()
-                        .any(|derived| derived.properties.contains_key(name))
+                    chain.iter().any(|other| {
+                        other.properties.contains_key(name)
+                            && !other.static_properties.contains(name)
+                            && !other.assoc_properties.contains_key(name)
+                    })
                 })
             });
         let mut property_seed_keys = interleaved_seeds.then(|| vec![Vec::new(); chain.len()]);
@@ -589,7 +594,7 @@ impl Simulator {
                 }
             }
         }
-        let layout = self.class_layout(chain, &base_props);
+        let layout = std::rc::Rc::new(self.class_layout(chain, &base_props));
         let t = std::rc::Rc::new(InstTemplate {
             chain: chain.to_vec(),
             base_props,
@@ -601,14 +606,14 @@ impl Simulator {
             struct_cells,
             layout,
         });
-        // M1 invariant: the slot layout is built from the very keys/values
-        // that seed `base_props`, so they must agree in count (every instance
-        // property gets exactly one slot). Active under debug (the full test
-        // suite); a mismatch means the layout and the legacy seed map drifted.
+        // Invariant: the slot layout is built from the same keys/values that
+        // seed `base_props`, so they must agree in count (every instance
+        // property gets a slot). Active under debug (the full test suite);
+        // a mismatch means the layout and `base_props` drifted.
         debug_assert_eq!(
             t.layout.keys.len(),
             t.base_props.len(),
-            "M1 ClassLayout out of sync with base_props"
+            "ClassLayout out of sync with base_props"
         );
         self.inst_templates
             .borrow_mut()
@@ -616,8 +621,7 @@ impl Simulator {
         t
     }
 
-    /// Issue #1711 Part 2 item A (M1): build the deterministic slot layout of
-    /// the chain's instance properties. The legacy `base_props` seed map is
+    /// Build the deterministic slot layout of the chain's instance properties. The legacy `base_props` seed map is
     /// populated by iterating `cdef.properties` (a `HashMap`, so randomized
     /// per process); slot indices MUST NOT inherit that ordering, or a
     /// checkpoint saved in one process would re-map slots in another. So the
@@ -852,7 +856,7 @@ impl Simulator {
         self.struct_leaf_plain_defaults(prop, su, 0, &mut cells);
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
             for (key, value) in cells {
-                inst.properties.insert(key, value);
+                inst.insert_unslotted_prop(key, value);
             }
         }
     }
@@ -1347,7 +1351,7 @@ impl Simulator {
                             .filter_map(|p| {
                                 if let Some(b) = bindings.get(p) {
                                     Some(b.clone())
-                                } else if let Some(v) = inst.properties.get(p) {
+                                } else if let Some(v) = inst.get_unslotted_prop(p) {
                                     Some(v.to_string())
                                 } else {
                                     None

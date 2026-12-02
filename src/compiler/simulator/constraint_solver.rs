@@ -4131,7 +4131,7 @@ impl Simulator {
         let mut m: HashMap<String, Value> = HashMap::default();
         for c in chain {
             for (pn, _) in &c.param_defaults {
-                if let Some(v) = instance.properties.get(pn) {
+                if let Some(v) = instance.get_unslotted_prop(pn) {
                     m.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -4177,7 +4177,7 @@ impl Simulator {
         let mut bound: HashSet<&str> = HashSet::default();
         for c in chain {
             for (pn, _) in &c.param_defaults {
-                if let Some(v) = instance.properties.get(pn)
+                if let Some(v) = instance.get_unslotted_prop(pn)
                     && bound.insert(pn.as_str())
                 {
                     overrides.insert(pn.clone(), v.clone());

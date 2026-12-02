@@ -877,15 +877,30 @@ impl Simulator {
         refill_in_place(&mut self.signal_inline_bits, kept, "signal_inline_bits")
     }
 
-    /// Mirror every live class instance's slotted `fields` onto its `properties`
-    /// map, so the checkpoint wire format (the map) carries current slot values.
-    fn sync_all_class_fields_to_properties(&mut self) {
+    /// Temporarily mirror every live class instance's slotted `fields` onto its
+    /// `properties` map for keys not already present in `properties`, returning
+    /// `(handle, synced_slots)` so `strip_synced_class_fields_from_properties`
+    /// can restore cleanliness after checkpoint encoding.
+    fn sync_all_class_fields_to_properties(&mut self) -> Vec<(usize, Vec<usize>)> {
+        let mut synced = Vec::new();
         let len = self.heap.len();
         for handle in 0..len {
             let Some(Some(inst)) = self.heap.get_mut(handle) else {
                 continue;
             };
-            inst.sync_fields_to_properties();
+            let slots = inst.sync_fields_to_properties();
+            if !slots.is_empty() {
+                synced.push((handle, slots));
+            }
+        }
+        synced
+    }
+
+    fn strip_synced_class_fields_from_properties(&mut self, synced: Vec<(usize, Vec<usize>)>) {
+        for (handle, slots) in synced {
+            if let Some(Some(inst)) = self.heap.get_mut(handle) {
+                inst.strip_synced_fields_from_properties(&slots);
+            }
         }
     }
 
@@ -903,14 +918,15 @@ impl Simulator {
                 "blocking_cont_cache".into(),
                 enc(&self.checkpoint_cont_cache())?,
             )];
-            // M2b: the checkpoint wire format stores each ClassInstance's
-            // `properties` map (its `fields`/`layout` are #[serde(skip)]). Once
-            // slotted stores stop mirroring into the map, flush the CURRENT slot
-            // values back into the map so a save carries live state and a
-            // restore (which reduces instances to the unslotted map path) sees it.
-            self.sync_all_class_fields_to_properties();
+            // The checkpoint wire format serializes each ClassInstance's
+            // `properties` map (`fields`/`layout` are `#[serde(skip)]`).
+            // Temporarily flush live slot values into `properties` around
+            // encoding so saved checkpoints capture current state, then strip
+            // those temporary entries afterward.
+            let synced = self.sync_all_class_fields_to_properties();
             self.checkpoint_encode_state(&mut out)?;
             self.checkpoint_encode_cells(&mut out)?;
+            self.strip_synced_class_fields_from_properties(synced);
             out.push((
                 "named_block_frames".into(),
                 enc(&self.checkpoint_named_frames())?,

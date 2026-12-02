@@ -241,10 +241,9 @@ impl Simulator {
             .and_then(|(head, _)| head.split_once('#'))
             .map(|(b, sig)| (b.to_string(), sig.to_string()));
         let h = self.heap.len();
-        self.heap.push(Some(Box::new(ClassInstance {
-            spec,
-            ..ClassInstance::shell(decl, String::new())
-        })));
+        let mut inst = ClassInstance::shell(decl, String::new());
+        inst.spec = spec;
+        self.heap.push(Some(Box::new(inst)));
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
         Some(h)
@@ -1793,7 +1792,7 @@ impl Simulator {
         // Reverse declaration order: the LAST leaf sits at the LSB end.
         for (suffix, w) in cells.iter().rev() {
             let key = format!("{}{}", prop, suffix);
-            if let Some(fv) = inst.properties.get(&key) {
+            if let Some(fv) = inst.get_unslotted_prop(&key) {
                 any = true;
                 for b in 0..*w {
                     res.set_bit((off + b) as usize, fv.get_bit(b as usize));
@@ -2520,7 +2519,7 @@ impl Simulator {
     /// The heap-backed value of a fully scoped class-array leaf.
     pub(super) fn class_array_heap_leaf(&self, handle: usize, key: &str) -> Option<Value> {
         let (_, member) = key.split_once('#')?;
-        self.heap.get(handle)?.as_ref()?.properties.get(member).cloned()
+        self.heap.get(handle)?.as_ref()?.read_prop(member).cloned()
     }
 
     /// One candidate split: `base` names the property, `suffix` addresses a
@@ -4380,7 +4379,7 @@ impl Simulator {
                 return None;
             }
             for (pname, _) in &cd.param_defaults {
-                if let Some(v) = inst.properties.get(pname) {
+                if let Some(v) = inst.get_unslotted_prop(pname) {
                     param_overrides.push((pname.clone(), v.clone()));
                 }
             }
@@ -4505,8 +4504,7 @@ impl Simulator {
         names
             .iter()
             .filter_map(|name| {
-                inst.properties
-                    .get(name)
+                inst.read_prop(name)
                     .map(|value| (name.clone(), value.clone()))
             })
             .collect()
@@ -5387,7 +5385,7 @@ impl Simulator {
                 .heap
                 .get(*handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(key))
+                .and_then(|i| i.get_unslotted_prop(key))
                 .cloned()
                 .unwrap_or_else(|| Value::zero((*w).max(1))),
             ClassAggRef::UnpackedSlice {
@@ -5402,7 +5400,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(key))
+                    .and_then(|i| i.get_unslotted_prop(key))
                 {
                     Some(v) => v,
                     None => {
@@ -5497,8 +5495,8 @@ impl Simulator {
             ClassAggRef::Unpacked { handle, key, w } => {
                 let nv = val.resize_for_assign((*w).max(1));
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    let changed = inst.properties.get(key) != Some(&nv);
-                    inst.properties.insert(key.clone(), nv);
+                    let changed = inst.get_unslotted_prop(key) != Some(&nv);
+                    inst.insert_unslotted_prop(key.clone(), nv);
                     return changed;
                 }
                 false
@@ -5522,8 +5520,8 @@ impl Simulator {
                 // already at its width is edited in place.
                 if val.width >= *w
                     && let Some(Some(inst)) = self.heap.get_mut(*handle)
-                    && inst.properties.get(key).is_some_and(|c| c.width >= *cell_w)
-                    && let Some(cur) = inst.properties.get_mut(key)
+                    && inst.get_unslotted_prop(key).is_some_and(|c| c.width >= *cell_w)
+                    && let Some(cur) = inst.get_unslotted_prop_mut(key)
                 {
                     return cur.copy_bits_from(*off as usize, val, 0, *w as usize);
                 }
@@ -5531,7 +5529,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(key))
+                    .and_then(|i| i.get_unslotted_prop(key))
                     .cloned()
                     .unwrap_or_else(|| Value::zero((*cell_w).max(1)));
                 if cell.width < *cell_w {
@@ -5544,7 +5542,7 @@ impl Simulator {
                 }
                 let changed = cell != before;
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    inst.properties.insert(key.clone(), cell);
+                    inst.insert_unslotted_prop(key.clone(), cell);
                 }
                 changed
             }

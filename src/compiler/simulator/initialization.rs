@@ -29,12 +29,7 @@ impl Simulator {
         for inst in self.heap.iter().flatten() {
             objs += 1;
             props += inst.prop_keys().len();
-            key_bytes += inst
-                .properties
-                .keys()
-                .filter(|k| inst.slot_for_key(k).is_none())
-                .map(|k| k.len())
-                .sum::<usize>();
+            key_bytes += inst.unslotted_key_bytes();
             name_bytes += inst.class_name.len() + inst.creation_scope.len();
         }
         format!(

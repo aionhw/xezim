@@ -3212,7 +3212,7 @@ impl Simulator {
         }
         let (h, key) = flat.split_once('#')?;
         let inst = self.heap.get(h.parse::<usize>().ok()?)?.as_ref()?;
-        inst.properties.get(key).cloned()
+        inst.read_prop(key).cloned()
     }
 
     /// Store `v` into the struct leaf `flat` ([`Self::struct_leaf_value`]):
@@ -3224,15 +3224,16 @@ impl Simulator {
                 self.module.arrays_2d.contains_key(root) || self.module.arrays_nd.contains_key(root)
             })
             && let Some(Some(inst)) = self.heap.get_mut(h)
-            && let Some(old) = inst.properties.get_mut(key)
+            && let Some(old) = inst.read_prop(key)
         {
-            *old = if is_str || v.is_real || old.is_real {
+            let fitted = if is_str || v.is_real || old.is_real {
                 v
             } else {
                 let mut nv = v.resize(old.width);
                 nv.is_signed = old.is_signed;
                 nv
             };
+            inst.write_prop(key, fitted);
             return;
         }
         self.write_leaf_by_name(flat, v);
@@ -3457,7 +3458,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(&k))
+                        .and_then(|i| i.read_prop(&k))
                         .cloned();
                     if let Some(v) = v {
                         self.write_leaf_by_name(&d, v);
@@ -3476,7 +3477,7 @@ impl Simulator {
                                     .heap
                                     .get(h)
                                     .and_then(|o| o.as_ref())
-                                    .and_then(|i| i.properties.get(&ke))
+                                    .and_then(|i| i.read_prop(&ke))
                                     .cloned();
                                 if let Some(v) = v {
                                     self.write_leaf_by_name(&de, v);

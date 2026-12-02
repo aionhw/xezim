@@ -116,8 +116,7 @@ impl Simulator {
                     .heap
                     .get(handle)?
                     .as_ref()?
-                    .properties
-                    .contains_key(&key)
+                    .contains_prop(&key)
                 {
                     return None;
                 }
@@ -131,8 +130,7 @@ impl Simulator {
             .heap
             .get(handle)?
             .as_ref()?
-            .properties
-            .contains_key(&prop)
+            .contains_prop(&prop)
         {
             return None;
         }

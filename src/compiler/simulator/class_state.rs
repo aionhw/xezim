@@ -19,11 +19,6 @@ impl PropMap {
         note_store_write(name_bit(k));
         self.0.get_mut(k)
     }
-    #[inline]
-    pub(super) fn remove(&mut self, k: &str) -> Option<Value> {
-        note_store_write(name_bit(k));
-        self.0.remove(k)
-    }
 }
 
 /// Class static properties (`Class::prop` keys), noted like `PropMap`.
@@ -206,7 +201,7 @@ pub(super) struct ClassPackedLayouts {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: String,
-    pub(super) properties: PropMap,
+    properties: PropMap,
     /// Maps a class TYPE-parameter name (e.g. `T` in
     /// `class Mk #(type T=Base)`) to the concrete class name it was
     /// specialized with (e.g. `Base`). Populated by
@@ -229,18 +224,17 @@ pub(super) struct ClassInstance {
     /// method is invoked from the top level (e.g. through a handle held
     /// in an associative array). Empty for objects built at top scope.
     pub(super) creation_scope: String,
-    /// Issue #1711 Part 2 item A (M2a): the precomputed slot layout this
-    /// instance was built under (resolved from its leaf class + params).
-    /// `None` only for stubs/container shells that never got an
-    /// `InstTemplate` (mailboxes, struct aggregates). Not serialized: the
-    /// checkpoint wire format keeps the legacy `properties`, and `fields` is
-    /// reconstructed from it on restore.
+    /// Precomputed slot layout this instance was built under (resolved from its
+    /// leaf class + params). `None` only for stubs/container shells that never
+    /// got an `InstTemplate` (mailboxes, struct aggregates). Not serialized:
+    /// checkpoint save temporarily flushes slotted fields into `properties`,
+    /// and restore reconstructs `fields` from it.
     #[serde(skip)]
     pub(super) layout: Option<std::rc::Rc<ClassLayout>>,
     /// The single source of truth for SCALAR instance properties that occupy
-    /// a `ClassLayout` slot (M2a): `fields[i]` holds slot `i`. Keys NOT in
-    /// the layout (value/localparams, unpacked-struct `.<member>` cells)
-    /// stay in `properties`. Not serialized — restored from `properties`.
+    /// a `ClassLayout` slot: `fields[i]` holds slot `i`. Keys NOT in the
+    /// layout (value/localparams, unpacked-struct `.<member>` cells) stay in
+    /// `properties`. Not serialized — restored from `properties`.
     #[serde(skip)]
     pub(super) fields: Box<[Value]>,
 }
@@ -263,17 +257,14 @@ pub(super) struct MethodDef {
 /// `InstTemplate::seed` flag: seed the property with x (`prop_seeds_x`).
 pub(super) const SEED_X: u8 = 4;
 
-/// Issue #1711 Part 2 item A (M1): a precomputed, slot-indexed layout of a
-/// class's INSTANCE property fields, built alongside `InstTemplate` from its
-/// `extends` chain. Each property is assigned a dense `u16` slot, resolving a
-/// shadowed `Base::v` vs `Derived::v` to DISTINCT slots statically (the
-/// runtime keys are `name` for an unsnadowed property and `Base::name` for a
-/// shadowed one, exactly as `inst_template` names them in `base_props`).
-/// `defaults` holds the pre-folded constant default value for each slot, in
-/// slot order — the seeds that M2 will apply by indexing a `Box<[Value]>`
-/// instead of cloning a `HashMap`. This stage is inert (nothing reads it at
-/// runtime yet): it verifies the layout builds correctly and stays in sync
-/// with `base_props`.
+/// Precomputed, slot-indexed layout of a class's INSTANCE property fields,
+/// built alongside `InstTemplate` from its `extends` chain. Each property is
+/// assigned a dense `u16` slot, resolving a shadowed `Base::v` vs `Derived::v`
+/// to DISTINCT slots statically (the runtime keys are `name` for an unshadowed
+/// property and `Base::name` for a shadowed one, matching `base_props`).
+/// `defaults` holds the pre-folded constant default value for each slot in
+/// slot order, applied by cloning into `Box<[Value]>` instead of cloning a
+/// `HashMap`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassLayout {
     /// `slot_of[k] = slot` for each layout key (see below).
@@ -281,21 +272,14 @@ pub(super) struct ClassLayout {
     /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
     /// `base_props` values computed by `inst_template`.
     pub(super) defaults: Vec<Value>,
-    /// Issue #1711 Part 2 item A (M2a): the condition-waiter write gate bit for
-    /// slot `i`, from the UNQUALIFIED property name (`Base::v` -> `v`). A
-    /// slot-indexed store calls `note_store_write(write_bits[i])` with no
-    /// String allocation; hashing the unqualified name matches how
-    /// `cond_gate_for`/`signal_key_bits` wake waiters (hashing `Base::v`
-    /// instead silently missed `wait(v)` on a shadowed property).
+    /// Condition-waiter write gate bit for slot `i`, from the UNQUALIFIED
+    /// property name (`Base::v` -> `v`). A slot-indexed store calls
+    /// `note_store_write(write_bits[i])` with no String allocation; hashing the
+    /// unqualified name matches how `cond_gate_for`/`signal_key_bits` wake
+    /// waiters (hashing `Base::v` instead silently missed `wait(v)` on a
+    /// shadowed property).
     pub(super) write_bits: Vec<u64>,
 }
-
-/// Issue #1711 Part 2 item A (M2a) transient oracle: when set, slot-indexed
-/// `write_prop` stores ALSO mirror into the legacy `properties` map and assert
-/// the two stay equal (split-brain on any missed routed read/write fails
-/// loudly). Environment `XEZIM_CLASS_SHADOW=1` during the M2a transition.
-pub(super) static SHADOW_ENABLED: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var_os("XEZIM_CLASS_SHADOW").is_some());
 
 impl ClassLayout {
     #[inline]
@@ -329,70 +313,74 @@ impl ClassInstance {
         }
     }
 
-    /// Issue #1711 Part 2 item A (M2a): read instance property `key`. Under
-    /// Option B the legacy `properties` map is authoritative (it is fed by
-    /// `write_prop`/the constructor seed AND the not-yet-routed writer sites),
-    /// so this prefers it; `fields[slot]` is the mirrored single-source-of-truth
-    /// being validated for the later M2b flip. A key without a slot reads the
-    /// map as before.
-    ///
-    /// Under `XEZIM_CLASS_SHADOW` the read verifies the slot and the legacy
-    /// map agree, catching any writer that bypassed `write_prop`/`show_prop`.
+    /// Read instance property `key`.
+    /// Slotted scalar properties live in `fields[slot]` (with zero map
+    /// seeding on construction, zero map mirroring on store, and zero map
+    /// lookup on read). Unslotted keys (value/localparams, `<prop>.<member>`
+    /// struct cells, `layout == None` shells, and chains whose param/property
+    /// names collide) live in `properties`.
     #[inline]
     pub(super) fn read_prop(&self, key: &str) -> Option<&Value> {
         if let Some(slot) = self.slot_for_key(key) {
-            if let Some(v) = self.properties.0.get(key) {
-                // M2a Option B: map is authoritative and mirrored in lockstep.
-                if *SHADOW_ENABLED
-                    && v != &self.fields[slot as usize]
-                    && self.layout.as_ref().is_some()
-                {
-                    let slot = slot as usize;
-                    // Trace-only read-back oracle (mirror of the writing-oracle
-                    // below): a divergence here is normally the parameter-
-                    // hides-instance corner (a class-header value parameter
-                    // legitimately lives on the map while a same-named
-                    // inherited instance property owns the slot, §§8.4/8.5),
-                    // so an unconditional panic would false-positive. M2a keeps
-                    // the map authoritative for reads, so behavior is correct.
-                    eprintln!(
-                        "[ORCL-read-diverge] cls={} key={key} slot={slot}\n  fields[{slot}]={:?}\n  map[{key}]={:?}",
-                        self.class_name, self.fields[slot], v
-                    );
-                }
-                return Some(v);
-            }
             return Some(&self.fields[slot as usize]);
         }
-        self.properties.get(key)
+        self.properties.0.get(key)
     }
 
-    /// Writable-borrow support for instance property `key` under M2a: the slot
-    /// index when `key` has a slot in the instance's layout (callers index
-    /// `fields[slot]` directly), else `None` (callers fall back to the legacy
-    /// `properties` map). See `write_prop` for the value-updating form.
+    /// Insert an inherently unslotted key (class value/localparam, unpacked-
+    /// struct `<prop>.<member>` cell, synthetic `m_type`, or `property_seed_keys`
+    /// interleaved fallback) into the instance's side map.
+    #[inline]
+    pub(super) fn insert_unslotted_prop(&mut self, key: String, value: Value) {
+        self.properties.insert(key, value);
+    }
+
+    /// Read an unslotted key directly from the side map.
+    #[inline]
+    pub(super) fn get_unslotted_prop(&self, key: &str) -> Option<&Value> {
+        self.properties.0.get(key)
+    }
+
+    /// Mutably borrow an unslotted key directly from the side map (noting the
+    /// write gate).
+    #[inline]
+    pub(super) fn get_unslotted_prop_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.properties.get_mut(key)
+    }
+
+    /// Total key string bytes still carried in the unslotted side map (heap
+    /// census reporting).
+    #[inline]
+    pub(super) fn unslotted_key_bytes(&self) -> usize {
+        self.properties
+            .0
+            .keys()
+            .filter(|k| self.slot_for_key(k).is_none())
+            .map(|k| k.len())
+            .sum()
+    }
+
+    /// Return the slot index for `key` when it has a slot in the instance's
+    /// layout (callers index `fields[slot]` directly), else `None` (callers
+    /// fall back to the `properties` side map). See `write_prop` for updates.
     #[inline]
     pub(super) fn slot_for_key(&self, key: &str) -> Option<u16> {
         self.layout.as_ref().and_then(|l| l.slot_of(key))
     }
 
-    /// Whether instance property `key` is present, whether it owns a slot
-    /// (`fields`) or lives only in the legacy map. Mirrors the historical
-    /// `properties.contains_key` guard for writers that check before storing;
-    /// the layout-backed membership is O(slots) for a slotted key and is what
-    /// keeps M2a sound once slotted keys stop feeding the map.
+    /// Whether instance property `key` is present, whether it owns a slot in
+    /// `fields` or lives only in the `properties` side map.
     #[inline]
     pub(super) fn contains_prop(&self, key: &str) -> bool {
         self.slot_for_key(key).is_some() || self.properties.0.contains_key(key)
     }
 
-    /// Opaque snapshot of BOTH authoritative stores for a `ClassInstance`:
-    /// the slot-indexed `fields` box and the legacy `properties` map. Used by
-    /// the constraint solves / rejection sampling that must roll an instance
-    /// back to a pre-solve state; restoring the map alone (M2a) would leave
-    /// `fields` holding failed trial-candidate values and trip the shadow
-    /// oracle on the next `write_prop`. The snapshot carries `class` as an
-    /// identity tag so a restore on a recycled handle is refused.
+    /// Opaque snapshot of BOTH stores for a `ClassInstance`: the slot-indexed
+    /// `fields` box and the `properties` side map. Used by constraint solves /
+    /// rejection sampling that must roll an instance back to a pre-solve state;
+    /// restoring the side map alone would leave `fields` holding failed
+    /// trial-candidate values. The snapshot carries `class` as an identity tag
+    /// so a restore on a recycled handle is refused.
     #[inline]
     pub(super) fn snapshot_props(&self) -> PropSnapshot {
         PropSnapshot {
@@ -415,12 +403,9 @@ impl ClassInstance {
     }
 
     /// Yield every `(key, &value)` property the instance owns, in slot order
-    /// for slotted scalar properties followed by the legacy-map entries the
-    /// layout does not cover (unslotted struct cells, value/localparams, and
-    /// `layout == None` shells). A key that owns a slot yields the slot value
-    /// and is NOT re-yielded from the map, so a consumer that iterates to
-    /// trace/compare/serialize sees each property exactly once and with the
-    /// `fields` value that a `read_prop` would return.
+    /// for slotted scalar properties followed by the unslotted side-map entries
+    /// (unslotted struct cells, value/localparams, and `layout == None`
+    /// shells).
     #[inline]
     pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
         let mut out = Vec::with_capacity(self.fields.len() + self.properties.len());
@@ -457,71 +442,48 @@ impl ClassInstance {
         }
     }
 
-    /// Mirror every slotted `fields[slot]` back onto the legacy `properties`
-    /// map under its layout key. Used by `checkpoint_save` so the wire format
-    /// (which skips `fields`/`layout` and stores the map) carries the CURRENT
-    /// slotted values even once M2b stops mirroring stores. Keys not owned by
-    /// the layout (struct cells, value params, `layout == None` shells) are
-    /// already in the map and are left as-is.
+    /// Temporarily flush slotted `fields[slot]` onto `properties` for keys not
+    /// already present in `properties` (e.g. a param-hides-instance entry).
+    /// Returns the synced slot indices so `strip_synced_fields_from_properties`
+    /// can clean them back out after checkpoint encoding.
     #[inline]
-    pub(super) fn sync_fields_to_properties(&mut self) {
+    pub(super) fn sync_fields_to_properties(&mut self) -> Vec<usize> {
+        let mut synced = Vec::new();
         if let Some(l) = self.layout.as_ref() {
             for (i, k) in l.keys.iter().enumerate() {
-                self.properties.0.insert(k.clone(), self.fields[i].clone());
+                if !self.properties.0.contains_key(k.as_str()) {
+                    self.properties.0.insert(k.clone(), self.fields[i].clone());
+                    synced.push(i);
+                }
+            }
+        }
+        synced
+    }
+
+    /// Remove the temporary map entries inserted by `sync_fields_to_properties`
+    /// so continuing post-save simulation stays fields-authoritative.
+    #[inline]
+    pub(super) fn strip_synced_fields_from_properties(&mut self, slots: &[usize]) {
+        if let Some(l) = self.layout.as_ref() {
+            for &i in slots {
+                if let Some(k) = l.keys.get(i) {
+                    self.properties.0.remove(k.as_str());
+                }
             }
         }
     }
 
-    /// Issue #1711 Part 2 item A (M2a) — M2a KEEPS the legacy `properties` map
-    /// mirrored (Option B: `properties` remains authoritative for the GC mark,
-    /// `%p`/formatting, checkpoints and the not-yet-routed AST/solver readers),
-    /// while the hot VM/AST store path writes `fields[slot]` with no String
-    /// allocation and no HashMap probe. Both stay equal: slotted stores are
-    /// tracked in `fields` AND mirrored into `properties` (with the SAME value
-    /// object, so no copy divergence). A `key` without a slot (value/localparam,
-    /// unpacked-struct `.<member>` cell) falls back to the legacy map exactly as
-    /// before. The condition-waiter gate uses the precomputed UNQUALIFIED write
-    /// bit so `wait(v)` wakes on a shadowed `Base::v` store too. Returns whether
-    /// a slot was used. Under `XEZIM_CLASS_SHADOW` a pre-write assert catches a
-    /// slotted key whose prior `fields` and `properties` values drifted (a
-    /// writer that bypassed this helper).
+    /// Write instance property `key`.
+    /// Slotted scalar properties update `fields[slot]` directly with zero
+    /// `String` allocation and zero `HashMap` insert; unslotted keys
+    /// (value/localparams, unpacked-struct `<prop>.<member>` cells, and
+    /// `layout == None` shells) write into `properties`.
     #[inline]
     pub(super) fn write_prop(&mut self, key: &str, value: Value) -> bool {
         if let Some(slot) = self.slot_for_key(key) {
             let write_bit = self.layout.as_ref().unwrap().write_bits[slot as usize];
-            // M2a oracle: BEFORE overwriting, catch a prior slotted-key value
-            // that a bypassing writer already drifted (an unrouted
-            // `properties.insert`/`get_mut` on the same slotted key). This
-            // only fires under `XEZIM_CLASS_SHADOW`; normal runs skip it.
-            if *SHADOW_ENABLED
-                && let Some(old) = self.properties.0.get(key)
-                && old != &self.fields[slot as usize]
-            {
-                // M2b oracle: under `XEZIM_CLASS_SHADOW=1`, surface (but do NOT
-                // panic on) a pre-write `fields`/`properties` drift on a slotted
-                // key. Known benign driver: a class-HEADER value parameter
-                // (e.g. `#(int prop_val=27)`) whose name collides with an
-                // inherited instance property -- the parameter's value lives in
-                // the unslotted map while the instance property occupies the
-                // slot, so the two legitimately differ for that key (G34 §8.4/§8.5).
-                // The strict reading-once oracle below (read_prop) still panics
-                // on any real writer bypass, so correctness stays asserted.
-                eprintln!(
-                    "[ORCL-diverge] cls={} key={key} slot={slot} layout={:?}\n  fields[{slot}]={:?}\n  map[{key}]={:?}\n  newval={:?}",
-                    self.class_name,
-                    self.layout.as_ref().map(|l| &l.keys[..]),
-                    self.fields[slot as usize],
-                    old,
-                    &value
-                );
-            }
             note_store_write(write_bit);
-            // Option B: `fields[slot]` is the hot write target; the legacy map
-            // is mirrored with the SAME value (no clone of the payload — the
-            // `Value` here is moved into the map, the box's heap chunk is
-            // shared by refcount, so the two hold the identical chunk).
-            self.fields[slot as usize] = value.clone();
-            self.properties.0.insert(key.to_string(), value);
+            self.fields[slot as usize] = value;
             true
         } else {
             note_store_write(name_bit(key));
@@ -530,22 +492,14 @@ impl ClassInstance {
         }
     }
 
-    /// Issue #1711 Part 2 item A (M2a): resize an existing scalar property's
-    /// packed width in place (e.g. `scan_prop_widths` re-resolving a property
-    /// whose range mentions a class parameter after the specialization's value
-    /// params are known). Keeps `fields[slot]` and the legacy map in lockstep;
-    /// a `key` with no slot touches only the map, as before.
+    /// Resize an existing scalar property's packed width in place (e.g.
+    /// `scan_prop_widths` re-resolving a property whose range mentions a class
+    /// parameter after the specialization's value params are known).
     pub(super) fn resize_prop(&mut self, key: &str, w: u32) {
         if let Some(slot) = self.slot_for_key(key) {
             let f = &mut self.fields[slot as usize];
             if !f.is_real && f.width != w {
                 *f = f.clone().resize(w);
-            }
-            // Mirror the resize back onto the legacy map (M2a Option B).
-            if let Some(v) = self.properties.0.get_mut(key) {
-                if !v.is_real && v.width != w {
-                    *v = v.clone().resize(w);
-                }
             }
         } else if let Some(v) = self.properties.0.get_mut(key) {
             if !v.is_real && v.width != w {
@@ -554,10 +508,9 @@ impl ClassInstance {
         }
     }
 
-    /// Issue #1711 Part 2 item A (M2a): remove instance property `key`. A
-    /// slotted scalar always owns a slot, so removal drops only the legacy map
-    /// entry (reads then fall back to `fields[slot]`, a reasonable "no value"
-    /// seed); a non-slotted key is removed from the map as before.
+    /// Remove instance property `key`. A slotted scalar still owns its slot
+    /// in `fields` (removal drops any side-map override); an unslotted key is
+    /// removed from `properties`.
     pub(super) fn remove_prop(&mut self, key: &str) {
         if let Some(slot) = self.slot_for_key(key) {
             note_store_write(self.layout.as_ref().unwrap().write_bits[slot as usize]);
@@ -596,9 +549,8 @@ pub(super) struct InstTemplate {
     /// properties (`st_t st;`), keyed `<prop>.<member>`: x for a 4-state
     /// member, 0 for a 2-state one. `struct_defaults` applies on top.
     pub(super) struct_cells: Vec<(String, Value)>,
-    /// Issue #1711 Part 2 item A (M1): the slot-indexed field layout of the
-    /// chain's instance properties. Currently built for verification only.
-    pub(super) layout: ClassLayout,
+    /// Shared slot-indexed field layout of the chain's instance properties.
+    pub(super) layout: std::rc::Rc<ClassLayout>,
 }
 
 /// Width of a spec fragment naming a DIMENSIONED vector type —
@@ -783,9 +735,9 @@ impl Drop for ValparamResolveGuard {
 mod tests {
     use super::*;
 
-    /// Issue #1711 Part 2 item A (M1): the slot layout resolves a shadowed
-    /// `Base::v` vs the derived class's own `v` to DISTINCT slots, and each
-    /// slot carries the pre-folded constant default in slot order.
+    /// The slot layout resolves a shadowed `Base::v` vs the derived class's own
+    /// `v` to DISTINCT slots, and each slot carries the pre-folded constant
+    /// default in slot order.
     #[test]
     fn class_layout_resolves_shadowed_members_to_distinct_slots() {
         // Root-first order is how `inst_template` records layout pairs.
@@ -831,10 +783,10 @@ mod tests {
         assert_eq!(layout.slot_of("missing"), None);
     }
 
-    /// Issue #1711 Part 2 item A (M2a): `read_prop` routes a slotted key to
-    /// `fields[slot]` (the single source of truth) and falls back to the
-    /// legacy `properties` map only for non-slotted keys; `slot_for_key`/`shell`
-    /// behave as the construction and container-stub paths expect.
+    /// `read_prop` routes a slotted key to `fields[slot]` (the single source of
+    /// truth) and falls back to the `properties` map only when an unslotted
+    /// override/entry exists; `slot_for_key`/`shell` behave as the construction
+    /// and container-stub paths expect.
     #[test]
     fn instance_read_prop_prefers_slot_fields_with_map_fallback() {
         let layout = ClassLayout {
@@ -861,7 +813,7 @@ mod tests {
         assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(7));
         assert_eq!(obj.slot_for_key("Y::w"), Some(1));
         assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
-        // Non-slotted key: falls back to the legacy map, not `fields`.
+        // Non-slotted key: falls back to the map, not `fields`.
         assert_eq!(obj.slot_for_key("x.a"), None);
         assert_eq!(obj.read_prop("x.a").and_then(|v| v.to_u64()), Some(3));
         // Missing key routes to neither.
@@ -872,5 +824,62 @@ mod tests {
         assert_eq!(shell.slot_for_key("anything"), None);
         assert_eq!(shell.read_prop("anything"), None);
         assert_eq!(shell.fields.len(), 0);
+    }
+
+    #[test]
+    fn fields_authoritative_and_checkpoint_roundtrip() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            keys: vec!["x".to_string(), "Y::w".to_string()],
+            defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
+            write_bits: vec![name_bit("x"), name_bit("w")],
+        });
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Slotted write mutates `fields[slot]` with zero map allocation.
+        assert!(obj.write_prop("x", Value::from_u64(42, 8)));
+        assert_eq!(obj.fields[0].to_u64(), Some(42));
+        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
+        assert!(obj.properties.0.is_empty());
+        assert_eq!(obj.unslotted_key_bytes(), 0);
+
+        // Non-slotted struct cell lives in `properties`.
+        obj.insert_unslotted_prop("x.a".to_string(), Value::from_u64(3, 8));
+        assert_eq!(obj.unslotted_key_bytes(), 3);
+        assert_eq!(obj.read_prop("x.a").and_then(|v| v.to_u64()), Some(3));
+        let props: Vec<(&str, Option<u64>)> = obj
+            .iter_props()
+            .into_iter()
+            .map(|(k, v)| (k, v.to_u64()))
+            .collect();
+        assert_eq!(
+            props,
+            vec![("x", Some(42)), ("Y::w", Some(9)), ("x.a", Some(3))]
+        );
+
+        // Checkpoint sync flushes all slotted fields into `properties` for
+        // encoding, and stripping removes those temporary entries afterward
+        // while preserving genuine unslotted cells (`x.a`).
+        let synced = obj.sync_fields_to_properties();
+        assert_eq!(synced, vec![0, 1]);
+        assert_eq!(
+            obj.get_unslotted_prop("x").and_then(|v| v.to_u64()),
+            Some(42)
+        );
+        assert_eq!(
+            obj.get_unslotted_prop("Y::w").and_then(|v| v.to_u64()),
+            Some(9)
+        );
+
+        obj.strip_synced_fields_from_properties(&synced);
+        assert!(obj.get_unslotted_prop("x").is_none());
+        assert!(obj.get_unslotted_prop("Y::w").is_none());
+        assert_eq!(
+            obj.get_unslotted_prop("x.a").and_then(|v| v.to_u64()),
+            Some(3)
+        );
+        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
+        assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
     }
 }

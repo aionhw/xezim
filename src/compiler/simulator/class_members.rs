@@ -2426,7 +2426,7 @@ impl Simulator {
                         // A value parameter: the object's own value, held
                         // as a property of it.
                         let o = foreign.or(this_h)?;
-                        let v = self.heap.get(o)?.as_ref()?.properties.get(t)?;
+                        let v = self.heap.get(o)?.as_ref()?.read_prop(t)?;
                         (!v.is_real && v.to_u64().is_some())
                             .then(|| v.to_u64().unwrap().to_string())
                     }
@@ -3478,8 +3478,7 @@ impl Simulator {
                     .heap
                     .get(handle)?
                     .as_ref()?
-                    .properties
-                    .get(&key)?
+                    .read_prop(&key)?
                     .to_u64()
                     .map(|h| h as usize);
             }
@@ -4519,7 +4518,7 @@ impl Simulator {
                 Some(s) => s.as_str(),
                 None => continue,
             };
-            let sval = match src_inst.properties.get(vp) {
+            let sval = match src_inst.get_unslotted_prop(vp) {
                 Some(v) => v,
                 None => continue,
             };

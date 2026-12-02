@@ -1385,8 +1385,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())?
-                .properties
-                .get(segs[i])?
+                .read_prop(segs[i])?
                 .clone();
             let h2 = v.to_u64()? as usize;
             if h2 == 0 || self.heap.get(h2).and_then(|o| o.as_ref()).is_none() {

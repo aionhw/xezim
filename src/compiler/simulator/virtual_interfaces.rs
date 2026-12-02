@@ -588,8 +588,7 @@ impl Simulator {
                         .heap
                         .get(oh)?
                         .as_ref()?
-                        .properties
-                        .get(&seg.name.name)?
+                        .read_prop(&seg.name.name)?
                         .to_u64()? as usize;
                 }
                 Some(oh)
@@ -599,8 +598,7 @@ impl Simulator {
                 self.heap
                     .get(base)?
                     .as_ref()?
-                    .properties
-                    .get(&member.name)
+                    .read_prop(&member.name)
                     .and_then(|v| v.to_u64().map(|h| h as usize))
             }
             _ => None,

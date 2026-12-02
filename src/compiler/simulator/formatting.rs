@@ -776,7 +776,7 @@ impl Simulator {
                     continue;
                 }
                 seen_params.push(pname.as_str());
-                if let Some(v) = inst.properties.get(pname) {
+                if let Some(v) = inst.get_unslotted_prop(pname) {
                     fingerprint.push_str(pname);
                     fingerprint.push('=');
                     fingerprint.push_str(&v.to_dec_string());
@@ -794,7 +794,7 @@ impl Simulator {
         }
         let mut params: HashMap<String, Value> = HashMap::default();
         for pname in seen_params {
-            if let Some(v) = inst.properties.get(pname) {
+            if let Some(v) = inst.get_unslotted_prop(pname) {
                 params.insert(pname.to_string(), v.clone());
             }
         }
