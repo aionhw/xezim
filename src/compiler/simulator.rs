@@ -880,6 +880,13 @@ pub struct Simulator {
     /// reused. Each value-parameter specialization gets its own dimensions.
     #[serde(skip)]
     class_packed_layout_cache: std::cell::RefCell<HashMap<usize, ClassPackedLayouts>>,
+    /// Declared types of method locals specialized for an object of a class
+    /// (`class_local_specialized_decl_type`), by class and typedef name. Valid
+    /// for `decl_type_memo_gen`, the `type_tables_gen` they were built under.
+    #[serde(skip)]
+    decl_type_memo: HashMap<String, HashMap<String, Vec<DeclTypeMemoEntry>>>,
+    #[serde(skip)]
+    decl_type_memo_gen: u64,
     #[serde(skip)]
     aggregate_type_work: [std::cell::Cell<u64>; 2],
     /// Parameter-table rows `decl_param_scope` and its lookups have read or

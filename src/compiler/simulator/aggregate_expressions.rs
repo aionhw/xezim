@@ -1901,10 +1901,17 @@ impl Simulator {
                         }
                     }
                 }
+                // §8.25: a local or formal of a method of a class with value
+                // parameters is sized by the object's specialization, not by
+                // the design's table, where those parameters are absent.
+                let specialized = self.class_local_specialized_decl_type(&name);
                 let recorded_type;
-                let dt = match self.module.var_decl_types.get(&name) {
-                    Some(dt) => dt,
-                    None => {
+                let dt = match (
+                    specialized.as_deref(),
+                    self.module.var_decl_types.get(&name),
+                ) {
+                    (Some(dt), _) | (None, Some(dt)) => dt,
+                    (None, None) => {
                         recorded_type = self.recorded_vector_type(&name)?;
                         &recorded_type
                     }

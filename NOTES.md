@@ -359,6 +359,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arrays, queues, method formals (`output`/`inout`/`ref`), and specialized scope
   declarations, including when the base parameters come from an expression in
   the extends clause (§6.18, §8.13, §8.25, §13.5.1).
+- A member of an element of a queue, fixed-size array or dynamic array local to a method of a class, when the element is a packed struct typedef of the class sized by its value parameter or by a class constant, is read and written at its own place in the element: `q[1].data` read 1 where 3 was stored, because the select took the element's type from the design's parameter table, where the class's parameter is absent. A select through a struct local or formal of such a type (`v.pair[1].data`) uses the object's specialization the same way (§7.2.1, §7.4, §8.25).
 
 **Performance**
 

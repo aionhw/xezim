@@ -2406,6 +2406,277 @@ impl Simulator {
         local
     }
 
+    /// Whether class `start` or a class it extends declares a value parameter
+    /// or a constant (`parameter`/`localparam`) in its body.
+    pub(super) fn class_chain_has_params_or_consts(&self, start: &str) -> bool {
+        let mut cur = Some(start);
+        for _ in 0..64 {
+            let Some(cd) = cur.and_then(|c| self.module.classes.get(c)) else {
+                break;
+            };
+            if !cd.param_defaults.is_empty() {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
+    /// §6.18, §7.4.1, §8.25: `dt`, the declared type of a local or formal of a
+    /// method of a class with value parameters, when it names a typedef of
+    /// the class (or of one it extends) whose packed ranges read those
+    /// parameters or the class's constants: the typedef's type with each such
+    /// range folded to the integers it has for the object the method runs
+    /// on. A select or member read through the declared type evaluates its
+    /// ranges against the design's parameter table, where a class parameter
+    /// is absent (`logic [W-1:0]` is one bit wide there), so the member of an
+    /// element of a queue or array local sat at the wrong place. `None` for
+    /// any other type, or when no range changes.
+    pub(super) fn class_specialized_decl_type(&mut self, dt: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return None;
+        };
+        if name.has_scope() || !type_args.is_empty() || !dimensions.is_empty() {
+            return None;
+        }
+        let Some(Some(ctx)) = self.class_context_stack.last().cloned() else {
+            return None;
+        };
+        if !self.class_chain_has_params_or_consts(&ctx) {
+            return None;
+        }
+        let (owner, target) = self
+            .follow_class_local_typedef(&ctx, dt)
+            .map(|(owner, target)| (owner.to_string(), target.clone()))?;
+        // The values the declaring class's ranges read, as the layout of a
+        // local of this type is sized with them.
+        let mut top: HashMap<String, Value> = HashMap::default();
+        self.populate_class_chain_params(&ctx, &mut top);
+        if let Some(spec_map) = self.class_spec_value_params() {
+            top.extend(spec_map);
+        }
+        if let Some(h) = self.this_stack.last().copied().flatten() {
+            top.extend(self.instance_value_params(h));
+        }
+        if owner != ctx
+            && let Some((base, sig)) = self.current_spec.clone()
+            && let Some(spec) = self.class_typedef_spec_params(&base, &sig, &owner)
+        {
+            top.extend(spec);
+        }
+        // Design parameters the ranges also name.
+        let mut names: Vec<String> = Vec::new();
+        Self::type_dim_idents(&target, 0, &mut names);
+        for n in names {
+            if !top.contains_key(&n)
+                && let Some(v) = self.module.parameters.get(&n)
+            {
+                top.insert(n, v.clone());
+            }
+        }
+        // A target whose ranges are already integers (a class constant folded
+        // where the class was elaborated) is still the type to use: the
+        // design-wide table holds the typedef sized without those constants.
+        Self::fold_packed_ranges(&target, &top).or_else(|| {
+            matches!(
+                target,
+                DataType::Struct(_) | DataType::IntegerVector { .. } | DataType::Implicit { .. }
+            )
+            .then_some(target)
+        })
+    }
+
+    /// `class_specialized_decl_type` of the declared type of local `var`, for
+    /// every select on a local of a class method (§7.2.1, §8.25), remembered
+    /// per class and typedef name: building the type walks the class chain
+    /// and copies and folds the typedef's tree, which costs far more than
+    /// the select it serves. `None` when `var` is no local of a class
+    /// typedef, or the type needs no specialization.
+    ///
+    /// The type is a function of the class, the typedef name and the values
+    /// `class_specialized_decl_type` reads: `current_spec`, the caller
+    /// specializations on `spec_scope_stack` a value-parameter lookup falls
+    /// back to, and the value parameters of the object the method runs on
+    /// (`this_stack`, the whole of the object's own and every ancestor's).
+    /// The class and the typedef name are the two map levels; the rest is
+    /// compared with each remembered state, in full. The design's parameter
+    /// table and the class table do not change while the design runs, except
+    /// where a procedural type or enum declaration advances
+    /// `type_tables_gen`, which empties the memo. A lookup made while a value
+    /// parameter is being resolved (a cycle guard answers differently there)
+    /// is neither read from nor written to the memo.
+    pub(super) fn class_local_specialized_decl_type(&mut self, var: &str) -> Option<Rc<DataType>> {
+        let Some(Some(ctx)) = self.class_context_stack.last() else {
+            return None;
+        };
+        if !self.class_chain_has_params_or_consts(ctx) {
+            return None;
+        }
+        let Some(
+            dt @ DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            },
+        ) = self.module.var_decl_types.get(var)
+        else {
+            return None;
+        };
+        if name.has_scope()
+            || !dimensions.is_empty()
+            || !type_args.is_empty()
+            || self.class_local_typedef(ctx, &name.name.name).is_none()
+        {
+            return None;
+        }
+        if self.decl_type_memo_gen != self.type_tables_gen {
+            self.decl_type_memo.clear();
+            self.decl_type_memo_gen = self.type_tables_gen;
+        }
+        let tname = name.name.name.as_str();
+        let this = self.this_stack.last().copied().flatten();
+        let resolving = VALPARAM_RESOLVING.with(|r| !r.borrow().is_empty());
+        if !resolving
+            && let Some(hit) = self
+                .decl_type_memo
+                .get(ctx.as_str())
+                .and_then(|by_name| by_name.get(tname))
+                .and_then(|states| {
+                    states.iter().find(|s| {
+                        s.spec == self.current_spec
+                            && s.scope == self.spec_scope_stack
+                            && self.instance_value_params_are(this, &s.instance)
+                    })
+                })
+        {
+            return hit.result.clone();
+        }
+        let dt = dt.clone();
+        let ctx = ctx.clone();
+        let gen_before = self.type_tables_gen;
+        let spec = self.current_spec.clone();
+        let scope = self.spec_scope_stack.clone();
+        let instance = this
+            .map(|h| self.instance_value_params(h))
+            .unwrap_or_default();
+        let result = self.class_specialized_decl_type(&dt).map(Rc::new);
+        if !resolving && self.type_tables_gen == gen_before {
+            let DataType::TypeReference { name, .. } = dt else {
+                return result;
+            };
+            let states = self
+                .decl_type_memo
+                .entry(ctx)
+                .or_default()
+                .entry(name.name.name)
+                .or_default();
+            if states.len() >= DECL_TYPE_MEMO_WAYS {
+                states.remove(0);
+            }
+            states.push(DeclTypeMemoEntry {
+                spec,
+                scope,
+                instance,
+                result: result.clone(),
+            });
+        }
+        result
+    }
+
+    /// `dt` with every packed range that needs `params` to evaluate replaced
+    /// by integer literals (members of a struct included); `None` when no
+    /// range changes.
+    fn fold_packed_ranges(dt: &DataType, params: &HashMap<String, Value>) -> Option<DataType> {
+        use crate::ast::expr::{ExprKind, NumberBase, NumberLiteral, UnaryOp};
+        use crate::ast::types::PackedDimension;
+        let lit = |n: i64, span: crate::ast::Span| {
+            let num = Expression::new(
+                ExprKind::Number(NumberLiteral::Integer {
+                    size: None,
+                    signed: false,
+                    base: NumberBase::Decimal,
+                    value: n.unsigned_abs().to_string(),
+                    cached_val: crate::ast::cache::LiteralCache::new(None),
+                }),
+                span,
+            );
+            Box::new(if n < 0 {
+                Expression::new(
+                    ExprKind::Unary {
+                        op: UnaryOp::Minus,
+                        operand: Box::new(num),
+                    },
+                    span,
+                )
+            } else {
+                num
+            })
+        };
+        let fold_dims = |dims: &[PackedDimension]| -> Option<Vec<PackedDimension>> {
+            let mut out: Option<Vec<PackedDimension>> = None;
+            for (i, d) in dims.iter().enumerate() {
+                if let PackedDimension::Range { left, right, span } = d
+                    && (super::elaborate::const_eval_i64_with_params(left, None).is_none()
+                        || super::elaborate::const_eval_i64_with_params(right, None).is_none())
+                    && let (Some(l), Some(r)) = (
+                        super::elaborate::const_eval_i64_with_params(left, Some(params)),
+                        super::elaborate::const_eval_i64_with_params(right, Some(params)),
+                    )
+                {
+                    out.get_or_insert_with(|| dims.to_vec())[i] = PackedDimension::Range {
+                        left: lit(l, left.span),
+                        right: lit(r, right.span),
+                        span: *span,
+                    };
+                }
+            }
+            out
+        };
+        match dt {
+            DataType::IntegerVector {
+                kind,
+                signing,
+                dimensions,
+                span,
+            } => fold_dims(dimensions).map(|dimensions| DataType::IntegerVector {
+                kind: *kind,
+                signing: *signing,
+                dimensions,
+                span: *span,
+            }),
+            DataType::Implicit {
+                signing,
+                dimensions,
+                span,
+            } => fold_dims(dimensions).map(|dimensions| DataType::Implicit {
+                signing: *signing,
+                dimensions,
+                span: *span,
+            }),
+            DataType::Struct(su) => {
+                let mut out = fold_dims(&su.dimensions).map(|dims| {
+                    let mut s = su.clone();
+                    s.dimensions = dims;
+                    s
+                });
+                for (i, m) in su.members.iter().enumerate() {
+                    if let Some(inner) = Self::fold_packed_ranges(&m.data_type, params) {
+                        out.get_or_insert_with(|| su.clone()).members[i].data_type = inner;
+                    }
+                }
+                out.map(DataType::Struct)
+            }
+            _ => None,
+        }
+    }
+
     fn populate_class_chain_params(&self, cls_name: &str, params: &mut HashMap<String, Value>) {
         let mut chain = Vec::new();
         let mut c = Some(cls_name.to_string());
