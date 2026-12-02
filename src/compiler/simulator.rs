@@ -1728,6 +1728,9 @@ pub struct Simulator {
     class_gc_scan_from: usize,
     class_gc_live: usize,
     class_gc_live_signals: usize,
+    /// Materialized per-object collection elements allocated since the last GC
+    /// cycle, counted alongside `signals.len()` for payload-driven collection.
+    class_gc_coll_elems: usize,
     class_gc_released: usize,
     class_gc_runs: usize,
     #[serde(skip)]

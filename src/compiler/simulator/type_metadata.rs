@@ -366,7 +366,7 @@ impl Simulator {
                 members,
                 known.map(|k| &k.full_dims[..]),
             ),
-            width: self.widths.get(name).copied(),
+            width: self.width_get(name),
             signed: self.signed_signals.contains(name),
             real: self.real_signals.contains(name),
             string: self.string_signals.contains(name),
@@ -674,7 +674,7 @@ impl Simulator {
             f.insert(l.name.to_string(), v);
             let name = l.name.as_ref();
             let cur = (
-                self.widths.get(name).copied(),
+                self.width_get(name),
                 self.signed_signals.contains(name),
                 self.real_signals.contains(name),
                 self.string_signals.contains(name),

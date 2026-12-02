@@ -364,6 +364,17 @@ impl Simulator {
                 .keys()
                 .chain(cd.array_nd_properties.keys())
             {
+                if self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Fixed1D { .. }))
+                {
+                    // Slotted 1-D fixed array: `src_inst.clone()` already cloned
+                    // `ObjectCollection::Fixed` (or kept it lazily `Empty`).
+                    continue;
+                }
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
                 if let Some(t) = self.array_bounds_opt(&s_name) {
@@ -380,7 +391,7 @@ impl Simulator {
                         continue;
                     };
                     let nk = format!("{}{}", n_name, &k[s_name.len()..]);
-                    if let Some(&w) = self.widths.get(&k) {
+                    if let Some(w) = self.width_get(&k) {
                         self.widths.insert(nk.clone(), w);
                     }
                     self.sig_insert(nk, v);
@@ -3266,6 +3277,15 @@ impl Simulator {
             // element to 0 so index reads / foreach see a populated range.
             for (prop, &(lo, hi, width)) in &cdef.array_properties {
                 if hidden_collections.contains(prop.as_str()) {
+                    continue;
+                }
+                if instance
+                    .coll_slot_def(prop)
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Fixed1D { .. }))
+                {
+                    // Slotted plain 1-D fixed array: bounds and default fill live
+                    // on `ClassLayout::coll_slots` and element storage allocates
+                    // lazily on first write, so `new()` does zero allocations.
                     continue;
                 }
                 let width = if scan_prop_widths {

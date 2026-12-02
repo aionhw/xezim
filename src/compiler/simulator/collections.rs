@@ -227,7 +227,7 @@ impl Simulator {
                 let w = self
                     .assoc_elem_width(name)
                     .or_else(|| self.array_bounds_opt(name).map(|a| a.2))
-                    .or_else(|| self.widths.get(name).copied())
+                    .or_else(|| self.width_get(name))
                     .unwrap_or(32)
                     .max(1);
                 let mut v = Value::zero(w);
@@ -243,7 +243,7 @@ impl Simulator {
         };
         let w = self
             .assoc_elem_width(name)
-            .or_else(|| self.widths.get(name).copied())
+            .or_else(|| self.width_get(name))
             .unwrap_or_else(|| {
                 super::elaborate::resolve_type_width(
                     dt,
@@ -287,7 +287,7 @@ impl Simulator {
             .filter(|w| *w > 0)
             .or_else(|| {
                 self.has_dynamic_array(name)
-                    .then(|| self.widths.get(name).copied().filter(|w| *w > 0))
+                    .then(|| self.width_get(name).filter(|w| *w > 0))
                     .flatten()
             })
             .or_else(|| self.array_bounds_opt(name).map(|shape| shape.2))
@@ -4604,7 +4604,7 @@ impl Simulator {
                     self.var_typedef_types.get(n).cloned(),
                     self.fe_trusted_types.contains(n),
                     self.module.packed_struct_fields.get(n).map(|f| f.to_vec()),
-                    (self.widths.get(n).copied(), self.signed_signals.contains(n)),
+                    (self.width_get(n), self.signed_signals.contains(n)),
                     if has_frame {
                         self.local_vif_frame()
                             .and_then(|f| f.bindings.get(n).cloned())
@@ -4742,6 +4742,9 @@ impl Simulator {
         // the raw signal keys instead would visit stale elements left behind
         // when the queue shrank. Only TRUE associative arrays (sparse) fall
         // through to the key-scan.
+        if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(name) {
+            return ((lo..=hi).map(|i| i.to_string()).collect(), false);
+        }
         if let Some(sz) = self.seq_size_opt(name) {
             return ((0..sz).map(|i| i.to_string()).collect(), false);
         }
@@ -5351,7 +5354,7 @@ impl Simulator {
                 was_dynamic: class_metadata!(self.module.dynamic_arrays, remove(name)),
                 was_descending: class_metadata!(self.module.descending_arrays, remove(name)),
                 queue_max: class_metadata!(self.module.queue_max_sizes, remove(name)),
-                width: self.widths.get(name).copied(),
+                width: self.width_get(name),
                 assoc_entry: class_metadata!(self.module.associative_arrays, remove(name)),
                 assoc_table: class_metadata!(self.assoc_tables, remove(name)),
             }
@@ -5362,7 +5365,7 @@ impl Simulator {
                 was_dynamic: self.has_dynamic_array(name),
                 was_descending: self.module.descending_arrays.contains(name),
                 queue_max: self.module.queue_max_sizes.get(name).copied(),
-                width: self.widths.get(name).copied(),
+                width: self.width_get(name),
                 assoc_entry: self.module.associative_arrays.get(name).copied(),
                 assoc_table: self.assoc_tables.get(name).cloned(),
             }

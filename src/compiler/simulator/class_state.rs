@@ -701,14 +701,6 @@ impl ClassInstance {
     }
 
     #[inline]
-    pub(super) fn fixed_coll_mut(&mut self, slot: u16) -> Option<(i64, &mut [Value])> {
-        match self.coll_at_mut(slot)? {
-            ObjectCollection::Fixed { lo, elems } => Some((*lo, elems.as_mut())),
-            _ => None,
-        }
-    }
-
-    #[inline]
     pub(super) fn fixed_coll_or_init(
         &mut self,
         slot: u16,
@@ -926,45 +918,6 @@ impl ClassInstance {
             props.keys().map(String::as_str).collect()
         } else {
             Vec::new()
-        }
-    }
-
-    /// Temporarily flush slotted `fields[slot]` onto `properties` for keys not
-    /// already present in `properties` (e.g. a param-hides-instance entry).
-    /// Returns the synced slot indices so `strip_synced_fields_from_properties`
-    /// can clean them back out after checkpoint encoding.
-    #[inline]
-    pub(super) fn sync_fields_to_properties(&mut self) -> Vec<usize> {
-        let mut synced = Vec::new();
-        if let Some(l) = self.layout.as_ref() {
-            if !l.keys.is_empty() {
-                let props = self.properties.get_or_insert_with(Default::default);
-                for (i, k) in l.keys.iter().enumerate() {
-                    if !props.0.contains_key(k.as_str()) {
-                        props.0.insert(k.clone(), self.fields[i].clone());
-                        synced.push(i);
-                    }
-                }
-            }
-        }
-        synced
-    }
-
-    /// Remove the temporary map entries inserted by `sync_fields_to_properties`
-    /// so continuing post-save simulation stays fields-authoritative.
-    #[inline]
-    pub(super) fn strip_synced_fields_from_properties(&mut self, slots: &[usize]) {
-        if let Some(l) = self.layout.as_ref()
-            && let Some(props) = self.properties.as_deref_mut()
-        {
-            for &i in slots {
-                if let Some(k) = l.keys.get(i) {
-                    props.0.remove(k.as_str());
-                }
-            }
-            if props.0.is_empty() {
-                self.properties = None;
-            }
         }
     }
 
@@ -1428,29 +1381,55 @@ mod tests {
             vec![("x", Some(42)), ("Y::w", Some(9)), ("x.a", Some(3))]
         );
 
-        // Checkpoint sync flushes all slotted fields into `properties` for
-        // encoding, and stripping removes those temporary entries afterward
-        // while preserving genuine unslotted cells (`x.a`).
-        let synced = obj.sync_fields_to_properties();
-        assert_eq!(synced, vec![0, 1]);
-        assert_eq!(
-            obj.get_unslotted_prop("x").and_then(|v| v.to_u64()),
-            Some(42)
-        );
-        assert_eq!(
-            obj.get_unslotted_prop("Y::w").and_then(|v| v.to_u64()),
-            Some(9)
-        );
+        // Populate per-object collection slots (Assoc, Seq, Fixed) and verify
+        // direct bincode roundtrip + layout reattachment preserves fields,
+        // unslotted properties, and collections without touching `properties`.
+        use super::super::assoc_store::{AssocEntry, AssocKey};
+        let key = AssocKey::from_unsigned_words(vec![10]);
+        obj.assoc_coll_or_default(0)
+            .entries
+            .insert(key.clone(), AssocEntry::Scalar(Value::from_u64(99, 32)));
+        obj.seq_coll_or_default(1).push_back(Value::from_u64(7, 32));
+        obj.fixed_coll_or_init(2, 1, 2, &Value::zero(8))[1] = Value::from_u64(0x5a, 8);
 
-        obj.strip_synced_fields_from_properties(&synced);
-        assert!(obj.get_unslotted_prop("x").is_none());
-        assert!(obj.get_unslotted_prop("Y::w").is_none());
+        let bytes = bincode::serde::encode_to_vec(&obj, bincode::config::standard())
+            .expect("serialize ClassInstance");
+        let (mut restored, _): (ClassInstance, usize) =
+            bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                .expect("deserialize ClassInstance");
+        assert!(restored.layout.is_none());
+        restored.layout = obj.layout.clone();
+
+        assert!(restored.get_unslotted_prop("x").is_none());
         assert_eq!(
-            obj.get_unslotted_prop("x.a").and_then(|v| v.to_u64()),
+            restored.get_unslotted_prop("x.a").and_then(|v| v.to_u64()),
             Some(3)
         );
-        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
-        assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+        assert_eq!(restored.read_prop("x").and_then(|v| v.to_u64()), Some(42));
+        assert_eq!(restored.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+        assert_eq!(
+            restored
+                .assoc_coll(0)
+                .and_then(|t| t.entries.get(&key))
+                .and_then(|e| match e {
+                    AssocEntry::Scalar(v) => v.to_u64(),
+                    _ => None,
+                }),
+            Some(99)
+        );
+        assert_eq!(
+            restored
+                .seq_coll(1)
+                .and_then(|q| q.front())
+                .and_then(|v| v.to_u64()),
+            Some(7)
+        );
+        assert_eq!(
+            restored
+                .fixed_coll(2)
+                .and_then(|(lo, elems)| (lo == 1).then(|| elems[1].to_u64()).flatten()),
+            Some(0x5a)
+        );
     }
 
     #[test]

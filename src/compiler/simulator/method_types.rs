@@ -377,7 +377,7 @@ impl Simulator {
                         .last()
                         .is_some_and(|l| l.contains_key(leaf));
                     if is_active_local {
-                        if let Some(w) = self.widths.get(&*name).copied() {
+                        if let Some(w) = self.width_get(&*name) {
                             if w > 0 {
                                 return w;
                             }
@@ -432,7 +432,7 @@ impl Simulator {
                 // A width of 0 is never valid for an lvalue — it usually
                 // means the flat `widths` map was polluted by a same-named
                 // class-handle elsewhere. Ignore it and fall through.
-                if let Some(w) = self.widths.get(&*name).copied() {
+                if let Some(w) = self.width_get(&*name) {
                     if w > 0 {
                         if let Some(k) = leaf_key {
                             self.lhs_leaf_width_cache.insert(k, w);

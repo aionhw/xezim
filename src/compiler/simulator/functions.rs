@@ -1855,7 +1855,7 @@ impl Simulator {
         }
         match self.module.var_decl_types.get(name) {
             Some(old) if Self::dt_trivially_equal(old, dt) => return,
-            None if !self.widths.contains_key(name) => {
+            None if !self.width_contains_key(name) => {
                 // §6.21: a fresh `string` local still adds its name to the
                 // global `string_signals` set, where a later task's same-named
                 // enum formal read as text (`256 >= 16` compared false). Take
@@ -1890,7 +1890,7 @@ impl Simulator {
         // a bit slice into the handle. Putting back a finished call's stale
         // entries is harmless: it is the state from before this call.
         let save = DeclShadow {
-            width: self.widths.get(name).copied(),
+            width: self.width_get(name),
             signed: self.signed_signals.contains(name),
             real: self.real_signals.contains(name),
             string: self.string_signals.contains(name),

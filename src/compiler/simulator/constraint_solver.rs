@@ -4362,7 +4362,7 @@ impl Simulator {
                     .filter(|su| Self::spreads_member_wise(su));
                 for suffix in Self::nd_index_suffixes(shape) {
                     let en = format!("{}{}", scoped, suffix);
-                    if self.widths.contains_key(&en) {
+                    if self.width_contains_key(&en) {
                         self.sig_insert(en.clone(), fill.clone());
                         self.widths.insert(en, w);
                         if let Some(su) = &su {

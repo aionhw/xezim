@@ -481,7 +481,7 @@ impl Simulator {
                             en.truncate(prefix_len);
                             Self::push_i64(&mut en, indices[k]);
                             en.push(']');
-                            let w = self.widths.get(&en).copied().unwrap_or(default_w);
+                            let w = self.width_get(&en).unwrap_or(default_w);
                             let mut v = if is_str {
                                 self.eval_expr(e)
                             } else if let Some(dt) = elem_dt.as_ref() {

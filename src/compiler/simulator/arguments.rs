@@ -2413,7 +2413,7 @@ impl Simulator {
             // evaluated `default:`), nested row tables, and unpacked-struct member leaves.
             self.copy_assoc_entries(&key, &caller);
         }
-        if let Some(&w) = self.widths.get(caller.as_str()) {
+        if let Some(w) = self.width_get(caller.as_str()) {
             self.widths.insert(key.clone(), w);
         }
         if self.string_signals.contains(caller.as_str()) {
@@ -2836,7 +2836,7 @@ impl Simulator {
             }
             (0i64, (dyn_len as i64) - 1, false)
         } else {
-            let (clo, chi, _) = self.module.arrays[&*caller];
+            let (clo, chi, _) = self.array_bounds_opt(&*caller).unwrap_or((0, -1, 32));
             (clo, chi, self.module.descending_arrays.contains(&*caller))
         };
         let out_default = if param == caller {

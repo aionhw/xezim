@@ -921,7 +921,7 @@ impl Simulator {
                     } else {
                         me.module.var_decl_types.remove(k);
                     }
-                    let w = me.module.arrays.get(&src).map_or(32, |t| t.2);
+                    let w = me.array_bounds_opt(&src).map_or(32, |t| t.2);
                     me.module.arrays.insert(k.to_string(), (0, -1, w));
                     me.module.dynamic_arrays.insert(k.to_string());
                     me.copy_whole_queue(k, &src);

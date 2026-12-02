@@ -578,7 +578,7 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(self.signal_widths[id]);
         }
-        self.widths.get(name).copied()
+        self.width_get(name)
     }
 
     /// Whether the named signal is signed.

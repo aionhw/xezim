@@ -841,7 +841,7 @@ impl Simulator {
             for (i, v) in vals.iter().enumerate() {
                 let name = format!("{RET_SNAP}[{i}]");
                 self.set_signal_value_by_name(&name, v.clone());
-                if !self.widths.contains_key(&name) {
+                if !self.width_contains_key(&name) {
                     self.widths.insert(name, 32);
                 }
             }
@@ -5166,8 +5166,8 @@ impl Simulator {
             }
             if self.has_array_entry(&*lname) && self.has_array_entry(&*rname)
             {
-                let (llo, lhi, _) = self.module.arrays[&*lname];
-                let (rlo, rhi, _) = self.module.arrays[&*rname];
+                let (llo, lhi, _) = self.array_bounds_opt(&*lname).unwrap();
+                let (rlo, rhi, _) = self.array_bounds_opt(&*rname).unwrap();
                 let lsize = (lhi - llo + 1).max(0) as usize;
                 let rsize = (rhi - rlo + 1).max(0) as usize;
                 if !self.has_dynamic_array(&*lname)
@@ -5277,7 +5277,7 @@ impl Simulator {
                             rname = std::borrow::Cow::Owned(s);
                         }
                         if self.has_array_entry(&*rname) {
-                            let (r_lo_a, r_hi_a, _) = self.module.arrays[&*rname];
+                            let (r_lo_a, r_hi_a, _) = self.array_bounds_opt(&*rname).unwrap();
                             let r_is_dyn = self.has_dynamic_array(&*rname);
                             let r_upper: i64 = if r_is_dyn {
                                 (self.get_queue_size(&rname) as i64) - 1
@@ -5308,7 +5308,7 @@ impl Simulator {
                                         .collect()
                                 }
                             };
-                            let (l_lo, l_hi, _) = self.module.arrays[&*lname];
+                            let (l_lo, l_hi, _) = self.array_bounds_opt(&*lname).unwrap();
                             let is_dyn = self.has_dynamic_array(&*lname);
                             for (i, v) in results.iter().enumerate() {
                                 let idx = l_lo + i as i64;

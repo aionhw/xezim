@@ -4775,6 +4775,7 @@ impl Simulator {
             local_meta_claims: Vec::new(),
             class_gc_live: 0,
             class_gc_live_signals: 0,
+            class_gc_coll_elems: 0,
             class_gc_released: 0,
             class_gc_runs: 0,
             class_metadata_keys: Default::default(),

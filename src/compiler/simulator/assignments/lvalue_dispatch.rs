@@ -662,7 +662,7 @@ impl Simulator {
                                     || self.p_local_is_string(&s.name.name)
                             });
                             let fitted = if !val.is_real && !is_str {
-                                if let Some(&target_w) = self.widths.get(&joined) {
+                                if let Some(target_w) = self.width_get(&joined) {
                                     if val.width != target_w || val.is_fill {
                                         self.fit_member_cell(&joined, target_w, val)
                                     } else {
@@ -2660,7 +2660,7 @@ impl Simulator {
                         let last_idx = self.local_stack.len() - 1;
                         if self.local_stack[last_idx].contains_key(flat.as_str()) {
                             let fitted = if !val.is_real {
-                                if let Some(&target_w) = self.widths.get(flat.as_str()) {
+                                if let Some(target_w) = self.width_get(flat.as_str()) {
                                     if val.width < target_w {
                                         val.resize_for_assign(target_w)
                                     } else {

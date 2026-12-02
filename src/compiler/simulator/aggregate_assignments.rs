@@ -2664,7 +2664,7 @@ impl Simulator {
                             signed,
                         );
                         if !self.signal_name_to_id.contains_key(leaf.as_str()) {
-                            if !self.widths.contains_key(leaf.as_str()) {
+                            if !self.width_contains_key(leaf.as_str()) {
                                 self.widths.insert(leaf.clone(), v.width);
                             }
                             if signed && !is_real {

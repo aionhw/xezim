@@ -181,10 +181,12 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     sim.event_obj_ids.insert(dead_slot.clone(), 101);
     sim.event_obj_slots
         .insert(101, vec![live_slot.clone(), dead_slot.clone()]);
-    assert!(!sim.signals.elem_keys(&dead_array).is_empty());
+    assert!(sim.signals.elem_keys(&dead_array).is_empty());
+    assert!(!sim.module.arrays.contains_key(&dead_array));
+    assert!(sim.has_array_entry(&dead_array));
+    assert!(!sim.sig_elem_keys(&dead_array).is_empty());
     let saved = sim
-        .signals
-        .get(&format!("{live_array}[0]"))
+        .sig_get(&format!("{live_array}[0]"))
         .cloned()
         .unwrap();
     let mut mask = vec![false; sim.heap.len()];
@@ -195,7 +197,8 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert!(sim.heap[live].is_some());
     assert_eq!(sim.heap.len(), slots);
     assert!(sim.signals.elem_keys(&dead_array).is_empty());
-    assert!(!sim.module.arrays.contains_key(&dead_array));
+    assert!(sim.sig_elem_keys(&dead_array).is_empty());
+    assert!(!sim.has_array_entry(&dead_array));
     assert!(!sim.has_assoc_entry(&dead_assoc));
     assert!(sim.has_assoc_entry(&live_assoc));
     assert_eq!(sim.assoc_get_by_canon(&dead_assoc_data, "7"), None);
@@ -218,8 +221,8 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
             .keys()
             .any(|n| super::Simulator::class_storage_owner(&n) == Some(dead))
     );
-    assert_eq!(sim.signals.get(&format!("{live_array}[0]")), Some(&saved));
-    assert!(sim.module.arrays.contains_key(&live_array));
+    assert_eq!(sim.sig_get(&format!("{live_array}[0]")), Some(&saved));
+    assert!(sim.has_array_entry(&live_array));
     assert_eq!(sim.release_unreachable_class_storage(&mask), 0);
 }
 
@@ -989,9 +992,13 @@ fn queue_element_ref_does_not_retain_popped_objects() {
     assert!(sim.output.iter().any(|o| o.message.contains("QREF_PASS")));
     assert!(sim.detached_qref_vals.is_empty(), "detached values kept");
     assert!(sim.queue_elem_ids.is_empty(), "element ids still tracked");
+    // Untouched `pad[16]` lives lazily in `ClassInstance::collections` with
+    // zero allocation, so GC triggers on the 20k allocation cadence rather
+    // than per-element signal growth; popped objects are still reclaimed well
+    // below the 40k allocation count.
     let live = sim.heap.iter().filter(|o| o.is_some()).count();
     assert!(
-        live < 15_000,
+        live < 25_000,
         "{live} objects still live after 40000 allocations"
     );
 }

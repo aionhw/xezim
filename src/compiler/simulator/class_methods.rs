@@ -796,6 +796,50 @@ impl Simulator {
                     });
                 }
             }
+            // Plain 1-D fixed-size unpacked arrays with static ascending bounds,
+            // static element width, and non-struct elements.
+            let mut fixed_props: Vec<(&String, i64, i64, u32)> = cdef
+                .array_properties
+                .iter()
+                .filter(|(p, (lo, hi, _))| {
+                    let (lo, hi) = (*lo, *hi);
+                    !hidden_collections.contains(p.as_str())
+                        && !cdef.assoc_properties.contains_key(*p)
+                        && !cdef.queue_properties.contains_key(*p)
+                        && !p
+                            .as_bytes()
+                            .iter()
+                            .any(|&b| b == b'[' || b == b'.' || b == b':')
+                        && !cdef.param_sized_props.contains_key(*p)
+                        && !cdef.array_prop_decl_dims.contains_key(*p)
+                        && !cdef
+                            .prop_coll_shapes
+                            .get(*p)
+                            .is_some_and(|sh| sh.dims.len() > 1)
+                        && lo <= hi
+                        && (hi - lo + 1) <= 65536
+                })
+                .map(|(p, &(lo, hi, w))| (p, lo, hi, w))
+                .collect();
+            fixed_props.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (prop, lo, hi, width) in fixed_props {
+                if let Some((elem_width, _)) =
+                    self.slottable_1d_seq_meta(cdef, chain, prop, width)
+                {
+                    let (fill, elem_su) = self.class_array_elem_fill(cdef, prop, elem_width);
+                    if elem_su.is_none() {
+                        coll_slots.push(CollSlotDef {
+                            name: prop.clone(),
+                            kind: CollSlotKind::Fixed1D {
+                                lo,
+                                hi,
+                                elem_width,
+                                fill,
+                            },
+                        });
+                    }
+                }
+            }
             if chain.len() > 1 {
                 hidden_collections.extend(cdef.properties.keys().map(String::as_str));
             }

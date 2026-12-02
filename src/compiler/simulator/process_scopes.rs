@@ -2167,11 +2167,11 @@ impl Simulator {
                 }
                 let type_changes = match self.module.var_decl_types.get(nm) {
                     Some(old) => !Self::dt_trivially_equal(old, data_type),
-                    None => self.widths.contains_key(nm),
+                    None => self.width_contains_key(nm),
                 };
                 if type_changes {
                     sv.declarations.push(DeclShadow {
-                        width: self.widths.get(nm).copied(),
+                        width: self.width_get(nm),
                         signed: self.signed_signals.contains(nm),
                         real: self.real_signals.contains(nm),
                         string: self.string_signals.contains(nm),

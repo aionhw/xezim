@@ -867,14 +867,6 @@ impl Simulator {
     }
 
     #[inline]
-    pub(super) fn assoc_table_remove(&mut self, name: &str) -> Option<AssocTable> {
-        if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
-            return self.heap[h].as_deref_mut()?.take_assoc_coll(slot);
-        }
-        class_metadata!(self.assoc_tables, remove(name))
-    }
-
-    #[inline]
     pub(super) fn assoc_table_insert(&mut self, name: String, table: AssocTable) {
         if let Some((h, slot, _)) = self.parse_class_assoc_slot(&name) {
             if let Some(inst) = self.heap[h].as_deref_mut() {
@@ -1063,6 +1055,22 @@ impl Simulator {
         is_fixed.then_some(elem_width)
     }
 
+    /// Drop-in replacement for `self.widths.get(name).copied()` that also
+    /// serves slotted class 1-D fixed-array element widths.
+    #[inline]
+    pub(super) fn width_get(&self, name: &str) -> Option<u32> {
+        self.widths
+            .get(name)
+            .copied()
+            .or_else(|| self.slotted_elem_width(name))
+    }
+
+    /// Drop-in replacement for `self.widths.contains_key(name)`.
+    #[inline]
+    pub(super) fn width_contains_key(&self, name: &str) -> bool {
+        self.widths.contains_key(name) || self.slotted_elem_width(name).is_some()
+    }
+
     /// Read from `self.signals`, transparently serving elements of slotted
     /// per-object sequences and 1-D fixed arrays from `ClassInstance::collections`.
     #[inline]
@@ -1099,11 +1107,15 @@ impl Simulator {
             let inst = self.heap[handle].as_deref_mut()?;
             if is_fixed {
                 let len = (hi - lo + 1) as usize;
+                let fresh = inst.fixed_coll(slot).is_none();
                 let fill = match &inst.layout.as_deref()?.coll_slots[slot as usize].kind {
                     CollSlotKind::Fixed1D { fill, .. } => fill.clone(),
                     _ => return None,
                 };
                 let elems = inst.fixed_coll_or_init(slot, lo, len, &fill);
+                if fresh {
+                    self.class_gc_coll_elems = self.class_gc_coll_elems.saturating_add(len);
+                }
                 return elems.get_mut((idx - lo) as usize);
             }
             return inst.seq_coll_mut(slot)?.get_mut(idx as usize);
@@ -1134,13 +1146,18 @@ impl Simulator {
             let inst = self.heap[handle].as_deref_mut()?;
             if is_fixed {
                 let len = (hi - lo + 1) as usize;
+                let fresh = inst.fixed_coll(slot).is_none();
                 let fill = match &inst.layout.as_deref()?.coll_slots[slot as usize].kind {
                     CollSlotKind::Fixed1D { fill, .. } => fill.clone(),
                     _ => return None,
                 };
                 let elems = inst.fixed_coll_or_init(slot, lo, len, &fill);
                 let i = (idx - lo) as usize;
-                return Some(std::mem::replace(&mut elems[i], val));
+                let prev = std::mem::replace(&mut elems[i], val);
+                if fresh {
+                    self.class_gc_coll_elems = self.class_gc_coll_elems.saturating_add(len);
+                }
+                return Some(prev);
             }
             let seq = inst.seq_coll_or_default(slot);
             let i = idx as usize;

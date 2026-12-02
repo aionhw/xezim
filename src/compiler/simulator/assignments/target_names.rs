@@ -137,11 +137,11 @@ impl Simulator {
                 view.insert(key, shape);
             } else if query == "$bits" {
                 let width = if let Some(key) = lexical {
-                    self.widths.get(&key).copied()
+                    self.width_get(&key)
                         .or_else(|| self.get_signal_value_by_name(&key).map(|v| v.width))
                 } else if let ExprKind::Ident(h) = &arg.kind {
                     self.frame_bound_bare_name(h)
-                        .and_then(|key| self.widths.get(key).copied())
+                        .and_then(|key| self.width_get(key))
                         .or_else(|| {
                             self.local_stack
                                 .iter()

@@ -1052,6 +1052,7 @@ impl Simulator {
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             keep_shared(&mut self.module.classes, dec(&b)?);
             self.reattach_class_layouts();
+            self.class_gc_coll_elems = 0;
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             let toggle: Option<code_cov::Toggle> = dec(&b)?;
             if let Some(cov) = self.code_cov.as_mut() {

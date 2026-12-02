@@ -221,6 +221,9 @@ impl Simulator {
     /// with whether the keys are strings. Shared by the single-variable key
     /// scan and the multi-variable member arm's associative nesting.
     fn foreach_member_keys(&self, an: &str) -> (Vec<String>, bool) {
+        if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(an) {
+            return ((lo..=hi).map(|i| i.to_string()).collect(), false);
+        }
         let is_str = self.is_string_keyed_array(an);
         if self.is_associative_array(an) {
             return (self.assoc_top_level_keys(an), is_str);

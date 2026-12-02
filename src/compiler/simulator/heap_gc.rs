@@ -436,7 +436,8 @@ impl Simulator {
         let grown_signals = self
             .signals
             .len()
-            .saturating_sub(self.class_gc_live_signals);
+            .saturating_sub(self.class_gc_live_signals)
+            .saturating_add(self.class_gc_coll_elems);
         // A collection traces the previous survivors and the slots allocated
         // since, not every slot ever allocated, so its cost follows the live
         // objects plus the new ones and a fixed threshold stays linear over a
@@ -460,6 +461,7 @@ impl Simulator {
         // threshold like the allocation count does, not retry the root trace
         // at every time advance.
         self.class_gc_live_signals = self.signals.len();
+        self.class_gc_coll_elems = 0;
         let objects: Vec<usize> = self
             .class_gc_survivors
             .iter()
@@ -480,6 +482,7 @@ impl Simulator {
         let released = self.release_class_storage(&dead_list);
         self.class_gc_live = live.len();
         self.class_gc_live_signals = self.signals.len();
+        self.class_gc_coll_elems = 0;
         self.class_gc_survivors = live;
         self.class_gc_released += released;
         self.class_gc_runs += 1;
