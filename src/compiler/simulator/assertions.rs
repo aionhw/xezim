@@ -992,6 +992,18 @@ impl Simulator {
     /// §16.12: `disable iff` uses the current value in the assertion's
     /// scope, independently of its sampling clock.
     pub(super) fn sva_site_disabled(&mut self, i: usize) -> bool {
+        // A guard of signal reads and operators gives the same result while
+        // none of its cells moves (#1654).
+        if let Some(memo) = &self.sva_sites[i].guard_memo
+            && let Some(last) = memo.last
+            && memo
+                .ids
+                .iter()
+                .zip(&memo.seen)
+                .all(|(&id, seen)| self.signal_table[id] == *seen)
+        {
+            return last;
+        }
         let Some(guard) = self.sva_sites[i].disable.take() else {
             return false;
         };
@@ -1003,7 +1015,53 @@ impl Simulator {
         self.sva_sites[i].disable = Some(guard);
         self.active_sva_site = prev_active;
         *self.activation_scope.borrow_mut() = prev_scope;
+        if let Some(mut memo) = self.sva_sites[i].guard_memo.take() {
+            memo.seen.clear();
+            memo.seen
+                .extend(memo.ids.iter().map(|&id| self.signal_table[id].clone()));
+            memo.last = Some(disabled);
+            self.sva_sites[i].guard_memo = Some(memo);
+        }
         disabled
+    }
+
+    /// The cells a quiet guard reads, when they are all in the signal table
+    /// (`SvaClockedSite::guard_memo`).
+    pub(super) fn sva_guard_memo(&self, guard: &Expression) -> Option<SvaGuardMemo> {
+        fn cells(e: &Expression, out: &mut Vec<usize>) -> bool {
+            match &e.kind {
+                ExprKind::Number(_) => true,
+                ExprKind::SystemCall { name, args } if name == SVA_SIG_MARKER => {
+                    match Simulator::sva_signal_marker_id(args) {
+                        Some(id) if args.len() == 1 => {
+                            out.push(id);
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                ExprKind::Paren(inner) => cells(inner, out),
+                ExprKind::Unary { operand, .. } => cells(operand, out),
+                ExprKind::Binary { left, right, .. } => cells(left, out) && cells(right, out),
+                _ => false,
+            }
+        }
+        if !Self::sva_quiet_disable(guard) {
+            return None;
+        }
+        let mut ids = Vec::new();
+        if !cells(guard, &mut ids) {
+            return None;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.iter().any(|&id| id >= self.signal_table.len()) {
+            return None;
+        }
+        Some(SvaGuardMemo {
+            ids,
+            ..Default::default()
+        })
     }
 
     /// A guard made of reads and operators has nothing to do when there
@@ -2272,6 +2330,7 @@ impl Simulator {
             async_abort,
             settled: Vec::new(),
             quiet_disable: disable.as_ref().is_some_and(Self::sva_quiet_disable),
+            guard_memo: disable.as_ref().and_then(|g| self.sva_guard_memo(g)),
             disable,
             fired: false,
             attempts: Vec::new(),
