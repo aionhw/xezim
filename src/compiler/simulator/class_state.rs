@@ -203,6 +203,22 @@ pub(super) struct ClassPackedLayouts {
     pub(super) variants: Vec<(Vec<(String, Value)>, Rc<PackedAggregateLayout>)>,
 }
 
+/// One result of `Simulator::class_local_specialized_decl_type`, with the
+/// state it was built under (§8.25): the active specialization, the caller
+/// specializations a value-parameter lookup falls back to, and the value
+/// parameters of the object the method runs on. The class and the typedef
+/// name are the two map levels it is stored under.
+pub(super) struct DeclTypeMemoEntry {
+    pub(super) spec: Option<(String, String)>,
+    pub(super) scope: Vec<(String, String)>,
+    pub(super) instance: Vec<(String, Value)>,
+    pub(super) result: Option<Rc<DataType>>,
+}
+
+/// How many states one (class, typedef name) keeps; the oldest is dropped
+/// first.
+pub(super) const DECL_TYPE_MEMO_WAYS: usize = 16;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: String,
