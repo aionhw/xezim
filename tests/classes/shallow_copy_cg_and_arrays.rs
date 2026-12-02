@@ -66,3 +66,44 @@ endmodule
     let lines: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert_eq!(lines, ["p1_a=42 p2_a=99 p1_q0=1 p2_q0=2 p2_q1=20"]);
 }
+
+#[test]
+fn shallow_copy_inside_compiled_method() {
+    let sim = simulate(
+        r#"
+class C;
+  rand int x;
+  covergroup cg;
+    coverpoint x;
+  endgroup
+  constraint c1 { x > 0; }
+  function new(int v = 1);
+    x = v;
+    cg = new();
+  endfunction
+  function C dup_and_bump();
+    C p2;
+    p2 = new this;
+    p2.x = p2.x + 1;
+    return p2;
+  endfunction
+endclass
+module t;
+  initial begin
+    C p1 = new(10);
+    C p2;
+    p1.x.rand_mode(0);
+    p1.c1.constraint_mode(0);
+    p2 = p1.dup_and_bump();
+    $display("x=%0d rm=%0d cm=%0d cg_null=%0d orig=%0d",
+             p2.x, p2.x.rand_mode(), p2.c1.constraint_mode(), p2.cg == null, p1.x);
+    $finish;
+  end
+endmodule
+"#,
+        100_000,
+    )
+    .unwrap();
+    let lines: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert_eq!(lines, ["x=11 rm=0 cm=0 cg_null=1 orig=10"]);
+}

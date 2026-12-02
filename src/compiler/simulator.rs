@@ -213,7 +213,7 @@ thread_local! {}
 // §6.21: `LoadStaticLocal`/`StoreStaticLocal` join the instruction set, so a process block whose
 // static locals carry a value compiles, and a local a later void call's output writes first is a
 // temporary (#1649).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3193;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3194;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -604,7 +604,7 @@ macro_rules! write_sig {
 // change enters it through (#1728); §6.21: static process-block locals keep their value through
 // `LoadStaticLocal`/`StoreStaticLocal` (#1649); §9.2.3, §27.6: final procedures keep their
 // generate scope (#1651).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB092";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB093";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

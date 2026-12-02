@@ -263,6 +263,12 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::LoadConst(r, Box::new(Value::zero(32))));
                 Some(r)
             }
+            ExprKind::ShallowCopy { source } => {
+                let src_reg = self.compile_expr(source, 0)?;
+                let dest = self.alloc_reg();
+                self.emit(Insn::ShallowCopy(dest, src_reg));
+                Some(dest)
+            }
             ExprKind::This => {
                 // Step 6 (method mode): `this` evaluates to the receiving
                 // object's heap handle — a register Move from the method's

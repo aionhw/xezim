@@ -4758,6 +4758,7 @@ impl Simulator {
             Insn::LoadStaticLocal(..) => "LoadStaticLocal",
             Insn::StoreStaticLocal(..) => "StoreStaticLocal",
             Insn::ConstructObject(..) => "ConstructObject",
+            Insn::ShallowCopy(..) => "ShallowCopy",
             Insn::CallStaticScoped(..) => "CallStaticScoped",
             Insn::CallFreeFunction(..) => "CallFreeFunction",
             Insn::CallCollMethod(..) => "CallCollMethod",

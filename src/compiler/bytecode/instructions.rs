@@ -459,6 +459,11 @@ pub enum Insn {
     /// Allocation + the whole ctor chain stay interpreter-owned
     /// (`instantiate_class`). (dest, class, arg_start, n_args)
     ConstructObject(RegId, Box<Name>, RegId, u32),
+    /// Shallow copy of a class instance (`new src`, §8.12): clones scalar
+    /// properties, collections, `rand_mode`/`constraint_mode`, and virtual
+    /// interface bindings via `copy_construct` and nulls embedded covergroup
+    /// handles. (dest, src_handle)
+    ShallowCopy(RegId, RegId),
     /// class-perf Step 9h: a CLASS-SCOPE static call `Cls.m(args)` /
     /// `alias.m(args)` — the receiver names a class, a typedef alias, or a
     /// type parameter (admitted at the compile site). The RAW receiver name
@@ -1116,6 +1121,7 @@ impl Insn {
             | CallScopedMethod(..)
             | StoreClassStatic(..)
             | ConstructObject(..)
+            | ShallowCopy(..)
             | CallStaticScoped(..)
             | CallFreeFunction(..)
             | QueuePop(..)
@@ -1196,6 +1202,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::StoreStaticLocal(..) => "StorStLoc,",
         Insn::StoreClassStatic(..) => "StorSta,",
         Insn::ConstructObject(..) => "NewObj,",
+        Insn::ShallowCopy(..) => "ShallowCopy,",
         Insn::CallStaticScoped(..) => "CallStatScp,",
         Insn::CallCollMethod(..) => "CallColl,",
         Insn::LoadCollElem(..) => "CollElemR,",

@@ -56,7 +56,8 @@ impl Simulator {
                 | Insn::CallFreeFunction(..)
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
-                | Insn::ConstructObject(..) => {
+                | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..) => {
                     debug_assert!(false, "class-member insn in isolated comb exec");
                     break;
                 }
@@ -869,7 +870,8 @@ impl Simulator {
                 | Insn::CallFreeFunction(..)
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
-                | Insn::ConstructObject(..) => {
+                | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..) => {
                     debug_assert!(false, "CallMethod insn in isolated comb exec");
                     break;
                 }
@@ -2431,6 +2433,12 @@ impl Simulator {
                 self.vm_regs[*dest as usize] = v;
                 local_count += 1;
             }
+            Insn::ShallowCopy(dest, src) => {
+                let src_h = self.vm_regs[*src as usize].to_u64().unwrap_or(0) as usize;
+                let v = self.copy_construct(src_h);
+                self.vm_regs[*dest as usize] = v;
+                local_count += 1;
+            }
             Insn::CallCollMethod(dest, handle_reg, names, arg_start, n_args, bare) => {
                 let (member, method) = (names.0.as_ref(), names.1.as_ref());
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
@@ -3209,6 +3217,7 @@ impl Simulator {
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
                 | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..)
                 | Insn::CallCollMethod(..)
                 | Insn::LoadCollElem(..)
                 | Insn::StoreCollElem(..)
