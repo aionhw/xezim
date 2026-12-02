@@ -1974,6 +1974,101 @@ fn check_class(
             .and_then(|e| classes.get(e.name.name.as_str()).copied());
     }
     for item in &c.items {
+        // §8.3 Syntax 8-1 fn. 7–10, 25; §8.6, §8.10: check qualifier
+        // exclusivity/duplicates, method specifiers, and static lifetime on
+        // class methods.
+        match item {
+            ClassItem::Property(p) => {
+                check_dup_qualifiers(&c.name.name, &p.qualifiers, errs);
+                let has_local = p.qualifiers.contains(&ClassQualifier::Local);
+                let has_prot = p.qualifiers.contains(&ClassQualifier::Protected);
+                if has_local && has_prot {
+                    errs.push(format!(
+                        "class '{}': property cannot be both 'local' and 'protected' \
+                         (IEEE 1800-2023 §8.3, §8.18)",
+                        c.name.name
+                    ));
+                }
+                if p.qualifiers.contains(&ClassQualifier::Rand)
+                    && p.qualifiers.contains(&ClassQualifier::Randc)
+                {
+                    errs.push(format!(
+                        "class '{}': property cannot be both 'rand' and 'randc' \
+                         (IEEE 1800-2023 §8.3, §18.4)",
+                        c.name.name
+                    ));
+                }
+                if p.qualifiers.contains(&ClassQualifier::Pure)
+                    || p.qualifiers.contains(&ClassQualifier::Extern)
+                {
+                    errs.push(format!(
+                        "class '{}': property cannot have 'pure' or 'extern' qualifier \
+                         (IEEE 1800-2023 §8.3)",
+                        c.name.name
+                    ));
+                }
+            }
+            ClassItem::Method(m) => {
+                check_dup_qualifiers(&c.name.name, &m.qualifiers, errs);
+                let has_local = m.qualifiers.contains(&ClassQualifier::Local);
+                let has_prot = m.qualifiers.contains(&ClassQualifier::Protected);
+                if has_local && has_prot {
+                    errs.push(format!(
+                        "class '{}': method cannot be both 'local' and 'protected' \
+                         (IEEE 1800-2023 §8.3, §8.18)",
+                        c.name.name
+                    ));
+                }
+                if m.qualifiers.contains(&ClassQualifier::Static)
+                    && m.qualifiers.contains(&ClassQualifier::Virtual)
+                {
+                    errs.push(format!(
+                        "class '{}': method cannot be both 'static' and 'virtual' \
+                         (IEEE 1800-2023 §8.3, §8.10)",
+                        c.name.name
+                    ));
+                }
+                if m.qualifiers.contains(&ClassQualifier::Rand)
+                    || m.qualifiers.contains(&ClassQualifier::Randc)
+                {
+                    errs.push(format!(
+                        "class '{}': method cannot have 'rand' or 'randc' qualifier \
+                         (IEEE 1800-2023 §8.3)",
+                        c.name.name
+                    ));
+                }
+                let (mname, specifier) = match &m.kind {
+                    ClassMethodKind::Function(f)
+                    | ClassMethodKind::PureVirtual(f)
+                    | ClassMethodKind::Extern(f) => (f.name.name.name.as_str(), f.specifier),
+                    ClassMethodKind::Task(t) => (t.name.name.name.as_str(), t.specifier),
+                };
+                let is_virt = m.qualifiers.contains(&ClassQualifier::Virtual);
+                if let Some(spec) = specifier {
+                    use xezim_core::ast::decl::MethodSpecifier;
+                    match spec {
+                        MethodSpecifier::Initial if !is_virt => {
+                            errs.push(format!(
+                                "class '{}': ':initial' specifier on method '{}' requires \
+                                 'virtual' (IEEE 1800-2023 §8.20.5)",
+                                c.name.name, mname
+                            ));
+                        }
+                        MethodSpecifier::Extends | MethodSpecifier::Final
+                            if !is_virt && !has_base =>
+                        {
+                            errs.push(format!(
+                                "class '{}': method specifier on non-virtual method '{}' \
+                                 requires a base class or 'virtual' (IEEE 1800-2023 §8.20.5)",
+                                c.name.name, mname
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
         if let ClassItem::Method(m) = item {
             // §18.11: randomization callbacks are functions returning void
             // with no arguments, including declarations in derived classes
@@ -2145,6 +2240,28 @@ fn check_class(
     for item in &c.items {
         if let ClassItem::Class(nested) = item {
             check_class(nested, classes, errs);
+        }
+    }
+}
+
+/// Flag duplicate member qualifiers on a class property or method (§8.3).
+fn check_dup_qualifiers(cls: &str, quals: &[ClassQualifier], errs: &mut Vec<String>) {
+    for i in 0..quals.len() {
+        if quals[..i].contains(&quals[i]) {
+            let label = match quals[i] {
+                ClassQualifier::Static => "static",
+                ClassQualifier::Protected => "protected",
+                ClassQualifier::Local => "local",
+                ClassQualifier::Rand => "rand",
+                ClassQualifier::Randc => "randc",
+                ClassQualifier::Virtual => "virtual",
+                ClassQualifier::Pure => "pure",
+                ClassQualifier::Extern => "extern",
+                ClassQualifier::Const => "const",
+            };
+            errs.push(format!(
+                "class '{cls}': duplicate '{label}' qualifier (IEEE 1800-2023 §8.3)"
+            ));
         }
     }
 }

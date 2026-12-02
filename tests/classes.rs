@@ -1456,4 +1456,6 @@ mod this_legality;
 mod static_member_access;
 #[path = "classes/typed_new_legality.rs"]
 mod typed_new_legality;
+#[path = "classes/ch8_legality_checks.rs"]
+mod ch8_legality_checks;
 

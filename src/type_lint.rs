@@ -341,6 +341,8 @@ struct ClassInfo {
     /// Other member names: constraints, covergroups, nested classes,
     /// parameters and enum literals declared in the class scope.
     others: HashSet<String>,
+    /// Class-body `parameter` / `localparam` names (never assignable through a handle).
+    const_params: HashSet<String>,
     /// Holds a member this pass cannot name (a ranged enum literal).
     open: bool,
 }
@@ -658,8 +660,16 @@ impl<'a> Ck<'a> {
                 type_args,
                 span,
             } => {
-                self.check_class_type_args(&name.name.name, type_args);
                 let n = name.name.name.as_str();
+                let lookup = if name.has_scope() {
+                    let mut path: Vec<String> =
+                        name.scopes.iter().map(|s| s.name.name.clone()).collect();
+                    path.push(n.to_string());
+                    path.join("::")
+                } else {
+                    n.to_string()
+                };
+                self.check_class_type_args(&lookup, type_args, true);
                 let base = if name.has_scope() || n.contains("::") {
                     let mut path: Vec<String> =
                         name.scopes.iter().map(|s| s.name.name.clone()).collect();
@@ -1389,6 +1399,7 @@ impl<'a> Ck<'a> {
         let mut props = HashMap::default();
         let mut methods = HashMap::default();
         let mut others = HashSet::default();
+        let mut const_params = HashSet::default();
         let mut open = false;
         for it in &c.items {
             match it {
@@ -1401,7 +1412,11 @@ impl<'a> Ck<'a> {
                 ClassItem::Class(n) => {
                     others.insert(n.name.name.clone());
                 }
-                ClassItem::Parameter(pd) => others.extend(param_names(pd)),
+                ClassItem::Parameter(pd) => {
+                    let pnames = param_names(pd);
+                    const_params.extend(pnames.iter().cloned());
+                    others.extend(pnames);
+                }
                 ClassItem::Typedef(td) => open |= enum_literals(&td.data_type, &mut others),
                 _ => {}
             }
@@ -1441,6 +1456,7 @@ impl<'a> Ck<'a> {
             types,
             methods,
             others,
+            const_params,
             open,
             params: c
                 .params
@@ -1465,15 +1481,31 @@ impl<'a> Ck<'a> {
         }
     }
 
-    /// §6.20.2/§8.25: a type actual must denote a declared type. A default
-    /// type is not a subtype bound, and omitted actuals may use defaults.
-    fn check_class_type_args(&mut self, name: &str, args: &[Expression]) {
+    /// §6.20.2/§8.3/§8.25: a type actual must denote a declared type, and a
+    /// non-parameterized class (including one with only class-body `parameter`
+    /// localparams) cannot be overridden with `#(...)`.
+    fn check_class_type_args(&mut self, name: &str, args: &[Expression], reject_nonparam: bool) {
         if args.is_empty() {
             return;
         }
         let Some(params) = self.class(name).map(|c| c.params.clone()) else {
             return;
         };
+        if params.is_empty() {
+            if reject_nonparam
+                && let Some(first) = args.first()
+                && self.seen.insert(first.span.start as usize)
+            {
+                self.report(
+                    first.span,
+                    format!(
+                        "class '{name}' has no parameter port list and cannot be specialized \
+                         with #(...) (IEEE 1800-2023 §8.3, §8.25)"
+                    ),
+                );
+            }
+            return;
+        }
         for (i, actual) in args.iter().enumerate() {
             let (param, actual) = match &actual.kind {
                 ExprKind::NamedArg {
@@ -2134,16 +2166,63 @@ impl<'a> Ck<'a> {
         false
     }
 
-    /// §6.20: a parameter, localparam, genvar or enum member is a constant and
-    /// cannot be assigned.
+    /// If `e` is `<handle>.<member>`, return `(class_name, member_name, member_span)`.
+    fn handle_member_of<'b>(&self, e: &'b Expression) -> Option<(String, &'b str, Span)> {
+        match &peel_parens(e).kind {
+            ExprKind::MemberAccess { expr, member } => match self.ty_of(expr) {
+                Ty::Class(cn) => Some((cn.to_string(), member.name.as_str(), member.span)),
+                _ => None,
+            },
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                let last = h.path.last()?;
+                let mut base = h.clone();
+                base.path.pop();
+                let base_ty = self.ty_of(&Expression::new(ExprKind::Ident(base), h.span));
+                match base_ty {
+                    Ty::Class(cn) => {
+                        Some((cn.to_string(), last.name.name.as_str(), last.name.span))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// §6.20/§8.5: a parameter, localparam, genvar or enum member is a constant
+    /// and cannot be assigned (including class parameters through a handle).
     fn check_target_is_variable(&mut self, lv: &Expression) {
         let mut cur = lv;
         loop {
+            while let ExprKind::Index { expr, .. }
+            | ExprKind::RangeSelect { expr, .. }
+            | ExprKind::Paren(expr) = &cur.kind
+            {
+                cur = expr;
+            }
+            if let Some((cn, member, span)) = self.handle_member_of(cur)
+                && let Some(chain) = self.class_chain_any(&cn)
+            {
+                for (_, ci) in &chain {
+                    if ci.props.contains_key(member) {
+                        break;
+                    }
+                    if ci.params.iter().any(|p| !p.is_type && p.name == member)
+                        || ci.const_params.contains(member)
+                    {
+                        self.report(
+                            span,
+                            format!(
+                                "cannot assign to class parameter '{member}' through a class \
+                                 handle (IEEE 1800-2023 §8.5, §6.20)"
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
             match &cur.kind {
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. }
-                | ExprKind::Paren(expr) => cur = expr,
+                ExprKind::MemberAccess { expr, .. } => cur = expr,
                 ExprKind::Concatenation(xs) => {
                     for x in xs {
                         self.check_target_is_variable(x);
@@ -3598,6 +3677,31 @@ impl<'a> Ck<'a> {
                             .into(),
                     ));
                 }
+                // §8.5: accessing a type parameter or typedef through an object
+                // handle (`v.T'(x)`) is illegal.
+                if matches!(name.as_str(), "$__xz_named_cast" | "$__xz_size_cast")
+                    && let Some(target) = args.first()
+                    && let Some((cn, member, span)) = self.handle_member_of(target)
+                    && let Some(chain) = self.class_chain_any(&cn)
+                {
+                    for (_, ci) in &chain {
+                        if ci.props.contains_key(member) {
+                            break;
+                        }
+                        if ci.params.iter().any(|p| p.is_type && p.name == member)
+                            || ci.types.contains_key(member)
+                        {
+                            out.push((
+                                span,
+                                format!(
+                                    "cannot access type parameter or typedef '{member}' through \
+                                     an object handle (IEEE 1800-2023 §8.5)"
+                                ),
+                            ));
+                            break;
+                        }
+                    }
+                }
                 if matches!(name.as_str(), "$signed" | "$unsigned")
                     && args
                         .first()
@@ -3615,19 +3719,28 @@ impl<'a> Ck<'a> {
                     self.operand_errors(a, false, out);
                 }
             }
-            ExprKind::Unary { operand, .. } => {
-                if matches!(self.ty_of(operand), Ty::Unpacked { .. }) {
+            ExprKind::Unary { op, operand } => {
+                let ot = self.ty_of(operand);
+                if matches!(ot, Ty::Unpacked { .. }) {
                     out.push((
                         e.span,
                         "unary operator cannot be applied to an unpacked array operand \
                          (IEEE 1800-2023 §7.4, §11.3)"
                             .into(),
                     ));
+                } else if matches!(ot, Ty::Class(_) | Ty::Null) && !matches!(op, UnaryOp::LogNot) {
+                    out.push((
+                        e.span,
+                        "unary operator cannot be applied to a class handle \
+                         (IEEE 1800-2023 §8.4 Table 8-1)"
+                            .into(),
+                    ));
                 }
                 self.operand_errors(operand, false, out);
             }
             ExprKind::Binary { op, left, right } => {
-                if !matches!(
+                let (lt, rt) = (self.ty_of(left), self.ty_of(right));
+                if matches!(
                     op,
                     BinaryOp::Eq
                         | BinaryOp::Neq
@@ -3635,13 +3748,48 @@ impl<'a> Ck<'a> {
                         | BinaryOp::CaseNeq
                         | BinaryOp::WildcardEq
                         | BinaryOp::WildcardNeq
-                ) && (matches!(self.ty_of(left), Ty::Unpacked { .. })
-                    || matches!(self.ty_of(right), Ty::Unpacked { .. }))
-                {
+                ) {
+                    if let (Ty::Class(a), Ty::Class(b)) = (&lt, &rt)
+                        && self.derives(a, b) == Some(false)
+                        && self.derives(b, a) == Some(false)
+                    {
+                        out.push((
+                            e.span,
+                            format!(
+                                "cannot compare handles of incompatible classes {a} and {b} \
+                                 (IEEE 1800-2023 §8.4 Table 8-1)"
+                            ),
+                        ));
+                    }
+                } else if matches!(
+                    op,
+                    BinaryOp::LogAnd
+                        | BinaryOp::LogOr
+                        | BinaryOp::LogImplies
+                        | BinaryOp::LogEquiv
+                ) {
+                    if matches!(lt, Ty::Unpacked { .. }) || matches!(rt, Ty::Unpacked { .. }) {
+                        out.push((
+                            e.span,
+                            "operator cannot be applied to an unpacked array operand \
+                             (IEEE 1800-2023 §7.4, §11.4)"
+                                .into(),
+                        ));
+                    }
+                } else if matches!(lt, Ty::Unpacked { .. }) || matches!(rt, Ty::Unpacked { .. }) {
                     out.push((
                         e.span,
                         "operator cannot be applied to an unpacked array operand \
                          (IEEE 1800-2023 §7.4, §11.4)"
+                            .into(),
+                    ));
+                } else if matches!(lt, Ty::Class(_) | Ty::Null)
+                    || matches!(rt, Ty::Class(_) | Ty::Null)
+                {
+                    out.push((
+                        e.span,
+                        "operator cannot be applied to a class handle \
+                         (IEEE 1800-2023 §8.4 Table 8-1)"
                             .into(),
                     ));
                 }
@@ -4185,7 +4333,7 @@ impl<'a> Ck<'a> {
                     }
                 })
                 .collect();
-            self.check_class_type_args(&base.name.name, &args);
+            self.check_class_type_args(&base.name.name, &args, false);
         }
         self.pop();
         if !c.params.is_empty() {
