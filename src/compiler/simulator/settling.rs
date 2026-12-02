@@ -925,8 +925,8 @@ impl Simulator {
                 {
                     let (dst, spread_su) = self.struct_copy_target(flat);
                     if let Some(su) = spread_su
-                        && !self.module.dynamic_arrays.contains(&dst)
-                        && !self.module.arrays.contains_key(&dst)
+                        && !self.has_dynamic_array(&dst)
+                        && !self.has_array_entry(&dst)
                         && !self.names_nd_subarray(&dst)
                         && !self.has_assoc_entry(&dst)
                     {

@@ -399,10 +399,10 @@ impl Simulator {
     /// (ordinary package variables hoist bare as before).
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
-        (self.module.arrays.contains_key(&q)
+        (self.has_array_entry(&q)
             || self.module.arrays_2d.contains_key(&q)
             || self.module.arrays_nd.contains_key(&q)
-            || self.module.dynamic_arrays.contains(&q)
+            || self.has_dynamic_array(&q)
             || self.has_assoc_entry(&q))
         .then_some(q)
     }
@@ -514,7 +514,7 @@ impl Simulator {
             loop {
                 let local = format!("{}.{}", cur, leaf);
                 if self.signal_name_to_id.contains_key(local.as_str())
-                    || self.signals.contains_key(&local)
+                    || self.sig_contains_key(&local)
                 {
                     return None;
                 }
@@ -628,11 +628,11 @@ impl Simulator {
                 .collect::<Vec<_>>()
                 .join(".");
             if self.signal_name_to_id.contains_key(raw.as_str())
-                || self.signals.contains_key(raw.as_str())
-                || self.module.arrays.contains_key(raw.as_str())
+                || self.sig_contains_key(raw.as_str())
+                || self.has_array_entry(raw.as_str())
                 || self.module.arrays_2d.contains_key(raw.as_str())
                 || self.module.arrays_nd.contains_key(raw.as_str())
-                || self.module.dynamic_arrays.contains(raw.as_str())
+                || self.has_dynamic_array(raw.as_str())
                 || self.has_assoc_entry(raw.as_str())
                 || self.module.struct_members.contains_key(raw.as_str())
             {
@@ -671,7 +671,7 @@ impl Simulator {
                 // §7.2.1: a member of a packed struct of the design is a bit
                 // slice of its variable, never a signal of its own.
                 if self.signal_name_to_id.contains_key(rest)
-                    || self.signals.contains_key(rest)
+                    || self.sig_contains_key(rest)
                     || self.unit_scope_decl_exists(rest)
                     || self.packed_leaf_of_hier(rest).is_some()
                 {
@@ -694,7 +694,7 @@ impl Simulator {
             && !self
                 .signal_name_to_id
                 .contains_key(hier.path[0].name.name.as_str())
-            && !self.signals.contains_key(&hier.path[0].name.name)
+            && !self.sig_contains_key(&hier.path[0].name.name)
         {
             // §26.3: a contested package variable has its own storage.
             let mut qual = self.pkg_var_storage(&hier.path[0].name.name, &hier.path[1].name.name);
@@ -773,11 +773,11 @@ impl Simulator {
     /// name and read the module's own array.
     pub(super) fn unit_scope_decl_exists(&self, name: &str) -> bool {
         self.signal_name_to_id.contains_key(name)
-            || self.signals.contains_key(name)
-            || self.module.arrays.contains_key(name)
+            || self.sig_contains_key(name)
+            || self.has_array_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
-            || self.module.dynamic_arrays.contains(name)
+            || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.module.struct_members.contains_key(name)
     }
@@ -904,12 +904,12 @@ impl Simulator {
                 // lookup must continue (§23.8).
                 let known = bound != name
                     && (self.signal_name_to_id.contains_key(bound.as_ref())
-                        || self.signals.contains_key(bound.as_ref())
+                        || self.sig_contains_key(bound.as_ref())
                         || self.module.parameters.contains_key(bound.as_ref())
-                        || self.module.arrays.contains_key(bound.as_ref())
+                        || self.has_array_entry(bound.as_ref())
                         || self.module.arrays_2d.contains_key(bound.as_ref())
                         || self.module.arrays_nd.contains_key(bound.as_ref())
-                        || self.module.dynamic_arrays.contains(bound.as_ref())
+                        || self.has_dynamic_array(bound.as_ref())
                         || self.has_assoc_entry(bound.as_ref())
                         || self.module.struct_members.contains_key(bound.as_ref())
                         || self.module.functions.contains_key(bound.as_ref())
@@ -929,12 +929,12 @@ impl Simulator {
             // `p.p.pv`, where `p.p` happens to be an interface-port alias.
             let declared = raw.contains('.')
                 && (self.signal_name_to_id.contains_key(raw.as_str())
-                    || self.signals.contains_key(&raw)
-                    || self.module.arrays.contains_key(&raw)
+                    || self.sig_contains_key(&raw)
+                    || self.has_array_entry(&raw)
                     || self.module.arrays_2d.contains_key(&raw)
                     || self.module.arrays_nd.contains_key(&raw)
-                    || self.module.dynamic_arrays.contains(&raw)
-                    || self.module.queue_vars.contains(&raw)
+                    || self.has_dynamic_array(&raw)
+                    || self.has_queue_var(&raw)
                     || self.has_assoc_entry(&raw)
                     || self.module.struct_members.contains_key(&raw)
                     || self.module.functions.contains_key(&raw)
@@ -992,7 +992,7 @@ impl Simulator {
                 let head = format!("{}.{}", inst, hier.path[0].name.name);
                 let full = format!("{}.{}", inst, raw);
                 if self.signal_name_to_id.contains_key(full.as_str())
-                    || self.signals.contains_key(&full)
+                    || self.sig_contains_key(&full)
                     || self.module.struct_members.contains_key(&head)
                     || self.instance_by_path(&head).is_some()
                     || self.signal_name_to_id.contains_key(head.as_str())
@@ -1278,10 +1278,10 @@ impl Simulator {
         //    but arrays/signals are keyed without that prefix. Try stripping
         //    the first segment and re-checking.
         let check_known_or_signal = |name: &str, this: &Self| -> bool {
-            this.module.arrays.contains_key(name)
+            this.has_array_entry(name)
                 || this.module.arrays_2d.contains_key(name)
                 || this.module.arrays_nd.contains_key(name)
-                || this.module.dynamic_arrays.contains(name)
+                || this.has_dynamic_array(name)
                 // An UNPACKED STRUCT has no container signal — its leaves are
                 // the storage — so a hierarchical reference to the struct
                 // itself (a bound checker's `host_mod.payload` read via §23.8
@@ -1661,7 +1661,7 @@ impl Simulator {
             return v;
         }
         // Fallback
-        let mut v = self.signals.get(&*name).cloned().unwrap_or_else(|| {
+        let mut v = self.sig_get(&*name).cloned().unwrap_or_else(|| {
             if let Some(close) = name.rfind(']')
                 && name.as_bytes().get(close + 1) == Some(&b'.')
                 && let Some(arr_base) = Self::strip_trailing_index_groups(&name[..=close])

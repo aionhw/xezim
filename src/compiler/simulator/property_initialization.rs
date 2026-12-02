@@ -181,7 +181,7 @@ impl Simulator {
             // left the array empty.
             if let Some((n_expr, src_expr)) = Self::sized_new_parts(init) {
                 let scoped = format!("{}#{}", handle, pname);
-                if self.module.dynamic_arrays.contains(scoped.as_str()) {
+                if self.has_dynamic_array(scoped.as_str()) {
                     self.fill_sized_new(&scoped, n_expr, src_expr);
                     continue;
                 }
@@ -309,7 +309,7 @@ impl Simulator {
                 let mut q = std::mem::take(&mut self.inst_key_scratch);
                 q.clear();
                 let _ = write!(q, "{}#{}", handle, pname);
-                let hit = self.module.dynamic_arrays.contains(q.as_str());
+                let hit = self.has_dynamic_array(q.as_str());
                 self.inst_key_scratch = q;
                 hit
             };
@@ -467,7 +467,7 @@ impl Simulator {
                     let prop_dt = cdef.property_types.get(&pname).cloned();
                     let elem_dt = self.class_prop_elem_type(cdef, &pname).cloned();
                     let is_str = self.is_string_collection(&scoped);
-                    let default_w = self.module.arrays.get(&scoped).map(|a| a.2).unwrap_or(0);
+                    let default_w = self.array_bounds_opt(&scoped).map(|a| a.2).unwrap_or(0);
                     let elems = match prop_dt.as_ref() {
                         Some(dt) => self.pattern_elems_for_type(items, &indices, dt),
                         None => self.pattern_elems(items, &indices),

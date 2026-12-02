@@ -1056,7 +1056,7 @@ pub extern "C" fn vpi_handle_by_name(
 /// are separate signals named `mem[0]`..`mem[n-1]`; `vpi_handle_by_index`
 /// selects one.
 fn vpi_memory_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
-    let &(lo, hi, _w) = sim.module.arrays.get(name)?;
+    let (lo, hi, _w) = sim.array_bounds_opt(name)?;
     let count = (hi - lo).unsigned_abs() as u32 + 1;
     let id = *sim
         .signal_name_to_id

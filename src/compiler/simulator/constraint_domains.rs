@@ -2465,10 +2465,7 @@ impl Simulator {
         // Any array-shaped rand property (packed, fixed, or dynamic).
         if self.class_prop_packed_dims(handle, &name).is_some()
             || self.fixed_foreach_dims(handle, &name).is_some()
-            || self
-                .module
-                .dynamic_arrays
-                .contains(&format!("{}#{}", handle, name))
+            || self.has_dynamic_array(&format!("{}#{}", handle, name))
         {
             return Some((name, suffix));
         }
@@ -3280,7 +3277,7 @@ impl Simulator {
                         self.body_inside_ranges(body, &arr_name, &mut ranges);
                         let scoped_key = format!("{}#{}{}", handle, arr_name, suffix);
                         let elem_name = format!("{}{}", arr_name, suffix);
-                        let saved = self.signals.get(&scoped_key).cloned();
+                        let saved = self.sig_get(&scoped_key).cloned();
                         let signed = self.class_prop_signed_of(handle, &arr_name);
                         let mut ok = false;
                         // 24 draws: a satisfiable body (parity, bit tests)
@@ -3305,11 +3302,11 @@ impl Simulator {
                                 Value::from_u64(v as u64, elem_w)
                             };
                             cand.is_signed = signed;
-                            self.signals.insert(scoped_key.clone(), cand.clone());
+                            self.sig_insert(scoped_key.clone(), cand.clone());
                             // The unscoped form only for a module-level array
                             // of that name (#519 B3: a bare copy minted for a
                             // class property took a later object's write).
-                            if self.module.arrays.contains_key(&arr_name)
+                            if self.has_array_entry(&arr_name)
                                 || self.signal_name_to_id.contains_key(elem_name.as_str())
                             {
                                 self.set_signal_value_by_name(&elem_name, cand);
@@ -3322,8 +3319,8 @@ impl Simulator {
                         }
                         if !ok {
                             if let Some(sv) = saved {
-                                self.signals.insert(scoped_key.clone(), sv.clone());
-                                if self.module.arrays.contains_key(&arr_name)
+                                self.sig_insert(scoped_key.clone(), sv.clone());
+                                if self.has_array_entry(&arr_name)
                                     || self.signal_name_to_id.contains_key(elem_name.as_str())
                                 {
                                     self.set_signal_value_by_name(&elem_name, sv);
@@ -3407,10 +3404,9 @@ impl Simulator {
                 // Read the elements (scoped per-instance key first — where
                 // exec_randomize writes the baseline — then unscoped).
                 let read_elem = |s: &Self, sfx: &str| -> Option<Value> {
-                    s.signals
-                        .get(&format!("{}#{}{}", handle, prop, sfx))
+                    s.sig_get(&format!("{}#{}{}", handle, prop, sfx))
                         .cloned()
-                        .or_else(|| s.signals.get(&format!("{}{}", prop, sfx)).cloned())
+                        .or_else(|| s.sig_get(&format!("{}{}", prop, sfx)).cloned())
                 };
                 let enum_pool: Vec<u64> = self
                     .prop_enum_type(handle, &prop)
@@ -3451,8 +3447,7 @@ impl Simulator {
                     if let Some(p) = pick {
                         used.insert(p);
                         let v = Value::from_u64(p, w);
-                        self.signals
-                            .insert(format!("{}#{}{}", handle, prop, sfx), v.clone());
+                        self.sig_insert(format!("{}#{}{}", handle, prop, sfx), v.clone());
                         self.set_signal_value_by_name(&format!("{}{}", prop, sfx), v);
                         changed = true;
                     }
@@ -3560,7 +3555,7 @@ impl Simulator {
                         return false;
                     }
                     self.class_elem_store(handle, arr_name, idx, p.clone());
-                    if self.module.arrays.contains_key(arr_name)
+                    if self.has_array_entry(arr_name)
                         || self.signal_name_to_id.contains_key(elem_name.as_str())
                     {
                         self.set_signal_value_by_name(&elem_name, p);
@@ -3617,7 +3612,7 @@ impl Simulator {
                         // bare `a[i]` that a later method's `a[i] = v` of
                         // another object then wrote instead of its own
                         // element (#519 B3).
-                        if self.module.arrays.contains_key(arr_name)
+                        if self.has_array_entry(arr_name)
                             || self.signal_name_to_id.contains_key(elem_name.as_str())
                         {
                             self.set_signal_value_by_name(&elem_name, picked);
@@ -3694,7 +3689,7 @@ impl Simulator {
                     let w = cur.as_ref().map(|v| v.width).unwrap_or(32).max(1);
                     let write_elem = |s: &mut Self, v: Value| {
                         s.class_elem_store(handle, arr_name, idx, v.clone());
-                        if s.module.arrays.contains_key(arr_name)
+                        if s.has_array_entry(arr_name)
                             || s.signal_name_to_id.contains_key(elem_name.as_str())
                         {
                             s.set_signal_value_by_name(&elem_name, v);
@@ -4313,7 +4308,7 @@ impl Simulator {
         // mismatch (same save/restore discipline as generate-and-test).
         let saved = cur;
         self.class_elem_store(handle, arr_name, idx, v.clone());
-        if self.module.arrays.contains_key(arr_name)
+        if self.has_array_entry(arr_name)
             || self.signal_name_to_id.contains_key(elem_name.as_str())
         {
             self.set_signal_value_by_name(&elem_name, v.clone());
@@ -4324,7 +4319,7 @@ impl Simulator {
         // The model and the evaluator disagree for this element: put
         // the saved value back and step aside entirely.
         self.class_elem_store(handle, arr_name, idx, saved.clone());
-        if self.module.arrays.contains_key(arr_name)
+        if self.has_array_entry(arr_name)
             || self.signal_name_to_id.contains_key(elem_name.as_str())
         {
             self.set_signal_value_by_name(&elem_name, saved);
@@ -4691,7 +4686,7 @@ impl Simulator {
         // walk misses on every one of those and only reaches the `signals`
         // HashMap at the end. Read the map directly.
         let scoped_key = format!("{}#{}{}", handle, arr_name, idx);
-        if let Some(v) = self.signals.get(&scoped_key).cloned() {
+        if let Some(v) = self.sig_get(&scoped_key).cloned() {
             if *XZ_VERIFY {
                 let slow = self.get_signal_value_by_name(&scoped_key);
                 // A real check: the switch is meant for release builds too.
@@ -4730,8 +4725,7 @@ impl Simulator {
             return;
         }
         v.is_signed = self.class_prop_signed_of(handle, arr_name);
-        self.signals
-            .insert(format!("{}#{}{}", handle, arr_name, idx), v);
+        self.sig_insert(format!("{}#{}{}", handle, arr_name, idx), v);
     }
 
     /// §18.5.8 over a MEMBER of a struct property (`foreach (u.arr[i])`):

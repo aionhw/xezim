@@ -1487,7 +1487,7 @@ impl Simulator {
                 continue;
             };
             if self.has_assoc_entry(&spec_key)
-                || self.module.dynamic_arrays.contains(&spec_key)
+                || self.has_dynamic_array(&spec_key)
             {
                 continue;
             }
@@ -1621,7 +1621,7 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.module.arrays.contains_key(&spec_key) {
+            if self.has_array_entry(&spec_key) {
                 continue;
             }
             self.class_context_stack.push(Some(cname.clone()));
@@ -1649,8 +1649,8 @@ impl Simulator {
                     Self::push_i64(&mut elem, i);
                     elem.push(']');
                     self.widths.insert(elem.clone(), layout.width);
-                    if !self.signals.contains_key(&elem) {
-                        self.signals.insert(elem, default.clone());
+                    if !self.sig_contains_key(&elem) {
+                        self.sig_insert(elem, default.clone());
                     }
                 }
                 if let Some(init) = init {
@@ -3982,7 +3982,7 @@ impl Simulator {
             // method local or formal of the same name shadows the class
             // constant (the element arm applies the same rule), so `$size`,
             // `foreach` and a whole-array copy read the local.
-            if self.module.arrays.contains_key(&leaf) || self.signal_name_to_id.contains_key(&leaf)
+            if self.has_array_entry(&leaf) || self.signal_name_to_id.contains_key(&leaf)
             {
                 return None;
             }
@@ -4008,8 +4008,8 @@ impl Simulator {
         // array, so mirror the static-fixed element source.
         if start.is_none() && n >= 2 && self.module.packages.contains(&segs[0]) {
             let joined = segs.join("::");
-            if !self.module.dynamic_arrays.contains(&joined) {
-                if let Some(&(lo, hi, _)) = self.module.arrays.get(&joined) {
+            if !self.has_dynamic_array(&joined) {
+                if let Some((lo, hi, _)) = self.array_bounds_opt(&joined) {
                     // Declared order for `$left`/`$right`/`$increment` and the
                     // `foreach` visit order: the `arrays` row is normalized,
                     // so a descending `[5:4]` package array would otherwise
@@ -4089,7 +4089,7 @@ impl Simulator {
                 // (see the registration in compilation.rs) is keyed by the
                 // bare `cd.name`, so building the key from `cn` would miss.
                 let key = format!("{}::{}", reg_name, leaf);
-                let (lo, hi) = self.module.arrays.get(&key).map(|&(lo, hi, _)| (lo, hi))?;
+                let (lo, hi) = self.array_bounds_opt(&key).map(|(lo, hi, _)| (lo, hi))?;
                 let (left, right) = self
                     .module
                     .unpacked_decl_dims

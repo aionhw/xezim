@@ -186,9 +186,9 @@ impl Simulator {
         if !holds_objects {
             return None;
         }
-        let (lo, n) = if self.module.dynamic_arrays.contains(name) {
+        let (lo, n) = if self.has_dynamic_array(name) {
             (0, self.get_queue_size(name) as i64)
-        } else if let Some(&(l, r, _)) = self.module.arrays.get(name) {
+        } else if let Some((l, r, _)) = self.array_bounds_opt(name) {
             (l.min(r), l.abs_diff(r) as i64 + 1)
         } else {
             return None;
@@ -494,7 +494,7 @@ impl Simulator {
                 .last()
                 .is_some_and(|l| l.contains_key(key.as_str()))
                 || self.signal_name_to_id.contains_key(key.as_str())
-                || self.signals.contains_key(key.as_str())
+                || self.sig_contains_key(key.as_str())
             {
                 return None;
             }
@@ -507,7 +507,7 @@ impl Simulator {
                     scoped.push('.');
                     scoped.push_str(&key);
                     if self.signal_name_to_id.contains_key(scoped.as_str())
-                        || self.signals.contains_key(&scoped)
+                        || self.sig_contains_key(&scoped)
                     {
                         return None;
                     }
@@ -622,9 +622,9 @@ impl Simulator {
         }
         if self.module.packages.contains(n)
             || self.module.classes.contains_key(n)
-            || self.module.dynamic_arrays.contains(n)
+            || self.has_dynamic_array(n)
             || self.has_assoc_entry(n)
-            || self.module.arrays.contains_key(n)
+            || self.has_array_entry(n)
             || self.coll_member_possible(n)
             || self.iface_alias_for(n).is_some()
             || self.dyn_name_lookup(n).is_some()
@@ -636,7 +636,7 @@ impl Simulator {
         if !self.local_stack.last().is_some_and(|l| l.contains_key(n)) {
             if self.resolve_hier_name(h) != n
                 || self.signal_name_to_id.contains_key(n)
-                || self.signals.contains_key(n)
+                || self.sig_contains_key(n)
                 || self.lookup_typedef_target(n).is_some()
             {
                 return None;
@@ -757,7 +757,7 @@ impl Simulator {
         let n = h.path[0].name.name.as_str();
         if self.struct_prop_name_possible(n)
             || self.coll_member_possible(n)
-            || self.module.dynamic_arrays.contains(n)
+            || self.has_dynamic_array(n)
             || self.module.events.contains(n)
             || self.dyn_name_lookup(n).is_some()
             || self
@@ -769,7 +769,7 @@ impl Simulator {
             return false;
         }
         let r = self.resolve_hier_name(h);
-        !(self.module.arrays.contains_key(&*r)
+        !(self.has_array_entry(&*r)
             || self.module.arrays_2d.contains_key(&*r)
             || self.module.arrays_nd.contains_key(&*r)
             || self.has_assoc_entry(&*r))
@@ -1094,8 +1094,8 @@ impl Simulator {
         }
         // A queue or dynamic array by its live size: the fixed-array table
         // can hold a placeholder shape for it.
-        let (lo, n) = match self.module.arrays.get(&name) {
-            Some(&(l, r, _)) if !self.module.dynamic_arrays.contains(&name) => {
+        let (lo, n) = match self.array_bounds_opt(&name) {
+            Some((l, r, _)) if !self.has_dynamic_array(&name) => {
                 (l.min(r), l.abs_diff(r) + 1)
             }
             _ => (0, self.get_queue_size(&name)),

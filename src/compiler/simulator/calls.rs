@@ -464,9 +464,9 @@ impl Simulator {
                             };
                         }
                     }
-                    if (self.module.dynamic_arrays.contains(&recv_name)
+                    if (self.has_dynamic_array(&recv_name)
                         || self.has_assoc_entry(&recv_name)
-                        || self.module.arrays.contains_key(&recv_name))
+                        || self.has_array_entry(&recv_name))
                         // §8.4/§23.9: in a method, a property of `this`
                         // (`s.q` of a struct property `s`) hides a
                         // same-named module variable; so does a scalar
@@ -907,7 +907,7 @@ impl Simulator {
                     ))
             {
                 if let Some(qn) = self.flat_member_name(expr) {
-                    if self.module.dynamic_arrays.contains(&qn)
+                    if self.has_dynamic_array(&qn)
                         || self.has_assoc_entry(&qn)
                     {
                         if let Some(res) = self.eval_builtin_method(&qn, mname, args) {
@@ -922,7 +922,7 @@ impl Simulator {
                 if let Some(row) = self.coll_elem_expr_key(expr) {
                     // A queue/dyn row, or an associative element of an
                     // array-of-collections class property (`aa[0].exists(k)`).
-                    if self.module.dynamic_arrays.contains(&row)
+                    if self.has_dynamic_array(&row)
                         || self.has_assoc_entry(&row)
                     {
                         if let Some(res) = self.eval_builtin_method(&row, mname, args) {
@@ -1016,8 +1016,8 @@ impl Simulator {
                 };
                 if let Some(arr) = pkg_arr {
                     {
-                        if self.module.arrays.contains_key(&arr)
-                            || self.module.dynamic_arrays.contains(&arr)
+                        if self.has_array_entry(&arr)
+                            || self.has_dynamic_array(&arr)
                             || self.is_associative_array(&arr)
                         {
                             if let Some(res) = self.eval_builtin_method(&arr, mname, args) {
@@ -1369,8 +1369,8 @@ impl Simulator {
                 if let ExprKind::MemberAccess { .. } = &expr.kind {
                     if let Some(cn) = self.flat_member_name(expr) {
                         if cn.contains('[')
-                            && (self.module.dynamic_arrays.contains(&cn)
-                                || self.signals.contains_key(&format!("{}.size", cn)))
+                            && (self.has_dynamic_array(&cn)
+                                || self.sig_contains_key(&format!("{}.size", cn)))
                         {
                             class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1472,7 +1472,7 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(&*name))
                     && !self.signal_name_to_id.contains_key(name.as_ref())
-                    && !self.signals.contains_key(&*name)
+                    && !self.sig_contains_key(&*name)
                 {
                     if let Some(v) = self.exec_class_scope_static_call(name.as_ref(), mname, args) {
                         return v;
@@ -2131,8 +2131,8 @@ impl Simulator {
                 // declared with a class type.
                 && (len > 2 || {
                     let root = path[0].name.name.as_str();
-                    !self.module.queue_vars.contains(root)
-                        && !self.module.dynamic_arrays.contains(root)
+                    !self.has_queue_var(root)
+                        && !self.has_dynamic_array(root)
                         && !self.has_assoc_entry(root)
                         && self.class_of_var(root).is_some()
                 })
@@ -2277,8 +2277,8 @@ impl Simulator {
                     if let ExprKind::Ident(bh) = &base_expr.kind {
                         let bn = self.resolve_hier_name(bh);
                         if self.is_associative_array(&bn)
-                            || self.module.arrays.contains_key(&*bn)
-                            || self.module.dynamic_arrays.contains(&*bn)
+                            || self.has_array_entry(&*bn)
+                            || self.has_dynamic_array(&*bn)
                         {
                             if let Some(res) = self.eval_builtin_method(&bn, &m, args) {
                                 return res;
@@ -2747,8 +2747,8 @@ impl Simulator {
                             .map(|s| s.name.name.as_str())
                             .collect::<Vec<_>>()
                             .join(".");
-                        if self.module.arrays.contains_key(&full)
-                            || self.module.dynamic_arrays.contains(&full)
+                        if self.has_array_entry(&full)
+                            || self.has_dynamic_array(&full)
                             || self.is_associative_array(&full)
                         {
                             if let Some(res) = self.eval_builtin_method(&full, m, args) {
@@ -2756,8 +2756,8 @@ impl Simulator {
                             }
                         }
                     }
-                    if self.module.arrays.contains_key(&arr)
-                        || self.module.dynamic_arrays.contains(&arr)
+                    if self.has_array_entry(&arr)
+                        || self.has_dynamic_array(&arr)
                         || self.is_associative_array(&arr)
                     {
                         if let Some(res) = self.eval_builtin_method(&arr, m, args) {
@@ -2878,7 +2878,7 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(obj_name))
                     && !self.signal_name_to_id.contains_key(obj_name.as_str())
-                    && !self.signals.contains_key(obj_name)
+                    && !self.sig_contains_key(obj_name)
                 {
                     // Type-parameter used as a class name: `Tregistry::get()`.
                     // Resolve the type param to a concrete class/specialization
@@ -3291,14 +3291,14 @@ impl Simulator {
                         if let Some(&id) = self.signal_name_to_id.get(obj_name.as_str()) {
                             Some(self.signal_table[id].clone())
                         } else {
-                            self.signals.get(obj_name).cloned()
+                            self.sig_get(obj_name).cloned()
                         }
                     })
                 } else {
                     if let Some(&id) = self.signal_name_to_id.get(obj_name.as_str()) {
                         Some(self.signal_table[id].clone())
                     } else {
-                        self.signals.get(obj_name).cloned()
+                        self.sig_get(obj_name).cloned()
                     }
                 };
                 // A class instance's USER method ALWAYS takes precedence over a
@@ -3705,7 +3705,7 @@ impl Simulator {
                 && !self
                     .signal_name_to_id
                     .contains_key(hier.path[0].name.name.as_str())
-                && !self.signals.contains_key(&hier.path[0].name.name)
+                && !self.sig_contains_key(&hier.path[0].name.name)
             {
                 let pkg = hier.path[0].name.name.clone();
                 let qual = format!("{}::{}", pkg, name);

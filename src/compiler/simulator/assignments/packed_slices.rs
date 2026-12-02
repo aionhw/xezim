@@ -197,7 +197,7 @@ impl Simulator {
         // trailing segments back into field steps until the root names the
         // struct signal itself.
         if !self.module.packed_struct_fields.contains_key(root)
-            && !self.module.arrays.contains_key(root)
+            && !self.has_array_entry(root)
         {
             if let Some((head, seg)) = root.rsplit_once('.') {
                 let mut widened: Vec<(Option<&str>, i64)> = Vec::with_capacity(steps.len() + 1);
@@ -221,7 +221,7 @@ impl Simulator {
         // stays keyed by the array's base name.
         let mut storage = root.to_string();
         let mut consumed = 0usize;
-        if self.module.arrays.contains_key(root) {
+        if self.has_array_entry(root) {
             for &(_, i) in &steps[..lead_len] {
                 let cand = format!("{}[{}]", storage, i);
                 if self.get_signal_value_by_name(&cand).is_some() {

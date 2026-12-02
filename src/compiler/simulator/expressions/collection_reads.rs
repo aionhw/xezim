@@ -68,21 +68,21 @@ impl Simulator {
         parts.reverse();
         let mut name = parts.join(".");
         // Match the ordinary array reader's absolute-then-instance lookup.
-        if !self.module.arrays.contains_key(&name) {
+        if !self.has_array_entry(&name) {
             name = self.hint_scoped(&name)?;
         }
         let parent = name.rsplit_once('.')?.0;
         if self.instance_by_path(parent).is_none()
             || !self.module.var_decl_types.contains_key(&name)
-            || self.module.dynamic_arrays.contains(&name)
-            || self.module.queue_vars.contains(&name)
+            || self.has_dynamic_array(&name)
+            || self.has_queue_var(&name)
             || self.has_assoc_entry(&name)
             || self.module.arrays_2d.contains_key(&name)
             || self.module.arrays_nd.contains_key(&name)
         {
             return None;
         }
-        let width = self.module.arrays.get(&name)?.2.max(1);
+        let width = self.array_bounds_opt(&name)?.2.max(1);
         let &(first, lo, hi) = self.array_first_id.get(name.as_str())?;
         // Evaluate the selector only after binding succeeds, exactly once.
         // Use the same invalid-index and packed-arena handling as the
@@ -118,7 +118,7 @@ impl Simulator {
         let (h, selectors) = Self::index_chain(expr)?;
         let [seg] = h.path.as_slice() else { return None };
         let store = self.dyn_name_lookup(&seg.name.name)?;
-        if !(self.module.queue_vars.contains(store) || self.module.dynamic_arrays.contains(store)
+        if !(self.has_queue_var(store) || self.has_dynamic_array(store)
             || self.is_associative_array(store))
             || self.coll_shape_at(store).is_some_and(|(shape, _)| shape.dims.len() != 1)
         {
@@ -131,7 +131,7 @@ impl Simulator {
         let remaining: u32 = dims[packed.len()..].iter().map(|(a,b)| a.abs_diff(*b) as u32 + 1).product();
         let dims = dims.clone();
         let store = store.to_owned();
-        let has_bound = self.module.dynamic_arrays.contains(&store)
+        let has_bound = self.has_dynamic_array(&store)
             && Self::expr_contains_dollar(row);
         if has_bound {
             self.dollar_bound.push(self.get_queue_size(&store) as i64 - 1);
@@ -198,7 +198,7 @@ impl Simulator {
             }
             return v;
         }
-        if let Some(sv) = self.signals.get(&elem_name) {
+        if let Some(sv) = self.sig_get(&elem_name) {
             let mut v = sv.clone();
             if self.signed_signals.contains(&elem_name) {
                 v.is_signed = true;
@@ -242,7 +242,7 @@ impl Simulator {
                 }
                 return v;
             }
-            if let Some(sv) = self.signals.get(&elem_name) {
+            if let Some(sv) = self.sig_get(&elem_name) {
                 let mut v = sv.clone();
                 if self.signed_signals.contains(&elem_name) {
                     v.is_signed = true;
@@ -267,7 +267,7 @@ impl Simulator {
             if self.is_string_collection(&name) {
                 return Value::from_string("");
             }
-            if let Some(ew) = self.module.arrays.get(&*name).map(|a| a.2) {
+            if let Some(ew) = self.array_bounds_opt(&*name).map(|a| a.2) {
                 return Value::new(ew.max(1));
             }
         }
@@ -286,7 +286,7 @@ impl Simulator {
         // takes, so the element type still decides the default
         // (x / 0 / null / "").
         let out_of_range = !self.is_associative_array(&name)
-            && self.module.dynamic_arrays.contains(&*name)
+            && self.has_dynamic_array(&*name)
             && idx_val
                 .to_i64()
                 .is_none_or(|i| i < 0 || i as u64 >= self.get_queue_size(&store_name));
@@ -301,10 +301,7 @@ impl Simulator {
                 // §7.4.6: SIGNED index — negative-lo arrays.
                 // §11.5.1: an x/z index reads an all-x element.
                 let Some(idx) = idx_val.to_index() else {
-                    let ew = self
-                        .module
-                        .arrays
-                        .get(&*name)
+                    let ew = self.array_bounds_opt(&*name)
                         .map(|a| a.2)
                         .unwrap_or(ctx_width.max(1));
                     return Value::new(ew.max(1));
@@ -327,8 +324,8 @@ impl Simulator {
                 // §7.4.6 / Table 7-1: an invalid fixed-array
                 // index yields the element type's default,
                 // fitted to its width and signedness.
-                if !self.module.dynamic_arrays.contains(&*name) {
-                    if let Some(ew) = self.module.arrays.get(&*name).map(|a| a.2) {
+                if !self.has_dynamic_array(&*name) {
+                    if let Some(ew) = self.array_bounds_opt(&*name).map(|a| a.2) {
                         return self
                             .assoc_missing_elem_value(&name)
                             .unwrap_or_else(|| Value::new(ew.max(1)));
@@ -360,7 +357,7 @@ impl Simulator {
         let cell = if out_of_range {
             None
         } else {
-            self.signals.get(&elem_name).cloned()
+            self.sig_get(&elem_name).cloned()
         };
         let mut v = if let Some(sv) = cell {
             sv

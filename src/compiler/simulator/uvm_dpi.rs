@@ -1123,7 +1123,7 @@ impl Simulator {
         {
             return Some(HdlObj::Slot(id));
         }
-        if self.signals.contains_key(name) {
+        if self.sig_contains_key(name) {
             return Some(HdlObj::Named(name.to_string()));
         }
         None
@@ -1139,7 +1139,7 @@ impl Simulator {
             {
                 HdlLookup::Unsupported(format!("'{}' is not an integral signal", t.key))
             }
-            HdlObj::Named(n) if self.signals.get(n).is_some_and(|v| v.is_real) => {
+            HdlObj::Named(n) if self.sig_get(n).is_some_and(|v| v.is_real) => {
                 HdlLookup::Unsupported(format!("'{}' is not an integral signal", t.key))
             }
             _ => HdlLookup::Found(t),
@@ -1150,7 +1150,7 @@ impl Simulator {
         match obj {
             HdlObj::Slot(id) if is_packed_id(*id) => self.packed.width(*id),
             HdlObj::Slot(id) => self.signal_widths[*id],
-            HdlObj::Named(n) => self.signals.get(n).map_or(0, |v| v.width),
+            HdlObj::Named(n) => self.sig_get(n).map_or(0, |v| v.width),
         }
     }
 
@@ -1158,9 +1158,7 @@ impl Simulator {
         match obj {
             HdlObj::Slot(id) if is_packed_id(*id) => self.packed.read(*id),
             HdlObj::Slot(id) => self.signal_table[*id].clone(),
-            HdlObj::Named(n) => self
-                .signals
-                .get(n)
+            HdlObj::Named(n) => self.sig_get(n)
                 .cloned()
                 .unwrap_or_else(|| Value::zero(1)),
         }

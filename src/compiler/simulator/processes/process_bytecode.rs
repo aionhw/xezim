@@ -108,7 +108,7 @@ impl Simulator {
                     return None;
                 }
                 let root = &h.path[0].name.name;
-                let &(lo, hi, width) = self.module.arrays.get(root)?;
+                let (lo, hi, width) = self.array_bounds_opt(root)?;
                 let idx = literal_index(index)?;
                 if !(lo.min(hi)..=lo.max(hi)).contains(&idx)
                     || !self.module.packed_signal_elem_widths.contains_key(root)
@@ -422,9 +422,9 @@ impl Simulator {
         // held the written value. Treat any write to one as feedback so the
         // loop stays interpreted, which notifies correctly. Static arrays and
         // queues resolve through the walk normally and keep compiling.
-        if arrays.iter().any(|name| self.module.dynamic_arrays.contains(name)) || writes.iter().any(|w| {
+        if arrays.iter().any(|name| self.has_dynamic_array(name)) || writes.iter().any(|w| {
             let base = w.split('[').next().unwrap_or(w);
-            self.module.dynamic_arrays.contains(base)
+            self.has_dynamic_array(base)
         }) {
             return true;
         }
@@ -443,7 +443,7 @@ impl Simulator {
                 frontier.extend((first..end).filter(|&id| {
                     self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
                 }));
-            } else if let Some(&(lo, hi, _)) = self.module.arrays.get(name) {
+            } else if let Some((lo, hi, _)) = self.array_bounds_opt(name) {
                 frontier.extend((lo..=hi).filter_map(|idx| {
                     self.signal_name_to_id.get(&format!("{name}[{idx}]")).copied()
                 }));

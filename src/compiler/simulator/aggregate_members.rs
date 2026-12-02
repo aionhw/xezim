@@ -3644,10 +3644,7 @@ impl Simulator {
             && dims.len() == 1
         {
             let (lo, hi) = dims[0];
-            if !self
-                .module
-                .dynamic_arrays
-                .contains(&Self::name_with_index(&name, lo))
+            if !self.has_dynamic_array(&Self::name_with_index(&name, lo))
             {
                 return None;
             }
@@ -3720,7 +3717,7 @@ impl Simulator {
         let name = self.resolve_hier_name(h).into_owned();
         // This arm requires fixed outer dimensions, not a collection's
         // allocated backing range.
-        if self.module.dynamic_arrays.contains(&name)
+        if self.has_dynamic_array(&name)
             || self.has_assoc_entry(&name)
         {
             return None;
@@ -3736,7 +3733,7 @@ impl Simulator {
         let first = dims
             .iter()
             .fold(name.clone(), |n, d| Self::name_with_index(&n, d.0));
-        if !self.module.dynamic_arrays.contains(&first)
+        if !self.has_dynamic_array(&first)
             && !self.has_assoc_entry(&first)
         {
             return None;
@@ -3748,7 +3745,7 @@ impl Simulator {
     /// registries (see [`register_coll_name`]) when its declared type says it
     /// is one. Returns whether `name` is a registered collection afterwards.
     pub(super) fn ensure_struct_member_coll(&mut self, name: &str) -> bool {
-        if self.module.dynamic_arrays.contains(name)
+        if self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
         {
             return true;
@@ -4087,8 +4084,8 @@ impl Simulator {
     ) {
         let name = name.to_string();
         let known = match kind {
-            StructCollKind::Dynamic => self.module.dynamic_arrays.contains(&name),
-            StructCollKind::Queue => self.module.queue_vars.contains(&name),
+            StructCollKind::Dynamic => self.has_dynamic_array(&name),
+            StructCollKind::Queue => self.has_queue_var(&name),
             StructCollKind::Assoc => self.has_assoc_entry(&name),
         };
         if known {
@@ -5618,7 +5615,7 @@ impl Simulator {
         if base_flat.ends_with(']')
             && base_flat
                 .rfind('[')
-                .is_some_and(|cut| self.module.dynamic_arrays.contains(&base_flat[..cut]))
+                .is_some_and(|cut| self.has_dynamic_array(&base_flat[..cut]))
         {
             return self.missing_struct_elem_member(expr, member);
         }
@@ -5667,7 +5664,7 @@ impl Simulator {
             }
         };
         let is_assoc = self.is_associative_array(&an);
-        if !is_assoc && !self.module.dynamic_arrays.contains(&an) {
+        if !is_assoc && !self.has_dynamic_array(&an) {
             return None;
         }
         let su = self.queue_elem_struct(&an)?;
@@ -5678,11 +5675,9 @@ impl Simulator {
             }
             let key = self.assoc_key_str(&an, &kv);
             let elem = Self::name_with_key(&an, &key);
-            self.signals.contains_key(&elem)
+            self.sig_contains_key(&elem)
                 || self.signal_name_to_id.contains_key(elem.as_str())
-                || self
-                    .signals
-                    .any_key_with_prefix(&Self::name_with_suffix(&elem, "."))
+                || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem, "."))
         } else {
             let size = self.get_queue_size(&an);
             self.dollar_bound.push(size as i64 - 1);

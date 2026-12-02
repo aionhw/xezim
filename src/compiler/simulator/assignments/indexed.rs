@@ -140,9 +140,9 @@ impl Simulator {
                     None
                 };
                 // Collections keep their own semantics.
-                let is_collection = self.module.arrays.contains_key(&*base)
-                    || self.module.arrays.contains_key(bare.as_str())
-                    || self.module.dynamic_arrays.contains(&*base)
+                let is_collection = self.has_array_entry(&*base)
+                    || self.has_array_entry(bare.as_str())
+                    || self.has_dynamic_array(&*base)
                     || self.has_assoc_entry(&*base);
                 if let Some(pkey) = elem_key.filter(|_| !is_collection) {
                     let elem_w = *self.module.packed_signal_elem_widths.get(&pkey).unwrap();
@@ -246,8 +246,8 @@ impl Simulator {
                 if h.path.iter().all(|seg| seg.selects.is_empty()) {
                     let name = self.resolve_hier_name(h);
                     if let Some(&(first_id, lo, hi)) = self.array_first_id.get(name.as_ref()) {
-                        if !self.module.queue_vars.contains(&*name)
-                            && !self.module.dynamic_arrays.contains(&*name)
+                        if !self.has_queue_var(&*name)
+                            && !self.has_dynamic_array(&*name)
                             && !self.has_assoc_entry(&*name)
                             // string elements are DYNAMIC-length; the
                             // resize-to-declared-width below would
@@ -313,7 +313,7 @@ impl Simulator {
                 };
                 let changed = prev.as_ref() != Some(&fitted);
                 if changed {
-                    self.signals.insert(nm, fitted);
+                    self.sig_insert(nm, fitted);
                 }
                 return changed;
             }
@@ -326,7 +326,7 @@ impl Simulator {
             && !self.no_class_objects()
             && let Some(row) = self.coll_elem_expr_key(expr)
             && row.contains('#')
-            && self.module.dynamic_arrays.contains(&row)
+            && self.has_dynamic_array(&row)
             && self.coll_shape_at(&row).is_some_and(|(shape, depth)| {
                 matches!(shape.dims.get(depth), Some(Dim::Dyn))
             })
@@ -343,17 +343,14 @@ impl Simulator {
                 || self
                     .p_elem_type_ref(&row)
                     .is_some_and(|dt| Self::is_string_data_type(&dt));
-            let prev = self.signals.get(&key);
+            let prev = self.sig_get(&key);
             let elem_dt = || {
                 self.p_elem_type_ref(&row)
                     .or_else(|| self.class_member_coll_type(&row).map(std::borrow::Cow::Borrowed))
             };
             let declared_slot = || -> Option<Value> {
-                let w = self
-                    .module
-                    .arrays
-                    .get(&row)
-                    .map(|&(_, _, w)| w)
+                let w = self.array_bounds_opt(&row)
+                    .map(|(_, _, w)| w)
                     .or_else(|| self.assoc_store_ctx_width(&row))?;
                 let signed = self
                     .p_elem_type_ref(&row)
@@ -389,11 +386,8 @@ impl Simulator {
                 } else {
                     val.clone()
                 }
-            } else if let Some(w) = self
-                .module
-                .arrays
-                .get(&row)
-                .map(|&(_, _, w)| w)
+            } else if let Some(w) = self.array_bounds_opt(&row)
+                .map(|(_, _, w)| w)
                 .or_else(|| self.assoc_store_ctx_width(&row))
             {
                 val.resize_for_assign(w.max(1))
@@ -405,7 +399,7 @@ impl Simulator {
                     v = v.to_two_state();
                 }
             }
-            let changed = self.signals.get(&key) != Some(&v);
+            let changed = self.sig_get(&key) != Some(&v);
             if changed {
                 self.write_coll_elem(&key, v);
                 self.touch_queue(&row);
@@ -417,7 +411,7 @@ impl Simulator {
         // the base names one element collection (see
         // `class_array_of_coll_key`); write its element.
         if let Some(row) = self.class_array_of_coll_key(expr) {
-            if self.module.dynamic_arrays.contains(&row) {
+            if self.has_dynamic_array(&row) {
                 self.dollar_bound.push(self.get_queue_size(&row) as i64 - 1);
                 let iv = self.eval_expr(index);
                 self.dollar_bound.pop();
@@ -427,8 +421,8 @@ impl Simulator {
                 let elem = format!("{}[{}]", row, k);
                 // §10.6/§5.7.1: the element takes the row's element width
                 // (a `'1` fill fills every bit of a struct element).
-                let val = match self.module.arrays.get(&row) {
-                    Some(&(_, _, w)) if w != val.width || val.is_fill => val.resize_for_assign(w),
+                let val = match self.array_bounds_opt(&row) {
+                    Some((_, _, w)) if w != val.width || val.is_fill => val.resize_for_assign(w),
                     _ => val.clone(),
                 };
                 let prev = self.get_signal_value_by_name(&elem);
@@ -525,9 +519,9 @@ impl Simulator {
                     return changed;
                 }
             }
-            let changed = self.signals.get(&key).is_none_or(|p| *p != *val);
+            let changed = self.sig_get(&key).is_none_or(|p| *p != *val);
             if changed {
-                self.signals.insert(key, val.clone());
+                self.sig_insert(key, val.clone());
             }
             return changed;
         }
@@ -602,7 +596,7 @@ impl Simulator {
                 // An ASSOCIATIVE member (`s.aa["k"] = v`) is keyed, not
                 // indexed: the keyed write below formats its key (§7.8).
                 if !self.signal_name_to_id.contains_key(base.as_ref())
-                    && !self.signals.contains_key(&*base)
+                    && !self.sig_contains_key(&*base)
                     && !self.has_assoc_entry(base.as_ref())
                     && !member_shadows(self, &base)
                 {
@@ -656,7 +650,7 @@ impl Simulator {
                     // (`base` contains a dot), so a plain local vector's
                     // bit-write is never diverted here.
                     if self.signal_name_to_id.contains_key(elem.as_str())
-                        || self.signals.contains_key(&elem)
+                        || self.sig_contains_key(&elem)
                         || (may_create && base.contains('.'))
                     {
                         // A block-local fixed array's element is fitted to
@@ -789,9 +783,9 @@ impl Simulator {
             let idx_val = self.eval_expr(index);
             let idx_str = self.assoc_key_str(&an, &idx_val);
             let elem_name = Self::name_with_key(&an, &idx_str);
-            let is_fixed_array = self.module.arrays.contains_key(&an)
-                && !self.module.dynamic_arrays.contains(&an)
-                && !self.module.queue_vars.contains(&an);
+            let is_fixed_array = self.has_array_entry(&an)
+                && !self.has_dynamic_array(&an)
+                && !self.has_queue_var(&an);
             if !is_fixed_array && self.prepare_sequence_write(&an, &idx_val).is_none() {
                 return false;
             }
@@ -815,8 +809,8 @@ impl Simulator {
             if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
                 fitted = self.fit_signed_class_coll_elem(&an, fitted);
             }
-            let changed = self.signals.get(&elem_name) != Some(&fitted);
-            self.signals.insert(elem_name, fitted);
+            let changed = self.sig_get(&elem_name) != Some(&fitted);
+            self.sig_insert(elem_name, fitted);
             if changed {
                 self.touch_queue(&an);
             }
@@ -873,9 +867,9 @@ impl Simulator {
                             }
                             return changed;
                         }
-                        let changed = self.signals.get(&name).is_none_or(|p| *p != *val);
+                        let changed = self.sig_get(&name).is_none_or(|p| *p != *val);
                         if changed {
-                            self.signals.insert(name.clone(), val.clone());
+                            self.sig_insert(name.clone(), val.clone());
                             self.mark_dirty(&name);
                         }
                         return changed;
@@ -888,7 +882,7 @@ impl Simulator {
                         let mut oob = false;
                         for ix in rev_idxs[rev_idxs.len() - split..].iter().rev() {
                             if split == 1
-                                && let Some(&(lo, hi, _)) = self.module.arrays.get(pref.as_str())
+                                && let Some((lo, hi, _)) = self.array_bounds_opt(pref.as_str())
                             {
                                 if let Some(k) = self.eval_expr(ix).to_index()
                                     && (lo.min(hi)..=lo.max(hi)).contains(&k)
@@ -914,7 +908,7 @@ impl Simulator {
                         }
                         let rem = rev_idxs.len() - split;
                         if rem == 2 && let Some(&(rows, cols, _)) = self.module.arrays_2d.get(pref.as_str()) {
-                            let dyn_outer = self.module.dynamic_arrays.contains(pref.as_str());
+                            let dyn_outer = self.has_dynamic_array(pref.as_str());
                             let (Some(i), Some(j)) = (
                                 self.eval_expr(rev_idxs[1]).to_index(),
                                 self.eval_expr(rev_idxs[0]).to_index(),
@@ -944,9 +938,9 @@ impl Simulator {
                                 }
                                 return changed;
                             }
-                            let changed = self.signals.get(&elem_name).is_none_or(|p| *p != *val);
+                            let changed = self.sig_get(&elem_name).is_none_or(|p| *p != *val);
                             if changed {
-                                self.signals.insert(elem_name, val.clone());
+                                self.sig_insert(elem_name, val.clone());
                                 self.touch_queue(&pref);
                             }
                             return changed;
@@ -980,9 +974,9 @@ impl Simulator {
                                 }
                                 return changed;
                             }
-                            let changed = self.signals.get(&elem_name).is_none_or(|p| *p != *val);
+                            let changed = self.sig_get(&elem_name).is_none_or(|p| *p != *val);
                             if changed {
-                                self.signals.insert(elem_name, val.clone());
+                                self.sig_insert(elem_name, val.clone());
                                 self.mark_dirty(&pref);
                             }
                             return changed;
@@ -1020,9 +1014,9 @@ impl Simulator {
                             {
                                 return changed;
                             }
-                        } else if !self.module.dynamic_arrays.contains(&elem)
+                        } else if !self.has_dynamic_array(&elem)
                             && !self.is_associative_array(&elem)
-                            && !self.signals.contains_key(&format!("{}.size", elem))
+                            && !self.sig_contains_key(&format!("{}.size", elem))
                         {
                             // 2-D MEMBER element: RMW the bit through the
                             // canonical by-name accessors, defaulting a
@@ -1077,14 +1071,14 @@ impl Simulator {
         {
             if let ExprKind::Ident(hier) = &inner_expr.kind {
                 let mut name = self.resolve_hier_name(hier);
-                if !self.module.arrays.contains_key(&*name) {
+                if !self.has_array_entry(&*name) {
                     if let Some(s) = self.instance_assoc_member(&name) {
                         name = std::borrow::Cow::Owned(s);
                     }
                 }
                 // Only a plain unpacked array: an `arrays_2d` entry is a
                 // genuine two-dimensional index and is handled below.
-                if self.module.arrays.contains_key(&*name)
+                if self.has_array_entry(&*name)
                     && !self.module.arrays_2d.contains_key(&*name)
                     && !self.module.arrays_nd.contains_key(&*name)
                 {
@@ -1124,7 +1118,7 @@ impl Simulator {
                         // that fell through above did so deliberately
                         // (negative packed labels etc.) and must reach
                         // the pre-existing normalizing arms below.
-                        let elem_is_collection = self.module.dynamic_arrays.contains(&elem)
+                        let elem_is_collection = self.has_dynamic_array(&elem)
                             || self.is_associative_array(&elem);
                         if !elem_is_collection
                             && !self.signal_name_to_id.contains_key(elem.as_str())
@@ -1203,7 +1197,7 @@ impl Simulator {
                         return false;
                     };
                     let &((il, ih), (jl, jh), _) = &self.module.arrays_2d[&*name];
-                    let (outer_lo, outer_hi) = if self.module.dynamic_arrays.contains(&*name) {
+                    let (outer_lo, outer_hi) = if self.has_dynamic_array(&*name) {
                         // The 2-D table's initial allocation is a placeholder;
                         // new[N] sets the live outer dimension (§7.5.1).
                         (0, self.get_queue_size(&name) as i64 - 1)
@@ -1219,7 +1213,7 @@ impl Simulator {
                         .get(elem_name.as_str())
                         .copied()
                         .or_else(|| {
-                            (!self.module.dynamic_arrays.contains(&*name))
+                            (!self.has_dynamic_array(&*name))
                                 .then(|| resolve_nd_array_elem_id(elem_name.as_str(), &self.array_nd_first_id))
                                 .flatten()
                         })
@@ -1240,9 +1234,9 @@ impl Simulator {
                         }
                         return changed;
                     }
-                    let changed = self.signals.get(&elem_name).is_none_or(|p| *p != *val);
+                    let changed = self.sig_get(&elem_name).is_none_or(|p| *p != *val);
                     if changed {
-                        self.signals.insert(elem_name.clone(), val.clone());
+                        self.sig_insert(elem_name.clone(), val.clone());
                         self.mark_dirty(&elem_name);
                         // §9.2.2.2: a queue/dyn/assoc ELEMENT has no
                         // signal id of its own — comb readers depend on
@@ -1250,7 +1244,7 @@ impl Simulator {
                         // `always_comb` blocks reading `q[i]` never
                         // re-fire on an element write.
                         if let Some(b) = elem_name.find('[').map(|i| &elem_name[..i]) {
-                            if self.module.dynamic_arrays.contains(b)
+                            if self.has_dynamic_array(b)
                                 || self.has_assoc_entry(b)
                             {
                                 let b = b.to_string();
@@ -1286,7 +1280,7 @@ impl Simulator {
                 }
                 return changed;
             }
-            let fitted = match self.signals.get(&leaf) {
+            let fitted = match self.sig_get(&leaf) {
                 Some(p) if p.is_real && !val.is_real => Value::from_f64(val.to_f64()),
                 Some(p) if !p.is_real && val.is_real => Self::real_into_slot(p, val.to_f64()),
                 Some(p) if !p.is_real && p.width > 0 => {
@@ -1296,9 +1290,9 @@ impl Simulator {
                 }
                 _ => val.clone(),
             };
-            let changed = self.signals.get(&leaf) != Some(&fitted);
+            let changed = self.sig_get(&leaf) != Some(&fitted);
             if changed {
-                self.signals.insert(leaf.clone(), fitted);
+                self.sig_insert(leaf.clone(), fitted);
                 self.mark_dirty(&leaf);
             }
             return changed;
@@ -1497,7 +1491,7 @@ impl Simulator {
             // §8.9: `Cls::S[i] = v` reaches here with the resolver's
             // bare-leaf collapse of the 2-segment form; the original
             // segments name the qualified store.
-            if !self.module.arrays.contains_key(&*name) {
+            if !self.has_array_entry(&*name) {
                 if let Some(h) = hier_opt {
                     if let Some(k) = self.static_fixed_key_from_hier(h) {
                         name = std::borrow::Cow::Owned(k);
@@ -1507,9 +1501,9 @@ impl Simulator {
             // A bare name inside a SUBMODULE process resolves under
             // the process's instance scope (name_resolve_hint), like
             // scalar reads/writes already do.
-            if !self.module.arrays.contains_key(&*name) && !self.is_associative_array(&name) {
+            if !self.has_array_entry(&*name) && !self.is_associative_array(&name) {
                 if let Some(scoped) = self.hint_scoped(&name) {
-                    if self.module.arrays.contains_key(&scoped)
+                    if self.has_array_entry(&scoped)
                         || self.is_associative_array(&scoped)
                     {
                         name = std::borrow::Cow::Owned(scoped);
@@ -1553,7 +1547,7 @@ impl Simulator {
             let idx_val = self.eval_expr(index);
             let idx_str = idx_val.to_u64().unwrap_or(0).to_string();
             // Check if this is an array element assignment
-            if self.module.arrays.contains_key(&*name) {
+            if self.has_array_entry(&*name) {
                 // Compact-resolver fast path for 1D arrays: compute
                 // signal_id directly without `format!()` + HashMap
                 // lookup. Required for correctness now that 1D
@@ -1635,9 +1629,7 @@ impl Simulator {
                 // and fitting to it would chop the text.
                 let elem_is_string = self.is_string_collection(&name);
                 let ew_opt = self.assoc_elem_width(&name).or_else(|| {
-                    self.module
-                        .arrays
-                        .get(&*name)
+                    self.array_bounds_opt(&*name)
                         .map(|t| t.2)
                         .filter(|&w| w > 0)
                 });
@@ -1677,19 +1669,19 @@ impl Simulator {
                     fitted = self.fit_signed_class_coll_elem(&name, fitted);
                 }
                 if self.warn_x && self.time > 0 {
-                    let prev = self.signals.get(&elem_name).cloned();
+                    let prev = self.sig_get(&elem_name).cloned();
                     self.warn_x_note_named(&elem_name, prev.as_ref(), &fitted);
                 }
-                let changed = self.signals.get(&elem_name).is_none_or(|p| *p != fitted);
+                let changed = self.sig_get(&elem_name).is_none_or(|p| *p != fitted);
                 if changed {
                     sim_dbg_eprintln!("[DEBUG] signal {} changed to {:?}", elem_name, fitted);
-                    self.signals.insert(elem_name.clone(), fitted);
+                    self.sig_insert(elem_name.clone(), fitted);
                     self.mark_dirty(&elem_name);
                     // §9.2.2.2: comb readers of `aa[k]` depend on the
                     // collection's `.size` proxy, not the per-key
                     // entry — mark it or they never re-fire.
                     if self.is_associative_array(&name)
-                        || self.module.dynamic_arrays.contains(&*name)
+                        || self.has_dynamic_array(&*name)
                     {
                         self.touch_queue(&name);
                     }
@@ -1920,7 +1912,7 @@ impl Simulator {
             // signal_id, e.g. `bit [7:0] x;` declared inside an
             // initial begin/task). Without this branch the write
             // would silently no-op.
-            if let Some(cur) = self.signals.get(&*name).cloned() {
+            if let Some(cur) = self.sig_get(&*name).cloned() {
                 if idx < cur.width as usize {
                     let nb = val.bits_first();
                     let old = cur.get_bit(idx);
@@ -1928,7 +1920,7 @@ impl Simulator {
                     if c {
                         let mut nv = cur;
                         nv.set_bit(idx, nb);
-                        self.signals.insert(name.to_string(), nv);
+                        self.sig_insert(name.to_string(), nv);
                         self.mark_dirty(&name);
                     }
                     return c;
@@ -2080,7 +2072,7 @@ impl Simulator {
         let is_pkg = |name: &str| {
             self.module.packages.contains(name)
                 && !self.signal_name_to_id.contains_key(name)
-                && !self.signals.contains_key(name)
+                && !self.sig_contains_key(name)
                 && !self.module.classes.contains_key(name)
         };
         match &lhs.kind {
@@ -2215,7 +2207,7 @@ impl Simulator {
                     || h.path[0].name.name != top
                     || self.local_stack.last().is_some_and(|l| l.contains_key(top))
                     || self.signal_name_to_id.contains_key(top)
-                    || self.signals.contains_key(top)
+                    || self.sig_contains_key(top)
                 {
                     return None;
                 }

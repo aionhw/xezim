@@ -1347,12 +1347,12 @@ impl Simulator {
             }
         }
         out.retain(|n| {
-            !self.module.arrays.contains_key(n)
+            !self.has_array_entry(n)
                 && !self.module.arrays_2d.contains_key(n)
                 && !self.module.arrays_nd.contains_key(n)
-                && !self.module.dynamic_arrays.contains(n)
+                && !self.has_dynamic_array(n)
                 && !self.has_assoc_entry(n)
-                && !self.module.queue_vars.contains(n)
+                && !self.has_queue_var(n)
         });
         out
     }

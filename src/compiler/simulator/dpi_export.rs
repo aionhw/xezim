@@ -1112,7 +1112,7 @@ impl Simulator {
         let mut names = Vec::with_capacity(leaves.len());
         for (sfx, v) in leaves {
             let n = format!("{}{}", base, sfx);
-            self.signals.insert(n.clone(), v);
+            self.sig_insert(n.clone(), v);
             names.push(n);
         }
         // A string leaf is stored as text of any length (§6.16), not cut
@@ -1132,10 +1132,10 @@ impl Simulator {
             None,
         );
         for n in strs {
-            if let Some(v) = self.signals.get(&n) {
+            if let Some(v) = self.sig_get(&n) {
                 if v.width < str_w {
                     let wide = v.resize(str_w);
-                    self.signals.insert(n.clone(), wide);
+                    self.sig_insert(n.clone(), wide);
                 }
             }
             class_metadata!(self.module.string_signals, insert(n.clone()));
@@ -1190,7 +1190,7 @@ impl Simulator {
     /// Remove what `dpi_export_bind_aggregate` made.
     fn dpi_export_unbind_aggregate(&mut self, base: &str, names: &[String]) {
         for n in names {
-            self.signals.remove(n);
+            self.sig_remove(n);
             class_metadata!(self.module.string_signals, remove(n));
             class_metadata!(self.string_signals, remove(n));
         }

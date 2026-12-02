@@ -377,9 +377,9 @@ impl Simulator {
                     // `var_decl_types` entry, so recurse through `render_p_var`
                     // when the element is a registered collection; otherwise
                     // it renders as the scalar element type.
-                    if self.module.dynamic_arrays.contains(&elem)
+                    if self.has_dynamic_array(&elem)
                         || self.has_assoc_entry(&elem)
-                        || self.module.arrays.contains_key(&elem)
+                        || self.has_array_entry(&elem)
                     {
                         if let Some(nested) = self.render_p_var(&elem) {
                             return nested;
@@ -679,9 +679,9 @@ impl Simulator {
         let Some(flat) = self.flat_member_name(arg) else {
             return false;
         };
-        self.module.dynamic_arrays.contains(&flat)
+        self.has_dynamic_array(&flat)
             || self.has_assoc_entry(&flat)
-            || self.module.arrays.contains_key(&flat)
+            || self.has_array_entry(&flat)
             || self.module.arrays_2d.contains_key(&flat)
             || self.module.arrays_nd.contains_key(&flat)
     }
@@ -1033,7 +1033,7 @@ impl Simulator {
             return su.map(|su| self.render_p_class_prop_struct(handle, prop, &su));
         }
         let scoped = format!("{}#{}", handle, prop);
-        let dims: Vec<(i64, i64)> = if let Some(&(lo, hi, _)) = self.module.arrays.get(&scoped) {
+        let dims: Vec<(i64, i64)> = if let Some((lo, hi, _)) = self.array_bounds_opt(&scoped) {
             vec![(lo, hi)]
         } else if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(&scoped) {
             vec![d1, d2]
@@ -1104,7 +1104,7 @@ impl Simulator {
             let start = bounds.len() - dims.len();
             bounds[start..].copy_from_slice(&dims);
         }
-        let dynamic = self.module.dynamic_arrays.contains(&storage);
+        let dynamic = self.has_dynamic_array(&storage);
         for (depth, index) in indices.iter().enumerate() {
             let sequence_index = depth == 0 && dynamic;
             let bounds = if sequence_index {
@@ -1404,8 +1404,8 @@ impl Simulator {
             return false;
         }
         let vname = &h.path[0].name.name;
-        if self.module.arrays.contains_key(vname)
-            || self.module.dynamic_arrays.contains(vname)
+        if self.has_array_entry(vname)
+            || self.has_dynamic_array(vname)
             || self.has_assoc_entry(vname)
         {
             return false;
@@ -1427,8 +1427,8 @@ impl Simulator {
         // An ARRAY of structs is not a struct: `%p` must print it as an element
         // list, and scope-randomize handles it via the array path. Never treat
         // it as a single aggregate here.
-        if self.module.arrays.contains_key(&vname)
-            || self.module.dynamic_arrays.contains(&vname)
+        if self.has_array_entry(&vname)
+            || self.has_dynamic_array(&vname)
             || self.has_assoc_entry(&vname)
         {
             return None;
@@ -1578,10 +1578,7 @@ impl Simulator {
             // members — `var_decl_types[nm]` is already the element type.
             if let Some(nm) = self.array_operand_name(a) {
                 let size = self.get_queue_size(&nm);
-                let w = self
-                    .module
-                    .arrays
-                    .get(&nm)
+                let w = self.array_bounds_opt(&nm)
                     .map(|t| t.2)
                     .unwrap_or(32)
                     .max(1);

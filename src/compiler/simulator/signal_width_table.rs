@@ -300,7 +300,7 @@ impl<'de> serde::Deserialize<'de> for SignalWidths {
 impl super::Simulator {
     pub(super) fn restore_class_width_ranges(&mut self) {
         for (name, first, values) in self.signals.elem_runs() {
-            let Some(&(_, _, width)) = self.module.arrays.get(name) else {
+            let Some((_, _, width)) = self.array_bounds_opt(name) else {
                 continue;
             };
             if Self::class_storage_owner(name).is_none() {

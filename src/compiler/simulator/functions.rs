@@ -898,7 +898,7 @@ impl Simulator {
                 .dyn_name_lookup(&ret_name)
                 .map(str::to_string)
                 .unwrap_or_else(|| ret_name.clone());
-            if self.module.dynamic_arrays.contains(&n) || self.is_associative_array(&n) {
+            if self.has_dynamic_array(&n) || self.is_associative_array(&n) {
                 if ret_is_assoc {
                     self.snapshot_ret_assoc(&n);
                 } else if let Some(su) = self.queue_elem_struct(&n) {
@@ -1355,9 +1355,9 @@ impl Simulator {
         self.purge_array_formals(&staged_arrays);
         for param_name in &array_params {
             let prefix = format!("{}[", param_name);
-            let keys: Vec<String> = self.signals.keys_with_elem_prefix(&prefix);
+            let keys: Vec<String> = self.sig_keys_with_elem_prefix(&prefix);
             for k in keys {
-                self.signals.remove(&k);
+                self.sig_remove(&k);
             }
             self.purge_array_formal(param_name);
         }

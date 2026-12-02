@@ -2739,7 +2739,7 @@ impl Simulator {
                         self.random_value_of_width(*width)
                     };
                     val.is_signed = signed;
-                    self.signals.insert(format!("{}[{}]", scoped, i), val);
+                    self.sig_insert(format!("{}[{}]", scoped, i), val);
                 }
             }
 
@@ -2782,7 +2782,7 @@ impl Simulator {
                         self.random_value_of_width(*width)
                     };
                     val.is_signed = signed;
-                    self.signals.insert(format!("{}{}", scoped, suffix), val);
+                    self.sig_insert(format!("{}{}", scoped, suffix), val);
                     let mut k = shape.len();
                     loop {
                         if k == 0 {
@@ -3191,7 +3191,7 @@ impl Simulator {
                 match v {
                     Some(v) => self.write_coll_elem(&k, v),
                     None => {
-                        self.signals.remove(&k);
+                        self.sig_remove(&k);
                     }
                 }
             }
@@ -4214,10 +4214,8 @@ impl Simulator {
         if cdef.param_sized_props.is_empty() || !cdef.param_sized_props.contains_key(prop) {
             return default;
         }
-        self.module
-            .arrays
-            .get(format!("{}#{}", handle, prop).as_str())
-            .map(|&(lo, hi, _)| (lo, hi))
+        self.array_bounds_opt(format!("{}#{}", handle, prop).as_str())
+            .map(|(lo, hi, _)| (lo, hi))
             .unwrap_or(default)
     }
 
@@ -4336,7 +4334,7 @@ impl Simulator {
                     if !shared_width {
                         self.widths.insert(en.clone(), w);
                     }
-                    self.signals.insert(en, fill.clone());
+                    self.sig_insert(en, fill.clone());
                     if let Some(su) = &su {
                         self.seed_class_struct_cells(handle, &format!("{}[{}]", prop, i), su);
                     }
@@ -4365,7 +4363,7 @@ impl Simulator {
                 for suffix in Self::nd_index_suffixes(shape) {
                     let en = format!("{}{}", scoped, suffix);
                     if self.widths.contains_key(&en) {
-                        self.signals.insert(en.clone(), fill.clone());
+                        self.sig_insert(en.clone(), fill.clone());
                         self.widths.insert(en, w);
                         if let Some(su) = &su {
                             self.seed_class_struct_cells(

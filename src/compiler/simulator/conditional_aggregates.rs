@@ -131,8 +131,8 @@ impl Simulator {
         for item in items {
             self.snapshot_struct_concat_item(item, &dt, &mut values);
         }
-        let dynamic = self.module.dynamic_arrays.contains(name);
-        let (lo, hi, _) = self.module.arrays.get(name).copied().unwrap_or((0, -1, 32));
+        let dynamic = self.has_dynamic_array(name);
+        let (lo, hi, _) = self.array_bounds_opt(name).unwrap_or((0, -1, 32));
         let descending = self.module.descending_arrays.contains(name);
         for (pos, value) in values.iter().enumerate() {
             if !dynamic && pos as i64 > hi - lo {
@@ -173,10 +173,10 @@ impl Simulator {
                 let base = self.freeze_conditional_path(expr, true);
                 let source = self.queue_actual_storage(&base);
                 let upper = source.as_deref().map_or(-1, |n| {
-                    if self.module.dynamic_arrays.contains(n) {
+                    if self.has_dynamic_array(n) {
                         self.get_queue_size(n) as i64 - 1
                     } else {
-                        self.module.arrays.get(n).map_or(-1, |a| a.1)
+                        self.array_bounds_opt(n).map_or(-1, |a| a.1)
                     }
                 });
                 self.dollar_bound.push(upper);
@@ -193,13 +193,9 @@ impl Simulator {
             _ => (self.queue_actual_storage(&frozen), None),
         };
         if let Some(source) = source {
-            let (lo, hi, _) = self
-                .module
-                .arrays
-                .get(&source)
-                .copied()
+            let (lo, hi, _) = self.array_bounds_opt(&source)
                 .unwrap_or((0, -1, 32));
-            let hi = if self.module.dynamic_arrays.contains(&source) {
+            let hi = if self.has_dynamic_array(&source) {
                 self.get_queue_size(&source) as i64 - 1
             } else {
                 hi
@@ -333,7 +329,7 @@ impl Simulator {
             _ => {
                 let probe = self.freeze_conditional_path(e, false);
                 self.queue_actual_storage(&probe)
-                    .is_some_and(|n| self.module.dynamic_arrays.contains(&n))
+                    .is_some_and(|n| self.has_dynamic_array(&n))
             }
         }
     }
@@ -569,7 +565,7 @@ impl Simulator {
                 insert(name.clone(), instance.class_name.to_string())
             );
         }
-        self.signals.insert(name.clone(), value);
+        self.sig_insert(name.clone(), value);
         Self::hier_ident_expr(
             vec![crate::ast::expr::HierPathSegment {
                 name: crate::ast::Identifier { name, span },
@@ -693,7 +689,7 @@ impl Simulator {
             .or_else(|| self.context_struct_type(context))?;
         let dynamic = name
             .as_ref()
-            .is_some_and(|n| self.module.dynamic_arrays.contains(n));
+            .is_some_and(|n| self.has_dynamic_array(n));
         let mut dims: Vec<Vec<i64>> = if dynamic {
             let n = if let ExprKind::AssignmentPattern(items) = &e.kind {
                 self.pattern_ordered(items).len() as u64
@@ -744,7 +740,7 @@ impl Simulator {
                 let probe = self.freeze_conditional_path(target, false);
                 let name = self.flat_member_name(&probe)?;
                 if self.foreach_dims(&name).is_some()
-                    || self.module.dynamic_arrays.contains(&name)
+                    || self.has_dynamic_array(&name)
                     || self
                         .flat_path_type(&name)
                         .is_some_and(|(_, dims)| dims.is_some())
@@ -1185,7 +1181,7 @@ impl Simulator {
         class_metadata!(self.module.assoc_defaults, remove(name));
         match &value.kind {
             AggregateKind::Scalar { .. } => {
-                self.signals.remove(name);
+                self.sig_remove(name);
             }
             AggregateKind::Struct(fields) => {
                 for (field, value) in fields {
@@ -1203,7 +1199,7 @@ impl Simulator {
                 dynamic,
             } => {
                 if *dynamic {
-                    self.signals.remove(&Self::name_with_suffix(name, ".size"));
+                    self.sig_remove(&Self::name_with_suffix(name, ".size"));
                 }
                 for (i, child) in indices.iter().zip(values) {
                     self.release_conditional_aggregate(&format!("{name}[{i}]"), child);
@@ -1234,7 +1230,7 @@ impl Simulator {
                 {
                     self.set_signal_value_by_name(name, value.clone());
                 } else {
-                    self.signals.insert(name.into(), value.clone());
+                    self.sig_insert(name.into(), value.clone());
                 }
             }
             AggregateKind::Struct(fields) => {

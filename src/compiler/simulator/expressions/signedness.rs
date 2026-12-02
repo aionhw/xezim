@@ -92,7 +92,7 @@ impl Simulator {
                 let name = self.resolve_hier_name(h);
                 let name = name.as_ref();
                 if self.packed_named_signed.get(name) == Some(&selects)
-                    && !self.module.arrays.contains_key(name)
+                    && !self.has_array_entry(name)
                 {
                     return true;
                 }
@@ -157,7 +157,7 @@ impl Simulator {
             }
         })?;
         let unpacked = self.unpacked_dims_of(name).max(usize::from(
-            self.module.dynamic_arrays.contains(name) || self.module.queue_vars.contains(name)
+            self.has_dynamic_array(name) || self.has_queue_var(name)
                 || self.is_associative_array(name),
         ));
         Some(unpacked + packed)
@@ -207,11 +207,11 @@ impl Simulator {
         );
         (whole.width == width
             && !frame.contains_key(format!("\u{1}array_formal:{n}").as_str())
-            && !self.module.arrays.contains_key(n)
+            && !self.has_array_entry(n)
             && !self.module.arrays_2d.contains_key(n)
             && !self.module.arrays_nd.contains_key(n)
-            && !self.module.dynamic_arrays.contains(n)
-            && !self.module.queue_vars.contains(n))
+            && !self.has_dynamic_array(n)
+            && !self.has_queue_var(n))
         .then_some(depth)
     }
 
@@ -323,9 +323,9 @@ impl Simulator {
                     2
                 } else {
                     usize::from(
-                        self.module.arrays.contains_key(name.as_ref())
-                            || self.module.dynamic_arrays.contains(name.as_ref())
-                            || self.module.queue_vars.contains(name.as_ref())
+                        self.has_array_entry(name.as_ref())
+                            || self.has_dynamic_array(name.as_ref())
+                            || self.has_queue_var(name.as_ref())
                             || self.is_associative_array(name.as_ref()),
                     )
                 };

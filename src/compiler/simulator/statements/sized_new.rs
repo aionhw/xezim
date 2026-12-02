@@ -56,10 +56,10 @@ impl Simulator {
             // contributes each of its elements in order.
             let qn = self.array_operand_name(expr).or_else(|| {
                 self.nested_index_name(expr)
-                    .filter(|cn| self.module.dynamic_arrays.contains(cn))
+                    .filter(|cn| self.has_dynamic_array(cn))
             });
             if let Some(ename) = qn {
-                let lo = self.module.arrays.get(&ename).map_or(0, |a| a.0);
+                let lo = self.array_bounds_opt(&ename).map_or(0, |a| a.0);
                 let mut idx: Vec<i64> = (lo..lo + self.get_queue_size(&ename) as i64).collect();
                 if self.module.descending_arrays.contains(&ename) {
                     idx.reverse();
@@ -217,8 +217,8 @@ impl Simulator {
 
     /// Drop every element of the row collection `row` (`<h>#d[i]`).
     pub(in crate::compiler::simulator) fn clear_dyn_row(&mut self, row: &str) {
-        for key in self.signals.keys_with_elem_prefix(&format!("{}[", row)) {
-            self.signals.remove(&key);
+        for key in self.sig_keys_with_elem_prefix(&format!("{}[", row)) {
+            self.sig_remove(&key);
         }
     }
 
@@ -241,7 +241,7 @@ impl Simulator {
             }
             _ => self.expr_assoc_name(base)?,
         };
-        if !self.module.dynamic_arrays.contains(&key)
+        if !self.has_dynamic_array(&key)
             && self.class_dyn_row_width(&key).is_none()
             && self
                 .coll_shape_at(&key)
@@ -380,12 +380,12 @@ impl Simulator {
             self.release_owned_collection_rows(owner, discard);
             return;
         }
-        for key in self.signals.keys_with_elem_prefix(&prefix) {
+        for key in self.sig_keys_with_elem_prefix(&prefix) {
             if discard(&key) {
                 // AA leaves are created in the runtime map, never allocated
                 // compact-table signal IDs; deleting the map entry is final.
                 debug_assert!(!self.signal_name_to_id.contains_key(key.as_str()));
-                self.signals.remove(&key);
+                self.sig_remove(&key);
                 self.widths.remove(&key);
             }
         }
@@ -547,7 +547,7 @@ impl Simulator {
                         evaluated_src = true;
                         let iv = self.eval_expr(index).to_index();
                         let &((lo1, hi1), (lo2, hi2), w) = &self.module.arrays_2d[&base_ident];
-                        let dyn_rows = self.module.dynamic_arrays.contains(&base_ident);
+                        let dyn_rows = self.has_dynamic_array(&base_ident);
                         let valid_row = iv.filter(|&r| {
                             if dyn_rows {
                                 r >= 0 && (r as u64) < self.get_queue_size(&base_ident)
@@ -585,14 +585,14 @@ impl Simulator {
                                 .then(|| self.flat_member_name(pat_se))
                                 .flatten()
                         })
-                        .filter(|sn| self.module.dynamic_arrays.contains(sn.as_str()))
+                        .filter(|sn| self.has_dynamic_array(sn.as_str()))
                     {
                         resolved_dyn_src = Some(cand);
                     } else if !base_ident.is_empty()
                         && let Some(ridx) = self.eval_expr(index).to_index()
                     {
                         let cand = format!("{base_ident}[{ridx}]");
-                        if self.module.dynamic_arrays.contains(&cand) {
+                        if self.has_dynamic_array(&cand) {
                             resolved_dyn_src = Some(cand);
                         } else {
                             // Snapshot scalar element? Let normal fallback handle unless it's a scalar broadcast.
@@ -610,9 +610,9 @@ impl Simulator {
                     } else {
                         self.resolve_locator_storage(&self.resolve_hier_name(h))
                     };
-                    if self.module.dynamic_arrays.contains(&raw) {
+                    if self.has_dynamic_array(&raw) {
                         resolved_dyn_src = Some(raw);
-                    } else if let Some(&(lo, hi, w)) = self.module.arrays.get(&raw) {
+                    } else if let Some((lo, hi, w)) = self.array_bounds_opt(&raw) {
                         evaluated_src = true;
                         let desc = self.module.descending_arrays.contains(&raw);
                         let count = (hi - lo + 1).max(0) as u64;
@@ -712,7 +712,7 @@ impl Simulator {
                 // (`int d[][]`) is copied with its size and elements; read as
                 // one value it was x (#595).
                 let srow = format!("{sn}[{i}]");
-                if sn.as_str() != name && self.module.dynamic_arrays.contains(&srow) {
+                if sn.as_str() != name && self.has_dynamic_array(&srow) {
                     let drow = format!("{name}[{i}]");
                     self.register_dyn_row_like(&drow, &srow);
                     self.copy_dyn_tree(&drow, &srow);
@@ -767,11 +767,8 @@ impl Simulator {
             // type's DEFAULT — x for a 4-state type
             // (logic/reg/integer/time), 0 otherwise.
             // Everything x-init'd as 0 before.
-            let w = self
-                .module
-                .arrays
-                .get(&*name)
-                .map(|&(_, _, w)| w)
+            let w = self.array_bounds_opt(&*name)
+                .map(|(_, _, w)| w)
                 .unwrap_or(32);
             // A class member (`<handle>#da`) has its type on the class.
             // §6.8, Table 6-7: a real/shortreal element starts at real 0.0.
@@ -801,7 +798,7 @@ impl Simulator {
                             } else {
                                 Value::zero(lw)
                             };
-                            self.signals.insert(k, sv);
+                            self.sig_insert(k, sv);
                         }
                         // §6.8: a 4-state member leaf starts at x.
                         self.seed_struct_elem_cells(&elem, su);

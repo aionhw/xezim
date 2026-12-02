@@ -182,7 +182,7 @@ impl Simulator {
         };
         let mut pins = Vec::new();
         for key in keys {
-            if !self.signals.contains_key(&format!("{handle}#{key}")) {
+            if !self.sig_contains_key(&format!("{handle}#{key}")) {
                 continue;
             }
             let (name, rest) = key.split_at(key.find('[').unwrap());
@@ -607,7 +607,7 @@ impl Simulator {
                 return Some((lo..=hi).map(|i| format!("{}[{}]", scoped, i)).collect());
             }
             if cd.array_nd_properties.contains_key(prop) {
-                let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                 keys.retain(|k| k.ends_with(']'));
                 keys.sort();
                 return Some(keys);
@@ -685,11 +685,11 @@ impl Simulator {
                 for prop in self.active_child_rand_members(handle) {
                     if self.rand_child_collection_keys(handle, &prop).is_some() {
                         let scoped = format!("{}#{}", handle, prop);
-                        let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                        let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                         keys.push(format!("{}.size", scoped));
                         let saved = keys
                             .into_iter()
-                            .filter_map(|key| self.signals.get(&key).cloned().map(|v| (key, v)))
+                            .filter_map(|key| self.sig_get(&key).cloned().map(|v| (key, v)))
                             .collect();
                         collections.push((scoped, saved));
                     } else {
@@ -748,10 +748,10 @@ impl Simulator {
                 }
             }
             for (scoped, values) in snap.collections {
-                for key in self.signals.keys_with_elem_prefix(&format!("{}[", scoped)) {
-                    self.signals.remove(&key);
+                for key in self.sig_keys_with_elem_prefix(&format!("{}[", scoped)) {
+                    self.sig_remove(&key);
                 }
-                self.signals.remove(&format!("{}.size", scoped));
+                self.sig_remove(&format!("{}.size", scoped));
                 for (key, value) in values {
                     self.write_coll_elem(&key, value);
                 }
@@ -823,7 +823,7 @@ impl Simulator {
             }
             let mut collections = Vec::new();
             for (scoped, old) in prior.collections {
-                let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                 keys.push(format!("{}.size", scoped));
                 keys.extend(old.iter().map(|(key, _)| key.clone()));
                 keys.sort();
@@ -831,7 +831,7 @@ impl Simulator {
                 let mut changed = Vec::new();
                 for key in keys {
                     let before = old.iter().find(|(k, _)| k == &key).map(|(_, v)| v);
-                    let after = self.signals.get(&key);
+                    let after = self.sig_get(&key);
                     if before != after {
                         changed.push((key, after.cloned()));
                     }

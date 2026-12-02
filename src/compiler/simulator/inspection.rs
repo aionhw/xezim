@@ -51,7 +51,7 @@ impl Simulator {
                 return Some(v);
             }
         }
-        self.signals.get(name)
+        self.sig_get(name)
     }
 
     /// Read a signal or unpacked array cell by name, returning an owned `Value`
@@ -83,7 +83,11 @@ impl Simulator {
                 return Some(v);
             }
         }
-        self.signals.get(name).cloned()
+        if let Some((h, slot)) = self.parse_class_seq_size(name) {
+            let len = self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
+            return Some(Self::int_count(len));
+        }
+        self.sig_get(name).cloned()
     }
 
     // ---- assertion + coverage accessors (for regression tests + tools) ----
@@ -165,10 +169,10 @@ impl Simulator {
             return;
         }
         if let Some(w) = self.widths.get(name) {
-            self.signals.insert(name.to_string(), val.resize(*w));
+            self.sig_insert(name.to_string(), val.resize(*w));
         } else {
             self.widths.insert(name.to_string(), val.width);
-            self.signals.insert(name.to_string(), val);
+            self.sig_insert(name.to_string(), val);
         }
     }
 }

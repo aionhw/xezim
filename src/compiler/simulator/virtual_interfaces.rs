@@ -1190,12 +1190,12 @@ impl Simulator {
         };
         if let Some(d) = dotted {
             if self.signal_name_to_id.contains_key(d.as_str())
-                || self.signals.contains_key(&d)
-                || self.module.arrays.contains_key(&d)
+                || self.sig_contains_key(&d)
+                || self.has_array_entry(&d)
                 || self.module.arrays_2d.contains_key(&d)
                 || self.module.arrays_nd.contains_key(&d)
-                || self.module.dynamic_arrays.contains(&d)
-                || self.module.queue_vars.contains(&d)
+                || self.has_dynamic_array(&d)
+                || self.has_queue_var(&d)
                 || self.has_assoc_entry(&d)
                 || self
                     .module
@@ -1275,11 +1275,11 @@ impl Simulator {
             return None;
         }
         let dt = self.module.var_decl_types.get(&name)?;
-        if self.module.arrays.contains_key(&name)
+        if self.has_array_entry(&name)
             || self.module.arrays_2d.contains_key(&name)
             || self.module.arrays_nd.contains_key(&name)
-            || self.module.dynamic_arrays.contains(&name)
-            || self.module.queue_vars.contains(&name)
+            || self.has_dynamic_array(&name)
+            || self.has_queue_var(&name)
             || self.has_assoc_entry(&name)
         {
             return None;
@@ -1363,9 +1363,9 @@ impl Simulator {
                     // §25.10: whole-array binding (`vifs = interfaces`). Each
                     // virtual-interface element is an independent alias to the
                     // corresponding structural interface instance.
-                    if !self.module.dynamic_arrays.contains(name)
-                        && !self.module.queue_vars.contains(name)
-                        && let Some(&(lo, hi, _)) = self.module.arrays.get(name)
+                    if !self.has_dynamic_array(name)
+                        && !self.has_queue_var(name)
+                        && let Some((lo, hi, _)) = self.array_bounds_opt(name)
                         && lo <= hi
                     {
                         let lhs_dims = self.module.unpacked_decl_dims.get(name)
@@ -1420,10 +1420,10 @@ impl Simulator {
                     // array formal took the scalar path and the array
                     // never grew (#925).
                     let store = self.dyn_name_lookup(name).unwrap_or(name);
-                    if self.module.arrays.contains_key(store)
-                        || self.module.dynamic_arrays.contains(store)
+                    if self.has_array_entry(store)
+                        || self.has_dynamic_array(store)
                         || self.has_assoc_entry(store)
-                        || self.module.queue_vars.contains(store)
+                        || self.has_queue_var(store)
                     {
                         return false;
                     }
@@ -3597,12 +3597,12 @@ impl Simulator {
 
     /// §7.4/§7.5/§7.10: spare backing slots never denote live elements.
     fn vif_index_in_bounds(&self, collection: &str, index: i64) -> bool {
-        if self.module.dynamic_arrays.contains(collection)
-            || self.module.queue_vars.contains(collection)
-            || self.signals.contains_key(&format!("{}.size", collection))
+        if self.has_dynamic_array(collection)
+            || self.has_queue_var(collection)
+            || self.sig_contains_key(&format!("{}.size", collection))
         {
             index >= 0 && (index as u64) < self.get_queue_size(collection)
-        } else if let Some(&(lo, hi, _)) = self.module.arrays.get(collection) {
+        } else if let Some((lo, hi, _)) = self.array_bounds_opt(collection) {
             (lo..=hi).contains(&index)
         } else {
             true
@@ -4121,9 +4121,9 @@ impl Simulator {
                 .collect::<Vec<_>>()
                 .join(".");
             if self.has_assoc_entry(&flat)
-                || self.module.dynamic_arrays.contains(&flat)
-                || self.module.queue_vars.contains(&flat)
-                || self.module.arrays.contains_key(&flat)
+                || self.has_dynamic_array(&flat)
+                || self.has_queue_var(&flat)
+                || self.has_array_entry(&flat)
                 || self.module.arrays_2d.contains_key(&flat)
                 || self.module.arrays_nd.contains_key(&flat)
             {
@@ -4537,7 +4537,7 @@ impl Simulator {
         };
         if !self.module.packages.contains(pkg)
             || self.signal_name_to_id.contains_key(pkg.as_str())
-            || self.signals.contains_key(pkg)
+            || self.sig_contains_key(pkg)
         {
             return None;
         }

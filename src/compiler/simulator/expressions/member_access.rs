@@ -140,7 +140,7 @@ impl Simulator {
         if let Some(pkg) = Self::member_path_head(expr)
             && self.module.packages.contains(pkg)
             && !self.signal_name_to_id.contains_key(pkg)
-            && !self.signals.contains_key(pkg)
+            && !self.sig_contains_key(pkg)
             && !self.local_stack.last().is_some_and(|frame| frame.contains_key(pkg))
             && let Some(path) = Self::flatten_member_path(expr)
             && path.len() >= 2
@@ -349,7 +349,7 @@ impl Simulator {
                 let base = &h.path[0].name.name;
                 if self.module.packages.contains(base)
                     && !self.signal_name_to_id.contains_key(base.as_str())
-                    && !self.signals.contains_key(base)
+                    && !self.sig_contains_key(base)
                 {
                     let qual = format!("{}::{}", base, member.name);
                     if let Some(v) = self.module.parameters.get(&qual) {
@@ -469,8 +469,8 @@ impl Simulator {
                     // object's store even when a package variable of the
                     // same name is registered under the bare name.
                     let member_store = (!cont.is_empty()
-                        && (self.module.dynamic_arrays.contains(&cont)
-                            || self.module.arrays.contains_key(&cont)
+                        && (self.has_dynamic_array(&cont)
+                            || self.has_array_entry(&cont)
                             || self.has_assoc_entry(&cont))
                         && self.this_stack.last().copied().flatten().is_some())
                     .then(|| self.instance_assoc_member(&cont))
@@ -478,8 +478,8 @@ impl Simulator {
                     if let Some(sc) = member_store {
                         format!("{}{}", sc, &base_flat[cut..])
                     } else if !cont.is_empty()
-                        && !self.module.dynamic_arrays.contains(&cont)
-                        && !self.module.arrays.contains_key(&cont)
+                        && !self.has_dynamic_array(&cont)
+                        && !self.has_array_entry(&cont)
                         && !self.has_assoc_entry(&cont)
                         && self
                             .get_signal_value_by_name(&format!("{}.{}", base_flat, member.name))
@@ -534,7 +534,7 @@ impl Simulator {
                                 scoped.push('.');
                                 scoped.push_str(&flat);
                                 if self.signal_name_to_id.contains_key(scoped.as_str())
-                                    || self.signals.contains_key(&scoped)
+                                    || self.sig_contains_key(&scoped)
                                 {
                                     found = Some(scoped);
                                     break;
@@ -630,7 +630,7 @@ impl Simulator {
             };
             if let Some(base) = base_name {
                 let dotted = format!("{}.{}", base, member.name);
-                if let Some(v) = self.signals.get(&dotted).cloned() {
+                if let Some(v) = self.sig_get(&dotted).cloned() {
                     return v;
                 }
             }
@@ -660,8 +660,8 @@ impl Simulator {
                 if let Some(scoped) = self.instance_assoc_member(&an) {
                     an = std::borrow::Cow::Owned(scoped);
                 } else if !self.is_associative_array(&an)
-                    && !self.module.dynamic_arrays.contains(&*an)
-                    && !self.module.arrays.contains_key(&*an)
+                    && !self.has_dynamic_array(&*an)
+                    && !self.has_array_entry(&*an)
                 {
                     // Through an object handle (`c.slices[0].path`).
                     an = std::borrow::Cow::Owned(self.resolve_locator_storage(&an));
@@ -673,8 +673,8 @@ impl Simulator {
                     if let Some(v) = self.get_signal_value_by_name(&target) {
                         return v;
                     }
-                } else if (self.module.dynamic_arrays.contains(&*an)
-                    || self.module.arrays.contains_key(&*an))
+                } else if (self.has_dynamic_array(&*an)
+                    || self.has_array_entry(&*an))
                     && self.queue_elem_struct(&an).is_some()
                 {
                     let an_owned = an.into_owned();
@@ -687,9 +687,9 @@ impl Simulator {
                     if let Some(v) = self.get_signal_value_by_name(&target) {
                         return v;
                     }
-                    let is_oob = if self.module.dynamic_arrays.contains(&an_owned) {
+                    let is_oob = if self.has_dynamic_array(&an_owned) {
                         i < 0 || (i as u64) >= self.get_queue_size(&an_owned)
-                    } else if let Some(&(lo, hi, _)) = self.module.arrays.get(&an_owned) {
+                    } else if let Some((lo, hi, _)) = self.array_bounds_opt(&an_owned) {
                         i < lo || i > hi
                     } else {
                         false
@@ -995,7 +995,7 @@ impl Simulator {
                 if self.module.classes.contains_key(cls)
                     && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
                     && !self.signal_name_to_id.contains_key(cls.as_str())
-                    && !self.signals.contains_key(cls)
+                    && !self.sig_contains_key(cls)
                 {
                     // `Class::method` with NO parens invokes a
                     // parameterless STATIC function (LRM §13.4.1) —
@@ -1028,7 +1028,7 @@ impl Simulator {
                     if self.class_member_names().scope_prefixes.contains(nm)
                         && !self.local_stack.last().is_some_and(|m| m.contains_key(nm))
                         && !self.signal_name_to_id.contains_key(nm.as_str())
-                        && !self.signals.contains_key(nm)
+                        && !self.sig_contains_key(nm)
                         && let Some(v) = self.class_scope_member_value(nm, &member.name)
                     {
                         return v;
@@ -1240,8 +1240,8 @@ impl Simulator {
                                 return v;
                             }
                         }
-                        if self.module.arrays.contains_key(&arr_name)
-                            || self.module.dynamic_arrays.contains(&arr_name)
+                        if self.has_array_entry(&arr_name)
+                            || self.has_dynamic_array(&arr_name)
                             || self.module.packed_full_dims.contains_key(&arr_name)
                             || self.get_local_or_signal(&arr_name).is_some()
                         {
@@ -1305,8 +1305,8 @@ impl Simulator {
                             return Self::int_count(count as u64);
                         }
                         // Queue / dynamic array: read `.size` signal.
-                        if self.module.dynamic_arrays.contains(&scoped)
-                            || self.signals.contains_key(&format!("{}.size", scoped))
+                        if self.has_dynamic_array(&scoped)
+                            || self.sig_contains_key(&format!("{}.size", scoped))
                         {
                             return Self::int_count(self.get_queue_size(&scoped));
                         }
@@ -1316,9 +1316,9 @@ impl Simulator {
                     // the CURRENT scope (§8.10): then the user
                     // method must dispatch, not a same-named global.
                     if !self.bare_receiver_is_class_handle(&name)
-                        && (self.module.arrays.contains_key(&*name)
-                            || self.module.dynamic_arrays.contains(&*name)
-                            || self.signals.contains_key(&format!("{}.size", name)))
+                        && (self.has_array_entry(&*name)
+                            || self.has_dynamic_array(&*name)
+                            || self.sig_contains_key(&format!("{}.size", name)))
                     {
                         return Self::int_count(self.get_queue_size(&name));
                     }

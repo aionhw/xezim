@@ -221,12 +221,28 @@ impl Simulator {
                 }
             }
             for (prop, &(w, max)) in &cd.queue_properties {
+                if self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| {
+                        matches!(
+                            d.kind,
+                            CollSlotKind::Queue { .. } | CollSlotKind::DynArray { .. }
+                        )
+                    })
+                {
+                    // Slotted 1-D sequence: `src_inst.clone()` already cloned
+                    // `ObjectCollection::Seq(VecDeque<Value>)` in place.
+                    continue;
+                }
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
                 if self.signed_class_colls.contains(&s_name) {
                     class_metadata!(self.signed_class_colls, insert(n_name.clone()));
                 }
-                if cd.queue_property_names.contains(prop) || self.module.queue_vars.contains(&s_name)
+                if cd.queue_property_names.contains(prop) || self.has_queue_var(&s_name)
                 {
                     class_metadata!(self.module.queue_vars, insert(n_name.clone()));
                 }
@@ -252,21 +268,21 @@ impl Simulator {
                 // arrays (`a[i][j]`, a dynamic row's own size) are copied too,
                 // each dynamic row registered under the copy.
                 if cd.dynamic_tail_properties.contains_key(prop) {
-                    for k in self.signals.keys_with_elem_prefix(&format!("{}[", s_name)) {
-                        let Some(v) = self.signals.get(&k).cloned() else {
+                    for k in self.sig_keys_with_elem_prefix(&format!("{}[", s_name)) {
+                        let Some(v) = self.sig_get(&k).cloned() else {
                             continue;
                         };
                         let nk = format!("{}{}", n_name, &k[s_name.len()..]);
                         if let Some(row) = k.strip_suffix(".size") {
                             let nrow = format!("{}{}", n_name, &row[s_name.len()..]);
-                            if self.module.dynamic_arrays.contains(row) {
+                            if self.has_dynamic_array(row) {
                                 class_metadata!(self.module.dynamic_arrays, insert(nrow.clone()));
                             }
-                            if let Some(&t) = self.module.arrays.get(row) {
+                            if let Some(t) = self.array_bounds_opt(row) {
                                 class_metadata!(self.module.arrays, insert(nrow, t));
                             }
                         }
-                        self.signals.insert(nk, v);
+                        self.sig_insert(nk, v);
                     }
                 }
             }
@@ -297,7 +313,7 @@ impl Simulator {
                                 .values()
                                 .any(|e| matches!(e, super::assoc_store::AssocEntry::Compound(_)))
                         });
-                    let has_legacy_rows = self.signals.any_key_with_prefix(&s_pre);
+                    let has_legacy_rows = self.sig_any_key_with_prefix(&s_pre);
                     let has_ext_default = self.class_assoc_defaults.contains_key(&s_name)
                         || self.module.assoc_defaults.contains_key(&s_name);
                     if !has_compound && !has_legacy_rows && !has_ext_default {
@@ -316,9 +332,7 @@ impl Simulator {
                 }
                 // Preserve row registrations for nested queue/dynamic-array rows before copying.
                 let s_pre = format!("{}[", s_name);
-                let row_metas: Vec<(String, bool, Option<(i64, i64, u32)>)> = self
-                    .signals
-                    .keys_with_elem_prefix(&s_pre)
+                let row_metas: Vec<(String, bool, Option<(i64, i64, u32)>)> = self.sig_keys_with_elem_prefix(&s_pre)
                     .into_iter()
                     .filter_map(|k| {
                         let rest = &k[s_pre.len()..];
@@ -326,8 +340,8 @@ impl Simulator {
                         let srow = format!("{s_pre}{row}");
                         Some((
                             format!("{n_name}[{row}"),
-                            self.module.dynamic_arrays.contains(&srow),
-                            self.module.arrays.get(&srow).copied(),
+                            self.has_dynamic_array(&srow),
+                            self.array_bounds_opt(&srow),
                         ))
                     })
                     .collect();
@@ -352,7 +366,7 @@ impl Simulator {
             {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                if let Some(&t) = self.module.arrays.get(&s_name) {
+                if let Some(t) = self.array_bounds_opt(&s_name) {
                     class_metadata!(self.module.arrays, insert(n_name.clone(), t));
                 }
                 if let Some(&t) = self.module.arrays_2d.get(&s_name) {
@@ -361,15 +375,15 @@ impl Simulator {
                 if let Some(t) = self.module.arrays_nd.get(&s_name).cloned() {
                     class_metadata!(self.module.arrays_nd, insert(n_name.clone(), t));
                 }
-                for k in self.signals.keys_with_elem_prefix(&format!("{}[", s_name)) {
-                    let Some(v) = self.signals.get(&k).cloned() else {
+                for k in self.sig_keys_with_elem_prefix(&format!("{}[", s_name)) {
+                    let Some(v) = self.sig_get(&k).cloned() else {
                         continue;
                     };
                     let nk = format!("{}{}", n_name, &k[s_name.len()..]);
                     if let Some(&w) = self.widths.get(&k) {
                         self.widths.insert(nk.clone(), w);
                     }
-                    self.signals.insert(nk, v);
+                    self.sig_insert(nk, v);
                 }
             }
         }
@@ -3173,6 +3187,18 @@ impl Simulator {
                 if hidden_collections.contains(prop.as_str()) {
                     continue;
                 }
+                if instance.coll_slot_def(prop).is_some_and(|(_, d)| {
+                    matches!(
+                        d.kind,
+                        CollSlotKind::Queue { .. } | CollSlotKind::DynArray { .. }
+                    )
+                }) {
+                    // Slotted plain 1-D queue / dynamic array: metadata lives on
+                    // `ClassLayout::coll_slots` and elements live lazily in
+                    // `ClassInstance::collections`, so `new()` does zero global
+                    // map or signal inserts.
+                    continue;
+                }
                 let width = if scan_prop_widths {
                     self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
                         .unwrap_or(width)
@@ -3301,7 +3327,7 @@ impl Simulator {
                     if !shared_width {
                         self.widths.insert(elem.clone(), width);
                     }
-                    self.signals.insert(elem.clone(), fill.clone());
+                    self.sig_insert(elem.clone(), fill.clone());
                 }
             }
             // Per-instance MULTI-dim fixed array members (`test_t foo[0:3][0:7]`):
@@ -3357,7 +3383,7 @@ impl Simulator {
                             }
                         }
                         self.widths.insert(name.clone(), width);
-                        self.signals.insert(name, fill.clone());
+                        self.sig_insert(name, fill.clone());
                         let mut k = shape.len();
                         loop {
                             if k == 0 {

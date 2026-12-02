@@ -998,9 +998,9 @@ impl Simulator {
             dims.len()
         } else if self.module.arrays_2d.contains_key(&name) {
             2
-        } else if self.module.arrays.contains_key(&name)
-            || self.module.dynamic_arrays.contains(&name)
-            || self.module.queue_vars.contains(&name)
+        } else if self.has_array_entry(&name)
+            || self.has_dynamic_array(&name)
+            || self.has_queue_var(&name)
         {
             1
         } else {
@@ -1034,9 +1034,9 @@ impl Simulator {
             dims.len()
         } else if self.module.arrays_2d.contains_key(&flat) {
             2
-        } else if self.module.arrays.contains_key(&flat)
-            || self.module.dynamic_arrays.contains(&flat)
-            || self.module.queue_vars.contains(&flat)
+        } else if self.has_array_entry(&flat)
+            || self.has_dynamic_array(&flat)
+            || self.has_queue_var(&flat)
         {
             1
         } else {

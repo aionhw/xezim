@@ -2181,10 +2181,10 @@ impl Simulator {
     /// Is `name` the storage name of a collection (fixed, dynamic,
     /// associative array or queue)?
     pub(super) fn is_collection_store(&self, name: &str) -> bool {
-        self.module.queue_vars.contains(name)
-            || self.module.dynamic_arrays.contains(name)
+        self.has_queue_var(name)
+            || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
-            || self.module.arrays.contains_key(name)
+            || self.has_array_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
     }
@@ -2388,8 +2388,8 @@ impl Simulator {
             || bare.is_some_and(|b| self.string_signals.contains(b))
             || decl_is_string(n)
             || bare.is_some_and(|b| b != n && decl_is_string(b));
-        let dims = if self.module.queue_vars.contains(n)
-            || self.module.dynamic_arrays.contains(n)
+        let dims = if self.has_queue_var(n)
+            || self.has_dynamic_array(n)
             || self.has_assoc_entry(n)
         {
             1
@@ -2475,8 +2475,7 @@ impl Simulator {
             return self.signal_table[id].to_u64().map(|h| h as usize);
         }
         // Fallback to the signal map (initial/always-block locals).
-        self.signals
-            .get(name)
+        self.sig_get(name)
             .and_then(|v| v.to_u64().map(|h| h as usize))
     }
 
@@ -3292,16 +3291,13 @@ impl Simulator {
                                     if matches!(kind, RangeKind::Constant) {
                                         if let ExprKind::Ident(h) = &expr.kind {
                                             let nm = self.resolve_hier_name(h);
-                                            let is_coll = self.module.arrays.contains_key(&*nm)
-                                                || self.module.dynamic_arrays.contains(&*nm);
+                                            let is_coll = self.has_array_entry(&*nm)
+                                                || self.has_dynamic_array(&*nm);
                                             if is_coll {
                                                 let is_dyn =
-                                                    self.module.dynamic_arrays.contains(&*nm);
-                                                let (arr_lo, arr_hi) = self
-                                                    .module
-                                                    .arrays
-                                                    .get(&*nm)
-                                                    .map(|&(lo, hi, _)| (lo, hi))
+                                                    self.has_dynamic_array(&*nm);
+                                                let (arr_lo, arr_hi) = self.array_bounds_opt(&*nm)
+                                                    .map(|(lo, hi, _)| (lo, hi))
                                                     .unwrap_or((0, 0));
                                                 // `$` in the slice resolves to the
                                                 // last valid index (size-1 for a

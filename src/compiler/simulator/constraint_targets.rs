@@ -880,9 +880,7 @@ impl Simulator {
                 .collect();
         }
         let prefix = format!("{}[", scoped);
-        let mut keys: Vec<String> = self
-            .signals
-            .keys_with_elem_prefix(&prefix)
+        let mut keys: Vec<String> = self.sig_keys_with_elem_prefix(&prefix)
             .into_iter()
             .filter(|k| k.ends_with(']'))
             .map(|k| k[prefix.len()..k.len() - 1].to_string())
@@ -1153,7 +1151,7 @@ impl Simulator {
         };
         // Row of a 2-D dynamic array: the base is itself an element key.
         if let Some(row) = self.coll_elem_expr_key(base) {
-            if self.module.dynamic_arrays.contains(&row) {
+            if self.has_dynamic_array(&row) {
                 let i = self.eval_expr(index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));
             }
@@ -1235,7 +1233,7 @@ impl Simulator {
         {
             val.is_signed = self.class_prop_signed_of(handle, prop);
         }
-        self.signals.insert(key.to_string(), val.clone());
+        self.sig_insert(key.to_string(), val.clone());
         if key.ends_with(']')
             && let Some((base, rest)) = key.rsplit_once('[')
             && self.is_associative_array(base)
@@ -1257,7 +1255,7 @@ impl Simulator {
         {
             return Some(v);
         }
-        self.signals.get(key).cloned()
+        self.sig_get(key).cloned()
     }
 
     /// §18.5 — solve the `.size()` constraints of every rand dynamic array /
@@ -1349,8 +1347,8 @@ impl Simulator {
         for i in n..old {
             let row = format!("{}[{}]", c.scoped, i);
             self.clear_dyn_row(&row);
-            self.signals.remove(&row);
-            self.signals.remove(&format!("{}.size", row));
+            self.sig_remove(&row);
+            self.sig_remove(&format!("{}.size", row));
         }
         if c.row_tail == Some(RowTail::Dyn) {
             for i in old.min(n)..n {
@@ -1369,7 +1367,7 @@ impl Simulator {
         let old = self.get_queue_size(scoped);
         if old > n {
             for i in n..old {
-                self.signals.remove(&format!("{}[{}]", scoped, i));
+                self.sig_remove(&format!("{}[{}]", scoped, i));
             }
         }
         self.set_queue_size(scoped, n);

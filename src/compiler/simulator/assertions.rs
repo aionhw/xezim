@@ -192,7 +192,7 @@ impl Simulator {
             };
             if self.signal_name_to_id.contains_key(name.as_str())
                 || self.array_first_id.contains_key(name.as_str())
-                || self.module.arrays.contains_key(&name)
+                || self.has_array_entry(&name)
                 || self.module.arrays_2d.contains_key(&name)
                 || self.module.arrays_nd.contains_key(&name)
             {
@@ -2503,7 +2503,7 @@ impl Simulator {
         let array = Self::sva_sel_root(e).is_some_and(|h| {
             let n = self.resolve_hier_name(h);
             self.array_first_id.contains_key(n.as_ref())
-                || self.module.arrays.contains_key(n.as_ref())
+                || self.has_array_entry(n.as_ref())
                 || self.module.arrays_2d.contains_key(n.as_ref())
                 || self.module.arrays_nd.contains_key(n.as_ref())
         });
@@ -2753,8 +2753,8 @@ impl Simulator {
                     if let Some(id) = self.resolve_signal_id(&elem) {
                         out.push(id);
                     } else if let Some(names) = out_names.as_deref_mut()
-                        && (self.module.dynamic_arrays.contains(&base)
-                            || self.module.queue_vars.contains(&base))
+                        && (self.has_dynamic_array(&base)
+                            || self.has_queue_var(&base))
                     {
                         names.push(elem);
                     }
@@ -2767,8 +2767,8 @@ impl Simulator {
             out.push(id);
         } else if let Some(names) = out_names.as_deref_mut()
             && name.split_once('[').is_some_and(|(b, _)| {
-                self.module.dynamic_arrays.contains(b)
-                    || self.module.queue_vars.contains(b)
+                self.has_dynamic_array(b)
+                    || self.has_queue_var(b)
                     || self.is_associative_array(b)
             })
         {
@@ -2818,14 +2818,14 @@ impl Simulator {
     /// The index range of the unpacked array or sub-array `base` (`a`, or
     /// `m[1]` of a two-dimensional `m`).
     pub(super) fn sva_slice_bounds(&self, base: &str) -> Option<(i64, i64)> {
-        if self.module.dynamic_arrays.contains(base) || self.module.queue_vars.contains(base) {
+        if self.has_dynamic_array(base) || self.has_queue_var(base) {
             let sz = self.get_queue_size(base);
             return (sz > 0).then(|| (0, sz as i64 - 1));
         }
         if let Some(&(_, lo, hi)) = self.array_first_id.get(base) {
             return Some((lo, hi));
         }
-        if let Some(&(l, r, _)) = self.module.arrays.get(base) {
+        if let Some((l, r, _)) = self.array_bounds_opt(base) {
             return Some((l.min(r), l.max(r)));
         }
         let (root, _) = base.split_once('[')?;
@@ -2867,8 +2867,8 @@ impl Simulator {
             return;
         };
         let root = self.resolve_hier_name(h);
-        if self.module.dynamic_arrays.contains(root.as_ref())
-            || self.module.queue_vars.contains(root.as_ref())
+        if self.has_dynamic_array(root.as_ref())
+            || self.has_queue_var(root.as_ref())
         {
             let sz = self.get_queue_size(&root);
             for idx in 0..sz {
@@ -3462,9 +3462,9 @@ impl Simulator {
                     saved.push((name.clone(), live));
                     self.assoc_set_by_canon(base, canon, pre);
                 } else {
-                    let live = self.signals.get(name).cloned();
+                    let live = self.sig_get(name).cloned();
                     saved.push((name.clone(), live));
-                    self.signals.insert(name.clone(), pre);
+                    self.sig_insert(name.clone(), pre);
                 }
             }
         }
@@ -3485,9 +3485,9 @@ impl Simulator {
                     self.assoc_delete_key(base, &ak);
                 }
             } else if let Some(v) = v {
-                self.signals.insert(name, v);
+                self.sig_insert(name, v);
             } else {
-                self.signals.remove(&name);
+                self.sig_remove(&name);
             }
         }
     }
@@ -3886,10 +3886,10 @@ impl Simulator {
                 let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                     return;
                 };
-                if self.module.arrays.contains_key(&name)
+                if self.has_array_entry(&name)
                     || self.module.arrays_2d.contains_key(&name)
                     || self.module.arrays_nd.contains_key(&name)
-                    || self.module.dynamic_arrays.contains(&name)
+                    || self.has_dynamic_array(&name)
                     || self.has_assoc_entry(&name)
                     || self.string_signals.contains(&name)
                 {

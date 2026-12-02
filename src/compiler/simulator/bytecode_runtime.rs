@@ -2325,7 +2325,7 @@ impl Simulator {
                         .unwrap_or_else(|| Value::zero(32)),
                 };
                 for (slot, nm) in out_slots {
-                    if let Some(v) = self.signals.remove(&nm) {
+                    if let Some(v) = self.sig_remove(&nm) {
                         if slot < self.vm_regs.len() {
                             self.vm_regs[slot] = v;
                         }
@@ -2598,31 +2598,35 @@ impl Simulator {
                 };
                 let value = match store {
                     Some(an) => {
-                        let key = self.assoc_key_str(&an, &idx_val);
-                        // class-perf: use the pre-sized manual renderer instead
-                        // of `format!` — this runs once per element access on
-                        // associative-array procedural loops.
-                        let elem = Self::name_with_key(&an, &key);
-                        // §7.9 / §7.10.4: an element at or past a queue's or
-                        // dynamic array's current SIZE does not exist and
-                        // reads the element type's default. The store keeps
-                        // the cells a shrink (`delete()`, `delete(i)`,
-                        // `pop_*`) orphaned, so the map hit below returned
-                        // the retired element. Same default as this arm's
-                        // own miss path.
-                        let idx = idx_val.to_i64().unwrap_or(-1);
-                        if !self.is_associative_array(&an)
-                            && (idx < 0 || idx as u64 >= self.get_queue_size(&an))
-                        {
-                            self.coll_missing_elem_value(&an)
-                                .unwrap_or_else(|| Value::zero(32))
+                        if let Some((h, slot, ..)) = self.parse_class_seq_slot(&an) {
+                            let idx = idx_val.to_i64().unwrap_or(-1);
+                            if idx < 0 {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            } else if let Some(v) = self.heap[h]
+                                .as_deref()
+                                .and_then(|inst| inst.seq_coll(slot))
+                                .and_then(|seq| seq.get(idx as usize))
+                            {
+                                v.clone()
+                            } else {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            }
                         } else if self.is_associative_array(&an) {
                             self.coll_elem_read(&an, &an, idx_val, 32)
                         } else {
-                            self.signals
-                                .get(&elem)
-                                .cloned()
-                                .unwrap_or_else(|| Value::zero(32))
+                            let idx = idx_val.to_i64().unwrap_or(-1);
+                            if idx < 0 || idx as u64 >= self.get_queue_size(&an) {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            } else {
+                                let key = self.assoc_key_str(&an, &idx_val);
+                                let elem = Self::name_with_key(&an, &key);
+                                self.sig_get(&elem)
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::zero(32))
+                            }
                         }
                     }
                     None => Value::zero(32),
@@ -2694,6 +2698,60 @@ impl Simulator {
                         }
                         return 1;
                     }
+                    if let Some((h, slot, elem_width, ..)) = self.parse_class_seq_slot(&an) {
+                        let Some(idx_i) = self.prepare_sequence_write(&an, &idx_val) else {
+                            return 1;
+                        };
+                        let mut fitted = match self.assoc_elem_width(&an) {
+                            Some(w) if w != val.width && !val.is_real => val.resize_for_assign(w),
+                            _ => val.clone(),
+                        };
+                        fitted = self.fit_coll_store_elem(&an, fitted);
+                        if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
+                            fitted = self.fit_signed_class_coll_elem(&an, fitted);
+                        }
+                        let mut changed = false;
+                        if idx_i >= 0
+                            && let Some(inst) = self.heap[h].as_deref_mut()
+                        {
+                            let i = idx_i as usize;
+                            let seq = inst.seq_coll_or_default(slot);
+                            if i < seq.len() {
+                                changed = seq[i] != fitted;
+                                seq[i] = fitted;
+                            } else {
+                                if i > seq.len() {
+                                    seq.resize(i, Value::zero(elem_width.max(1)));
+                                }
+                                seq.push_back(fitted);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.touch_queue(&an);
+                            if !self.condition_waiters.is_empty() {
+                                let lhs = Expression::new(
+                                    ExprKind::Ident(HierarchicalIdentifier {
+                                        root: None,
+                                        path: vec![HierPathSegment {
+                                            name: crate::ast::Identifier {
+                                                name: member.to_string(),
+                                                span: crate::ast::Span::dummy(),
+                                            },
+                                            selects: Vec::new(),
+                                        }],
+                                        span: crate::ast::Span::dummy(),
+                                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                                        bound: crate::ast::binding::Bound::UNSET,
+                                    }),
+                                    crate::ast::Span::dummy(),
+                                );
+                                self.check_condition_waiters_for_write(&lhs);
+                            }
+                        }
+                        return 1;
+                    }
                     let key = self.assoc_key_str(&an, &idx_val);
                     // class-perf: pre-sized manual renderer, as in `LoadCollElem`.
                     let elem_name = Self::name_with_key(&an, &key);
@@ -2713,8 +2771,8 @@ impl Simulator {
                     if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
                         fitted = self.fit_signed_class_coll_elem(&an, fitted);
                     }
-                    let changed = self.signals.get(&elem_name) != Some(&fitted);
-                    self.signals.insert(elem_name, fitted);
+                    let changed = self.sig_get(&elem_name) != Some(&fitted);
+                    self.sig_insert(elem_name, fitted);
                     if changed {
                         self.touch_queue(&an);
                         // Waiter notify, as `assign_value` does for the
@@ -3139,19 +3197,17 @@ impl Simulator {
                 // interpreter's cell of its name; the compiled block works on
                 // a register between these two.
                 Insn::LoadStaticLocal(dest, cell) => {
-                    let value = self
-                        .signals
-                        .get(cell.0.as_ref())
+                    let value = self.sig_get(cell.0.as_ref())
                         .cloned()
                         .unwrap_or_else(|| cell.1.clone());
                     self.vm_regs[*dest as usize] = value;
                 }
                 Insn::StoreStaticLocal(name, src) => {
                     let value = self.vm_regs[*src as usize].clone();
-                    match self.signals.get_mut(name.as_ref()) {
+                    match self.sig_get_mut(name.as_ref()) {
                         Some(slot) => *slot = value,
                         None => {
-                            self.signals.insert(name.to_string(), value);
+                            self.sig_insert(name.to_string(), value);
                         }
                     }
                 }
@@ -5082,7 +5138,7 @@ impl Simulator {
             && ix <= hi
             && *self.spec_static_coll_key(&op.name) == *op.name
         {
-            let size = match self.signals.get(&*op.size_key) {
+            let size = match self.sig_get(&*op.size_key) {
                 Some(v) => v.to_u64().unwrap_or(0),
                 None => self.get_queue_size(&op.name),
             };

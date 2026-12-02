@@ -73,7 +73,7 @@ impl Simulator {
                     "pop_front" | "pop_back" => {
                         let w = self
                             .lookup_signal_width(&format!("{}[0]", obj))
-                            .or_else(|| self.module.arrays.get(&obj).map(|t| t.2));
+                            .or_else(|| self.array_bounds_opt(&obj).map(|t| t.2));
                         if let Some(w) = w.filter(|w| *w > 0) {
                             return Some(w);
                         }
@@ -605,8 +605,8 @@ impl Simulator {
                 };
                 if let Some(n) = root_name {
                     if depth == 1 {
-                        if let Some((_, _, w)) = self.module.arrays.get(&*n) {
-                            return *w;
+                        if let Some((_, _, w)) = self.array_bounds_opt(&*n) {
+                            return w;
                         }
                         // §7.8: an associative element has the declared
                         // element width (`ma[k] = (1 << 69) - 1`).
@@ -646,9 +646,9 @@ impl Simulator {
                             (d.len(), Some(*w))
                         } else if let Some(&(_, _, w)) = self.module.arrays_2d.get(&*n) {
                             (2, Some(w))
-                        } else if let Some(&(_, _, w)) = self.module.arrays.get(&*n) {
+                        } else if let Some((_, _, w)) = self.array_bounds_opt(&*n) {
                             (1, Some(w))
-                        } else if self.module.dynamic_arrays.contains(&*n)
+                        } else if self.has_dynamic_array(&*n)
                             || self.is_associative_array(&n)
                         {
                             (1, None)

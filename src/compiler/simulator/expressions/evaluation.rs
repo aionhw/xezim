@@ -107,7 +107,7 @@ impl Simulator {
                         prefix.cached_resolved_name = crate::ast::cache::NameCache::new();
                         prefix.bound = crate::ast::binding::Bound::UNSET;
                         let name = self.resolve_hier_name(&prefix);
-                        if self.module.dynamic_arrays.contains(name.as_ref()) {
+                        if self.has_dynamic_array(name.as_ref()) {
                             let selected = Self::hier_select_chain_from(h, expr.span, i);
                             return self.eval_expr_ctx_inner(&selected, ctx_width, unsigned_context);
                         }
@@ -577,7 +577,7 @@ impl Simulator {
                     && !self
                         .signal_name_to_id
                         .contains_key(hier.path[0].name.name.as_str())
-                    && !self.signals.contains_key(&hier.path[0].name.name)
+                    && !self.sig_contains_key(&hier.path[0].name.name)
                     && !self.module.classes.contains_key(&hier.path[0].name.name)
                 {
                     // §26.3: `P::x` (len 2) resolved through the BARE-name
@@ -1533,7 +1533,7 @@ impl Simulator {
                                 return Value::zero(32);
                             }
                         }
-                        if mname == "delete" && self.module.arrays.contains_key(obj_name) {
+                        if mname == "delete" && self.has_array_entry(obj_name) {
                             self.set_queue_size(obj_name, 0);
                             return Value::zero(32);
                         }
@@ -1561,16 +1561,16 @@ impl Simulator {
                             return Self::int_count(q.len() as u64);
                         }
                         if (mname == "size" || mname == "num")
-                            && self.module.arrays.contains_key(obj_name)
+                            && self.has_array_entry(obj_name)
                         {
                             return Self::int_count(self.get_queue_size(obj_name));
                         }
-                        if mname == "pop_front" && self.module.arrays.contains_key(obj_name) {
+                        if mname == "pop_front" && self.has_array_entry(obj_name) {
                             return self
                                 .eval_builtin_method(obj_name, "pop_front", &[])
                                 .unwrap_or(Value::zero(32));
                         }
-                        if mname == "pop_back" && self.module.arrays.contains_key(obj_name) {
+                        if mname == "pop_back" && self.has_array_entry(obj_name) {
                             return self
                                 .eval_builtin_method(obj_name, "pop_back", &[])
                                 .unwrap_or(Value::zero(32));
@@ -1595,7 +1595,7 @@ impl Simulator {
                                 | "and"
                                 | "or"
                                 | "xor"
-                        ) && self.module.arrays.contains_key(obj_name)
+                        ) && self.has_array_entry(obj_name)
                         {
                             return self
                                 .eval_builtin_method(obj_name, mname, &[])
@@ -1640,7 +1640,7 @@ impl Simulator {
                             // its own signal and should be preferred).
                             let dotted = format!("{}.{}", obj_name, member_name);
                             let has_sep_sig = self.signal_name_to_id.contains_key(dotted.as_str())
-                                || self.signals.contains_key(&dotted);
+                                || self.sig_contains_key(&dotted);
                             if !has_sep_sig {
                                 let base_val = self
                                     .local_stack
@@ -1746,7 +1746,7 @@ impl Simulator {
                     && !self
                         .signal_name_to_id
                         .contains_key(hier.path[0].name.name.as_str())
-                    && !self.signals.contains_key(&hier.path[0].name.name)
+                    && !self.sig_contains_key(&hier.path[0].name.name)
                     && self
                         .local_stack
                         .last()
@@ -1804,9 +1804,9 @@ impl Simulator {
                             let recv = Expression::new(ExprKind::Ident(head), expr.span);
                             let recv_name = self.expr_assoc_name(&recv).or_else(|| {
                                 Self::plain_ident_name(&recv).filter(|name| {
-                                    self.module.dynamic_arrays.contains(name)
+                                    self.has_dynamic_array(name)
                                         || self.has_assoc_entry(name)
-                                        || self.module.arrays.contains_key(name)
+                                        || self.has_array_entry(name)
                                 })
                             });
                             if self.expr_is_string_valued(&recv) || recv_name.is_some() {
@@ -3084,10 +3084,10 @@ impl Simulator {
                     && h.path.len() == 2
                     && base_nm
                         .as_deref()
-                        .is_some_and(|n| !self.module.arrays.contains_key(n))
+                        .is_some_and(|n| !self.has_array_entry(n))
                     && let Some(k) = self.static_fixed_key_from_hier(h)
                 {
-                    let ew = self.module.arrays.get(&k).map(|t| t.2).unwrap_or(1).max(1);
+                    let ew = self.array_bounds_opt(&k).map(|t| t.2).unwrap_or(1).max(1);
                     let iv = self.eval_expr(index);
                     return match iv.to_i64().filter(|_| !iv.has_xz()) {
                         Some(i) => self
@@ -3107,7 +3107,7 @@ impl Simulator {
                 {
                     let nm = base_nm.as_deref().unwrap_or("");
                     if !self.is_associative_array(nm)
-                        && let Some(&(_, _, ew)) = self.module.arrays.get(nm)
+                        && let Some((_, _, ew)) = self.array_bounds_opt(nm)
                     {
                         if self.eval_expr(index).has_xz() {
                             if let Some(v) = self.coll_missing_elem_value(nm) {
@@ -3188,7 +3188,7 @@ impl Simulator {
                 // dimension first and must stay on the existing path.
                 if let ExprKind::Ident(_h) = &expr.kind {
                     let nm = base_nm.as_deref().unwrap_or("");
-                    if !self.module.arrays.contains_key(nm)
+                    if !self.has_array_entry(nm)
                         && (self.signal_name_to_id.contains_key(nm)
                             || self.module.packed_signal_elem_widths.contains_key(nm))
                     {
@@ -3425,7 +3425,7 @@ impl Simulator {
                 // `m[i]` is itself a dynamic array, stored flat under the
                 // instance-scoped row name `<h>#m[i]`.
                 if let Some(row) = self.coll_elem_expr_key(expr) {
-                    if self.module.dynamic_arrays.contains(&row) {
+                    if self.has_dynamic_array(&row) {
                         let j = self.eval_expr(index).to_i64().unwrap_or(0);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
@@ -3486,7 +3486,7 @@ impl Simulator {
                     }
                     // For a queue member, `$` in the index means last-index;
                     // make its bound available (e.g. `instr_list[$]`).
-                    let is_dyn = self.module.dynamic_arrays.contains(&an);
+                    let is_dyn = self.has_dynamic_array(&an);
                     if is_dyn {
                         self.dollar_bound
                             .push((self.get_queue_size(&an) as i64) - 1);
@@ -3523,7 +3523,7 @@ impl Simulator {
                             .to_i64()
                             .is_some_and(|i| i >= 0 && (i as u64) < self.get_queue_size(&an));
                     if in_range {
-                        if let Some(ev) = self.signals.get(&elem_name) {
+                        if let Some(ev) = self.sig_get(&elem_name) {
                             return ev.clone();
                         }
                     }
@@ -3612,7 +3612,7 @@ impl Simulator {
                                     }
                                     return v;
                                 }
-                                if let Some(sv) = self.signals.get(&name) {
+                                if let Some(sv) = self.sig_get(&name) {
                                     return sv.clone();
                                 }
                                 return oob_default_val(self, &base_name, w);
@@ -3625,7 +3625,7 @@ impl Simulator {
                                 let mut oob = false;
                                 for ix in rev_idxs[rev_idxs.len() - split..].iter().rev() {
                                     if split == 1
-                                        && let Some(&(lo, hi, _)) = self.module.arrays.get(pref.as_str())
+                                        && let Some((lo, hi, _)) = self.array_bounds_opt(pref.as_str())
                                     {
                                         if let Some(k) = self.eval_expr(ix).to_index()
                                             && (lo.min(hi)..=lo.max(hi)).contains(&k)
@@ -3652,7 +3652,7 @@ impl Simulator {
                                 }
                                 let rem = rev_idxs.len() - split;
                                 if rem == 2 && let Some(&(rows, cols, w)) = self.module.arrays_2d.get(pref.as_str()) {
-                                    let dyn_outer = self.module.dynamic_arrays.contains(pref.as_str());
+                                    let dyn_outer = self.has_dynamic_array(pref.as_str());
                                     if dyn_outer {
                                         self.dollar_bound.push(self.get_queue_size(&pref) as i64 - 1);
                                     }
@@ -3680,7 +3680,7 @@ impl Simulator {
                                         }
                                         return v;
                                     }
-                                    if let Some(sv) = self.signals.get(&elem_name) {
+                                    if let Some(sv) = self.sig_get(&elem_name) {
                                         return sv.clone();
                                     }
                                     return oob_default_val(self, &pref, w);
@@ -3711,7 +3711,7 @@ impl Simulator {
                                         }
                                         return v;
                                     }
-                                    if let Some(sv) = self.signals.get(&elem_name) {
+                                    if let Some(sv) = self.sig_get(&elem_name) {
                                         return sv.clone();
                                     }
                                     return oob_default_val(self, &pref, w);
@@ -3732,7 +3732,7 @@ impl Simulator {
                             // §7.10.1: in the row select of a queue of
                             // fixed-size rows (`q[$][1]`), `$` is the queue's
                             // last index.
-                            let queue_rows = self.module.dynamic_arrays.contains(&*name);
+                            let queue_rows = self.has_dynamic_array(&*name);
                             if queue_rows {
                                 self.dollar_bound
                                     .push(self.get_queue_size(&name) as i64 - 1);
@@ -3789,7 +3789,7 @@ impl Simulator {
                                 }
                                 return v;
                             }
-                            if let Some(sv) = self.signals.get(&elem_name) {
+                            if let Some(sv) = self.sig_get(&elem_name) {
                                 return sv.clone();
                             }
                             return oob_2d(self);
@@ -3890,18 +3890,18 @@ impl Simulator {
                     // A bare name inside a SUBMODULE process resolves under
                     // the process's instance scope (name_resolve_hint), like
                     // scalar reads/writes already do.
-                    if !self.module.arrays.contains_key(&*name) && !self.is_associative_array(&name)
+                    if !self.has_array_entry(&*name) && !self.is_associative_array(&name)
                     {
                         if let Some(scoped) = self.hint_scoped(&name) {
-                            if self.module.arrays.contains_key(&scoped)
+                            if self.has_array_entry(&scoped)
                                 || self.is_associative_array(&scoped)
                             {
                                 name = std::borrow::Cow::Owned(scoped);
                             }
                         }
                     }
-                    if (self.module.arrays.contains_key(&*name)
-                        || self.module.dynamic_arrays.contains(&*name)
+                    if (self.has_array_entry(&*name)
+                        || self.has_dynamic_array(&*name)
                         || self.is_associative_array(&name)
                         || self.is_per_spec_dynamic_static(&name))
                         // §23.9 / §8.10: `str[0]` on a scalar `string str`
@@ -3918,7 +3918,7 @@ impl Simulator {
                         // element read like `info.addr[0]` returns X because
                         // the enum arm exits before reaching the dynamic-array
                         // signal lookup below.
-                        if self.module.dynamic_arrays.contains(&*name) {
+                        if self.has_dynamic_array(&*name) {
                             // fall through to the element lookup below
                         }
                         // Per-spec storage key for STATIC collection properties
@@ -3932,12 +3932,12 @@ impl Simulator {
                             return self.assoc_read_expr(&name, &store_name, index, ctx_width);
                         }
                         // Array element access: look up signal "name[idx]"
-                        if self.module.dynamic_arrays.contains(&*name) {
+                        if self.has_dynamic_array(&*name) {
                             self.dollar_bound
                                 .push((self.get_queue_size(&store_name) as i64) - 1);
                         }
                         let idx_val = self.eval_expr(index);
-                        if self.module.dynamic_arrays.contains(&*name) {
+                        if self.has_dynamic_array(&*name) {
                             self.dollar_bound.pop();
                         }
                         return self.coll_elem_read(&name, &store_name, idx_val, ctx_width);
@@ -4241,15 +4241,12 @@ impl Simulator {
                     };
                     if let Some(base) = base {
                         if !self.signal_name_to_id.contains_key(base.as_ref())
-                            && !self.signals.contains_key(&*base)
+                            && !self.sig_contains_key(&*base)
                         {
                             // §11.5.1: an x/z index reads an all-x element,
                             // sized from the array's element width.
                             let Some(i) = self.eval_expr(index).to_index() else {
-                                let ew = self
-                                    .module
-                                    .arrays
-                                    .get(base.as_ref())
+                                let ew = self.array_bounds_opt(base.as_ref())
                                     .map(|a| a.2)
                                     .or_else(|| self.assoc_elem_width(base.as_ref()))
                                     .unwrap_or(ctx_width.max(1));
@@ -4268,7 +4265,7 @@ impl Simulator {
                             // is an out-of-range read: x at the element
                             // width (the bit-select fallback below made it
                             // a 1-bit x that a store zero-extended).
-                            if let Some(ew) = self.module.arrays.get(base.as_ref()).map(|a| a.2) {
+                            if let Some(ew) = self.array_bounds_opt(base.as_ref()).map(|a| a.2) {
                                 return Value::new(ew.max(1));
                             }
                         }
@@ -4339,8 +4336,8 @@ impl Simulator {
                 // Unpacked array slice: concatenate elements
                 if let ExprKind::Ident(hier) = &expr.kind {
                     let name = self.resolve_hier_name(hier);
-                    if let Some(&(arr_lo, arr_hi, elem_w)) = self.module.arrays.get(&*name) {
-                        let is_dyn = self.module.dynamic_arrays.contains(&*name);
+                    if let Some((arr_lo, arr_hi, elem_w)) = self.array_bounds_opt(&*name) {
+                        let is_dyn = self.has_dynamic_array(&*name);
                         let upper_bound: i64 = if is_dyn {
                             (self.get_queue_size(&name) as i64) - 1
                         } else {
@@ -4701,9 +4698,9 @@ impl Simulator {
                 if Self::is_parenless_zero_arg_builtin(&member.name) {
                     let recv_name = self.expr_assoc_name(recv).or_else(|| {
                         Self::plain_ident_name(recv).filter(|name| {
-                            self.module.dynamic_arrays.contains(name)
+                            self.has_dynamic_array(name)
                                 || self.has_assoc_entry(name)
-                                || self.module.arrays.contains_key(name)
+                                || self.has_array_entry(name)
                         })
                     });
                     if self.expr_is_string_valued(recv) || recv_name.is_some() {

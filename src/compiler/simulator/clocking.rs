@@ -283,7 +283,7 @@ impl Simulator {
         if self.signal_name_to_id.contains_key(net) {
             return None;
         }
-        let &(lo, hi, _) = self.module.arrays.get(net)?;
+        let (lo, hi, _) = self.array_bounds_opt(net)?;
         Some((lo..=hi).map(|i| (i, format!("{}[{}]", net, i))).collect())
     }
 
@@ -1512,7 +1512,7 @@ impl Simulator {
         (self.module.struct_members.contains_key(&q)
             || self.module.var_decl_types.contains_key(&q)
             || self.signal_name_to_id.contains_key(q.as_str())
-            || self.signals.contains_key(&q))
+            || self.sig_contains_key(&q))
         .then_some(q)
     }
 

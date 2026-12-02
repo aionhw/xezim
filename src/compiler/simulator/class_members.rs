@@ -812,7 +812,7 @@ impl Simulator {
         // frame marker) and shadows a same-named class member; it must not
         // be lifted to the object's storage. The array-row test keeps the
         // marker probe off the common path.
-        if self.module.arrays.contains_key(name)
+        if self.has_array_entry(name)
             && let Some(frame) = self.local_stack.last()
             && frame.contains_key(&format!("\u{1}array_formal:{name}"))
         {
@@ -1861,7 +1861,7 @@ impl Simulator {
                 ExprKind::Ident(h) => Some(self.resolve_hier_name(h).into_owned()),
                 _ => None,
             })
-            && (self.module.dynamic_arrays.contains(&dst) || self.is_associative_array(&dst))
+            && (self.has_dynamic_array(&dst) || self.is_associative_array(&dst))
             && let Some(src) = self.indexed_coll_name(rvalue)
         {
             if src == dst {
@@ -2048,7 +2048,7 @@ impl Simulator {
             return Some(key);
         }
         if let Some(n) = self.flat_member_name(e)
-            && (self.module.dynamic_arrays.contains(&n)
+            && (self.has_dynamic_array(&n)
                 || self.has_assoc_entry(&n)
                 || self.is_existing_row(&n)
                 || (self.struct_colls_possible() && self.ensure_struct_member_coll(&n)))
@@ -3612,8 +3612,7 @@ impl Simulator {
             if let Some(&id) = self.signal_name_to_id.get(key) {
                 return self.signal_table[id].to_u64().map(|h| h as usize);
             }
-            self.signals
-                .get(key)
+            self.sig_get(key)
                 .and_then(|v| v.to_u64())
                 .map(|h| h as usize)
         };
@@ -5112,7 +5111,7 @@ impl Simulator {
             .last()
             .is_some_and(|m| m.contains_key(prefix))
             || self.signal_name_to_id.contains_key(prefix)
-            || self.signals.contains_key(prefix)
+            || self.sig_contains_key(prefix)
         {
             return None;
         }

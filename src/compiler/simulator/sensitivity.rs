@@ -2619,8 +2619,8 @@ impl Simulator {
                 let name = Self::resolve_hier_name_static(hier, &self.module);
                 let scoped = scope_hint.map(|sc| format!("{sc}.{name}"));
                 let unpacked = |name: &str| {
-                    self.module.arrays.contains_key(name)
-                        || self.module.dynamic_arrays.contains(name)
+                    self.has_array_entry(name)
+                        || self.has_dynamic_array(name)
                         || self.has_assoc_entry(name)
                 };
                 if unpacked(&name) || scoped.as_deref().is_some_and(unpacked) {
@@ -3558,8 +3558,8 @@ impl Simulator {
     }
 
     fn event_struct_collection(&self, name: &str) -> bool {
-        self.module.dynamic_arrays.contains(name)
-            || self.module.queue_vars.contains(name)
+        self.has_dynamic_array(name)
+            || self.has_queue_var(name)
             || self.has_assoc_entry(name)
     }
 
@@ -3877,7 +3877,7 @@ impl Simulator {
                             // literal index resolves here; a variable index
                             // keeps the old base-name behavior.
                             let bn = self.resolve_hier_name(bh);
-                            if self.module.arrays.contains_key(&*bn) {
+                            if self.has_array_entry(&*bn) {
                                 out.push(Sensitivity {
                                     signal_name: format!("{}[{}]", bn, value.replace('_', "")),
                                     edge,
@@ -4012,7 +4012,7 @@ impl Simulator {
                         // snitch driver stall: every wait degenerated to a
                         // same-time yield and the run never left time 0).
                         if !self.signal_name_to_id.contains_key(sig.as_ref())
-                            && !self.signals.contains_key(&*sig)
+                            && !self.sig_contains_key(&*sig)
                         {
                             let raw = segs.join(".");
                             if let Some(resolved) = self.resolve_sens_name_via_handles(&raw) {
@@ -4037,7 +4037,7 @@ impl Simulator {
                         // the armed snapshot (the non-trivial-expression
                         // machinery).
                         if !self.signal_name_to_id.contains_key(sig.as_ref())
-                            && !self.signals.contains_key(&*sig)
+                            && !self.sig_contains_key(&*sig)
                         {
                             if let Some((base, _off, _w)) = self.packed_leaf_of_hier(&sig) {
                                 out.push(Sensitivity {
@@ -4993,8 +4993,8 @@ impl Simulator {
     /// Number of unpacked dimensions of the array named `bn` (0 when it is
     /// not a fixed-size unpacked array: a vector, a collection, unknown).
     pub(super) fn unpacked_dims_of(&self, bn: &str) -> usize {
-        if self.module.queue_vars.contains(bn)
-            || self.module.dynamic_arrays.contains(bn)
+        if self.has_queue_var(bn)
+            || self.has_dynamic_array(bn)
             || self.has_assoc_entry(bn)
         {
             return 0;
@@ -5005,7 +5005,7 @@ impl Simulator {
         if self.module.arrays_2d.contains_key(bn) {
             return 2;
         }
-        if self.module.arrays.contains_key(bn) || self.array_first_id.contains_key(bn) {
+        if self.has_array_entry(bn) || self.array_first_id.contains_key(bn) {
             return 1;
         }
         0

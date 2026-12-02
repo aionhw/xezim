@@ -973,9 +973,9 @@ impl Simulator {
                                 && !self.module.assoc_key_type_names.contains_key(parent)
                     }
                     None => {
-                        self.module.dynamic_arrays.contains(parent)
-                            || self.module.queue_vars.contains(parent)
-                            || self.module.arrays.contains_key(parent)
+                        self.has_dynamic_array(parent)
+                            || self.has_queue_var(parent)
+                            || self.has_array_entry(parent)
                             || self.module.arrays_nd.contains_key(parent)
                             || self.module.arrays_2d.contains_key(parent)
                     }
@@ -1105,8 +1105,8 @@ impl Simulator {
         let Some(base) = name.strip_suffix(".size") else {
             return false;
         };
-        self.module.dynamic_arrays.contains(base)
-            || self.module.queue_vars.contains(base)
+        self.has_dynamic_array(base)
+            || self.has_queue_var(base)
             || self.coll_shape_at(base).is_some_and(|(shape, depth)| {
                 matches!(shape.dims.get(depth), Some(Dim::Dyn | Dim::Queue))
             })

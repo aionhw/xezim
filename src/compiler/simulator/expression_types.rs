@@ -1458,7 +1458,7 @@ impl Simulator {
         }
         // Module-scope / procedural-block locals live in the legacy
         // `signals` map (no signal id).
-        if let Some(v) = self.signals.get(name) {
+        if let Some(v) = self.sig_get(name) {
             return v.to_u64().map(|h| h as usize);
         }
         None

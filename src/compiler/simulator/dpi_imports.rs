@@ -867,7 +867,7 @@ impl Simulator {
     /// dynamic array or queue (0 .. size-1, empty when size is 0), or any
     /// other expression as a one-element array.
     fn dpi_is_known_open_array(&self, name: &str) -> bool {
-        self.module.arrays.contains_key(name)
+        self.has_array_entry(name)
             || self.dpi_multi_dim_shape(name).is_some()
             || self.dpi_open_array_live_size(name).is_some()
     }
@@ -944,7 +944,7 @@ impl Simulator {
             // A dynamic array or queue also has a `module.arrays` entry, but
             // its range is storage capacity: the live size bounds it.
             let live = self.dpi_open_array_live_size(&name);
-            if let Some((lo, hi, elem_w)) = self.module.arrays.get(&name).copied() {
+            if let Some((lo, hi, elem_w)) = self.array_bounds_opt(&name) {
                 let hi = live.map_or(hi, |n| lo + n as i64 - 1);
                 let mut out = Vec::with_capacity((hi - lo + 1).max(0) as usize);
                 // Compact-resolver fast path: if the array is in
@@ -960,8 +960,7 @@ impl Simulator {
                         let vv = if let Some(&id) = self.signal_name_to_id.get(elem_name.as_str()) {
                             self.signal_table[id].clone()
                         } else {
-                            self.signals
-                                .get(&elem_name)
+                            self.sig_get(&elem_name)
                                 .cloned()
                                 .unwrap_or_else(|| Value::zero(elem_w.max(1) as u32))
                         };
@@ -1088,14 +1087,12 @@ impl Simulator {
     /// The element count of a dynamic array or queue actual; None for a
     /// fixed-size array.
     pub(super) fn dpi_open_array_live_size(&self, name: &str) -> Option<u64> {
-        let is_fixed = self.module.arrays.contains_key(name)
-            && !self.module.dynamic_arrays.contains(name)
-            && !self.module.queue_vars.contains(name);
+        let is_fixed = self.has_array_entry(name)
+            && !self.has_dynamic_array(name)
+            && !self.has_queue_var(name);
         (!is_fixed
-            && (self.module.dynamic_arrays.contains(name)
-                || self
-                    .signals
-                    .contains_key(&Self::name_with_suffix(name, ".size"))))
+            && (self.has_dynamic_array(name)
+                || self.sig_contains_key(&Self::name_with_suffix(name, ".size"))))
         .then(|| self.get_queue_size(name))
     }
 
@@ -1116,7 +1113,7 @@ impl Simulator {
                 return;
             }
             let live = self.dpi_open_array_live_size(&name);
-            if let Some((lo, hi, elem_w)) = self.module.arrays.get(&name).copied() {
+            if let Some((lo, hi, elem_w)) = self.array_bounds_opt(&name) {
                 let hi = live.map_or(hi, |n| lo + n as i64 - 1);
                 let elem_w = elem_w.max(1) as u32;
                 let fit = |v: &Value| {
@@ -1158,11 +1155,11 @@ impl Simulator {
                         if self.signed_signals.contains(&elem_name) {
                             val.is_signed = true;
                         }
-                        let changed = self.signals.get(&elem_name).is_none_or(|p| *p != val);
+                        let changed = self.sig_get(&elem_name).is_none_or(|p| *p != val);
                         if changed {
                             self.mark_dirty(&elem_name);
                         }
-                        self.signals.insert(elem_name, val);
+                        self.sig_insert(elem_name, val);
                     }
                 }
                 return;

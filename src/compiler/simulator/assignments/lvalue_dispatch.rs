@@ -172,7 +172,7 @@ impl Simulator {
                 }
                 if let ExprKind::Ident(h) = &base.kind {
                     let qn = self.resolve_hier_name(h);
-                    if self.module.queue_vars.contains(&*qn) {
+                    if self.has_queue_var(&*qn) {
                         let name = qn.into_owned();
                         if self.prepare_sequence_write(&name, &iv).is_none() {
                             return false;
@@ -337,13 +337,13 @@ impl Simulator {
                     .is_some_and(|l| l.contains_key(&head));
                 let dotted = format!("{}.{}", head, field);
                 let dotted_signal = self.signal_name_to_id.contains_key(dotted.as_str())
-                    || self.signals.contains_key(&dotted);
+                    || self.sig_contains_key(&dotted);
                 if !is_local && !dotted_signal {
                     // §23.7: `<top>.<sig>` from a class method writes the top
                     // module's own variable (silently dropped before).
                     if head == self.module.name
                         && (self.signal_name_to_id.contains_key(field.as_str())
-                            || self.signals.contains_key(&field))
+                            || self.sig_contains_key(&field))
                     {
                         self.set_signal_value_by_name(&dotted, val.clone());
                         return true;
@@ -1106,7 +1106,7 @@ impl Simulator {
                     // there too; writing that copy loses the write at the next
                     // sync while every read uses the table (#568, §10.4.1).
                     if !self.signal_name_to_id.contains_key(dotted_name.as_str())
-                        && let Some(existing_val) = self.signals.get(&dotted_name).cloned()
+                        && let Some(existing_val) = self.sig_get(&dotted_name).cloned()
                     {
                         let w = existing_val.width;
                         let is_real =
@@ -1128,7 +1128,7 @@ impl Simulator {
                         if changed {
                             self.mark_dirty(&dotted_name);
                         }
-                        self.signals.insert(dotted_name, resized);
+                        self.sig_insert(dotted_name, resized);
                         return changed;
                     }
                 }
@@ -1235,11 +1235,11 @@ impl Simulator {
                     }
                 };
                 resized.is_signed = self.signed_signals.contains(&*name);
-                let changed = self.signals.get(&*name).is_none_or(|p| *p != resized);
+                let changed = self.sig_get(&*name).is_none_or(|p| *p != resized);
                 if changed {
                     self.mark_dirty(&name);
                 }
-                self.signals.insert(name.to_string(), resized.clone());
+                self.sig_insert(name.to_string(), resized.clone());
                 if self.has_any_assoc_arrays() && name.contains("].") {
                     self.mark_struct_coll_owner_present(&name);
                 }
@@ -1250,16 +1250,16 @@ impl Simulator {
                     eprintln!(
                         "[A1DBG] whole-name write name={:?} in_arrays={} hint={:?}",
                         name,
-                        self.module.arrays.contains_key(&*name),
+                        self.has_array_entry(&*name),
                         self.name_resolve_hint.borrow().clone()
                     );
                 }
-                if let Some((lo, hi, elem_width)) = self.module.arrays.get(&*name).cloned() {
+                if let Some((lo, hi, elem_width)) = self.array_bounds_opt(&*name) {
                     let num_elements = (resized.width / elem_width) as usize;
                     // For queues/dynamic arrays, we update the size
                     let is_dynamic = hi < lo || hi == 63 && lo == 0; // simplistic check for [lo:hi] vs []/[$]
                     if is_dynamic {
-                        self.signals.insert(
+                        self.sig_insert(
                             format!("{}.size", name),
                             Value::from_u64(num_elements as u64, 32),
                         );
@@ -1269,7 +1269,7 @@ impl Simulator {
                             + (elem_width as usize - 1);
                         let r = (num_elements - 1 - i) * elem_width as usize;
                         let elem_val = resized.range_select(l, r);
-                        self.signals.insert(format!("{}[{}]", name, i), elem_val);
+                        self.sig_insert(format!("{}[{}]", name, i), elem_val);
                     }
                 }
 
@@ -1397,7 +1397,7 @@ impl Simulator {
                         .unwrap_or(0)
                         > 1;
                     let is_ascending = self.module.ascending_packed.contains_key(&*nm);
-                    let is_unpacked = self.module.arrays.contains_key(&*nm);
+                    let is_unpacked = self.has_array_entry(&*nm);
                     if !is_multi_d && !is_ascending && !is_unpacked {
                         if let Some(&(dl, dr)) = self
                             .module
@@ -1554,7 +1554,7 @@ impl Simulator {
                 // Unpacked array slice assignment: copy element-by-element
                 if let ExprKind::Ident(hier) = &expr.kind {
                     let name = self.resolve_hier_name(hier);
-                    if let Some(&(arr_lo, arr_hi, elem_w)) = self.module.arrays.get(&*name) {
+                    if let Some((arr_lo, arr_hi, elem_w)) = self.array_bounds_opt(&*name) {
                         let count = msb + 1 - lsb;
                         let descending = self.module.descending_arrays.contains(&*name);
                         let mut changed = false;
@@ -1686,7 +1686,7 @@ impl Simulator {
                                     }
                                 }
                             }
-                            if changed || !self.signals.contains_key(&element_name) {
+                            if changed || !self.sig_contains_key(&element_name) {
                                 self.set_signal_value_by_name(&element_name, current);
                             }
                             return changed;
@@ -1737,7 +1737,7 @@ impl Simulator {
                     } => {
                         if let ExprKind::Ident(hier) = &arr_expr.kind {
                             let name = self.resolve_hier_name(hier);
-                            if self.module.arrays.contains_key(&*name) {
+                            if self.has_array_entry(&*name) {
                                 // §7.4.6, §11.5.1: SIGNED index (invalid/x/z discards write).
                                 let Some(idx) = self.eval_expr(index).to_index() else {
                                     return false;
@@ -1907,7 +1907,7 @@ impl Simulator {
                                         return changed;
                                     }
                                 }
-                                if let Some(cur_sig) = self.signals.get(&root).cloned() {
+                                if let Some(cur_sig) = self.sig_get(&root).cloned() {
                                     let total_w = cur_sig.width as usize;
                                     let lo = (field_off as usize) + lsb;
                                     let hi = (field_off as usize)
@@ -1923,7 +1923,7 @@ impl Simulator {
                                             }
                                         }
                                         if changed {
-                                            self.signals.insert(root.clone(), nv);
+                                            self.sig_insert(root.clone(), nv);
                                             self.mark_dirty(&root);
                                         }
                                         return changed;
@@ -1950,9 +1950,7 @@ impl Simulator {
                                 .and_then(|v| v.to_u64())
                                 .map(|h| h as usize)
                                 .filter(|&h| h != 0);
-                            let from_sig = self
-                                .signals
-                                .get(&root)
+                            let from_sig = self.sig_get(&root)
                                 .and_then(|v| v.to_u64())
                                 .map(|h| h as usize)
                                 .filter(|&h| h != 0);
@@ -2049,10 +2047,10 @@ impl Simulator {
                     }
                     // signals slow-path
                     let name = self.resolve_hier_name(hier);
-                    if let Some(cur) = self.signals.get(&*name) {
+                    if let Some(cur) = self.sig_get(&*name) {
                         let changed = Self::range_store_differs(cur, lsb, msb, val);
                         if changed {
-                            if let Some(cur) = self.signals.get_mut(&*name) {
+                            if let Some(cur) = self.sig_get_mut(&*name) {
                                 Self::range_store(cur, lsb, msb, val);
                             }
                             self.mark_dirty(&name);
@@ -2147,7 +2145,7 @@ impl Simulator {
                                     }
                                 }
                                 // signals slow-path
-                                if let Some(cur_sig) = self.signals.get(&*base_name).cloned() {
+                                if let Some(cur_sig) = self.sig_get(&*base_name).cloned() {
                                     let total_w = cur_sig.width as usize;
                                     let lo = (field_off as usize) + lsb;
                                     let hi = (field_off as usize)
@@ -2163,7 +2161,7 @@ impl Simulator {
                                             }
                                         }
                                         if changed {
-                                            self.signals.insert(base_name.to_string(), nv);
+                                            self.sig_insert(base_name.to_string(), nv);
                                             self.mark_dirty(&base_name);
                                         }
                                         return changed;
@@ -2250,7 +2248,7 @@ impl Simulator {
                                     return changed;
                                 }
                             }
-                            if let Some(cur_sig) = self.signals.get(&*arr_name).cloned() {
+                            if let Some(cur_sig) = self.sig_get(&*arr_name).cloned() {
                                 let total_w = cur_sig.width as usize;
                                 if hi < total_w {
                                     let mut nv = cur_sig.clone();
@@ -2263,7 +2261,7 @@ impl Simulator {
                                         }
                                     }
                                     if changed {
-                                        self.signals.insert(arr_name.to_string(), nv);
+                                        self.sig_insert(arr_name.to_string(), nv);
                                         self.mark_dirty(&arr_name);
                                     }
                                     return changed;
@@ -2588,8 +2586,8 @@ impl Simulator {
                             // read 0). Resolve the container through `this`
                             // before gating.
                             let registered = |s: &Self, c: &str| {
-                                s.module.dynamic_arrays.contains(c)
-                                    || s.module.arrays.contains_key(c)
+                                s.has_dynamic_array(c)
+                                    || s.has_array_entry(c)
                                     || s.has_assoc_entry(c)
                             };
                             let (cont_s, flat_s) = if registered(self, cont) {
@@ -2882,7 +2880,7 @@ impl Simulator {
                                 .last()
                                 .is_some_and(|m| m.contains_key(&cls))
                             && !self.signal_name_to_id.contains_key(cls.as_str())
-                            && !self.signals.contains_key(&cls)
+                            && !self.sig_contains_key(&cls)
                             && self.class_static_set(&cls, &member.name, val.clone())
                         {
                             return true;
@@ -2894,7 +2892,7 @@ impl Simulator {
                                 .last()
                                 .is_some_and(|m| m.contains_key(&cls))
                             && !self.signal_name_to_id.contains_key(cls.as_str())
-                            && !self.signals.contains_key(&cls)
+                            && !self.sig_contains_key(&cls)
                             && let Some((base, sig)) = self.scope_prefix_spec(&cls)
                         {
                             let saved = self.current_spec.replace((base.clone(), sig));
@@ -2921,8 +2919,8 @@ impl Simulator {
                 // formal whose actual was never pre-touched) has no such key
                 // and correctly falls through to the whole-struct arm.
                 if let Some(flat) = self.flat_member_name(lhs) {
-                    if flat.contains('.') && self.signals.contains_key(flat.as_str()) {
-                        let prev = self.signals.get(flat.as_str()).cloned();
+                    if flat.contains('.') && self.sig_contains_key(flat.as_str()) {
+                        let prev = self.sig_get(flat.as_str()).cloned();
                         let fitted = match prev.as_ref() {
                             Some(p) if p.is_real && !val.is_real => Value::from_f64(val.to_f64()),
                             Some(p) if !p.is_real && !val.is_real => val.resize_for_assign(p.width),
@@ -2933,7 +2931,7 @@ impl Simulator {
                             _ => val.clone(),
                         };
                         let changed = prev.as_ref() != Some(&fitted);
-                        self.signals.insert(flat, fitted);
+                        self.sig_insert(flat, fitted);
                         return changed;
                     }
                 }

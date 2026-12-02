@@ -890,6 +890,381 @@ impl Simulator {
         self.assoc_table(name).is_some()
     }
 
+    /// Parse a top-level slotted class queue or dynamic array `<handle>#<member>`
+    /// into `(handle, coll_slot, elem_width, max_size, is_signed, is_queue)`.
+    #[inline]
+    pub(super) fn parse_class_seq_slot(
+        &self,
+        name: &str,
+    ) -> Option<(usize, u16, u32, Option<u32>, bool, bool)> {
+        let (handle, slot) = self.parse_class_coll_slot(name)?;
+        let def = &self.heap[handle].as_deref()?.layout.as_deref()?.coll_slots[slot as usize];
+        match def.kind {
+            CollSlotKind::Queue {
+                elem_width,
+                max_size,
+                is_signed,
+            } => Some((
+                handle,
+                slot,
+                elem_width,
+                max_size.map(|m| m as u32),
+                is_signed,
+                true,
+            )),
+            CollSlotKind::DynArray {
+                elem_width,
+                is_signed,
+            } => Some((handle, slot, elem_width, None, is_signed, false)),
+            _ => None,
+        }
+    }
+
+    /// Parse a top-level slotted class 1-D fixed array `<handle>#<member>`
+    /// into `(handle, coll_slot, lo, hi, elem_width)`.
+    #[inline]
+    pub(super) fn parse_class_fixed_slot(
+        &self,
+        name: &str,
+    ) -> Option<(usize, u16, i64, i64, u32)> {
+        let (handle, slot) = self.parse_class_coll_slot(name)?;
+        let def = &self.heap[handle].as_deref()?.layout.as_deref()?.coll_slots[slot as usize];
+        match def.kind {
+            CollSlotKind::Fixed1D {
+                lo,
+                hi,
+                elem_width,
+                ..
+            } => Some((handle, slot, lo, hi, elem_width)),
+            _ => None,
+        }
+    }
+
+    /// Parse `<handle>#<member>.size` for a slotted class queue/dynamic array.
+    #[inline]
+    pub(super) fn parse_class_seq_size(&self, name: &str) -> Option<(usize, u16)> {
+        let base = name.strip_suffix(".size")?;
+        let (handle, slot, ..) = self.parse_class_seq_slot(base)?;
+        Some((handle, slot))
+    }
+
+    /// Return the authoritative sequence length for `name` when `name` is a
+    /// slotted class queue/dynamic array or has a `<name>.size` entry in `signals`.
+    #[inline]
+    pub(super) fn seq_size_opt(&self, name: &str) -> Option<u64> {
+        if let Some((h, slot, ..)) = self.parse_class_seq_slot(name) {
+            return Some(self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64));
+        }
+        self.signals
+            .get(&Self::name_with_suffix(name, ".size"))
+            .and_then(|v| v.to_u64())
+    }
+
+    /// Parse `<handle>#<member>[<idx>]` for a slotted class 1-D sequence or fixed array.
+    #[inline]
+    pub(super) fn parse_class_seq_or_fixed_elem(
+        &self,
+        name: &str,
+    ) -> Option<(usize, u16, bool, i64, i64, i64, u32)> {
+        if !name.ends_with(']') || !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let open = name.find('[')?;
+        let base = &name[..open];
+        let idx_str = &name[open + 1..name.len() - 1];
+        if idx_str.is_empty()
+            || idx_str
+                .as_bytes()
+                .iter()
+                .any(|&b| b == b'[' || b == b']' || b == b'.')
+        {
+            return None;
+        }
+        let idx = idx_str.parse::<i64>().ok()?;
+        let (handle, slot) = self.parse_class_coll_slot(base)?;
+        let def = &self.heap[handle].as_deref()?.layout.as_deref()?.coll_slots[slot as usize];
+        match def.kind {
+            CollSlotKind::Queue { elem_width, .. } | CollSlotKind::DynArray { elem_width, .. } => {
+                if idx >= 0 {
+                    Some((handle, slot, false, 0, i64::MAX, idx, elem_width))
+                } else {
+                    None
+                }
+            }
+            CollSlotKind::Fixed1D {
+                lo,
+                hi,
+                elem_width,
+                ..
+            } => {
+                if idx >= lo && idx <= hi {
+                    Some((handle, slot, true, lo, hi, idx, elem_width))
+                } else {
+                    None
+                }
+            }
+            CollSlotKind::Assoc { .. } => None,
+        }
+    }
+
+    /// Drop-in replacement for `self.module.queue_vars.contains(name)`.
+    #[inline]
+    pub(super) fn has_queue_var(&self, name: &str) -> bool {
+        self.module.queue_vars.contains(name)
+            || self
+                .parse_class_seq_slot(name)
+                .is_some_and(|(_, _, _, _, _, is_q)| is_q)
+    }
+
+    /// Drop-in replacement for `self.module.dynamic_arrays.contains(name)`.
+    #[inline]
+    pub(super) fn has_dynamic_array(&self, name: &str) -> bool {
+        self.module.dynamic_arrays.contains(name) || self.parse_class_seq_slot(name).is_some()
+    }
+
+    #[inline]
+    pub(super) fn slotted_array_bounds(&self, name: &str) -> Option<(i64, i64, u32)> {
+        let (handle, slot) = self.parse_class_coll_slot(name)?;
+        let def = &self.heap[handle].as_deref()?.layout.as_deref()?.coll_slots[slot as usize];
+        match def.kind {
+            CollSlotKind::Queue { elem_width, .. } | CollSlotKind::DynArray { elem_width, .. } => {
+                Some((0, 63, elem_width))
+            }
+            CollSlotKind::Fixed1D {
+                lo,
+                hi,
+                elem_width,
+                ..
+            } => Some((lo, hi, elem_width)),
+            CollSlotKind::Assoc { .. } => None,
+        }
+    }
+
+    /// Drop-in replacement for `self.module.arrays.contains_key(name)`.
+    #[inline]
+    pub(super) fn has_array_entry(&self, name: &str) -> bool {
+        self.module.arrays.contains_key(name) || self.slotted_array_bounds(name).is_some()
+    }
+
+    /// Drop-in replacement for `self.module.arrays.get(name).copied()`.
+    #[inline]
+    pub(super) fn array_bounds_opt(&self, name: &str) -> Option<(i64, i64, u32)> {
+        self.module
+            .arrays
+            .get(name)
+            .copied()
+            .or_else(|| self.slotted_array_bounds(name))
+    }
+
+    /// Width of a slotted class 1-D fixed-array element (`<handle>#<member>[i]`).
+    #[inline]
+    pub(super) fn slotted_elem_width(&self, name: &str) -> Option<u32> {
+        let (_, _, is_fixed, _, _, _, elem_width) = self.parse_class_seq_or_fixed_elem(name)?;
+        is_fixed.then_some(elem_width)
+    }
+
+    /// Read from `self.signals`, transparently serving elements of slotted
+    /// per-object sequences and 1-D fixed arrays from `ClassInstance::collections`.
+    #[inline]
+    pub(super) fn sig_get(&self, name: &str) -> Option<&Value> {
+        if !name.as_bytes().contains(&b'#') {
+            return self.signals.get(name);
+        }
+        if let Some((handle, slot, is_fixed, lo, _, idx, _)) =
+            self.parse_class_seq_or_fixed_elem(name)
+        {
+            let inst = self.heap[handle].as_deref()?;
+            if is_fixed {
+                if let Some((_, elems)) = inst.fixed_coll(slot) {
+                    return elems.get((idx - lo) as usize);
+                }
+                return match &inst.layout.as_deref()?.coll_slots[slot as usize].kind {
+                    CollSlotKind::Fixed1D { fill, .. } => Some(fill),
+                    _ => None,
+                };
+            }
+            return inst.seq_coll(slot)?.get(idx as usize);
+        }
+        self.signals.get(name)
+    }
+
+    #[inline]
+    pub(super) fn sig_get_mut(&mut self, name: &str) -> Option<&mut Value> {
+        if !name.as_bytes().contains(&b'#') {
+            return self.signals.get_mut(name);
+        }
+        if let Some((handle, slot, is_fixed, lo, hi, idx, _)) =
+            self.parse_class_seq_or_fixed_elem(name)
+        {
+            let inst = self.heap[handle].as_deref_mut()?;
+            if is_fixed {
+                let len = (hi - lo + 1) as usize;
+                let fill = match &inst.layout.as_deref()?.coll_slots[slot as usize].kind {
+                    CollSlotKind::Fixed1D { fill, .. } => fill.clone(),
+                    _ => return None,
+                };
+                let elems = inst.fixed_coll_or_init(slot, lo, len, &fill);
+                return elems.get_mut((idx - lo) as usize);
+            }
+            return inst.seq_coll_mut(slot)?.get_mut(idx as usize);
+        }
+        self.signals.get_mut(name)
+    }
+
+    #[inline]
+    pub(super) fn sig_insert(&mut self, name: String, val: Value) -> Option<Value> {
+        if !name.as_bytes().contains(&b'#') {
+            return self.signals.insert(name, val);
+        }
+        if let Some(base) = name.strip_suffix(".size")
+            && self.parse_class_seq_slot(base).is_some()
+        {
+            let base = base.to_string();
+            let sz = val.to_u64().unwrap_or(0);
+            self.set_queue_size(&base, sz);
+            return None;
+        }
+        if let Some((handle, slot, is_fixed, lo, hi, idx, elem_width)) =
+            self.parse_class_seq_or_fixed_elem(&name)
+        {
+            if let Some((_, rest)) = name.split_once('#') {
+                let member = rest.split('[').next().unwrap_or(rest);
+                note_store_write(name_bit(member));
+            }
+            let inst = self.heap[handle].as_deref_mut()?;
+            if is_fixed {
+                let len = (hi - lo + 1) as usize;
+                let fill = match &inst.layout.as_deref()?.coll_slots[slot as usize].kind {
+                    CollSlotKind::Fixed1D { fill, .. } => fill.clone(),
+                    _ => return None,
+                };
+                let elems = inst.fixed_coll_or_init(slot, lo, len, &fill);
+                let i = (idx - lo) as usize;
+                return Some(std::mem::replace(&mut elems[i], val));
+            }
+            let seq = inst.seq_coll_or_default(slot);
+            let i = idx as usize;
+            if i < seq.len() {
+                return Some(std::mem::replace(&mut seq[i], val));
+            }
+            if i > seq.len() {
+                seq.resize(i, Value::zero(elem_width.max(1)));
+            }
+            seq.push_back(val);
+            return None;
+        }
+        self.signals.insert(name, val)
+    }
+
+    #[inline]
+    pub(super) fn sig_remove(&mut self, name: &str) -> Option<Value> {
+        if !name.as_bytes().contains(&b'#') {
+            return self.signals.remove(name);
+        }
+        if let Some((handle, slot)) = self.parse_class_seq_size(name) {
+            if let Some(seq) = self.heap[handle]
+                .as_deref_mut()
+                .and_then(|i| i.seq_coll_mut(slot))
+            {
+                seq.clear();
+            }
+            return None;
+        }
+        if let Some((handle, slot, is_fixed, _, _, idx, elem_width)) =
+            self.parse_class_seq_or_fixed_elem(name)
+        {
+            if is_fixed {
+                return None;
+            }
+            let seq = self.heap[handle].as_deref_mut()?.seq_coll_mut(slot)?;
+            let i = idx as usize;
+            if i + 1 == seq.len() {
+                return seq.pop_back();
+            }
+            if i < seq.len() {
+                return Some(std::mem::replace(&mut seq[i], Value::zero(elem_width.max(1))));
+            }
+            return None;
+        }
+        self.signals.remove(name)
+    }
+
+    #[inline]
+    pub(super) fn sig_contains_key(&self, name: &str) -> bool {
+        if !name.as_bytes().contains(&b'#') {
+            return self.signals.contains_key(name);
+        }
+        if self.parse_class_seq_size(name).is_some() {
+            return true;
+        }
+        if let Some((handle, slot, is_fixed, _, _, idx, _)) =
+            self.parse_class_seq_or_fixed_elem(name)
+        {
+            if is_fixed {
+                return true;
+            }
+            return self.heap[handle]
+                .as_deref()
+                .is_some_and(|i| (idx as usize) < i.seq_len(slot));
+        }
+        self.signals.contains_key(name)
+    }
+
+    #[inline]
+    pub(super) fn sig_keys_with_elem_prefix(&self, prefix: &str) -> Vec<String> {
+        if let Some(base) = prefix.strip_suffix('[') {
+            if let Some((handle, slot, ..)) = self.parse_class_seq_slot(base) {
+                let n = self.heap[handle].as_deref().map_or(0, |i| i.seq_len(slot));
+                return (0..n).map(|i| format!("{base}[{i}]")).collect();
+            }
+            if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
+                return (lo..=hi).map(|i| format!("{base}[{i}]")).collect();
+            }
+        }
+        self.signals.keys_with_elem_prefix(prefix)
+    }
+
+    #[inline]
+    pub(super) fn sig_any_key_with_prefix(&self, prefix: &str) -> bool {
+        if let Some(base) = prefix.strip_suffix('[') {
+            if let Some((handle, slot, ..)) = self.parse_class_seq_slot(base) {
+                return self.heap[handle]
+                    .as_deref()
+                    .is_some_and(|i| i.seq_len(slot) > 0);
+            }
+            if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
+                return lo <= hi;
+            }
+        }
+        self.signals.any_key_with_prefix(prefix)
+    }
+
+    #[inline]
+    pub(super) fn sig_truncate_sequence(&mut self, base: &str, new_len: u64) {
+        if let Some((handle, slot, ..)) = self.parse_class_seq_slot(base) {
+            if let Some(seq) = self.heap[handle]
+                .as_deref_mut()
+                .and_then(|i| i.seq_coll_mut(slot))
+            {
+                seq.truncate(new_len as usize);
+            }
+            return;
+        }
+        self.signals.truncate_sequence(base, new_len);
+    }
+
+    #[inline]
+    pub(super) fn sig_elem_keys(&self, base: &str) -> Vec<String> {
+        if let Some((handle, slot, ..)) = self.parse_class_seq_slot(base) {
+            let n = self.heap[handle].as_deref().map_or(0, |i| i.seq_len(slot));
+            return (0..n).map(|i| format!("{base}[{i}]")).collect();
+        }
+        if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
+            return (lo..=hi).map(|i| format!("{base}[{i}]")).collect();
+        }
+        self.signals.elem_keys(base)
+    }
+
     /// Read a scalar element from `name`'s associative table.
     pub(super) fn assoc_get_scalar(&self, name: &str, key: &AssocKey) -> Option<Value> {
         let entry = self.assoc_table(name)?.entries.get(key)?;

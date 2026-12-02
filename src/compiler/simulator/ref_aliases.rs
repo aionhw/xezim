@@ -130,7 +130,7 @@ impl Simulator {
         }
         let flat = self.flat_member_name(caller_leaf)?;
         let exists = |sim: &Self, n: &str| {
-            sim.signal_name_to_id.contains_key(n) || sim.signals.contains_key(n)
+            sim.signal_name_to_id.contains_key(n) || sim.sig_contains_key(n)
         };
         if exists(self, &flat) {
             return Some(flat);
@@ -265,7 +265,7 @@ impl Simulator {
             return;
         }
         let cell = format!("{}[{}]", bname, key.to_canon_string());
-        if self.signals.contains_key(&cell) || self.signal_name_to_id.contains_key(cell.as_str()) {
+        if self.sig_contains_key(&cell) || self.signal_name_to_id.contains_key(cell.as_str()) {
             return;
         }
         let v = self.eval_expr(arg);
@@ -557,9 +557,9 @@ impl Simulator {
                 // (`u_ifa[1].iv`) parses as a member access too.
                 None => {
                     return self.ref_leaf_alias_target(arg).filter(|flat| {
-                        !(self.module.arrays.contains_key(flat.as_str())
-                            || self.module.dynamic_arrays.contains(flat)
-                            || self.module.queue_vars.contains(flat)
+                        !(self.has_array_entry(flat.as_str())
+                            || self.has_dynamic_array(flat)
+                            || self.has_queue_var(flat)
                             || self.has_assoc_entry(flat))
                     });
                 }
@@ -697,14 +697,14 @@ impl Simulator {
             return None;
         }
         let flat = self.resolve_hier_name(h).into_owned();
-        if self.module.arrays.contains_key(flat.as_str())
-            || self.module.dynamic_arrays.contains(&flat)
-            || self.module.queue_vars.contains(&flat)
+        if self.has_array_entry(flat.as_str())
+            || self.has_dynamic_array(&flat)
+            || self.has_queue_var(&flat)
             || self.has_assoc_entry(&flat)
         {
             return None;
         }
-        (self.signal_name_to_id.contains_key(flat.as_str()) || self.signals.contains_key(&flat))
+        (self.signal_name_to_id.contains_key(flat.as_str()) || self.sig_contains_key(&flat))
             .then_some(flat)
     }
 
@@ -763,7 +763,7 @@ impl Simulator {
                 let n = self.ref_pin_users.entry(h).or_insert(0);
                 *n += 1;
                 if *n == 1 {
-                    self.signals.insert(pin, Value::from_u64(h as u64, 32));
+                    self.sig_insert(pin, Value::from_u64(h as u64, 32));
                 }
             }
         }
@@ -782,7 +782,7 @@ impl Simulator {
                     *n -= 1;
                     if *n == 0 {
                         self.ref_pin_users.remove(&h);
-                        self.signals.remove(&pin);
+                        self.sig_remove(&pin);
                     }
                 }
             }

@@ -3578,7 +3578,7 @@ impl Simulator {
         // source spelling (`list.contents`). Resolve that store before
         // looking up the last index, including for a class-handle formal.
         if let Some(n) = self.expr_assoc_name(base) {
-            if self.module.dynamic_arrays.contains(&n) {
+            if self.has_dynamic_array(&n) {
                 return Some(self.get_queue_size(&n) as i64 - 1);
             }
         }
@@ -3586,10 +3586,10 @@ impl Simulator {
             ExprKind::Ident(h) => Some(self.resolve_hier_name(h)),
             _ => self.flat_member_name(base).map(std::borrow::Cow::Owned),
         }?;
-        if self.module.dynamic_arrays.contains(&*n) {
+        if self.has_dynamic_array(&*n) {
             Some(self.get_queue_size(&n) as i64 - 1)
         } else {
-            self.module.arrays.get(&*n).map(|&(_, hi, _)| hi)
+            self.array_bounds_opt(&*n).map(|(_, hi, _)| hi)
         }
     }
 
@@ -4170,12 +4170,12 @@ impl Simulator {
                     // `module.arrays`, which is why assoc was always correct).
                     // Static arrays keep the fast path: their element ids ARE
                     // what comb readers depend on.
-                    if self.module.dynamic_arrays.contains(&*name)
-                        || self.module.queue_vars.contains(&*name)
+                    if self.has_dynamic_array(&*name)
+                        || self.has_queue_var(&*name)
                     {
                         return None;
                     }
-                    if self.module.arrays.contains_key(&*name) {
+                    if self.has_array_entry(&*name) {
                         // `$` here is the collection's last index (§11.4.12);
                         // without the bound it evaluates to u64::MAX and the
                         // element lookup misses, silently dropping the write.
@@ -4298,8 +4298,8 @@ impl Simulator {
                         let name = self.resolve_hier_name(h).into_owned();
                         let scoped = self.hint_scoped(&name);
                         [Some(name), scoped].into_iter().flatten().any(|n| {
-                            self.module.dynamic_arrays.contains(&n)
-                                || self.module.queue_vars.contains(&n)
+                            self.has_dynamic_array(&n)
+                                || self.has_queue_var(&n)
                                 || self.has_assoc_entry(&n)
                         })
                     }
@@ -4412,9 +4412,9 @@ impl Simulator {
             return false;
         }
         let name = self.resolve_hier_name(hier);
-        if self.module.arrays.contains_key(&*name)
-            || self.module.queue_vars.contains(&*name)
-            || self.module.dynamic_arrays.contains(&*name)
+        if self.has_array_entry(&*name)
+            || self.has_queue_var(&*name)
+            || self.has_dynamic_array(&*name)
             || self.has_assoc_entry(&*name)
         {
             return false;

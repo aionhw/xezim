@@ -232,10 +232,8 @@ impl Simulator {
         // A row that is itself a collection (`aq[k]` of `int aq[int][$]`):
         // `[j]` selects its element, which the collection paths handle.
         if self.is_associative_array(&elem)
-            || self.module.dynamic_arrays.contains(&elem)
-            || self
-                .signals
-                .contains_key(&Self::name_with_suffix(&elem, ".size"))
+            || self.has_dynamic_array(&elem)
+            || self.sig_contains_key(&Self::name_with_suffix(&elem, ".size"))
         {
             return None;
         }

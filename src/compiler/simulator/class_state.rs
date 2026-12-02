@@ -660,6 +660,76 @@ impl ClassInstance {
     }
 
     #[inline]
+    pub(super) fn seq_coll(&self, slot: u16) -> Option<&VecDeque<Value>> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Seq(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_coll_mut(&mut self, slot: u16) -> Option<&mut VecDeque<Value>> {
+        match self.coll_at_mut(slot)? {
+            ObjectCollection::Seq(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_coll_or_default(&mut self, slot: u16) -> &mut VecDeque<Value> {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Seq(_)) {
+            *entry = ObjectCollection::Seq(VecDeque::new());
+        }
+        match entry {
+            ObjectCollection::Seq(q) => q,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_len(&self, slot: u16) -> usize {
+        self.seq_coll(slot).map_or(0, VecDeque::len)
+    }
+
+    #[inline]
+    pub(super) fn fixed_coll(&self, slot: u16) -> Option<(i64, &[Value])> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Fixed { lo, elems } => Some((*lo, elems.as_ref())),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn fixed_coll_mut(&mut self, slot: u16) -> Option<(i64, &mut [Value])> {
+        match self.coll_at_mut(slot)? {
+            ObjectCollection::Fixed { lo, elems } => Some((*lo, elems.as_mut())),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn fixed_coll_or_init(
+        &mut self,
+        slot: u16,
+        lo: i64,
+        len: usize,
+        fill: &Value,
+    ) -> &mut [Value] {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Fixed { .. }) {
+            *entry = ObjectCollection::Fixed {
+                lo,
+                elems: vec![fill.clone(); len].into_boxed_slice(),
+            };
+        }
+        match entry {
+            ObjectCollection::Fixed { elems, .. } => elems.as_mut(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
     pub(super) fn creation_scope(&self) -> &str {
         self.extra
             .as_deref()

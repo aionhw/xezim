@@ -1027,7 +1027,7 @@ impl Simulator {
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
             .is_some_and(|inst| inst.contains_prop(name.as_str()))
             || self.class_member_names().static_or_param.contains(&name)
-            || self.signals.contains_key(name.as_str())
+            || self.sig_contains_key(name.as_str())
     }
 
     /// The operand of a select in an edge wait (`bus` of `bus[1]`, `subs[1].v`
@@ -1638,9 +1638,9 @@ impl Simulator {
                         .nth(1)
                         .is_some_and(|f| f.contains_key(&bname));
                     if !caller_local
-                        && self.module.arrays.contains_key(bname.as_str())
-                        && !self.module.dynamic_arrays.contains(&bname)
-                        && !self.module.queue_vars.contains(&bname)
+                        && self.has_array_entry(bname.as_str())
+                        && !self.has_dynamic_array(&bname)
+                        && !self.has_queue_var(&bname)
                         && !self.has_assoc_entry(&bname)
                     {
                         let idx = self.eval_expr(index).to_i64()?;
@@ -1655,8 +1655,8 @@ impl Simulator {
                             .ref_binding_stack
                             .last()
                             .is_none_or(|m| !m.contains_key(&bname))
-                        && (self.module.dynamic_arrays.contains(&bname)
-                            || self.module.queue_vars.contains(&bname)
+                        && (self.has_dynamic_array(&bname)
+                            || self.has_queue_var(&bname)
                             || self.has_assoc_entry(&bname))
                     {
                         if self.has_assoc_entry(&bname) {
@@ -1674,7 +1674,7 @@ impl Simulator {
                                 ));
                             }
                             let cell = format!("{}[{}]", bname, canon);
-                            if self.signals.contains_key(&cell)
+                            if self.sig_contains_key(&cell)
                                 || self.signal_name_to_id.contains_key(cell.as_str())
                             {
                                 return Some(cell);
@@ -1725,9 +1725,9 @@ impl Simulator {
             return None; // ref-bound in the caller but not aliasable
         }
         // Aggregates keep their dedicated formal machinery.
-        if self.module.arrays.contains_key(name)
-            || self.module.dynamic_arrays.contains(name)
-            || self.module.queue_vars.contains(name)
+        if self.has_array_entry(name)
+            || self.has_dynamic_array(name)
+            || self.has_queue_var(name)
             || self.has_assoc_entry(name)
         {
             return None;
@@ -1745,7 +1745,7 @@ impl Simulator {
             }
         }
         // Plain module-visible variable storage only.
-        if self.signal_name_to_id.contains_key(name) || self.signals.contains_key(name) {
+        if self.signal_name_to_id.contains_key(name) || self.sig_contains_key(name) {
             Some(name.to_string())
         } else {
             None

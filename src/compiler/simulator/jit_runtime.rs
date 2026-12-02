@@ -549,11 +549,11 @@ impl Simulator {
                 .unwrap_or(val.width);
             let mut resized = val.resize(width);
             resized.is_signed = self.signed_signals.contains(name);
-            let changed = self.signals.get(name).is_none_or(|p| *p != resized);
+            let changed = self.sig_get(name).is_none_or(|p| *p != resized);
             if changed {
                 self.mark_dirty(name);
             }
-            self.signals.insert(name.to_string(), resized);
+            self.sig_insert(name.to_string(), resized);
             changed
         }
     }
@@ -569,7 +569,7 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(self.signal_table[id].clone());
         }
-        self.signals.get(name).cloned()
+        self.sig_get(name).cloned()
     }
 
     /// Look up declared width by signal name.
@@ -1297,7 +1297,7 @@ impl Simulator {
         }
         let n = self.resolve_hier_name(h);
         let n = n.as_ref();
-        if let Some(t) = self.module.arrays.get(n) {
+        if let Some(t) = self.array_bounds_opt(n) {
             return bits.is_none().then_some(t.2);
         }
         let id = *self.signal_name_to_id.get(n)?;
@@ -1306,7 +1306,7 @@ impl Simulator {
             && !self.module.packed_full_dims.contains_key(n)
             && !self.module.arrays_2d.contains_key(n)
             && !self.module.arrays_nd.contains_key(n)
-            && !self.module.dynamic_arrays.contains(n)
+            && !self.has_dynamic_array(n)
             && !self.has_assoc_entry(n)
             && !self.string_signals.contains(n);
         if !vector {

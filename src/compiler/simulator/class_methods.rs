@@ -752,6 +752,50 @@ impl Simulator {
                     kind: CollSlotKind::Assoc { is_string_key },
                 });
             }
+            // Plain 1-D queues and dynamic arrays with static element width & bound.
+            let mut seq_props: Vec<(&String, u32, Option<u32>)> = cdef
+                .queue_properties
+                .iter()
+                .filter(|(p, _)| {
+                    !hidden_collections.contains(p.as_str())
+                        && !cdef.assoc_properties.contains_key(*p)
+                        && !p
+                            .as_bytes()
+                            .iter()
+                            .any(|&b| b == b'[' || b == b'.' || b == b':')
+                        && !cdef.dynamic_tail_properties.contains_key(*p)
+                        && !cdef.dynamic_assoc_properties.contains_key(*p)
+                        && !cdef.queue_property_bounds.contains_key(*p)
+                        && !cdef
+                            .prop_coll_shapes
+                            .get(*p)
+                            .is_some_and(|sh| sh.dims.len() > 1)
+                })
+                .map(|(p, &(w, max))| (p, w, max))
+                .collect();
+            seq_props.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (prop, width, max) in seq_props {
+                if let Some((elem_width, is_signed)) =
+                    self.slottable_1d_seq_meta(cdef, chain, prop, width)
+                {
+                    let kind = if cdef.queue_property_names.contains(prop) {
+                        CollSlotKind::Queue {
+                            elem_width,
+                            max_size: max.map(|m| m as usize),
+                            is_signed,
+                        }
+                    } else {
+                        CollSlotKind::DynArray {
+                            elem_width,
+                            is_signed,
+                        }
+                    };
+                    coll_slots.push(CollSlotDef {
+                        name: prop.clone(),
+                        kind,
+                    });
+                }
+            }
             if chain.len() > 1 {
                 hidden_collections.extend(cdef.properties.keys().map(String::as_str));
             }
@@ -767,6 +811,117 @@ impl Simulator {
             fits,
             coll_slots,
         }
+    }
+
+    /// Return `Some((elem_width, is_signed))` when queue/dynamic-array property
+    /// `prop` on `cdef` is a plain 1-D scalar/handle/string sequence whose width
+    /// does not depend on per-instance parameters and whose element type is not
+    /// an unpacked struct/union or typedef with unpacked dimensions.
+    fn slottable_1d_seq_meta(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        chain: &[Arc<crate::compiler::elaborate::ElaboratedClass>],
+        prop: &str,
+        default_width: u32,
+    ) -> Option<(u32, bool)> {
+        let has_type_params = chain.iter().any(|c| !c.type_param_names.is_empty());
+        let is_type_param = |tn: &str| {
+            chain
+                .iter()
+                .any(|c| c.type_param_names.iter().any(|t| t == tn))
+        };
+        if has_type_params
+            && cdef
+                .properties
+                .get(prop)
+                .and_then(|s| s.type_name.as_deref())
+                .is_some_and(|tn| is_type_param(tn.as_str()))
+        {
+            return None;
+        }
+        if has_type_params && !cdef.property_types.contains_key(prop) {
+            return None;
+        }
+        let mut elem_width = default_width;
+        if let Some(raw_dt) = cdef.property_types.get(prop) {
+            let mentions_tp = |dt: &DataType| {
+                if let DataType::TypeReference { name, .. } = dt
+                    && is_type_param(name.name.name.as_str())
+                {
+                    return true;
+                }
+                self.bind_type_params_in(dt, &|name| is_type_param(name).then(|| "int".to_string()))
+                    .is_some()
+            };
+            if has_type_params && mentions_tp(raw_dt) {
+                return None;
+            }
+            if let DataType::TypeReference { name, .. } = raw_dt {
+                let tn = name.name.name.as_str();
+                if cdef.typedef_unpacked_dims.contains_key(tn)
+                    || self.module.typedef_unpacked_dims.contains_key(tn)
+                {
+                    return None;
+                }
+            }
+            let decl_dt = self.class_prop_decl_type(cdef, prop).unwrap_or(raw_dt);
+            let via_typedef = !std::ptr::eq(decl_dt, raw_dt);
+            let end_dt = self.typedef_chain_end(decl_dt);
+            if has_type_params && (mentions_tp(decl_dt) || mentions_tp(end_dt)) {
+                return None;
+            }
+            match end_dt {
+                DataType::Struct(su) => {
+                    if !su.packed || Self::spreads_member_wise(su) {
+                        return None;
+                    }
+                    if via_typedef && !cdef.param_defaults.is_empty() {
+                        return None;
+                    }
+                    if via_typedef {
+                        let w = super::elaborate::resolve_type_width(
+                            decl_dt,
+                            None,
+                            Some(&self.module.typedefs),
+                        );
+                        if w > 0 {
+                            elem_width = w;
+                        }
+                    }
+                }
+                DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. }
+                    if !dimensions.is_empty() =>
+                {
+                    let param_dep = dimensions.iter().any(|d| {
+                        matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
+                            if super::elaborate::const_eval_i64_with_params(left, None).is_none()
+                                || super::elaborate::const_eval_i64_with_params(right, None).is_none())
+                    });
+                    if param_dep {
+                        return None;
+                    }
+                    if via_typedef {
+                        let w = super::elaborate::resolve_type_width(
+                            decl_dt,
+                            None,
+                            Some(&self.module.typedefs),
+                        );
+                        if w > 0 {
+                            elem_width = w;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let is_signed = cdef.property_types.get(prop).is_some_and(|dt| {
+            matches!(
+                dt,
+                DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+            ) && super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
+        });
+        Some((elem_width, is_signed))
     }
 
     /// `dt` followed through bare typedef names in `typedef_types`, by
@@ -911,7 +1066,7 @@ impl Simulator {
             if !v.is_real {
                 self.widths.insert(k.clone(), v.width);
             }
-            self.signals.insert(k, v);
+            self.sig_insert(k, v);
         }
         let mut defaults = Vec::new();
         self.struct_member_defaults(elem, su, 0, &mut defaults);
@@ -3081,7 +3236,7 @@ impl Simulator {
                     if self.is_associative_array(&n) {
                         self.snapshot_ret_assoc(&n);
                         self.return_value = Some(Value::zero(32));
-                    } else if self.module.dynamic_arrays.contains(&n) {
+                    } else if self.has_dynamic_array(&n) {
                         if let Some(su) = self.queue_elem_struct(&n) {
                             let len = self.get_queue_size(&n) as i64;
                             let idx: Vec<i64> = (0..len).collect();

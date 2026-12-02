@@ -142,10 +142,26 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     let live_assoc = format!("{live}#empty_assoc");
     let dead_assoc_data = format!("{dead}#assoc_data");
     let live_assoc_data = format!("{live}#assoc_data");
-    // Slotted class associative arrays stay off the global `module.associative_arrays`
-    // and `assoc_tables` maps; they live in `ClassInstance::collections`.
+    let dead_queue = format!("{dead}#queue_data");
+    let live_queue = format!("{live}#queue_data");
+    // Slotted class associative arrays and 1-D queues stay off the global
+    // `module.*` and `signals` maps; they live in `ClassInstance::collections`.
     assert!(!sim.module.associative_arrays.contains_key(&dead_assoc));
     assert!(!sim.module.associative_arrays.contains_key(&live_assoc));
+    assert!(!sim.module.queue_vars.contains(&dead_queue));
+    assert!(!sim.module.dynamic_arrays.contains(&dead_queue));
+    assert!(!sim.module.arrays.contains_key(&dead_queue));
+    assert!(!sim.signals.contains_key(&format!("{dead_queue}.size")));
+    assert_eq!(sim.get_queue_size(&dead_queue), 1);
+    assert_eq!(sim.get_queue_size(&live_queue), 1);
+    assert_eq!(
+        sim.sig_get(&format!("{dead_queue}[0]")).and_then(|v| v.to_u64()),
+        Some(43)
+    );
+    assert_eq!(
+        sim.sig_get(&format!("{live_queue}[0]")).and_then(|v| v.to_u64()),
+        Some(42)
+    );
     assert!(sim.has_assoc_entry(&dead_assoc));
     assert!(sim.has_assoc_entry(&live_assoc));
     assert_eq!(
@@ -185,6 +201,12 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert_eq!(sim.assoc_get_by_canon(&dead_assoc_data, "7"), None);
     assert_eq!(
         sim.assoc_get_by_canon(&live_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(42)
+    );
+    assert_eq!(sim.get_queue_size(&dead_queue), 0);
+    assert_eq!(sim.get_queue_size(&live_queue), 1);
+    assert_eq!(
+        sim.sig_get(&format!("{live_queue}[0]")).and_then(|v| v.to_u64()),
         Some(42)
     );
     assert!(!sim.event_obj_ids.contains_key(&dead_slot));
