@@ -31,7 +31,7 @@ fn lifetime_fixture_exercises_hidden_roots_while_processes_are_parked() {
             .find_map(|(handle, object)| {
                 let object = object.as_ref()?;
                 (object.class_name == "Node"
-                    && object.properties.get("id").and_then(|v| v.to_u64()) == Some(id))
+                    && object.read_prop("id").and_then(|v| v.to_u64()) == Some(id))
                 .then_some(handle as u64)
             })
             .expect("retained node")
@@ -77,7 +77,7 @@ fn heap_graph_keeps_hidden_roots_and_drops_unreferenced_churn() {
             .position(|object| {
                 object.as_ref().is_some_and(|o| {
                     o.class_name == "Node"
-                        && o.properties.get("id").and_then(|v| v.to_u64()) == Some(id)
+                        && o.read_prop("id").and_then(|v| v.to_u64()) == Some(id)
                 })
             })
             .expect("retained node");
@@ -129,7 +129,7 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
             .position(|o| {
                 o.as_ref().is_some_and(|o| {
                     o.class_name == "Storage"
-                        && o.properties.get("id").and_then(|v| v.to_u64()) == Some(id)
+                        && o.read_prop("id").and_then(|v| v.to_u64()) == Some(id)
                 })
             })
             .unwrap()
@@ -316,7 +316,7 @@ fn mailbox_pattern_objects_survive_collection_and_delivery() {
                 .position(|o| {
                     o.as_ref().is_some_and(|o| {
                         o.class_name == "Node"
-                            && o.properties.get("tag").and_then(|v| v.to_u64()) == Some(777)
+                            && o.read_prop("tag").and_then(|v| v.to_u64()) == Some(777)
                     })
                 })
                 .expect("queued object");
@@ -429,7 +429,7 @@ fn incremental_collection_tracks_survivors_across_runs() {
         .iter()
         .flatten()
         .filter(|object| object.class_name == "Node")
-        .filter_map(|object| object.properties.get("id").and_then(|v| v.to_u64()))
+        .filter_map(|object| object.read_prop("id").and_then(|v| v.to_u64()))
         .filter(|&id| id < 1000)
         .collect();
     assert_eq!(ids, vec![1, 8], "node 7 must be reclaimed, 1 and 8 kept");

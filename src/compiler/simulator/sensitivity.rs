@@ -5520,7 +5520,7 @@ impl Simulator {
             self.heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(n))
+                .is_some_and(|i| i.contains_prop(n))
                 || self.class_prop_type_name(this_h, n).is_some()
                 || self.static_prop_key(this_cls, n).is_some()
         };
@@ -5544,7 +5544,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.properties.contains_key(n))
+                    .is_some_and(|i| i.contains_prop(n))
         };
         // `ev.triggered` re-checks on every trigger (`note_event_trigger`)
         // and on writes to the names reaching the event.

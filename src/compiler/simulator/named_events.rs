@@ -464,7 +464,7 @@ impl Simulator {
             return None;
         }
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if inst.properties.contains_key(name) && self.class_prop_is_event(handle, name) {
+        if inst.contains_prop(name) && self.class_prop_is_event(handle, name) {
             Some((handle, name.to_string()))
         } else {
             None
@@ -689,7 +689,7 @@ impl Simulator {
                     .flatten()
                     .filter(|&h| !self.class_prop_is_event(h, fname))
                     .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-                    .is_some_and(|inst| inst.properties.contains_key(fname.as_str()))
+                    .is_some_and(|inst| inst.contains_prop(fname.as_str()))
             }
             ExprKind::Binary { left, right, .. } => {
                 self.expr_has_non_event_prop(left) || self.expr_has_non_event_prop(right)
@@ -1025,7 +1025,7 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .is_some_and(|inst| inst.properties.contains_key(name.as_str()))
+            .is_some_and(|inst| inst.contains_prop(name.as_str()))
             || self.class_member_names().static_or_param.contains(&name)
             || self.signals.contains_key(name.as_str())
     }
@@ -1061,7 +1061,7 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .is_some_and(|inst| inst.properties.contains_key(name))
+            .is_some_and(|inst| inst.contains_prop(name))
             || self
                 .class_context_stack
                 .last()
@@ -1419,7 +1419,7 @@ impl Simulator {
             self.eval_ident_handle(recv)?
         };
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if inst.properties.contains_key(field) {
+        if inst.contains_prop(field) {
             Some((handle, field.to_string()))
         } else {
             None
@@ -1600,7 +1600,7 @@ impl Simulator {
             }
         };
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if !inst.properties.contains_key(&field) {
+        if !inst.contains_prop(&field) {
             return None;
         }
         Some((handle, field))
@@ -1741,7 +1741,7 @@ impl Simulator {
                 .heap
                 .get(*handle)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(name))
+                .is_some_and(|i| i.contains_prop(name))
             {
                 return None;
             }

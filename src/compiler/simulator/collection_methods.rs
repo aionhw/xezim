@@ -2185,7 +2185,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(*seg))
+                .and_then(|i| i.read_prop(*seg))
                 .and_then(|v| v.to_u64())
                 .unwrap_or(0) as usize;
             if next == 0 {

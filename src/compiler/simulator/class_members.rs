@@ -112,8 +112,7 @@ impl Simulator {
                     }
                     let inst = self.heap.get(hh).and_then(|o| o.as_ref())?;
                     hh = inst
-                        .properties
-                        .get(&seg.name.name)
+                        .read_prop(&seg.name.name)
                         .and_then(|v| v.to_u64())? as usize;
                 }
                 (hh, h.path.last()?.name.name.clone())
@@ -674,7 +673,7 @@ impl Simulator {
         }
         for seg in &segs[1..segs.len() - 1] {
             let inst = self.heap.get(h).and_then(|o| o.as_ref())?;
-            h = inst.properties.get(*seg).and_then(|v| v.to_u64())? as usize;
+            h = inst.read_prop(*seg).and_then(|v| v.to_u64())? as usize;
             if h == 0 {
                 return None;
             }
@@ -1646,7 +1645,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(&seg.name.name))
+                        .and_then(|i| i.read_prop(&seg.name.name))
                         .and_then(|v| v.to_u64())
                     {
                         Some(x) => x as usize,
@@ -2156,7 +2155,7 @@ impl Simulator {
             && let Some(inst) = self.heap.get(th).and_then(|o| o.as_ref())
         {
             let key = self.shadowed_prop_key(name, false);
-            if let Some(v) = inst.properties.get(key.as_deref().unwrap_or(name)) {
+            if let Some(v) = inst.read_prop(key.as_deref().unwrap_or(name)) {
                 return Some(v.clone());
             }
         }
@@ -2573,7 +2572,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .and_then(|inst| inst.properties.get(name.as_str()))
+                            .and_then(|inst| inst.read_prop(name.as_str()))
                             .and_then(|v| v.to_u64())
                             .map(|h| h as usize)
                             .filter(|&h| h != 0 && h < self.heap.len());
@@ -3367,7 +3366,7 @@ impl Simulator {
     /// for the value-reading path used by `eval_expr`.
     pub(super) fn read_member_value(&self, handle: usize, member: &str) -> Option<Value> {
         let inst = self.heap.get(handle).and_then(|o| o.as_ref());
-        if let Some(v) = inst.and_then(|i| i.properties.get(member).cloned()) {
+        if let Some(v) = inst.and_then(|i| i.read_prop(member).cloned()) {
             return Some(v);
         }
         let cn = inst.map(|i| i.class_name.clone())?;
@@ -3383,7 +3382,7 @@ impl Simulator {
     pub(super) fn member_handle(&self, handle: usize, member: &str) -> Option<usize> {
         let inst = self.heap.get(handle).and_then(|o| o.as_ref());
         if let Some(h) = inst
-            .and_then(|i| i.properties.get(member))
+            .and_then(|i| i.read_prop(member))
             .and_then(|v| v.to_u64())
             .map(|h| h as usize)
         {

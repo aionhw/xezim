@@ -491,7 +491,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.properties.contains_key(name));
+                    .is_some_and(|i| i.contains_prop(name));
                 if !has {
                     return None;
                 }

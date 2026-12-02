@@ -1760,8 +1760,7 @@ impl Simulator {
                         if let Some(Some(inst)) =
                             self.heap.get_mut(handle.to_u64().unwrap_or(0) as usize)
                         {
-                            inst.properties
-                                .insert("data".to_string(), Value::from_u64(42, 32));
+                            inst.write_prop("data", Value::from_u64(42, 32));
                         }
                         let w = self.infer_lhs_width(arg);
                         self.assign_value(arg, &handle.resize(w));
@@ -2723,7 +2722,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|i| i.properties.get(&seg.name.name))
+                                .and_then(|i| i.read_prop(&seg.name.name))
                                 .and_then(|v| v.to_u64())
                                 .unwrap_or(0) as usize;
                         }
@@ -3210,7 +3209,7 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.properties.get(&seg.name.name))
+                            .and_then(|i| i.read_prop(&seg.name.name))
                             .and_then(|v| v.to_u64())
                             .unwrap_or(0) as usize;
                     }

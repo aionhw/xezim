@@ -1278,7 +1278,7 @@ impl Simulator {
             return Some(Expression::new(ExprKind::Ident(sh), span));
         }
         let qkey = format!("{}::{}", target, m);
-        if !inst.properties.contains_key(qkey.as_str()) {
+        if !inst.contains_prop(qkey.as_str()) {
             return None;
         }
         Some(Expression::new(
@@ -1440,7 +1440,7 @@ impl Simulator {
                     } else {
                         None
                     };
-                    if let Some(v) = inst.properties.get(shadowed.as_deref().unwrap_or(name)) {
+                    if let Some(v) = inst.read_prop(shadowed.as_deref().unwrap_or(name)) {
                         return v.to_u64().map(|h| h as usize);
                     }
                 }

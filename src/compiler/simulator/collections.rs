@@ -4217,7 +4217,7 @@ impl Simulator {
                 .heap
                 .get(*handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(&key))
+                .and_then(|i| i.read_prop(&key))
             {
                 return Some(v.clone());
             }
@@ -6100,7 +6100,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(r))
+                .is_some_and(|i| i.contains_prop(r))
         });
         let prev_receiver = std::mem::replace(&mut self.rand_receiver, receiver);
         // `exec_randomize_inner` pushes the solve frame next, so its

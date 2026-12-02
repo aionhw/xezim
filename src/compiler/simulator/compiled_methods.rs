@@ -5266,7 +5266,7 @@ impl Simulator {
         if !prop.contains('.') {
             if let Some(Some(th)) = self.this_stack.last().copied() {
                 if let Some(Some(inst)) = self.heap.get(th) {
-                    if let Some(v) = inst.properties.get(prop) {
+                    if let Some(v) = inst.read_prop(prop) {
                         return Some(v.to_u64().unwrap_or(0) as usize);
                     }
                 }

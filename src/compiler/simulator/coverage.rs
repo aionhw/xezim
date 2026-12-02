@@ -133,7 +133,7 @@ impl Simulator {
             .and_then(|h| self.heap.get(h))
             .and_then(Option::as_ref)
         {
-            for name in obj.properties.keys() {
+            for name in obj.prop_keys() {
                 let real = self
                     .class_property_decl_type(&obj.class_name, name)
                     .is_some_and(|(dt, dims)| {
@@ -145,7 +145,7 @@ impl Simulator {
                     });
 
                 frame.insert(
-                    name.clone(),
+                    name.to_string(),
                     if real {
                         Value::from_f64(0.0)
                     } else {
@@ -641,7 +641,7 @@ impl Simulator {
                             t.edge.is_none()
                                 && id.path.len() == 1
                                 && self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|o| {
-                                    o.properties.contains_key(&id.path[0].name.name)
+                                    o.contains_prop(&id.path[0].name.name)
                                 });
                         if is_prop {
                             self.cg_instance_event_waiters
@@ -845,7 +845,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-                .is_some_and(|o| o.properties.contains_key(name))
+                .is_some_and(|o| o.contains_prop(name))
         {
             return None;
         }

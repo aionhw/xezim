@@ -440,7 +440,7 @@ impl Simulator {
                     .heap
                     .get(*th)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|inst| inst.properties.contains_key(first))
+                    .is_some_and(|inst| inst.contains_prop(first))
             {
                 return true;
             }

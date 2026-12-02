@@ -1141,7 +1141,7 @@ impl Simulator {
                         self.heap
                             .get(x)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.properties.get(&seg.name.name))
+                            .and_then(|i| i.read_prop(&seg.name.name))
                             .and_then(|v| v.to_u64())
                             .map(|v| v as usize)
                     });

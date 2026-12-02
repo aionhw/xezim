@@ -169,7 +169,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.properties.contains_key(q.as_str()));
+                    .is_some_and(|i| i.contains_prop(q.as_str()));
                 let slot = if shadowed { q.clone() } else { pname.clone() };
                 self.inst_key_scratch = q;
                 slot

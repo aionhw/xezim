@@ -877,6 +877,18 @@ impl Simulator {
         refill_in_place(&mut self.signal_inline_bits, kept, "signal_inline_bits")
     }
 
+    /// Mirror every live class instance's slotted `fields` onto its `properties`
+    /// map, so the checkpoint wire format (the map) carries current slot values.
+    fn sync_all_class_fields_to_properties(&mut self) {
+        let len = self.heap.len();
+        for handle in 0..len {
+            let Some(Some(inst)) = self.heap.get_mut(handle) else {
+                continue;
+            };
+            inst.sync_fields_to_properties();
+        }
+    }
+
     /// Write a checkpoint of the state at the end of the current slot.
     pub(super) fn checkpoint_save(&mut self, path: &str) -> Result<(), String> {
         use std::io::Write as _;
@@ -891,6 +903,12 @@ impl Simulator {
                 "blocking_cont_cache".into(),
                 enc(&self.checkpoint_cont_cache())?,
             )];
+            // M2b: the checkpoint wire format stores each ClassInstance's
+            // `properties` map (its `fields`/`layout` are #[serde(skip)]). Once
+            // slotted stores stop mirroring into the map, flush the CURRENT slot
+            // values back into the map so a save carries live state and a
+            // restore (which reduces instances to the unslotted map path) sees it.
+            self.sync_all_class_fields_to_properties();
             self.checkpoint_encode_state(&mut out)?;
             self.checkpoint_encode_cells(&mut out)?;
             out.push((

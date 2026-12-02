@@ -1482,7 +1482,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(&cell))
+                .and_then(|i| i.read_prop(&cell))
                 .cloned()
             else {
                 continue;

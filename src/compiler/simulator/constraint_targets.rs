@@ -3208,7 +3208,7 @@ impl Simulator {
             .heap
             .get(this)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(&obj))
+            .and_then(|i| i.read_prop(&obj))
             .and_then(|v| v.to_u64())
             .unwrap_or(0) as usize;
         if sub == 0 || self.heap.get(sub).and_then(|o| o.as_ref()).is_none() {
@@ -4586,7 +4586,7 @@ impl Simulator {
 
     /// The current value of a scalar member of a `unique` group.
     pub(super) fn unique_scalar_value(&self, handle: usize, name: &str) -> Option<u64> {
-        self.heap.get(handle)?.as_ref()?.properties.get(name)?.to_u64()
+        self.heap.get(handle)?.as_ref()?.read_prop(name)?.to_u64()
     }
 
     /// True when every element of the collections, and every value in

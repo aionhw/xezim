@@ -119,7 +119,7 @@ impl Simulator {
                 .is_some_and(|m| m.contains_key(root))
             || self.this_stack.last().copied().flatten().is_some_and(|h| {
                 self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|i| {
-                    i.properties.keys().any(|k| {
+                    i.prop_keys().into_iter().any(|k| {
                         k.strip_prefix(root)
                             .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                     })
@@ -314,7 +314,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.properties.get(prop).cloned()),
+                .and_then(|inst| inst.read_prop(prop).cloned()),
             None => self.get_signal_value_by_name(storage),
         }
     }
@@ -628,7 +628,7 @@ impl Simulator {
             let class = inst.class_name.clone();
             return self.ref_static_alias_target(&class, prop);
         }
-        if !inst.properties.contains_key(prop)
+        if !inst.contains_prop(prop)
             || (self.shadowed_prop_mask != 0 && self.prop_maybe_shadowed(prop))
         {
             return None;

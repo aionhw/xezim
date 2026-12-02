@@ -1267,7 +1267,7 @@ impl Simulator {
             if self.prop_owners(&inst.class_name).get(*seg)?.0 != *owner {
                 return None;
             }
-            let v = inst.properties.get(*seg)?;
+            let v = inst.read_prop(*seg)?;
             if i + 1 == segs.len() {
                 return Some(v.clone());
             }

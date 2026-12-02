@@ -1057,7 +1057,7 @@ impl Simulator {
                                     .heap
                                     .get(cur_handle)
                                     .and_then(|o| o.as_ref())
-                                    .is_some_and(|inst| inst.properties.contains_key(member_name));
+                                    .is_some_and(|inst| inst.contains_prop(member_name));
                                 // id-collision-in-heap: the walk may reinterpret
                                 // the head's integral value as a heap handle
                                 // only when the head statically names a
@@ -1939,7 +1939,7 @@ impl Simulator {
                                 .flatten()
                                 .and_then(|h| self.heap.get(h))
                                 .and_then(|o| o.as_ref())
-                                .and_then(|i| i.properties.get(&root))
+                                .and_then(|i| i.read_prop(&root))
                                 .and_then(|v| v.to_u64())
                                 .map(|h| h as usize)
                                 .filter(|&h| h != 0);

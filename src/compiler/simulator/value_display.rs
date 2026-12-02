@@ -959,7 +959,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(key))
+            .and_then(|i| i.read_prop(key))
             .cloned();
         if Self::dt_is_class_handle(dt, &self.module)
             && v.as_ref().is_none_or(|v| v.to_u64().unwrap_or(0) == 0)
@@ -1326,7 +1326,7 @@ impl Simulator {
                 for p in &k.property_order {
                     if seen.insert(p.clone()) {
                         let is_str = k.string_properties.contains(p);
-                        if let Some(v) = inst.properties.get(p) {
+                        if let Some(v) = inst.read_prop(p) {
                             out.push((p.clone(), Some(v.clone()), is_str));
                         } else if k.queue_properties.contains_key(p)
                             || k.assoc_properties.contains_key(p)

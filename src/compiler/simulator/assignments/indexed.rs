@@ -1883,7 +1883,7 @@ impl Simulator {
                 if hier.path.len() == 1 {
                     let pname = hier.path[0].name.name.clone();
                     if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                        if let Some(cur) = inst.properties.get(&pname).cloned() {
+                        if let Some(cur) = inst.read_prop(&pname).cloned() {
                             if idx < cur.width as usize {
                                 let nb = val.bits_first();
                                 let old = cur.get_bit(idx);

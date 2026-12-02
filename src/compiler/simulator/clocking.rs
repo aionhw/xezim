@@ -1504,7 +1504,7 @@ impl Simulator {
                 .heap
                 .get(th)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(name))
+                .is_some_and(|i| i.contains_prop(name))
         {
             return None;
         }
@@ -1602,7 +1602,7 @@ impl Simulator {
         let own = self.heap.get(handle).and_then(|o| o.as_ref());
         let entries: Vec<(String, String)> = names
             .iter()
-            .filter(|n| !props.contains(*n) && !own.is_some_and(|i| i.properties.contains_key(*n)))
+            .filter(|n| !props.contains(*n) && !own.is_some_and(|i| i.contains_prop(*n)))
             .map(|n| (n.clone(), format!("{}.{}", inst, n)))
             .collect();
         if let Some(frame) = self.local_dyn.last_mut() {

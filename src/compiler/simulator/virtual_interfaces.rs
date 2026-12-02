@@ -1074,7 +1074,7 @@ impl Simulator {
                         {
                             Some(th) => {
                                 let inst = self.heap.get(th)?.as_ref()?;
-                                if inst.properties.contains_key(n) {
+                                if inst.contains_prop(n) {
                                     return None;
                                 }
                                 inst.class_name.clone()
@@ -1222,7 +1222,7 @@ impl Simulator {
             .and_then(|l| l.get(obj).cloned())
             .or_else(|| {
                 let h = self.this_stack.last().copied().flatten()?;
-                self.heap.get(h)?.as_ref()?.properties.get(obj).cloned()
+                self.heap.get(h)?.as_ref()?.read_prop(obj).cloned()
             })
             .or_else(|| self.get_signal_value_by_name(obj));
         match v.and_then(|x| x.to_u64()) {

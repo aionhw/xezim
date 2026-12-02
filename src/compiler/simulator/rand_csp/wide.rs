@@ -2060,7 +2060,7 @@ impl Simulator {
             match key {
                 VarKey::Prop(n) => {
                     if let Some(Some(inst)) = self.heap.get_mut(csp.handle) {
-                        if let Some(old) = inst.properties.get(n) {
+                        if let Some(old) = inst.read_prop(&n) {
                             acc.is_signed = old.is_signed;
                         }
                         inst.write_prop(&n, acc);

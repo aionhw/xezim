@@ -513,7 +513,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(name).cloned());
+            .and_then(|i| i.read_prop(name).cloned());
         let full = |w: u32| -> f64 { 2f64.powi(w.min(127) as i32) };
         let mut weights: Vec<f64> = Vec::with_capacity(cands.len());
         self.this_stack.push(Some(handle));
@@ -1772,7 +1772,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(p))
+                    .and_then(|i| i.read_prop(p))
                     .and_then(|v| v.to_u64())
                     .unwrap_or(0) as usize;
                 if sub != 0
@@ -2634,7 +2634,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(name))
+                        .and_then(|i| i.read_prop(name))
                         .and_then(|v| v.to_u64());
                     if let Some(cv) = cur {
                         if excl.contains(&cv) {
@@ -2655,7 +2655,7 @@ impl Simulator {
                                     .heap
                                     .get(handle)
                                     .and_then(|o| o.as_ref())
-                                    .and_then(|i| i.properties.get(name))
+                                    .and_then(|i| i.read_prop(name))
                                     .map(|v| v.width)
                                     .unwrap_or(32);
                                 if self.set_prop_if_changed(handle, name, Value::from_u64(pick, w))
@@ -3836,7 +3836,7 @@ impl Simulator {
                 .heap
                 .get(*h)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(prop))
+                .and_then(|i| i.read_prop(prop))
                 .cloned(),
         }
     }

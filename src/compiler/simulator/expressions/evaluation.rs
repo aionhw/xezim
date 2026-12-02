@@ -795,7 +795,7 @@ impl Simulator {
                                     .heap
                                     .get(hval)
                                     .and_then(|o| o.as_ref())
-                                    .and_then(|inst| inst.properties.get(&hier.path[1].name.name))
+                                    .and_then(|inst| inst.read_prop(&hier.path[1].name.name))
                                 {
                                     return v.clone();
                                 }
@@ -823,7 +823,7 @@ impl Simulator {
                                     .heap
                                     .get(hval)
                                     .and_then(|o| o.as_ref())
-                                    .and_then(|inst| inst.properties.get(field))
+                                    .and_then(|inst| inst.read_prop(field))
                                 {
                                     return v.clone();
                                 }
@@ -874,7 +874,7 @@ impl Simulator {
                                 .heap
                                 .get(h)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|inst| inst.properties.get(&seg.name.name))
+                                .and_then(|inst| inst.read_prop(&seg.name.name))
                                 .and_then(|v| v.to_u64())
                             {
                                 Some(next)
@@ -916,7 +916,7 @@ impl Simulator {
                             }
                             if let Some(v) =
                                 self.heap.get(h).and_then(|o| o.as_ref()).and_then(|inst| {
-                                    inst.properties.get(&hier.path[last].name.name)
+                                    inst.read_prop(&hier.path[last].name.name)
                                 })
                             {
                                 return v.clone();
@@ -1129,7 +1129,7 @@ impl Simulator {
                                 self.name_stats[3].set(self.name_stats[3].get() + 1);
                             }
                             if let Some(Some(instance)) = self.heap.get(handle) {
-                                if let Some(val) = instance.properties.get(key) {
+                                if let Some(val) = instance.read_prop(key) {
                                     return val.clone();
                                 }
                             }
@@ -1425,14 +1425,18 @@ impl Simulator {
                                     }
                                 }
                                 if h != 0 && h < self.heap.len() {
-                                    if let Some(inst) = self.heap.get(h).and_then(|x| x.as_ref()) {
-                                        let mut cur_props = &inst.properties;
+                                    if self.heap.get(h).is_some_and(|x| x.is_some()) {
                                         let mut cur_handle = h;
                                         let mut found: Option<Value> = None;
                                         let mut sub_handle: Option<usize> = None;
                                         let tail = &segs[split..];
                                         for (i, seg) in tail.iter().enumerate() {
-                                            if let Some(val) = cur_props.get(*seg) {
+                                            let val = self
+                                                .heap
+                                                .get(cur_handle)
+                                                .and_then(|x| x.as_ref())
+                                                .and_then(|inst| inst.read_prop(*seg));
+                                            if let Some(val) = val {
                                                 if i + 1 == tail.len() {
                                                     // The leaf may be a whole
                                                     // unpacked-struct property
@@ -1461,10 +1465,10 @@ impl Simulator {
                                                 if sh == 0 || sh >= self.heap.len() {
                                                     break;
                                                 }
-                                                if let Some(next_inst) =
-                                                    self.heap.get(sh).and_then(|x| x.as_ref())
-                                                {
-                                                    cur_props = &next_inst.properties;
+                                                if self.heap.get(sh).is_some_and(|x| x.is_some()) {
+                                                    // Hop to the sub-object for the next
+                                                    // segment; `cur_handle` is re-read via
+                                                    // `read_prop` at the top of the loop.
                                                     cur_handle = sh;
                                                 } else {
                                                     break;

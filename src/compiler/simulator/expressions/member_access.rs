@@ -125,7 +125,7 @@ impl Simulator {
                             .heap
                             .get(obj)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.properties.get(&member.name))
+                            .and_then(|i| i.read_prop(&member.name))
                             .cloned();
                         if let Some(v) = v {
                             return v;
@@ -1486,7 +1486,7 @@ impl Simulator {
         } else {
             let prop = self.heap[handle]
                 .as_ref()
-                .and_then(|i| i.properties.get(&member.name).cloned())
+                .and_then(|i| i.read_prop(&member.name).cloned())
                 .or_else(|| {
                     let prefix = format!("{}.", member.name);
                     self.heap[handle]

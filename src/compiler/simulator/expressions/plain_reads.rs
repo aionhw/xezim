@@ -523,7 +523,7 @@ impl Simulator {
         if handle == 0 || (self.shadowed_prop_mask != 0 && self.prop_maybe_shadowed(m)) {
             return None;
         }
-        self.heap.get(handle)?.as_ref()?.properties.get(m).cloned()
+        self.heap.get(handle)?.as_ref()?.read_prop(m).cloned()
     }
 
     /// `h.m(args)`: `h` a name `plain_ident_read` resolves to a live object

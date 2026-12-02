@@ -114,7 +114,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(p))
+                .and_then(|i| i.read_prop(p))
                 .and_then(|v| v.to_u64())
                 .map(|v| v as usize)
                 .filter(|&v| v != 0 && self.heap.get(v).is_some_and(|o| o.is_some()))
@@ -656,7 +656,7 @@ impl Simulator {
                         .heap
                         .get(owner)
                         .and_then(|o| o.as_ref())
-                        .and_then(|o| o.properties.get(&prop))
+                        .and_then(|o| o.read_prop(&prop))
                         .cloned()
                         .into_iter()
                         .collect(),
@@ -718,7 +718,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|o| o.properties.get(&key))
+                                .and_then(|o| o.read_prop(&key))
                                 .cloned();
                             properties.push((key, value));
                         }
@@ -815,7 +815,7 @@ impl Simulator {
                     .heap
                     .get(owner)
                     .and_then(|o| o.as_ref())
-                    .and_then(|o| o.properties.get(&key))
+                    .and_then(|o| o.read_prop(&key))
                     .cloned();
                 if old != new {
                     properties.push((key, new));
@@ -2804,7 +2804,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(prop))
+            .and_then(|i| i.read_prop(prop))
             .and_then(|v| v.to_u64())
             .unwrap_or(0) as usize;
         (h != 0 && self.heap.get(h).and_then(|o| o.as_ref()).is_some()).then_some(h)

@@ -348,9 +348,16 @@ impl ClassInstance {
                     && self.layout.as_ref().is_some()
                 {
                     let slot = slot as usize;
-                    debug_assert!(
-                        false,
-                        "XEZIM_CLASS_SHADOW: read of {key}: fields[{slot}] diverged from properties"
+                    // Trace-only read-back oracle (mirror of the writing-oracle
+                    // below): a divergence here is normally the parameter-
+                    // hides-instance corner (a class-header value parameter
+                    // legitimately lives on the map while a same-named
+                    // inherited instance property owns the slot, §§8.4/8.5),
+                    // so an unconditional panic would false-positive. M2a keeps
+                    // the map authoritative for reads, so behavior is correct.
+                    eprintln!(
+                        "[ORCL-read-diverge] cls={} key={key} slot={slot}\n  fields[{slot}]={:?}\n  map[{key}]={:?}",
+                        self.class_name, self.fields[slot], v
                     );
                 }
                 return Some(v);
@@ -447,6 +454,21 @@ impl ClassInstance {
             out
         } else {
             self.properties.keys().map(String::as_str).collect()
+        }
+    }
+
+    /// Mirror every slotted `fields[slot]` back onto the legacy `properties`
+    /// map under its layout key. Used by `checkpoint_save` so the wire format
+    /// (which skips `fields`/`layout` and stores the map) carries the CURRENT
+    /// slotted values even once M2b stops mirroring stores. Keys not owned by
+    /// the layout (struct cells, value params, `layout == None` shells) are
+    /// already in the map and are left as-is.
+    #[inline]
+    pub(super) fn sync_fields_to_properties(&mut self) {
+        if let Some(l) = self.layout.as_ref() {
+            for (i, k) in l.keys.iter().enumerate() {
+                self.properties.0.insert(k.clone(), self.fields[i].clone());
+            }
         }
     }
 

@@ -2429,7 +2429,7 @@ impl Simulator {
                 let key = self
                     .shadowed_prop_key(name, false)
                     .unwrap_or_else(|| name.to_string());
-                if let Some(v) = inst.properties.get(&key) {
+                if let Some(v) = inst.read_prop(&key) {
                     return v.to_u64().map(|h| h as usize);
                 }
                 if self.class_declares_property(&inst.class_name, name) {
@@ -3074,7 +3074,7 @@ impl Simulator {
                                         .heap
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
-                                        .and_then(|i| i.properties.get(&prop))
+                                        .and_then(|i| i.read_prop(&prop))
                                         .cloned()
                                     {
                                         result.push_str(&Self::render_p_value(&v, true));

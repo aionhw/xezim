@@ -28,8 +28,13 @@ impl Simulator {
         let mut name_bytes = 0usize;
         for inst in self.heap.iter().flatten() {
             objs += 1;
-            props += inst.properties.len();
-            key_bytes += inst.properties.keys().map(|k| k.len()).sum::<usize>();
+            props += inst.prop_keys().len();
+            key_bytes += inst
+                .properties
+                .keys()
+                .filter(|k| inst.slot_for_key(k).is_none())
+                .map(|k| k.len())
+                .sum::<usize>();
             name_bytes += inst.class_name.len() + inst.creation_scope.len();
         }
         format!(

@@ -5361,7 +5361,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(prop))
+                    .and_then(|i| i.read_prop(prop))
                 {
                     Some(v) => v,
                     None => {

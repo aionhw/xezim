@@ -4019,7 +4019,7 @@ impl Simulator {
                 .flatten()
                 .and_then(|h| self.heap.get(h))
                 .and_then(|o| o.as_ref())
-                .is_some_and(|o| o.properties.contains_key(name))
+                .is_some_and(|o| o.contains_prop(name))
     }
 
     /// §8.4: in a method, a target rooted at a property of `this` (`s.f <=

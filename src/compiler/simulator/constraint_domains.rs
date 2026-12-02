@@ -601,7 +601,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(&base))
+                    .and_then(|i| i.read_prop(&base))
                     .map(|v| v.width)
                 {
                     Some(w) if w > 1 => w,
@@ -732,7 +732,7 @@ impl Simulator {
     /// Set bit `bit` of instance property `prop` to `on`.
     pub(super) fn write_prop_bit(&mut self, handle: usize, prop: &str, bit: u32, on: bool) {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-            if let Some(cur) = inst.properties.get(prop) {
+            if let Some(cur) = inst.read_prop(prop) {
                 let mut v = cur.clone();
                 if (bit as usize) < v.width as usize {
                     v.set_bit(
@@ -793,7 +793,7 @@ impl Simulator {
     /// `name`; true when the value changed.
     fn store_instance_prop(&mut self, handle: usize, name: &str, val: Value) -> bool {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-            if inst.properties.get(name).is_none_or(|cur| *cur != val) {
+            if inst.read_prop(name).is_none_or(|cur| *cur != val) {
                 inst.write_prop(&name, val);
                 return true;
             }
@@ -1910,7 +1910,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(&name))
+                .and_then(|i| i.read_prop(&name))
                 .cloned()
             else {
                 continue;
@@ -2182,7 +2182,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(name))
+                .and_then(|i| i.read_prop(name))
                 .cloned(),
             RelTarget::Member(t) => self.read_rand_member(t),
         };
@@ -2341,7 +2341,7 @@ impl Simulator {
                     self.heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.properties.get(n))
+                        .and_then(|inst| inst.read_prop(n))
                         .and_then(|v| v.to_u64()),
                     *w,
                 ),

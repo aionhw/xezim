@@ -152,14 +152,14 @@ impl Simulator {
                     self.heap
                         .get(csp.handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(key.as_ref()).cloned())
+                        .and_then(|i| i.read_prop(key.as_ref()).cloned())
                 }
                 VarKey::Elem(k) => self.read_coll_elem(k),
                 VarKey::Sub(h, n) => self
                     .heap
                     .get(*h)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(n).cloned()),
+                    .and_then(|i| i.read_prop(n).cloned()),
                 VarKey::Aux => None,
             }
         };
@@ -760,8 +760,7 @@ impl Simulator {
                 self.heap
                     .get(sub)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(&name))
-                    .cloned()
+                    .and_then(|i| i.read_prop(&name).cloned())
             } else {
                 None
             };
