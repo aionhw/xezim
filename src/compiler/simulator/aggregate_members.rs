@@ -4471,20 +4471,17 @@ impl Simulator {
         }
     }
 
-    /// The class value parameters bound on object `handle`, leaf class first
-    /// (§8.25): each specialization's own values, as its methods see them.
-    pub(super) fn instance_value_params(&self, handle: usize) -> Vec<(String, Value)> {
-        let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
-            return Vec::new();
-        };
+    /// The value parameter names of class `class_name` and the classes it
+    /// extends, leaf class first; declarations only, cached per class.
+    fn instance_value_param_names(&self, class_name: &str) -> Rc<Vec<String>> {
         let cached = self
             .class_value_param_names
             .borrow()
-            .get(&inst.class_name)
+            .get(class_name)
             .cloned();
-        let names = cached.unwrap_or_else(|| {
+        cached.unwrap_or_else(|| {
             let mut names = Vec::new();
-            let mut cur = Some(inst.class_name.as_str());
+            let mut cur = Some(class_name);
             let mut seen: HashSet<&str> = HashSet::default();
             while let Some(cn) = cur {
                 if !seen.insert(cn) {
@@ -4503,9 +4500,18 @@ impl Simulator {
             let names = Rc::new(names);
             self.class_value_param_names
                 .borrow_mut()
-                .insert(inst.class_name.clone(), Rc::clone(&names));
+                .insert(class_name.to_string(), Rc::clone(&names));
             names
-        });
+        })
+    }
+
+    /// The class value parameters bound on object `handle`, leaf class first
+    /// (§8.25): each specialization's own values, as its methods see them.
+    pub(super) fn instance_value_params(&self, handle: usize) -> Vec<(String, Value)> {
+        let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
+            return Vec::new();
+        };
+        let names = self.instance_value_param_names(&inst.class_name);
         // Read values every time: only declarations are shared, not object
         // state. Missing parameters retain the previous lookup behavior.
         names
@@ -4516,6 +4522,31 @@ impl Simulator {
                     .map(|value| (name.clone(), value.clone()))
             })
             .collect()
+    }
+
+    /// Whether `instance_value_params(handle)` is `stored`, without building
+    /// it (`None`: no object, which has none).
+    pub(super) fn instance_value_params_are(
+        &self,
+        handle: Option<usize>,
+        stored: &[(String, Value)],
+    ) -> bool {
+        let Some(inst) = handle
+            .and_then(|h| self.heap.get(h))
+            .and_then(|o| o.as_ref())
+        else {
+            return stored.is_empty();
+        };
+        let names = self.instance_value_param_names(&inst.class_name);
+        let mut stored = stored.iter();
+        for name in names.iter() {
+            if let Some(value) = inst.properties.get(name)
+                && !stored.next().is_some_and(|(n, v)| n == name && v == value)
+            {
+                return false;
+            }
+        }
+        stored.next().is_none()
     }
 
     /// `(handle, prop, elem_struct)` when `lvalue` — with any trailing element
