@@ -1440,3 +1440,6 @@ mod static_collection_member_scope;
 mod undeclared_class_member;
 #[path = "classes/review_undeclared_class_member.rs"]
 mod review_undeclared_class_member;
+
+#[path = "classes/class_local_collection_struct_member.rs"]
+mod class_local_collection_struct_member;
