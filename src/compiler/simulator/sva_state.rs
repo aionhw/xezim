@@ -66,6 +66,15 @@ pub(super) struct SvaClockEvent {
     pub(super) scalar_clock_id: Option<usize>,
 }
 
+/// The remembered result of a `disable iff` guard made of signal reads and
+/// operators (`SvaClockedSite::guard_memo`).
+#[derive(Debug, Clone, Default)]
+pub(super) struct SvaGuardMemo {
+    pub(super) ids: Vec<usize>,
+    pub(super) seen: Vec<Value>,
+    pub(super) last: Option<bool>,
+}
+
 /// LRM §16.5 SVA clocked property site. Registered once when an
 /// `assert property (@clk body)` statement first executes; thereafter
 /// any term in its clocking event drives per-cycle evaluation of `body`.
@@ -114,6 +123,12 @@ pub(super) struct SvaClockedSite {
     /// The guard has no calls or other observable effects while idle.
     #[serde(skip)]
     pub(super) quiet_disable: bool,
+    /// A quiet guard is a function of the signal-table cells it reads: these
+    /// cells, their values at its last evaluation and its result then, which
+    /// stands while every cell holds that value (#1654). Not saved: a
+    /// restored site evaluates its guard each time.
+    #[serde(skip)]
+    pub(super) guard_memo: Option<SvaGuardMemo>,
     /// The clock event happened and the attempts it starts have not been
     /// evaluated yet (`sva_note_edges`).
     pub(super) fired: bool,

@@ -396,6 +396,9 @@ impl Simulator {
             });
             for (i, e) in exprs.iter().enumerate() {
                 let elem = format!("{scoped}[{i}]");
+                if self.assoc_row_item(&elem, None, e) {
+                    continue;
+                }
                 if ragged {
                     self.queue_store_elem(&scoped, &elem, e);
                 } else if let Some(dt) = struct_elem {
@@ -453,6 +456,9 @@ impl Simulator {
         });
         for (i, e) in exprs.iter().enumerate() {
             let elem = format!("{}[{}]", key, i);
+            if self.assoc_row_item(&elem, None, e) {
+                continue;
+            }
             if let Some(dt) = struct_elem {
                 self.assign_pattern_or_leaf(&elem, dt, e);
             } else {
@@ -515,6 +521,9 @@ impl Simulator {
                 continue;
             };
             let target = Self::name_with_key(scoped, &key.to_canon_string());
+            if self.assoc_row_item(&target, None, item.expr()) {
+                continue;
+            }
             match &elem_dt {
                 Some(dt) => {
                     self.assign_pattern_or_leaf(&target, dt, item.expr());
@@ -561,6 +570,9 @@ impl Simulator {
     /// `e` is itself an assignment pattern and `dt` an unpacked struct, recurse
     /// member-wise; otherwise evaluate and write the leaf.
     pub(super) fn assign_pattern_or_leaf(&mut self, target: &str, dt: &DataType, e: &Expression) {
+        if self.assoc_row_item(target, Some(dt), e) {
+            return;
+        }
         let capture = self.pattern_nba_leaves.take();
         if let ExprKind::AssignmentPattern(sub) = &self.unpacked_pattern(e).kind {
             if !sub.is_empty() {
@@ -777,7 +789,7 @@ impl Simulator {
             .arrays
             .get(name)
             .map(|t| t.2)
-            .or_else(|| self.module.assoc_elem_widths.get(name).copied())
+            .or_else(|| self.assoc_elem_width(name))
             .unwrap_or(32);
         match &self.unpacked_pattern(e).kind {
             ExprKind::AssignmentPattern(items) => {
@@ -810,6 +822,9 @@ impl Simulator {
                         };
                         let cell = format!("{}[{}]", name, key.to_canon_string());
                         let v = item.expr();
+                        if self.assoc_row_item(&cell, elem_dt, v) {
+                            continue;
+                        }
                         if compound {
                             match elem_dt {
                                 Some(dt) => self.assign_pattern_or_leaf(&cell, dt, v),
@@ -834,6 +849,9 @@ impl Simulator {
                         self.pattern_ordered(items).into_iter().cloned().collect();
                     for (i, x) in exprs.iter().enumerate() {
                         let cell = format!("{}[{}]", name, i);
+                        if self.assoc_row_item(&cell, elem_dt, x) {
+                            continue;
+                        }
                         match elem_dt {
                             Some(dt) => self.assign_pattern_or_leaf(&cell, dt, x),
                             None => self.pattern_leaf_at_elem_width(&cell, x, elem_w),
@@ -890,7 +908,10 @@ impl Simulator {
                         }
                         Some(nm)
                     }
-                    _ => self.expr_assoc_name(e),
+                    // §7.9.9: a row of a multidimensional associative array.
+                    _ => self
+                        .expr_assoc_name(e)
+                        .or_else(|| self.assoc_row_operand(e)),
                 };
                 let Some(src) = src else {
                     return false;
@@ -909,6 +930,34 @@ impl Simulator {
                 }
             }
         }
+    }
+
+    /// §7.9.9, §10.9.2: an item of a pattern for a collection whose element
+    /// `cell` is declared an associative array (`m = '{1: '{2: 3}}` of
+    /// `int m[int][int]`, `q = '{'{5: 6}}` of `int q[$][int]`) is that
+    /// row's whole value: create the row and assign it the item. Written as
+    /// one leaf value, the row kept no entries. Returns whether it did.
+    fn assoc_row_item(&mut self, cell: &str, elem_dt: Option<&DataType>, e: &Expression) -> bool {
+        if !self.has_coll_rows {
+            return false;
+        }
+        // By shape alone: the caller sizes a queue or dynamic parent after
+        // its items.
+        let is_str = match self.coll_shape_at(cell) {
+            Some((shape, depth)) if depth >= 1 => match shape.dims.get(depth) {
+                Some(Dim::Assoc(k)) => *k == KeyKind::String,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if !self.ensure_row(cell) {
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(cell.to_string(), is_str)
+            );
+        }
+        self.assign_whole_coll(cell, elem_dt, e);
+        true
     }
 
     /// §7.9.9: `dst = src` where one side is a class property (`l_assoc` /
@@ -1044,7 +1093,10 @@ impl Simulator {
                 }
                 nm
             }
-            _ => self.expr_assoc_name(e)?,
+            // §7.9.9: `return m[k];`, a row of a multidimensional one.
+            _ => self
+                .expr_assoc_name(e)
+                .or_else(|| self.assoc_row_operand(e))?,
         };
         self.is_associative_array(&name).then_some(name)
     }
@@ -3379,6 +3431,10 @@ impl Simulator {
     /// An associative-array VALUE operand (`src`, `h.m`, a formal or local):
     /// its storage name.
     pub(super) fn assoc_value_operand(&mut self, e: &Expression) -> Option<String> {
+        if matches!(e.kind, ExprKind::Index { .. }) {
+            // §7.9.9: a row of a multidimensional associative array.
+            return self.assoc_row_operand(e);
+        }
         if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
             return None;
         }
@@ -6579,6 +6635,9 @@ impl Simulator {
     ) -> bool {
         if self.is_queue_or_dyn_row(elem) {
             self.queue_store_elem(coll, elem, item);
+            return true;
+        }
+        if self.assoc_row_item(elem, Some(dt), item) {
             return true;
         }
         let Some((dims, descending)) = self.coll_fixed_row_dims(coll) else {

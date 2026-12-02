@@ -79,6 +79,69 @@ impl<'a> BytecodeCompiler<'a> {
         (!v.has_xz() && !v.is_real).then_some(v)
     }
 
+    /// §11.4.3 Table 11-4: `left ** right` folded as the Pow insn computes
+    /// it: the base widened to the operation width `opw` (unsigned when the
+    /// expression is) and the exponent self-determined. The base must be a
+    /// simple operand: a context-determined operator inside it (`4'd8 +
+    /// 4'd8`, `~4'd0`) is evaluated at the context width, which a
+    /// self-determined fold does not reproduce, and a negative one would
+    /// need to know whether its leaves extend signed. Those stay at run time.
+    pub(super) fn fold_power(
+        &mut self,
+        left: &Expression,
+        right: &Expression,
+        opw: u32,
+        unsigned: bool,
+    ) -> Option<Value> {
+        fn simple(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Paren(inner) => simple(inner),
+                ExprKind::Number(_)
+                | ExprKind::Ident(_)
+                | ExprKind::MemberAccess { .. }
+                | ExprKind::SystemCall { .. } => true,
+                ExprKind::Unary {
+                    op: UnaryOp::Minus | UnaryOp::Plus,
+                    operand,
+                } => simple(operand),
+                _ => false,
+            }
+        }
+        if !simple(left) {
+            return None;
+        }
+        let mut base = self.fold_power_operand(left)?;
+        let exp = self.fold_power_operand(right)?;
+        if base.width < opw {
+            if base.width == 0
+                || base.get_bit(base.width as usize - 1) != xezim_core::value::LogicBit::Zero
+            {
+                return None;
+            }
+            base = base.resize_for_assign(opw);
+        }
+        if unsigned {
+            base.is_signed = false;
+        }
+        Some(base.power(&exp))
+    }
+
+    /// A `fold_const` operand of `**`, reading an unrolled `foreach` index
+    /// as the `int` it is (§12.7.3).
+    fn fold_power_operand(&mut self, e: &Expression) -> Option<Value> {
+        if let ExprKind::Ident(h) = &e.kind
+            && h.root.is_none()
+            && let [seg] = h.path.as_slice()
+            && seg.selects.is_empty()
+            && let Some(&k) = self.const_var_binds.get(seg.name.name.as_str())
+        {
+            let mut v = Value::from_u64(u64::from(k as u32), 32);
+            v.is_signed = true;
+            return Some(v);
+        }
+        self.fold_const(e)
+    }
+
     /// §6.20.2, §7.2.1: a member of a struct-typed parameter (`Cfg.LW`) is a
     /// constant — the parameter's value sliced by its registered layout. None
     /// of the constant folders had a MemberAccess arm, so a part-select bound

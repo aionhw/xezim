@@ -89,3 +89,6 @@ mod implicit_static_subroutines_keep_their_variables_when_compiled;
 mod output_formals_start_at_their_default;
 #[path = "lrm/review_970_static_task_inline.rs"]
 mod review_970_static_task_inline;
+
+#[path = "lrm/compiled_local_part_select_incdec.rs"]
+mod compiled_local_part_select_incdec;

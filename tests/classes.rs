@@ -23,6 +23,8 @@ mod byte_array_elem_signed_bytecode_store;
 mod block_local_shadows_enclosing;
 #[path = "classes/blocking_task_super_dispatch.rs"]
 mod blocking_task_super_dispatch;
+#[path = "classes/forward_class_dyn_array_element_new.rs"]
+mod forward_class_dyn_array_element_new;
 #[path = "classes/global_class_assert_else_block_local.rs"]
 mod global_class_assert_else_block_local;
 #[path = "classes/assert_action_block_local_visibility.rs"]
@@ -233,6 +235,8 @@ mod compiled_method_ref_formals;
 mod class_member_ref_alias;
 #[path = "classes/ref_formal_array_of_collections_row.rs"]
 mod ref_formal_array_of_collections_row;
+#[path = "classes/ref_formal_local_collection_row.rs"]
+mod ref_formal_local_collection_row;
 #[path = "classes/compiled_method_string_members.rs"]
 mod compiled_method_string_members;
 

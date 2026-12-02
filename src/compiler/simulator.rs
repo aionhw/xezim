@@ -41,7 +41,7 @@ use libffi::middle::{Arg, Cif, CodePtr, Type};
 use libloading::Library;
 use rand::SeedableRng;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -202,7 +202,18 @@ thread_local! {}
 // Collection counts carry their int result width into compiled expressions.
 // §7.2-§7.11: unpacked-structure calls, patterns and equality, folded array queries and 2-D
 // packed-memory elements compile to new instruction sequences.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3190;
+// §7.5, §7.10, §11.4.2, §11.5.1: dynamic-array and queue element stores lower to
+// `StoreDynElem`, increments compile as assignments, signed-base local part-select stores
+// compile, and an indexed packed-struct member store is sized at the member's width (#1699);
+// §35.6.1: an import call with an unpacked-structure formal declines method compilation (#1688).
+// §11.4.3, §6.11.2: a constant power folds by Table 11-4, and a select store into a 2-state
+// variable drops x/z first (#1725); §6.18: a forward-declared class resolves as a class in every
+// typedef lookup, so its formals, locals and element stores compile as those of a class declared
+// once (#1722).
+// §6.21: `LoadStaticLocal`/`StoreStaticLocal` join the instruction set, so a process block whose
+// static locals carry a value compiles, and a local a later void call's output writes first is a
+// temporary (#1649).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3193;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -243,6 +254,9 @@ const SAMPLED_DEFAULT_MARKER: &str = "$__xz_sampled_default";
 /// A signal of a concurrent assertion resolved at registration: `(<id>)`
 /// reads `signal_table[id]` (see `sva_resolve_signals`).
 const SVA_SIG_MARKER: &str = "$__xz_sva_sig";
+/// The index of a compiled dynamic-array or queue element store
+/// (`Insn::StoreDynElem`): reads `Simulator::vm_store_index`.
+pub(crate) const VM_INDEX_MARKER: &str = "$__xz_vm_index";
 /// §16.3: the message of the `$error` a failed assertion with no `else`
 /// clause reports (the reference simulator's wording).
 const ASSERT_DEFAULT_ERROR: &str = "Assertion error.";
@@ -581,7 +595,16 @@ macro_rules! write_sig {
 // Timed implicit event controls retain their inferred sensitivity.
 // Continuous assignments lower nested packed concatenations as array elements.
 // §7.6, §10.3: whole-array, slice and row continuous assignments lower to CombItem::BulkArrayCopy.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB089";
+// §7.5, §7.10, §12.7.1: `StoreDynElem`, dynamic-init loops storing a part of a local, and
+// indexed packed-struct member stores at the member's width (#1699).
+// §11.4.3, §6.11.2: a constant power folds by Table 11-4, and a select store into a 2-state
+// variable drops x/z first (#1725); §6.21: an always block's local named like a task's local or
+// formal has storage of its own (#1727).
+// §4.4, §4.7: a combinational cycle is broken after the cycles that feed it, at an entry a
+// change enters it through (#1728); §6.21: static process-block locals keep their value through
+// `LoadStaticLocal`/`StoreStaticLocal` (#1649); §9.2.3, §27.6: final procedures keep their
+// generate scope (#1651).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB092";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -671,6 +694,7 @@ mod signal_width_table;
 pub use signal_width_table::SignalWidths;
 mod statement_assignments;
 mod statements;
+mod string_members;
 mod system_tasks;
 mod time0_effects;
 mod two_state;
@@ -1032,6 +1056,10 @@ pub struct Simulator {
     /// §7.2 unpacked-struct variables for the bytecode compiler's member-wise
     /// struct copy (`BytecodeCompiler::set_unpacked_structs`).
     unpacked_struct_leaves: super::bytecode::UnpackedStructLeaves,
+    /// §6.16, §7.2: member names some unpacked struct declares `string`, each
+    /// with whether another struct declares the name with another type (see
+    /// `string_members.rs`). Built at setup from the design's types.
+    string_member_names: HashMap<String, bool>,
     /// Every signal under each unpacked-struct variable, by the variable's
     /// name (`build_unpacked_struct_sens`): what a whole-struct read depends on.
     unpacked_struct_sens: HashMap<String, Vec<usize>>,
@@ -1282,6 +1310,14 @@ pub struct Simulator {
     /// runs once per slot (§4.4.2.1), so the later deltas of a slot (a VPI
     /// write from cbReadWriteSynch reopening the Active region) keep it.
     sva_preponed_slot: Option<u64>,
+    /// The number of sites whose cells `sva_preponed` holds an entry for;
+    /// a site registered since adds its own at the next slot. Derived, not
+    /// saved: a restored run takes every site's cells again.
+    sva_preponed_sites: usize,
+    /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
+    /// sva_guard_evals=…`): the sites visited, those whose clock events were
+    /// evaluated, and the `disable iff` guards evaluated (#1654).
+    sva_edge_counts: [u64; 3],
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
     /// §16.12.14: `sva_advance` runs in a time step without a tick of the
@@ -4587,6 +4623,10 @@ pub struct Simulator {
     comb_eval_counts: Vec<[u64; 2]>,
     comb_eval_last_time: Vec<u64>,
     prof_fallback_by_reason: HashMap<Arc<str>, (u64, u64)>,
+    /// The index a compiled `StoreDynElem` hands the interpreter's element
+    /// store: `VM_INDEX_MARKER` in the store's lvalue reads it. Set only for
+    /// the duration of that store.
+    vm_store_index: Value,
     prof_settle_dc_ns: u64,
     prof_settle_ca_ns: u64,
     prof_settle_ab_ns: u64,
@@ -4706,6 +4746,10 @@ pub struct Simulator {
     /// Time of the last slot whose start (cbNextSimTime, cbAtStartOfSimTime)
     /// has been processed; u64::MAX before the first.
     vpi_slot_started: u64,
+    vpi_puts: BTreeMap<(u64, u64), vpi_value::PendingPut>,
+    // Indexed by target for delay-policy cancellation. Rebuilt on restore.
+    vpi_put_targets: BTreeSet<(vpi_value::PutTarget, (u64, u64))>,
+    vpi_put_seq: u64,
     /// `$display` output written since the stdout sink was last synced, so a
     /// VPI callback's own output can be ordered after it cheaply.
     stdout_unsynced: bool,

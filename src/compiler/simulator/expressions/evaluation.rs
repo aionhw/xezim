@@ -123,6 +123,9 @@ impl Simulator {
             ExprKind::SystemCall { name, args } if name == SVA_SIG_MARKER => {
                 return self.sva_sig_read(args);
             }
+            ExprKind::SystemCall { name, .. } if name == VM_INDEX_MARKER => {
+                return self.vm_store_index.clone();
+            }
             ExprKind::MemberAccess { expr: base, member } => {
                 if self.item_alias.is_some()
                     && let Some(value) = self.reduction_iterator_method(expr)

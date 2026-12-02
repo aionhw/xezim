@@ -155,6 +155,10 @@ mod vpi_net_kinds;
 mod vpi_object_model_walk;
 #[path = "strings/vpi_package_resolver_deposit.rs"]
 mod vpi_package_resolver_deposit;
+#[path = "strings/vpi_put_value_delay.rs"]
+mod vpi_put_value_delay;
+#[path = "strings/vpi_put_value_param.rs"]
+mod vpi_put_value_param;
 #[path = "strings/vpi_routines.rs"]
 mod vpi_routines;
 #[path = "strings/vpi_sva_sampling.rs"]
@@ -200,3 +204,9 @@ mod class_collection_row_format;
 
 #[path = "strings/vpi_shortreal_force.rs"]
 mod vpi_shortreal_force;
+
+#[path = "strings/vpi_model_sources.rs"]
+mod vpi_model_sources;
+
+#[path = "strings/struct_string_member_whole_text.rs"]
+mod struct_string_member_whole_text;

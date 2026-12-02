@@ -555,6 +555,48 @@ impl Simulator {
         }
     }
 
+    /// §6.21, §13.3: the names `wanted` accepts that a task (of the module,
+    /// a package, an interface or a class) declares as a local or a formal.
+    /// A suspended task keeps its frame, and its declarations keep their
+    /// width, signedness and declared type in the tables keyed by the bare
+    /// name, which a frameless process local of the same name is typed by
+    /// too (#1727).
+    pub(super) fn task_frame_names(
+        module: &ElaboratedModule,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let mut visit = |td: &crate::ast::decl::TaskDeclaration| {
+            for p in &td.ports {
+                if wanted(&p.name.name) {
+                    out.insert(p.name.name.clone());
+                }
+            }
+            for s in td.items.iter() {
+                Self::for_each_decl_name(s, &mut |n, _| {
+                    if wanted(n) {
+                        out.insert(n.to_string());
+                    }
+                });
+            }
+        };
+        for td in module.tasks.values() {
+            visit(td);
+        }
+        let mut seen: HashSet<usize> = HashSet::default();
+        for cd in module.classes.values() {
+            if !seen.insert(std::sync::Arc::as_ptr(&cd.methods) as usize) {
+                continue;
+            }
+            for m in cd.methods.values() {
+                if let crate::ast::decl::ClassMethodKind::Task(td) = &m.kind {
+                    visit(td);
+                }
+            }
+        }
+        out
+    }
+
     /// Whether `rename_nested_shadowed` may rename anything in `stmt`: some
     /// collection local named like a claimed name or like an earlier local
     /// of the body (a read-only scan, so a body without one is not cloned).
@@ -4917,6 +4959,16 @@ impl Simulator {
         if self.signal_is_string.get(id).copied().unwrap_or(false) && !val.is_real {
             return val.clone();
         }
+        // So does a `string` member cell of an unpacked struct.
+        if width == super::string_members::STRING_CELL_WIDTH
+            && val.width > width
+            && self
+                .id_to_name
+                .get(id)
+                .is_some_and(|n| self.member_text_overflows(n, width, val))
+        {
+            return val.clone();
+        }
         let mut v = if val.is_real {
             Self::real_to_int(val.to_f64(), width)
         } else {
@@ -5095,16 +5147,23 @@ impl Simulator {
     /// A driver that evaluates to zero delay belongs to Active (§4.4.2).
     /// Deliver its edges before an inactive continuation or NBA can observe
     /// the old net or change the values an edge-sensitive process samples.
-    pub(super) fn drain_active_driver_updates(&mut self) {
-        if self.delayed_updates.is_empty() {
-            return;
+    /// Current-slot VPI puts (§38.34) also mature before Inactive.
+    /// Returns whether a VPI put matured.
+    pub(super) fn drain_active_delayed_updates(&mut self) -> bool {
+        if self.delayed_updates.is_empty() && self.vpi_puts.is_empty() {
+            return false;
         }
         let was_in_edge_cont = self.in_edge_cont;
         self.in_edge_cont = true;
-        if self.apply_due_delayed_now() {
+        let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
+        if vpi_applied {
+            self.settle_combinatorial();
+        }
+        if self.apply_due_delayed_now() || vpi_applied {
             self.drain_edge_exec_rescan();
         }
         self.in_edge_cont = was_in_edge_cont;
+        vpi_applied
     }
 
     /// Get the next time a delayed update is due (for time advancement).
@@ -5123,12 +5182,16 @@ impl Simulator {
         }
     }
 
-    /// Next scheduler-visible timer: a VPI simulation-time callback (see
-    /// `next_vpi_cb_time`) or a time-based timing-check deadline.
+    /// Next scheduler-visible deadline from VPI or a timing check.
     pub(super) fn next_timer_time(&self) -> Option<u64> {
-        match (self.next_vpi_cb_time(), self.next_timing_timer()) {
+        let timer = match (self.next_vpi_cb_time(), self.next_timing_timer()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
+        };
+        if self.vpi_puts.is_empty() {
+            timer
+        } else {
+            timer.into_iter().chain(self.next_vpi_put_time()).min()
         }
     }
 

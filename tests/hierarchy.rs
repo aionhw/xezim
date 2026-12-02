@@ -591,3 +591,5 @@ mod package_imports_in_instances_1530;
 mod identity_net_time0_update_1532;
 #[path = "hierarchy/struct_array_variable_ports.rs"]
 mod struct_array_variable_ports;
+#[path = "hierarchy/typedef_instance_scope.rs"]
+mod typedef_instance_scope;

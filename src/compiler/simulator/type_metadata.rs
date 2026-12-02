@@ -2554,6 +2554,9 @@ impl Simulator {
                 }
             } else if val.is_real {
                 Self::real_to_int(val.to_f64(), width)
+            } else if self.member_text_overflows(flat, width, &val) {
+                // §6.16: a `string` member keeps a longer text whole.
+                val
             } else {
                 val.resize(width)
             };

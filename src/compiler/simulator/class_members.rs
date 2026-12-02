@@ -1877,6 +1877,97 @@ impl Simulator {
         false
     }
 
+    /// §7.9.9: the storage of the associative array that `e` selects as a
+    /// whole below an associative root — the row `m[k]` of
+    /// `int m[int][int]`, `m[i][j]` of `int m[int][$][string]`, `h.m[k]` of a
+    /// class property, `t[k]` of a local. (The rows of a fixed, dynamic or
+    /// queue root are [`indexed_coll_name`]'s.) The declared shape decides
+    /// before any select is evaluated, so a select with a side effect runs
+    /// once whichever path takes `e`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn assoc_row_operand(&mut self, e: &Expression) -> Option<String> {
+        let ExprKind::Index { expr: base, .. } = &e.kind else {
+            return None;
+        };
+        if !self.has_coll_rows {
+            return None;
+        }
+        let (mut root, mut depth) = (base.as_ref(), 1);
+        while let ExprKind::Index { expr, .. } = &root.kind {
+            root = expr;
+            depth += 1;
+        }
+        let root_name = match &root.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                self.assoc_array_storage_name(root)?
+            }
+            // A class property reached through a handle (`h.m`, `this.m`).
+            ExprKind::MemberAccess { member, .. }
+                if self
+                    .class_member_names()
+                    .shaped_props
+                    .contains(&member.name) =>
+            {
+                self.expr_assoc_name(root)?
+            }
+            ExprKind::Ident(h)
+                if h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| {
+                        s.selects.is_empty()
+                            && self
+                                .class_member_names()
+                                .shaped_props
+                                .contains(&s.name.name)
+                    }) =>
+            {
+                self.expr_assoc_name(root)?
+            }
+            _ => return None,
+        };
+        let shape = self.root_coll_shape(&root_name)?;
+        if !matches!(shape.dims.get(depth), Some(Dim::Assoc(_))) {
+            return None;
+        }
+        let name = self.nested_index_name(e)?;
+        self.is_associative_array(&name).then_some(name)
+    }
+
+    /// §7.9.9: `a = m[k]`, `m[k] = a`, `m[j] = m[k]` — a whole associative
+    /// array assigned from or to a row of a multidimensional one (see
+    /// [`assoc_row_operand`]). The target is emptied and takes each entry of
+    /// the source; a row target is created first (§7.8.7), a missing source
+    /// row reads as an empty array (§7.8.6). The scalar paths took the row
+    /// as one value and copied no entries. Returns whether it assigned.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn try_assoc_row_assign(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        if let Some(dst) = self.assoc_row_operand(lvalue) {
+            if !self.ensure_row(&dst) {
+                return true;
+            }
+            return self.assign_whole_coll(&dst, None, rvalue);
+        }
+        let Some(src) = self.assoc_row_operand(rvalue) else {
+            return false;
+        };
+        let Some(dst) = self
+            .expr_assoc_name(lvalue)
+            .or_else(|| self.plain_assoc_operand(lvalue))
+            .filter(|n| self.is_associative_array(n))
+        else {
+            return false;
+        };
+        if dst != src {
+            self.copy_assoc_entries(&dst, &src);
+        }
+        true
+    }
+
     /// [`indexed_coll_name`] behind the name gate (resolving evaluates the
     /// selects, so only a select of a listed root goes further).
     #[cold]

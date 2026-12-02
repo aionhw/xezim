@@ -665,6 +665,19 @@ fn dpi_audit_types_test() {
 }
 
 #[test]
+fn dpi_struct_actuals_test() {
+    // IEEE 1800-2023 §35.5.6, §35.6.1, §35.6.2, H.7.8 (#1688): an
+    // unpacked-struct formal takes an array element, a pattern, a call, a
+    // conditional or a class property, and an output / inout formal copies
+    // back to the selected element.
+    assert_dpi_pass(
+        "tests/dpi/dpi_struct_actuals.c",
+        "dpi_struct_actuals",
+        "tests/dpi/dpi_struct_actuals_test.sv",
+    );
+}
+
+#[test]
 fn dpi_string_return_respects_local_declaration_shadowing() {
     let so = compile_dpi_lib("tests/dpi/string_return_display.c", "string_return_shadow");
     let text = run_xezim_with_dpi(&so, "tests/dpi/string_return_shadow_test.sv");
