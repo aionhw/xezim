@@ -112,3 +112,69 @@ fn param_registry_typeid_identity_and_cast_and_registration() {
         out
     );
 }
+
+/// §8.23, §8.25: a type parameter bound to a typedef retains the specialized
+/// class's registry and executes its static method, including its side effects.
+#[test]
+fn inherited_type_parameter_preserves_registry_dispatch() {
+    let result = xezim::simulate(
+        r#"class component;
+  int marker;
+endclass
+class registry #(type T=component);
+  static function T create();
+    T c=new;
+    c.marker+=5;
+    return c;
+  endfunction
+endclass
+class seq_base #(type ITEM_T=int,type RSP_ITEM_T=ITEM_T) extends component;
+  typedef registry #(seq_base #(.ITEM_T(ITEM_T),.RSP_ITEM_T(RSP_ITEM_T))) type_id;
+  function new(); marker=42; endfunction
+endclass
+class item;
+endclass
+typedef seq_base #(.ITEM_T(item)) bus_seq;
+class default_seq extends component;
+  typedef registry #(default_seq) type_id;
+  function new(); marker=900; endfunction
+endclass
+class agent_base #(type SEQ_T=default_seq);
+  SEQ_T sequencer;
+  function void build();
+    sequencer=SEQ_T::type_id::create();
+  endfunction
+endclass
+class agent extends agent_base #(.SEQ_T(bus_seq));
+endclass
+class direct_agent extends agent_base #(.SEQ_T(seq_base #(.ITEM_T(item))));
+endclass
+class plain_agent extends agent_base #(.SEQ_T(default_seq));
+endclass
+module top;
+  initial begin
+    static agent a=new;
+    static direct_agent b=new;
+    static plain_agent c=new;
+    static bus_seq direct=bus_seq::type_id::create();
+    a.build(); b.build(); c.build();
+    $display("BOUND %0d %0d",b.sequencer.marker,c.sequencer.marker);
+    $display("ALIAS direct=%0d generic=%0d values=%0d/%0d",direct!=null,a.sequencer!=null,direct.marker,a.sequencer.marker);
+    $finish;
+  end
+endmodule
+
+"#,
+        100_000,
+    )
+    .unwrap();
+    assert!(result.output.iter().any(|line| line.message == "BOUND 47 905"), "{:?}", result.output);
+    assert!(
+        result
+            .output
+            .iter()
+            .any(|line| line.message == "ALIAS direct=1 generic=1 values=47/47"),
+        "{:?}",
+        result.output
+    );
+}
