@@ -4025,7 +4025,7 @@ impl Simulator {
                 // misrouting items to invalid branches.
                 if args.len() >= 2 {
                     let v = self.eval_expr(&args[1]);
-                    let ok = self.cast_type_ok(&args[0], &v);
+                    let ok = self.cast_type_ok(&args[0], Some(&args[1]), &v);
                     if !ok && std::env::var("XEZIM_CAST_DBG").is_ok() {
                         let h = v.to_u64().unwrap_or(0) as usize;
                         let src_cls = self

@@ -1462,4 +1462,6 @@ mod static_member_access;
 mod typed_new_legality;
 #[path = "classes/ch8_legality_checks.rs"]
 mod ch8_legality_checks;
+#[path = "classes/lrm_ch8_inheritance_ctor_cast.rs"]
+mod lrm_ch8_inheritance_ctor_cast;
 

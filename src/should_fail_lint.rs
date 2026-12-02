@@ -2091,9 +2091,57 @@ fn check_class(
                     c.name.name, name
                 ));
             }
-            // §8.10 / §8.11: a static method has no `this` or `super`
-            // handle, and reassigning `this` is illegal in any method.
+            // §8.10 / §8.11 / §8.15: non-static/root/ctor super rules, and
+            // `this` reassignment rules.
             let is_static = m.qualifiers.contains(&ClassQualifier::Static);
+            let (body_for_super, is_ctor) = match &m.kind {
+                ClassMethodKind::Function(f) => (Some(&f.items), f.name.name.name == "new"),
+                ClassMethodKind::Task(t) => (Some(&t.items), false),
+                _ => (None, false),
+            };
+            if let Some(items) = body_for_super {
+                if !has_base && !is_static {
+                    let mut root_uses_super = false;
+                    for st in items {
+                        for_each_stmt_expr(st, &mut |e| {
+                            for_each_expr(e, &mut |x| {
+                                root_uses_super |= expr_is_super(x);
+                            });
+                        });
+                    }
+                    if root_uses_super {
+                        errs.push(format!(
+                            "class '{}': has no base class; 'super' is illegal (IEEE 1800-2023 §8.15)",
+                            c.name.name
+                        ));
+                    }
+                }
+                if !is_ctor {
+                    let mut bad_super_new = false;
+                    for st in items {
+                        for_each_stmt(st, &mut |s| {
+                            bad_super_new |= stmt_is_super_new(s);
+                        });
+                        for_each_stmt_expr(st, &mut |e| {
+                            for_each_expr(e, &mut |x| {
+                                if let ExprKind::Call { func, .. } = &x.kind
+                                    && let ExprKind::MemberAccess { expr, member } = &func.kind
+                                    && member.name == "new"
+                                    && expr_is_super(expr)
+                                {
+                                    bad_super_new = true;
+                                }
+                            });
+                        });
+                    }
+                    if bad_super_new {
+                        errs.push(format!(
+                            "class '{}': super.new() can only be called from a class constructor (IEEE 1800-2023 §8.15)",
+                            c.name.name
+                        ));
+                    }
+                }
+            }
             let method_items = match &m.kind {
                 ClassMethodKind::Function(f) => &f.items,
                 ClassMethodKind::Task(t) => &t.items,
@@ -2231,6 +2279,16 @@ fn check_class(
             if is_new && has_base {
                 if let Some(stmts) = body {
                     check_super_new_first(stmts, errs);
+                    if c.extends
+                        .as_ref()
+                        .is_some_and(|e| e.has_ctor_args && !e.default_args)
+                        && stmts_have_any_super_new(stmts)
+                    {
+                        errs.push(format!(
+                            "class '{}': cannot specify constructor arguments in both 'extends' and 'super.new()' (IEEE 1800-2023 §8.17)",
+                            c.name.name
+                        ));
+                    }
                 }
             }
         }
@@ -2340,8 +2398,24 @@ fn is_leading_nonexec(s: &Statement) -> bool {
 }
 
 /// §8.15: if a constructor calls `super.new(...)`, it must be the first
-/// executable statement (only local declarations may precede it).
+/// executable statement at top level (not nested in conditionals/loops, and
+/// only local declarations may precede it).
 fn check_super_new_first(stmts: &[Statement], errs: &mut Vec<String>) {
+    let mut saw_nested = false;
+    for s in stmts {
+        for_each_stmt(s, &mut |sub| {
+            if !std::ptr::eq(s, sub) && stmt_is_super_new(sub) {
+                saw_nested = true;
+            }
+        });
+    }
+    if saw_nested {
+        errs.push(
+            "super.new(...) must be the first statement in the constructor (LRM 1800-2017 §8.15)"
+                .to_string(),
+        );
+        return;
+    }
     let Some(idx) = stmts.iter().position(stmt_is_super_new) else {
         return;
     };
@@ -2351,6 +2425,16 @@ fn check_super_new_first(stmts: &[Statement], errs: &mut Vec<String>) {
                 .to_string(),
         );
     }
+}
+
+fn stmts_have_any_super_new(stmts: &[Statement]) -> bool {
+    let mut hit = false;
+    for s in stmts {
+        for_each_stmt(s, &mut |sub| {
+            hit |= stmt_is_super_new(sub);
+        });
+    }
+    hit
 }
 
 /// Collect every type NAME a module/interface/program declares itself:
@@ -6230,14 +6314,15 @@ fn check_monitor_automatic(items: &[ModuleItem], errs: &mut Vec<String>) {
     }
 }
 
-/// §8.11: `this` is only legal inside a non-static class method. In a module
-/// process (or a free subroutine) there is no `this` handle — it is an
-/// unresolved reference, which the reference simulator rejects.
+/// §8.11 / §8.15: `this` and `super` are only legal inside class methods.
+/// Outside any class they are unresolved references, which the reference simulator rejects.
 fn check_this_in_module(name: &str, items: &[ModuleItem], errs: &mut Vec<String>) {
-    let mut hit = false;
+    let mut hit_this = false;
+    let mut hit_super = false;
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
-            hit |= expr_is_this(x);
+            hit_this |= expr_is_this(x);
+            hit_super |= expr_is_super(x);
         })
     });
     for it in items {
@@ -6249,32 +6334,45 @@ fn check_this_in_module(name: &str, items: &[ModuleItem], errs: &mut Vec<String>
         for st in stmts {
             for_each_stmt_expr(st, &mut |e| {
                 for_each_expr(e, &mut |x| {
-                    hit |= expr_is_this(x);
+                    hit_this |= expr_is_this(x);
+                    hit_super |= expr_is_super(x);
                 })
             });
         }
     }
-    if hit {
+    if hit_this {
         errs.push(format!(
             "'this' is only valid inside a non-static class method; the module or scope '{name}' \
              has no `this` handle (IEEE 1800-2017 §8.11)"
         ));
     }
+    if hit_super {
+        errs.push(format!(
+            "'super' is only legal inside a derived class method; '{name}' has no `super` handle (IEEE 1800-2023 §8.15)"
+        ));
+    }
 }
 
 fn check_this_in_stmts(name: &str, stmts: &[Statement], errs: &mut Vec<String>) {
-    let mut hit = false;
+    let mut hit_this = false;
+    let mut hit_super = false;
     for st in stmts {
         for_each_stmt_expr(st, &mut |e| {
             for_each_expr(e, &mut |x| {
-                hit |= expr_is_this(x);
+                hit_this |= expr_is_this(x);
+                hit_super |= expr_is_super(x);
             })
         });
     }
-    if hit {
+    if hit_this {
         errs.push(format!(
             "'this' is only valid inside a non-static class method; the module or scope '{name}' \
              has no `this` handle (IEEE 1800-2017 §8.11)"
+        ));
+    }
+    if hit_super {
+        errs.push(format!(
+            "'super' is only legal inside a derived class method; '{name}' has no `super` handle (IEEE 1800-2023 §8.15)"
         ));
     }
 }

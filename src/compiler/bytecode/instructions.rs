@@ -821,6 +821,13 @@ pub struct CastInsn {
     /// (`begin my_comp tmp; ... $cast(tmp, parent)`). The executor uses
     /// it as the cast's destination type instead of the overlay lookup.
     pub decl_class: Option<Box<str>>,
+    /// Source expression of `$cast(dest, src)` so null-valued variables
+    /// of incompatible class types can be distinguished from literal `null`
+    /// (§8.16).
+    pub src_expr: Box<Expression>,
+    /// Declared class of `src` when it is a simple local handle whose type
+    /// is known at compile time without `#` specialization.
+    pub src_decl_class: Option<Box<str>>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

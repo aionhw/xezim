@@ -4188,24 +4188,58 @@ impl Simulator {
         false
     }
 
-    /// `$cast(dest, src)` dynamic type check: succeeds if `src`'s object class
-    /// is assignment-compatible with `dest`'s declared class type. Permissive
-    /// when types are unknown (null src, non-class handle, untracked dest type)
-    /// so only a definite type mismatch fails (IEEE 1800-2023 §8.16).
-    pub(super) fn cast_type_ok(&self, dest: &Expression, src: &Value) -> bool {
-        self.cast_type_ok_ex(dest, src, None)
+    fn expr_is_null_literal(mut e: &Expression) -> bool {
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        matches!(e.kind, ExprKind::Null)
     }
 
-    /// class-perf P2: `ovr` is the dest local's compile-time DECLARED class
-    /// (threaded through CastInsn for nested-block handle locals the
-    /// runtime overlay never typed). It replaces the overlay lookup in the
-    /// Ident arm; all downstream checks (type-param resolution, value-param
-    /// specialization, hierarchy) are unchanged.
+    /// Resolve a class type spelling (including a type parameter bound in the
+    /// current object) into `(base_class_name, optional_spec_args)` if it maps
+    /// to a known class in `self.module.classes`.
+    fn resolve_cast_class_base_and_spec(
+        &self,
+        decl_type: &str,
+    ) -> Option<(String, Option<String>)> {
+        let raw = if self.module.classes.contains_key(decl_type) || decl_type.contains('#') {
+            decl_type.to_string()
+        } else {
+            self.resolve_type_param_binding(decl_type)?
+        };
+        let (base, spec) = Self::strip_class_specialization(&raw);
+        if self.module.classes.contains_key(&base) {
+            Some((base, spec))
+        } else {
+            None
+        }
+    }
+
+    /// `$cast(dest, src)` dynamic type check: succeeds if `src`'s object class
+    /// is assignment-compatible with `dest`'s declared class type, or (when `src`
+    /// evaluates to `null`) when `src_expr` is literal `null` or `src` and `dest`
+    /// have cast-compatible declared class types (§8.16). Permissive when types
+    /// are unknown so only a definite type mismatch fails (IEEE 1800-2023 §8.16).
+    pub(super) fn cast_type_ok(
+        &self,
+        dest: &Expression,
+        src_expr: Option<&Expression>,
+        src: &Value,
+    ) -> bool {
+        self.cast_type_ok_ex(dest, src_expr, src, None, None)
+    }
+
+    /// class-perf P2: `ovr` / `src_ovr` are the dest / src locals' compile-time
+    /// DECLARED classes (threaded through `CastInsn` for nested-block handle
+    /// locals the runtime overlay never typed). Replaces the overlay lookup in
+    /// the Ident arm; all downstream checks are unchanged.
     pub(super) fn cast_type_ok_ex(
         &self,
         dest: &Expression,
+        src_expr: Option<&Expression>,
         src: &Value,
         ovr: Option<&str>,
+        src_ovr: Option<&str>,
     ) -> bool {
         // §6.24.1: casting to an ENUM succeeds only when the value is one of
         // its members. Checked before the class logic, whose "not a live class
@@ -4230,9 +4264,64 @@ impl Simulator {
                 }
             }
         }
+        let decl_of = |expr: &Expression, hint: Option<&str>| -> Option<String> {
+            match &expr.kind {
+                ExprKind::Ident(hh) if hh.path.len() == 1 => match hint {
+                    Some(c) => Some(c.to_string()),
+                    None => self.cast_dest_declared_type(expr),
+                },
+                _ => self.cast_dest_declared_type(expr),
+            }
+        };
         let h = src.to_u64().unwrap_or(0) as usize;
         if h == 0 {
-            return true; // null assigns through
+            if src_expr.is_some_and(Self::expr_is_null_literal) {
+                return true;
+            }
+            let Some(src_dt) = src_expr.and_then(|e| decl_of(e, src_ovr)) else {
+                return true;
+            };
+            let Some(dst_dt) = decl_of(dest, ovr) else {
+                return true;
+            };
+            let Some((src_base, src_spec)) = self.resolve_cast_class_base_and_spec(&src_dt) else {
+                return true;
+            };
+            let Some((dst_base, dst_spec)) = self.resolve_cast_class_base_and_spec(&dst_dt) else {
+                return true;
+            };
+            if self.class_is_a(&src_base, &dst_base) || self.class_is_a(&dst_base, &src_base) {
+                if self.same_class_id(&src_base, &dst_base)
+                    && let (Some(sa), Some(sb)) = (src_spec.as_deref(), dst_spec.as_deref())
+                {
+                    let ca = self.concrete_spec_sig(sa).unwrap_or_else(|| sa.to_string());
+                    let cb = self.concrete_spec_sig(sb).unwrap_or_else(|| sb.to_string());
+                    if ca != cb {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            let src_cd = self.module.classes.get(&src_base);
+            let dst_cd = self.module.classes.get(&dst_base);
+            let src_is_iface = src_cd.is_some_and(|c| c.is_interface);
+            let dst_is_iface = dst_cd.is_some_and(|c| c.is_interface);
+            if src_is_iface || dst_is_iface {
+                if src_is_iface
+                    && dst_cd.is_some_and(|c| c.is_final && !c.is_interface)
+                    && !self.class_is_a(&dst_base, &src_base)
+                {
+                    return false;
+                }
+                if dst_is_iface
+                    && src_cd.is_some_and(|c| c.is_final && !c.is_interface)
+                    && !self.class_is_a(&src_base, &dst_base)
+                {
+                    return false;
+                }
+                return true;
+            }
+            return false;
         }
         let src_class = match self.heap.get(h).and_then(|o| o.as_ref()) {
             Some(i) => i.class_name.to_string(),
@@ -4241,13 +4330,7 @@ impl Simulator {
         // A module-scope class handle is not in `var_class_types` (only
         // procedural locals are), so it used to fall into the permissive
         // `None` branch and EVERY downcast reported success.
-        let dest_type = match &dest.kind {
-            ExprKind::Ident(hh) if hh.path.len() == 1 => match ovr {
-                Some(c) => Some(c.to_string()),
-                None => self.cast_dest_declared_type(dest),
-            },
-            _ => self.cast_dest_declared_type(dest),
-        };
+        let dest_type = decl_of(dest, ovr);
         match dest_type {
             Some(dt) => {
                 // The dest may be a TYPE PARAMETER (e.g. `REQ param_t;` inside

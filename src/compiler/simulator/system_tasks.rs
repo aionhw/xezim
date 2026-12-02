@@ -435,7 +435,7 @@ impl Simulator {
                 // handle masquerade as the sibling type.
                 if args.len() >= 2 {
                     let v = self.eval_expr(&args[1]);
-                    if self.cast_type_ok(&args[0], &v) {
+                    if self.cast_type_ok(&args[0], Some(&args[1]), &v) {
                         self.assign_value(&args[0], &v);
                     } else {
                         let m = format!(

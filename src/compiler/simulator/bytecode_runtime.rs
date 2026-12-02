@@ -2827,7 +2827,13 @@ impl Simulator {
             Insn::Cast(ci, src_reg, out) => {
                 let (dest, dest_expr, stmt_form) = (&ci.dest, &ci.expr, ci.stmt_form);
                 let v = self.vm_regs[*src_reg as usize].clone();
-                let ok = self.cast_type_ok_ex(dest_expr, &v, ci.decl_class.as_deref());
+                let ok = self.cast_type_ok_ex(
+                    dest_expr,
+                    Some(&ci.src_expr),
+                    &v,
+                    ci.decl_class.as_deref(),
+                    ci.src_decl_class.as_deref(),
+                );
                 if ok {
                     match dest {
                         CastDest::Reg(r) => {
