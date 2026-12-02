@@ -661,3 +661,5 @@ mod delayed_generate_and_compound_lhs;
 mod suspended_task_local_name_1727;
 #[path = "scheduling/scope_time_positions.rs"]
 mod scope_time_positions;
+#[path = "scheduling/sva_idle_guard_exactness.rs"]
+mod sva_idle_guard_exactness;

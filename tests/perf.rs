@@ -99,3 +99,5 @@ mod scoped_package_calls;
 
 #[path = "perf/queue_capture_loop.rs"]
 mod queue_capture_loop;
+#[path = "perf/sva_idle_sites.rs"]
+mod sva_idle_sites;
