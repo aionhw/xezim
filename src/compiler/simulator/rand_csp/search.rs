@@ -52,6 +52,7 @@ impl Simulator {
             pop: HashMap::default(),
             pop_rev: HashMap::default(),
             carries: Vec::new(),
+            carry_deps: Vec::new(),
             carry_accs: Vec::new(),
             wraps: Vec::new(),
             carry_base: None,
@@ -275,6 +276,7 @@ impl Simulator {
             pop: HashMap::default(),
             pop_rev: HashMap::default(),
             carries: Vec::new(),
+            carry_deps: Vec::new(),
             carry_accs: Vec::new(),
             wraps: Vec::new(),
             carry_base: None,
@@ -479,6 +481,7 @@ impl Simulator {
         csp.soft_priority.clear();
         csp.opaque = false;
         csp.carries.clear();
+        csp.carry_deps.clear();
         csp.carry_accs.clear();
         csp.wraps.clear();
         csp.masks.clear();
