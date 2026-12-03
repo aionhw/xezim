@@ -7417,6 +7417,17 @@ impl Simulator {
     /// `T _t;` where `T`→`string`) through the active specialization so the
     /// `%p` argument quoting matches the concrete bound type.
     pub(super) fn p_local_is_string(&self, name: &str) -> bool {
+        // §6.16, §6.21: a compiled method's fallback statement carries its
+        // locals in a frame typed from their own declarations, whose string
+        // flags `fb_frame_push` set for the statement. The bare-name declared
+        // type below may be another subroutine's same-named local (an
+        // `int id` elsewhere made a carried `string id` take each key of
+        // `aa.next(id)` at the previous key's width).
+        if let Some(&d) = self.fb_frame_depths.last()
+            && self.frame_index_in_method(name) == Some(d)
+        {
+            return self.string_signals.contains(name);
+        }
         self.task_frame_string_flag(name)
             .unwrap_or_else(|| self.declared_name_is_string(name))
     }
