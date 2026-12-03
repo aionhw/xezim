@@ -324,6 +324,8 @@ mod library_file_macros;
 mod library_file_shared_guarded_header;
 #[path = "hierarchy/library_file_latin1.rs"]
 mod library_file_latin1;
+#[path = "hierarchy/library_module_colliding_package_typedef.rs"]
+mod library_module_colliding_package_typedef;
 #[path = "hierarchy/lrm_package_variable_scoping.rs"]
 mod lrm_package_variable_scoping;
 #[path = "hierarchy/lrm_audit_time0_port_event.rs"]
