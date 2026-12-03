@@ -708,3 +708,6 @@ mod power_negative_exp;
 
 #[path = "misc/string_line_cont.rs"]
 mod string_line_cont;
+
+#[path = "misc/string_line_cont_macros.rs"]
+mod string_line_cont_macros;
