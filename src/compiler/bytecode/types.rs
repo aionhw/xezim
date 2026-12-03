@@ -643,6 +643,8 @@ impl<'a> BytecodeCompiler<'a> {
                 decl_class,
                 src_expr: Box::new(args[1].clone()),
                 src_decl_class,
+                cached_dest_meta: std::cell::Cell::new(0),
+                cached_gen: std::cell::Cell::new(0),
             }),
             src_reg,
             out,

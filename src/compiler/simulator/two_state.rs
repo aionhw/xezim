@@ -7255,7 +7255,8 @@ impl Simulator {
         }
 
         // Pre-allocate register file for the largest compiled block
-        self.vm_regs = vec![Value::zero(1); max_regs as usize];
+        self.vm_regs.clear();
+        self.vm_regs.resize(max_regs as usize, Value::zero(1));
         sim_dbg_eprintln!(
             "[OPT] bytecode compiled: {}/{} edge blocks",
             bc_count,

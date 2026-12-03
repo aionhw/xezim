@@ -57,24 +57,18 @@ mod batch_sort_tests {
 }
 
 impl Simulator {
-    /// Install a register file of the evaluation's own for the bytecode of
-    /// the combinational logic a settle evaluates, and return the caller's.
-    /// A compiled method or process loop that waits in an interpreted call
-    /// keeps `this`, its formals, locals and held operands in `vm_regs`; the
-    /// logic a write in that call triggers is a separate evaluation (§4.5,
-    /// §9.2.2.2, §10.3) and must not change what the subroutine owns (§13.4,
-    /// §13.5, §8.11). A pointer swap and a pool pop in steady state.
+    /// Install a register frame of the evaluation's own for the bytecode of
+    /// the combinational logic a settle evaluates, and return the caller's
+    /// saved frame descriptor.
     #[inline]
-    pub(super) fn enter_private_regs(&mut self) -> Vec<Value> {
-        let own = self.vm_regs_pool.pop().unwrap_or_default();
-        std::mem::replace(&mut self.vm_regs, own)
+    pub(super) fn enter_private_regs(&mut self) -> (usize, usize) {
+        self.vm_regs.push_frame(0)
     }
 
-    /// Put the caller's register file back (see `enter_private_regs`).
+    /// Put the caller's register frame back (see `enter_private_regs`).
     #[inline]
-    pub(super) fn leave_private_regs(&mut self, caller: Vec<Value>) {
-        let own = std::mem::replace(&mut self.vm_regs, caller);
-        self.vm_regs_pool.push(own);
+    pub(super) fn leave_private_regs(&mut self, caller: (usize, usize)) {
+        self.vm_regs.pop_frame(caller);
     }
 
     pub(super) fn settle_combinatorial(&mut self) {
@@ -406,7 +400,7 @@ impl Simulator {
         next_seed.clear();
         let mut view = std::mem::take(&mut self.signal_table);
         let caller_regs = self.enter_private_regs();
-        let mut vm_regs = std::mem::take(&mut self.vm_regs);
+        let mut vm_regs = self.vm_regs_pool.pop().unwrap_or_default();
         let mut dirtied: Vec<u32> = Vec::new();
         let mut par_scratch: Vec<usize> = Vec::new();
         let mut sweeps = 0u64;
@@ -655,9 +649,9 @@ impl Simulator {
                         }
                     }
                     if needs_full {
-                        // Full path needs the table + vm_regs back on self.
+                        // Full path needs the table back on self; `self.vm_regs`
+                        // already holds its private frame from `enter_private_regs`.
                         self.signal_table = std::mem::take(&mut view);
-                        self.vm_regs = std::mem::take(&mut vm_regs);
                         // SAFETY: eval_comb_entry_full never mutates
                         // self.comb_entries — the canonical settle runs the same
                         // eval with comb_entries taken OUT (empty), proving the
@@ -669,7 +663,6 @@ impl Simulator {
                             unsafe { &*(&self.comb_entries[eidx] as *const CombEntry) };
                         self.eval_comb_entry_full(entry);
                         view = std::mem::take(&mut self.signal_table);
-                        vm_regs = std::mem::take(&mut self.vm_regs);
                         for i in 0..self.dirty_list.len() {
                             let id = self.dirty_list[i];
                             if self.dirty_signals[id] {
@@ -740,7 +733,7 @@ impl Simulator {
         }
 
         self.signal_table = view;
-        self.vm_regs = vm_regs;
+        self.vm_regs_pool.push(vm_regs);
         self.leave_private_regs(caller_regs);
         // Restore reusable buffers (retain capacity for the next call).
         seed_list.clear();

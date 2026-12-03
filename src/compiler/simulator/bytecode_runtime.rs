@@ -2135,7 +2135,9 @@ impl Simulator {
                 // None for every shape the interpreter handles
                 // specially (including omitted default arguments, which
                 // fall back below with `static_class`).
-                if let Some(v) = self.vm_try_direct_call(handle, method, base, n) {
+                if let Some(v) =
+                    self.vm_try_direct_call_from(handle, None, method, Some(mref.as_ref()), base, n)
+                {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
@@ -2148,34 +2150,46 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
-                    let (args, temps) = match callee_class {
-                        Some(cn) => self.vm_args_with_writeback(&cn, method, base, n),
-                        None => {
-                            let mut a = Vec::with_capacity(n);
-                            for i in 0..n {
-                                let v = self
-                                    .vm_regs
-                                    .get(base + i)
-                                    .cloned()
-                                    .unwrap_or_else(|| Value::zero(32));
-                                a.push(self.value_method_arg_expr(&v));
+                    if let Some(ref cn) = callee_class
+                        && self.can_stage_vm_value_args(handle, cn, method, n)
+                    {
+                        self.stage_vm_value_args(base, n);
+                        let result =
+                            self.exec_method_call_with_static(handle, method, &[], static_class);
+                        self.clear_vm_value_args();
+                        self.vm_regs[*dest as usize] = result;
+                        self.vm_ret_coll = self.pending_ret_collection.take();
+                        local_count += 1;
+                    } else {
+                        let (args, temps) = match callee_class {
+                            Some(cn) => self.vm_args_with_writeback(&cn, method, base, n),
+                            None => {
+                                let mut a = Vec::with_capacity(n);
+                                for i in 0..n {
+                                    let v = self
+                                        .vm_regs
+                                        .get(base + i)
+                                        .cloned()
+                                        .unwrap_or_else(|| Value::zero(32));
+                                    a.push(self.value_method_arg_expr(&v));
+                                }
+                                (a, false)
                             }
-                            (a, false)
+                        };
+                        let result =
+                            self.exec_method_call_with_static(handle, method, &args, static_class);
+                        if temps {
+                            self.vm_drain_arg_temps(base, n);
                         }
-                    };
-                    let result =
-                        self.exec_method_call_with_static(handle, method, &args, static_class);
-                    if temps {
-                        self.vm_drain_arg_temps(base, n);
+                        self.vm_regs[*dest as usize] = result;
+                        // class-perf collection-return: only a following
+                        // `AssignPendingColl` can consume a collection result, so
+                        // move it there; a `pending_ret_collection` surviving here
+                        // could only leak into an outer, unrelated assign (the AST
+                        // path's `assign_pending_ret_collection` TAKES it too).
+                        self.vm_ret_coll = self.pending_ret_collection.take();
+                        local_count += 1;
                     }
-                    self.vm_regs[*dest as usize] = result;
-                    // class-perf collection-return: only a following
-                    // `AssignPendingColl` can consume a collection result, so
-                    // move it there; a `pending_ret_collection` surviving here
-                    // could only leak into an outer, unrelated assign (the AST
-                    // path's `assign_pending_ret_collection` TAKES it too).
-                    self.vm_ret_coll = self.pending_ret_collection.take();
-                    local_count += 1;
                 }
             }
             Insn::CallScopedMethod(dest, this_reg, names, arg_start, n_args) => {
@@ -2188,36 +2202,51 @@ impl Simulator {
                 // time (§8.15 super / §8.20 non-virtual bare call): run
                 // the body via the hierarchy walk from that class —
                 // non-virtual, ctor chaining included.
-                if let Some(v) =
-                    self.vm_try_direct_call_from(handle, Some(start_class), method, base, n)
-                {
+                if let Some(v) = self.vm_try_direct_call_from(
+                    handle,
+                    Some(start_class),
+                    method,
+                    None,
+                    base,
+                    n,
+                ) {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
                     return local_count;
                 }
-                let (args, temps) = self.vm_args_with_writeback(start_class, method, base, n);
-                let result = if handle == 0 {
-                    // §8.23: a null receiver still has a legally callable
-                    // STATIC target — a static method neither needs nor
-                    // references `this` (§8.7), so it resolves on the
-                    // declared class. §8.4: so does a non-virtual instance
-                    // method (see `call_on_null_receiver`).
-                    match self.call_on_null_receiver(start_class, method, &args) {
-                        Some(v) => v,
-                        None => self
-                            .exec_static_method_via_object(start_class, method, &args, 0)
-                            .unwrap_or_else(|| Value::zero(32)),
-                    }
+                if handle != 0 && self.can_stage_vm_value_args(handle, start_class, method, n) {
+                    self.stage_vm_value_args(base, n);
+                    let result =
+                        self.exec_method_in_class_hierarchy(handle, start_class, method, &[]);
+                    self.clear_vm_value_args();
+                    self.vm_regs[*dest as usize] = result;
+                    self.vm_ret_coll = self.pending_ret_collection.clone();
+                    local_count += 1;
                 } else {
-                    self.exec_method_in_class_hierarchy(handle, start_class, method, &args)
-                };
-                if temps {
-                    self.vm_drain_arg_temps(base, n);
+                    let (args, temps) = self.vm_args_with_writeback(start_class, method, base, n);
+                    let result = if handle == 0 {
+                        // §8.23: a null receiver still has a legally callable
+                        // STATIC target — a static method neither needs nor
+                        // references `this` (§8.7), so it resolves on the
+                        // declared class. §8.4: so does a non-virtual instance
+                        // method (see `call_on_null_receiver`).
+                        match self.call_on_null_receiver(start_class, method, &args) {
+                            Some(v) => v,
+                            None => self
+                                .exec_static_method_via_object(start_class, method, &args, 0)
+                                .unwrap_or_else(|| Value::zero(32)),
+                        }
+                    } else {
+                        self.exec_method_in_class_hierarchy(handle, start_class, method, &args)
+                    };
+                    if temps {
+                        self.vm_drain_arg_temps(base, n);
+                    }
+                    self.vm_regs[*dest as usize] = result;
+                    self.vm_ret_coll = self.pending_ret_collection.clone();
+                    local_count += 1;
                 }
-                self.vm_regs[*dest as usize] = result;
-                self.vm_ret_coll = self.pending_ret_collection.clone();
-                local_count += 1;
             }
             Insn::CallFreeFunction(dest, fname, arg_start, n_args) => 'call: {
                 let base = *arg_start as usize;
@@ -2829,15 +2858,72 @@ impl Simulator {
             // interpreter does; the function form is silent.
             Insn::Cast(ci, src_reg, out) => {
                 let (dest, dest_expr, stmt_form) = (&ci.dest, &ci.expr, ci.stmt_form);
-                let v = self.vm_regs[*src_reg as usize].clone();
-                let ok = self.cast_type_ok_ex(
-                    dest_expr,
-                    Some(&ci.src_expr),
-                    &v,
-                    ci.decl_class.as_deref(),
-                    ci.src_decl_class.as_deref(),
-                );
+                let src_ref = &self.vm_regs[*src_reg as usize];
+                let h = if !src_ref.is_real {
+                    src_ref.to_u64().unwrap_or(0) as usize
+                } else {
+                    0
+                };
+                let ok = if h != 0 {
+                    let mut cached = ci.cached_dest_meta.get();
+                    if cached == 0 || ci.cached_gen.get() != self.type_tables_gen {
+                        cached = u32::MAX;
+                        if let Some(dc) = ci.decl_class.as_deref()
+                            && !dc.contains('#')
+                            && !self.dep_typedefs.contains(dc)
+                            && !self.is_current_class_type_param(dc)
+                            && matches!(&dest_expr.kind, ExprKind::Ident(hh) if hh.path.len() == 1 && self.enum_typename_of_var(&hh.path[0].name.name).is_none())
+                            && let Some(sup_id) = self.resolve_class_meta_id(dc)
+                        {
+                            let (has_params, is_dep) = self.class_meta_flags(sup_id);
+                            if !has_params && !is_dep && !self.typedef_unroll(dc).contains('#') {
+                                cached = sup_id + 1;
+                            }
+                        }
+                        ci.cached_dest_meta.set(cached);
+                        ci.cached_gen.set(self.type_tables_gen);
+                    }
+                    if cached != u32::MAX
+                        && let Some(sub_id) = self
+                            .heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| inst.class_meta_id())
+                    {
+                        let fast_ok = self.class_meta.borrow().is_a_ids(sub_id, cached - 1);
+                        debug_assert_eq!(
+                            fast_ok,
+                            self.cast_type_ok_ex(
+                                dest_expr,
+                                Some(&ci.src_expr),
+                                &self.vm_regs[*src_reg as usize],
+                                ci.decl_class.as_deref(),
+                                ci.src_decl_class.as_deref(),
+                            )
+                        );
+                        fast_ok
+                    } else {
+                        let v = self.vm_regs[*src_reg as usize].clone();
+                        self.cast_type_ok_ex(
+                            dest_expr,
+                            Some(&ci.src_expr),
+                            &v,
+                            ci.decl_class.as_deref(),
+                            ci.src_decl_class.as_deref(),
+                        )
+                    }
+                } else {
+                    let v = self.vm_regs[*src_reg as usize].clone();
+                    self.cast_type_ok_ex(
+                        dest_expr,
+                        Some(&ci.src_expr),
+                        &v,
+                        ci.decl_class.as_deref(),
+                        ci.src_decl_class.as_deref(),
+                    )
+                };
                 if ok {
+                    let v = self.vm_regs[*src_reg as usize].clone();
                     match dest {
                         CastDest::Reg(r) => {
                             // Frame-arm fit (assign_value's local slot):
@@ -3961,10 +4047,11 @@ impl Simulator {
                     continue;
                 }
                 Insn::Format(dst, f) => {
-                    self.vm_regs[*dst as usize] = Self::exec_format(f, &self.vm_regs);
+                    self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
                 }
                 Insn::StrOp(dst, kind, args) => {
-                    self.vm_regs[*dst as usize] = Self::exec_str_op(*kind, args, &self.vm_regs);
+                    self.vm_regs[*dst as usize] =
+                        Self::exec_str_op(*kind, args, self.vm_regs.as_slice());
                 }
                 Insn::NbaAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);

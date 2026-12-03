@@ -3591,11 +3591,8 @@ impl Simulator {
         // (a `CallMethod` re-entering exec_method_call above) can never
         // clobber the caller's live registers mid-`exec_insns`. Restored
         // below even if the block defects.
-        let saved_vm_regs = std::mem::take(&mut self.vm_regs);
+        let saved_vm_regs = self.vm_regs.push_frame(block.num_regs as usize);
         let saved_foreach_arena = std::mem::take(&mut self.foreach_arena);
-        if (block.num_regs as usize) > self.vm_regs.len() {
-            self.vm_regs.resize(block.num_regs as usize, Value::zero(1));
-        }
         // Seed `this` + formal registers from the bound locals frame (the
         // formals were already bound into the current frame above).
         let frame = self.local_stack.last();
@@ -3833,7 +3830,7 @@ impl Simulator {
             }
         }
         // Restore the CALLER's register file now that we're done with ours.
-        self.vm_regs = saved_vm_regs;
+        self.vm_regs.pop_frame(saved_vm_regs);
         // Restore the caller's foreach key arena (swap-in above cleared the
         // callee's; the Vec's spare capacity is dropped with it).
         self.foreach_arena = saved_foreach_arena;
@@ -4130,6 +4127,79 @@ impl Simulator {
         } else {
             FastAccessor::None
         };
+        let is_pure_leaf = block.instructions.iter().all(|insn| {
+            matches!(
+                insn,
+                Insn::LoadConst(..)
+                    | Insn::LoadSignal(..)
+                    | Insn::LoadSignalSigned(..)
+                    | Insn::LoadProcessStatus(..)
+                    | Insn::Resize(..)
+                    | Insn::Add(..)
+                    | Insn::Sub(..)
+                    | Insn::Mul(..)
+                    | Insn::Div(..)
+                    | Insn::Mod(..)
+                    | Insn::BitAnd(..)
+                    | Insn::BitOr(..)
+                    | Insn::BitXor(..)
+                    | Insn::BitXnor(..)
+                    | Insn::LogAnd(..)
+                    | Insn::LogOr(..)
+                    | Insn::Eq(..)
+                    | Insn::Neq(..)
+                    | Insn::CaseEq(..)
+                    | Insn::CasezEq(..)
+                    | Insn::CasexEq(..)
+                    | Insn::CaseLut(..)
+                    | Insn::CaseJump(..)
+                    | Insn::CaseMaskJump(..)
+                    | Insn::CmpBranch(..)
+                    | Insn::CmpBranchConst(..)
+                    | Insn::MoveResize(..)
+                    | Insn::Format(..)
+                    | Insn::StrOp(..)
+                    | Insn::Lt(..)
+                    | Insn::Leq(..)
+                    | Insn::Gt(..)
+                    | Insn::Geq(..)
+                    | Insn::Shl(..)
+                    | Insn::Shr(..)
+                    | Insn::AShr(..)
+                    | Insn::BitNot(..)
+                    | Insn::LogNot(..)
+                    | Insn::Negate(..)
+                    | Insn::ReduceAnd(..)
+                    | Insn::ReduceOr(..)
+                    | Insn::ReduceXor(..)
+                    | Insn::BitSelect(..)
+                    | Insn::BitSelectConst(..)
+                    | Insn::RangeSelect(..)
+                    | Insn::RangeSelectW(..)
+                    | Insn::RangeSelectConst(..)
+                    | Insn::Concat(..)
+                    | Insn::Replicate(..)
+                    | Insn::BranchIfFalse(..)
+                    | Insn::BranchUnlessZero(..)
+                    | Insn::BranchIfSignalFalse(..)
+                    | Insn::Select(..)
+                    | Insn::Jump(..)
+                    | Insn::Move(..)
+                    | Insn::SetSigned(..)
+                    | Insn::ClearSigned(..)
+                    | Insn::DropXz(..)
+                    | Insn::RealToInt(..)
+                    | Insn::Pow(..)
+                    | Insn::LoadClassMember(..)
+                    | Insn::StoreClassMember(..)
+                    | Insn::Nop
+                    | Insn::LoadSignalRange(..)
+                    | Insn::LoadSignalRangeDyn(..)
+                    | Insn::LoadSignalBit(..)
+                    | Insn::BinOpConst(..)
+                    | Insn::BinOpConstAdd2(..)
+            )
+        });
         let entry = std::rc::Rc::new(FastCallEntry {
             block,
             this_reg: rc_entry.this_reg,
@@ -4142,6 +4212,7 @@ impl Simulator {
             is_void_result: pre.is_void_result,
             accessor,
             writeback,
+            is_pure_leaf,
         });
         self.compiled_fast_calls
             .insert((cid, mid, spec_id), FastCallState::Entry(entry.clone()));
@@ -4304,6 +4375,7 @@ impl Simulator {
             is_void_result: pre.is_void_result,
             accessor: FastAccessor::None,
             writeback: Box::new([]),
+            is_pure_leaf: false,
         });
         self.compiled_fast_calls
             .insert((cid, mid, 0), FastCallState::Entry(entry.clone()));
@@ -4368,31 +4440,29 @@ impl Simulator {
         } else {
             None
         };
-        let caller_regs = std::mem::take(&mut self.vm_regs);
+        let caller_regs = self.vm_regs.push_frame(entry.block.num_regs as usize);
         let saved_foreach_arena = std::mem::take(&mut self.foreach_arena);
         let saved_return = self.return_flag;
         self.return_flag = false;
-        let mut regs = vec![Value::zero(1); entry.block.num_regs as usize];
-        regs[entry.this_reg as usize] = Value::from_u64(0, 32);
+        self.vm_regs[entry.this_reg as usize] = Value::from_u64(0, 32);
         for (i, v) in args.into_iter().enumerate() {
             let reg = entry.this_reg as usize + 1 + i;
             if reg < entry.block.num_regs as usize {
-                regs[reg] = v;
+                self.vm_regs[reg] = v;
             }
         }
         if (entry.is_void_result || entry.is_class_result)
             && (entry.result_reg as usize) < entry.block.num_regs as usize
         {
-            regs[entry.result_reg as usize] = entry.seed.clone();
+            self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
-        self.vm_regs = regs;
         self.exec_insns(&entry.block.instructions);
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
             .cloned()
             .unwrap_or_else(|| Value::zero(32));
-        self.vm_regs = caller_regs;
+        self.vm_regs.pop_frame(caller_regs);
         self.foreach_arena = saved_foreach_arena;
         if let Some(prev) = _prev_compiled {
             CUR_METHOD_COMPILED.store(prev, std::sync::atomic::Ordering::Relaxed);
@@ -4527,6 +4597,7 @@ impl Simulator {
             is_void_result: pre.is_void_result,
             accessor: FastAccessor::None,
             writeback: Box::new([]),
+            is_pure_leaf: false,
         });
         self.compiled_fast_static_calls
             .insert((cid, mid, 0), FastCallState::Entry(entry.clone()));
@@ -4590,7 +4661,6 @@ impl Simulator {
         let cname = md.class.to_string();
         let entry = self.vm_fast_static_entry_for(&cname, method, &mdef)?;
         // --- every guard passed; state changes from here on ---
-        let caller_regs = std::mem::take(&mut self.vm_regs);
         let saved_foreach_arena = std::mem::take(&mut self.foreach_arena);
         self.push_queue_frame();
         self.this_stack.push(None);
@@ -4604,17 +4674,15 @@ impl Simulator {
         // pushed, `current_spec` is None for the admitted shape).
         let sync_name = self.sync_frame_name(method);
         self.static_local_syncs.push((sync_name, Vec::new()));
-        // Install the callee's register file BEFORE seeding: the static-
-        // local seed writes callee registers (mirrors `try_run_compiled_
-        // method`, which resizes the taken file and seeds into it).
-        let mut regs = vec![Value::zero(1); entry.block.num_regs as usize];
-        regs[entry.this_reg as usize] = Value::from_u64(0, 32);
+        // Install the callee's register frame BEFORE seeding: the static-
+        // local seed writes callee registers.
+        let caller_regs = self.vm_regs.push_frame(entry.block.num_regs as usize);
+        self.vm_regs[entry.this_reg as usize] = Value::from_u64(0, 32);
         if (entry.is_void_result || entry.is_class_result)
             && (entry.result_reg as usize) < entry.block.num_regs as usize
         {
-            regs[entry.result_reg as usize] = entry.seed.clone();
+            self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
-        self.vm_regs = regs;
         if !entry.block.static_locals.is_empty() {
             let sub_name = self
                 .static_local_syncs
@@ -4700,7 +4768,7 @@ impl Simulator {
                 }
             }
         }
-        self.vm_regs = caller_regs;
+        self.vm_regs.pop_frame(caller_regs);
         self.foreach_arena = saved_foreach_arena;
         if let Some(prev) = _prev_compiled {
             CUR_METHOD_COMPILED.store(prev, std::sync::atomic::Ordering::Relaxed);
@@ -4746,7 +4814,88 @@ impl Simulator {
         arg_base: usize,
         n: usize,
     ) -> Option<Value> {
-        self.vm_try_direct_call_from(handle, None, method, arg_base, n)
+        self.vm_try_direct_call_from(handle, None, method, None, arg_base, n)
+    }
+
+    fn is_pure_literal_default_expr(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::Null => true,
+            ExprKind::Paren(inner) => Self::is_pure_literal_default_expr(inner),
+            ExprKind::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus,
+                operand,
+            } => Self::is_pure_literal_default_expr(operand),
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn intern_method_slot(&self, method: &str) -> Option<u16> {
+        if let Some(&s) = self.method_slot_ids.borrow().get(method) {
+            return Some(s);
+        }
+        let mut tbl = self.method_slot_ids.borrow_mut();
+        if let Some(&s) = tbl.get(method) {
+            return Some(s);
+        }
+        let n = tbl.len();
+        if n >= u16::MAX as usize {
+            return None;
+        }
+        let s = n as u16;
+        tbl.insert(method.to_string(), s);
+        Some(s)
+    }
+
+    fn resolve_static_const_defaults(
+        &mut self,
+        mref: &super::bytecode::MethodCallTarget,
+        fallback_class: &str,
+        expected_ports: usize,
+    ) -> Option<Box<[Option<Value>]>> {
+        if let Some(cached) = mref.static_const_defaults.borrow().as_ref() {
+            return cached.clone();
+        }
+        let sc = mref.static_class.as_deref().unwrap_or(fallback_class);
+        let mut found_ports = None;
+        let mut probe = Some(sc.to_string());
+        let mut hops = 0;
+        while let Some(cn) = probe {
+            hops += 1;
+            if hops > 64 {
+                break;
+            }
+            if let Some(m) = self.cached_class_method(&cn, &mref.method) {
+                found_ports = match &m.kind {
+                    crate::ast::decl::ClassMethodKind::Function(f)
+                    | crate::ast::decl::ClassMethodKind::PureVirtual(f)
+                    | crate::ast::decl::ClassMethodKind::Extern(f) => Some(f.ports.clone()),
+                    crate::ast::decl::ClassMethodKind::Task(t) => Some(t.ports.clone()),
+                };
+                break;
+            }
+            probe = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|cd| cd.extends.clone());
+        }
+        let computed = found_ports
+            .filter(|ports| ports.len() == expected_ports)
+            .map(|ports| {
+                ports
+                    .iter()
+                    .map(|p| {
+                        p.default
+                            .as_deref()
+                            .filter(|e| Self::is_pure_literal_default_expr(e))
+                            .map(|e| self.eval_expr(e))
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+            });
+        *mref.static_const_defaults.borrow_mut() = Some(computed.clone());
+        computed
     }
 
     /// `vm_try_direct_call` for a call bound at compile time to start at
@@ -4758,6 +4907,7 @@ impl Simulator {
         handle: usize,
         start: Option<&str>,
         method: &str,
+        call_target: Option<&super::bytecode::MethodCallTarget>,
         arg_base: usize,
         n: usize,
     ) -> Option<Value> {
@@ -4791,176 +4941,333 @@ impl Simulator {
         {
             return None;
         }
-        let Some(Some(inst)) = self.heap.get(handle) else {
-            return None;
-        };
-        // Dispatch on the object's class is the virtual binding (§8.20). A
-        // non-virtual method that a subclass redeclares never reaches here:
-        // the compiler lowers such a call to `CallScopedMethod` starting at
-        // the receiver's declared class (`MethodAdmission::nonvirtual_targets`).
-        let leaf = match start {
-            Some(s) => s.to_string(),
-            None => inst.class_name.to_string(),
-        };
         if Self::proc_handle_to_pid(handle as u64).is_some() {
             return None;
         }
-        let Some(md) = self.method_defining_class(&leaf, method) else {
-            return None;
+        let (inst_layout_id, inst_class_rc) = match self.heap.get(handle) {
+            Some(Some(inst)) => (
+                inst.layout.as_deref().map(|l| l.class_id.0),
+                inst.class_name.clone(),
+            ),
+            _ => return None,
         };
-        // Phase 2: specialization id for the receiver's plan/fast caches.
         let spec_id = self.instance_spec_id(handle);
-        if self.is_static_method(&leaf, method) {
-            return None;
-        }
-        // Fast-path accessor check: if the method is already compiled as a
-        // pure 1-statement getter or setter, execute it with zero allocations
-        // or frame setup, even before the tier threshold.
-        if let Some(entry) = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id) {
-            match &entry.accessor {
-                FastAccessor::Getter(field) if n == 0 => {
-                    let value = self
-                        .heap
-                        .get(handle)
-                        .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.read_prop(field.as_ref()))
-                        .cloned()
-                        .unwrap_or_else(|| Value::zero(1));
-                    let mut result = value;
-                    if result.is_real && !entry.is_class_result && !entry.is_void_result {
-                        result = Self::compiled_ret_from_real(&result, entry.result_width);
-                    }
-                    if entry.result_width > 0 && result.width != entry.result_width {
-                        result = result.resize_for_assign(entry.result_width);
-                    }
-                    if !entry.is_class_result && !entry.is_void_result && !result.is_real {
-                        result.is_signed = entry.result_signed;
-                    }
-                    return Some(result);
+
+        // Resolve `(md_class, entry)` via VTable when possible, else fall back to
+        // string-keyed lookup for `CallScopedMethod` or shell instances.
+        let vslot_idx: Option<(u32, u16)> = if start.is_none()
+            && let (Some(mref), Some(class_id)) = (call_target, inst_layout_id)
+        {
+            let mut vs = mref.vslot_plus1.get();
+            if vs == 0 {
+                if let Some(s) = self.intern_method_slot(method) {
+                    vs = s + 1;
+                    mref.vslot_plus1.set(vs);
                 }
-                FastAccessor::Setter(field) if n == 1 => {
-                    let Some(src) = self.vm_regs.get(arg_base) else {
+            }
+            (vs > 0).then(|| (class_id, vs - 1))
+        } else {
+            None
+        };
+
+        let mut cached_md: Option<(MethodDef, u32, u32)> = None;
+        let mut cached_entry: Option<(std::rc::Rc<String>, std::rc::Rc<FastCallEntry>)> = None;
+
+        if let Some((cid_key, slot)) = vslot_idx
+            && let Some(vs) = self
+                .class_vtables
+                .get(&(cid_key, spec_id))
+                .and_then(|v| v.get(slot as usize))
+                .and_then(|e| e.as_ref())
+        {
+            if vs.is_static || vs.fast_never {
+                return None;
+            }
+            if let Some(entry) = &vs.fast_entry {
+                let md = vs.method_def.as_ref()?;
+                cached_entry = Some((md.class.clone(), entry.clone()));
+            } else if let Some(md) = &vs.method_def {
+                cached_md = Some((md.clone(), vs.def_class_id, vs.def_method_id));
+            }
+        }
+
+        let (md_class, entry): (std::rc::Rc<String>, std::rc::Rc<FastCallEntry>) =
+            if let Some(pair) = cached_entry {
+                pair
+            } else {
+                let (md, cid, mid) = if let Some(hit) = cached_md {
+                    hit
+                } else {
+                    let leaf = start.unwrap_or_else(|| inst_class_rc.as_str());
+                    if self.is_static_method(leaf, method) {
+                        if let Some((cid_key, slot)) = vslot_idx {
+                            let row = self.class_vtables.entry((cid_key, spec_id)).or_default();
+                            if row.len() <= slot as usize {
+                                row.resize(slot as usize + 1, None);
+                            }
+                            row[slot as usize] = Some(super::class_state::VTableSlot {
+                                def_class_id: 0,
+                                def_method_id: 0,
+                                method_def: None,
+                                fast_entry: None,
+                                fast_never: true,
+                                is_static: true,
+                            });
+                        }
+                        return None;
+                    }
+                    let Some(md) = self.method_defining_class(leaf, method) else {
                         return None;
                     };
-                    let fitted = {
-                        let mut v = src.clone();
-                        if let Some(w) = entry.coerce.first().map(|c| c.1)
-                            && w > 0
-                            && v.width != w
-                        {
-                            v = v.resize_for_assign(w);
+                    let ids = &mut self.compiled_class_method_ids;
+                    let cid = match ids.get(md.class.as_str()) {
+                        Some(&id) => id,
+                        None => {
+                            let next = ids.len() as u32;
+                            *ids.entry((*md.class).clone()).or_insert(next)
                         }
-                        self.fit_class_prop(handle, field.as_ref(), &v)
                     };
-                    if let Some(o) = self.heap.get_mut(handle).and_then(|o| o.as_mut()) {
-                        o.write_prop(field.as_ref(), fitted);
+                    let mid = match ids.get(method) {
+                        Some(&id) => id,
+                        None => {
+                            let next = ids.len() as u32;
+                            *ids.entry(method.to_string()).or_insert(next)
+                        }
+                    };
+                    if let Some((cid_key, slot)) = vslot_idx {
+                        let row = self.class_vtables.entry((cid_key, spec_id)).or_default();
+                        if row.len() <= slot as usize {
+                            row.resize(slot as usize + 1, None);
+                        }
+                        row[slot as usize] = Some(super::class_state::VTableSlot {
+                            def_class_id: cid,
+                            def_method_id: mid,
+                            method_def: Some(md.clone()),
+                            fast_entry: None,
+                            fast_never: false,
+                            is_static: false,
+                        });
                     }
-                    return Some(Value::zero(32));
+                    (md, cid, mid)
+                };
+
+                // Fast-path accessor check: executes before the tier threshold.
+                if let Some(entry) = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id)
+                {
+                    if matches!(
+                        (&entry.accessor, n),
+                        (FastAccessor::Getter(_), 0) | (FastAccessor::Setter(_), 1)
+                    ) {
+                        if let Some((cid_key, slot)) = vslot_idx
+                            && let Some(Some(vs)) = self
+                                .class_vtables
+                                .get_mut(&(cid_key, spec_id))
+                                .and_then(|v| v.get_mut(slot as usize))
+                        {
+                            vs.fast_entry = Some(entry.clone());
+                        }
+                        match &entry.accessor {
+                            FastAccessor::Getter(field) => {
+                                let value = self
+                                    .heap
+                                    .get(handle)
+                                    .and_then(|o| o.as_ref())
+                                    .and_then(|inst| inst.read_prop(field.as_ref()))
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::zero(1));
+                                let mut result = value;
+                                if result.is_real && !entry.is_class_result && !entry.is_void_result
+                                {
+                                    result =
+                                        Self::compiled_ret_from_real(&result, entry.result_width);
+                                }
+                                if entry.result_width > 0 && result.width != entry.result_width {
+                                    result = result.resize_for_assign(entry.result_width);
+                                }
+                                if !entry.is_class_result
+                                    && !entry.is_void_result
+                                    && !result.is_real
+                                {
+                                    result.is_signed = entry.result_signed;
+                                }
+                                return Some(result);
+                            }
+                            FastAccessor::Setter(field) => {
+                                let Some(src) = self.vm_regs.get(arg_base) else {
+                                    return None;
+                                };
+                                let fitted = {
+                                    let mut v = src.clone();
+                                    if let Some(w) = entry.coerce.first().map(|c| c.1)
+                                        && w > 0
+                                        && v.width != w
+                                    {
+                                        v = v.resize_for_assign(w);
+                                    }
+                                    self.fit_class_prop(handle, field.as_ref(), &v)
+                                };
+                                if let Some(o) =
+                                    self.heap.get_mut(handle).and_then(|o| o.as_mut())
+                                {
+                                    o.write_prop(field.as_ref(), fitted);
+                                }
+                                return Some(Value::zero(32));
+                            }
+                            FastAccessor::None => {}
+                        }
+                    }
                 }
-                _ => {}
-            }
-        }
-        // Same tier counter `try_run_compiled_method` bumps: the fast path
-        // may only run a callee that has already crossed the threshold.
-        // Keyed by the same interned (cid, mid) ids the block cache uses.
-        let tier = method_tier_threshold();
-        if tier > 0 {
-            let ids = &mut self.compiled_class_method_ids;
-            let cid = match ids.get(md.class.as_str()) {
-                Some(&id) => id,
-                None => {
-                    let next = ids.len() as u32;
-                    *ids.entry((*md.class).clone()).or_insert(next)
+
+                let tier = method_tier_threshold();
+                if tier > 0 {
+                    let loop_hot = method_boost_enabled()
+                        && self
+                            .compiled_method_loop_heat
+                            .get(&(cid, mid, spec_id))
+                            .copied()
+                            .unwrap_or(0)
+                            >= tier as u64;
+                    if !loop_hot {
+                        let calls = self
+                            .compiled_method_call_counts
+                            .entry((cid, mid, spec_id))
+                            .or_insert(0);
+                        if *calls < tier {
+                            *calls += 1;
+                            return None;
+                        }
+                    }
                 }
-            };
-            let mid = match ids.get(method) {
-                Some(&id) => id,
-                None => {
-                    let next = ids.len() as u32;
-                    *ids.entry(method.to_string()).or_insert(next)
+                let entry_opt = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id);
+                if let Some((cid_key, slot)) = vslot_idx
+                    && let Some(Some(vs)) = self
+                        .class_vtables
+                        .get_mut(&(cid_key, spec_id))
+                        .and_then(|v| v.get_mut(slot as usize))
+                {
+                    if let Some(ref e) = entry_opt {
+                        vs.fast_entry = Some(e.clone());
+                    } else if matches!(
+                        self.compiled_fast_calls.get(&(cid, mid, spec_id)),
+                        Some(FastCallState::Never)
+                    ) {
+                        vs.fast_never = true;
+                    }
                 }
-            };
-            // class-perf loop-heat boost (measured): a body admitted by the
-            // heat-based main gate may be fast-called even below the
-            // call-count tier — without this the two gates diverge and a
-            // heat-admitted method never reaches the VmFastEntry (falls back
-            // to normal dispatch, which re-compiles it). Mirrors the main
-            // gate's `loop_hot` read exactly.
-            let loop_hot = method_boost_enabled()
-                && self
-                    .compiled_method_loop_heat
-                    .get(&(cid, mid, spec_id))
-                    .copied()
-                    .unwrap_or(0)
-                    >= tier as u64;
-            if !loop_hot {
-                let calls = self
-                    .compiled_method_call_counts
-                    .entry((cid, mid, spec_id))
-                    .or_insert(0);
-                if *calls < tier {
-                    *calls += 1;
+                let Some(entry) = entry_opt else {
                     return None;
+                };
+                (md.class.clone(), entry)
+            };
+
+        // Cached-hit accessor fast path.
+        match &entry.accessor {
+            FastAccessor::Getter(field) if n == 0 => {
+                let value = self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_ref())
+                    .and_then(|inst| inst.read_prop(field.as_ref()))
+                    .cloned()
+                    .unwrap_or_else(|| Value::zero(1));
+                let mut result = value;
+                if result.is_real && !entry.is_class_result && !entry.is_void_result {
+                    result = Self::compiled_ret_from_real(&result, entry.result_width);
+                }
+                if entry.result_width > 0 && result.width != entry.result_width {
+                    result = result.resize_for_assign(entry.result_width);
+                }
+                if !entry.is_class_result && !entry.is_void_result && !result.is_real {
+                    result.is_signed = entry.result_signed;
+                }
+                return Some(result);
+            }
+            FastAccessor::Setter(field) if n == 1 => {
+                let Some(src) = self.vm_regs.get(arg_base) else {
+                    return None;
+                };
+                let fitted = {
+                    let mut v = src.clone();
+                    if let Some(w) = entry.coerce.first().map(|c| c.1)
+                        && w > 0
+                        && v.width != w
+                    {
+                        v = v.resize_for_assign(w);
+                    }
+                    self.fit_class_prop(handle, field.as_ref(), &v)
+                };
+                if let Some(o) = self.heap.get_mut(handle).and_then(|o| o.as_mut()) {
+                    o.write_prop(field.as_ref(), fitted);
+                }
+                return Some(Value::zero(32));
+            }
+            _ => {}
+        }
+
+        // Omitted default-formal binding using static handle type's constant defaults (§8.20).
+        let expected_n = entry.coerce.len();
+        if n > expected_n {
+            return None;
+        }
+        let static_defaults = if n < expected_n {
+            if entry.writeback.iter().any(|&i| i >= n) {
+                return None;
+            }
+            let mref = call_target?;
+            let defs = self.resolve_static_const_defaults(mref, &md_class, expected_n)?;
+            for i in n..expected_n {
+                match defs.get(i).and_then(|o| o.as_ref()) {
+                    Some(v) if !v.is_real => {}
+                    _ => return None,
                 }
             }
-        }
-        let Some(entry) = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id) else {
-            return None;
+            Some(defs)
+        } else {
+            None
         };
-        // Arity must match exactly — fewer actuals mean default-formal
-        // binding, which only the interpreter path performs.
-        if n != entry.coerce.len() {
-            return None;
-        }
-        // Coerce the caller's argument registers (mirrors the binding
-        // loop); a real actual needs real->int coercion — keep the
-        // interpreter route.
-        let mut args: Vec<Value> = Vec::with_capacity(n);
-        for (i, (_, w, sgn)) in entry.coerce.iter().enumerate() {
+
+        // Validate all caller-supplied arguments before mutating state.
+        for i in 0..n {
             let Some(src) = self.vm_regs.get(arg_base + i) else {
                 return None;
             };
             if src.is_real {
                 return None;
             }
-            let mut v = src.clone();
-            if *w > 0 && v.width != *w {
-                v = v.resize_for_assign(*w);
-            }
-            if let Some(s) = sgn {
-                v.is_signed = *s;
-            }
-            args.push(v);
         }
-        // §13.5.2: the copy-back of an integral `ref` / `inout` formal is an
-        // assignment to the actual, so it takes the actual's width and sign.
-        let actual_fits: Vec<Option<(u32, bool)>> = entry
-            .writeback
-            .iter()
-            .map(|&i| {
-                let src = self.vm_regs.get(arg_base + i)?;
-                (entry.coerce.get(i)?.1 > 0).then_some((src.width, src.is_signed))
-            })
-            .collect();
+        // §13.5.2: capture copy-back fit metadata only when writeback exists.
+        let actual_fits: Vec<Option<(u32, bool)>> = if entry.writeback.is_empty() {
+            Vec::new()
+        } else {
+            entry
+                .writeback
+                .iter()
+                .map(|&i| {
+                    let src = self.vm_regs.get(arg_base + i)?;
+                    (entry.coerce.get(i)?.1 > 0).then_some((src.width, src.is_signed))
+                })
+                .collect()
+        };
         // --- every guard passed; state changes from here on ---
         self.vm_direct_calls += 1;
-        self.push_queue_frame();
+        let pure_leaf = entry.is_pure_leaf;
         self.this_stack.push(Some(handle));
-        self.class_context_stack.push(Some((*md.class).clone()));
-        // §8.25 (seeded callee spec): parity with the interpreter call
-        // route — the direct dispatch skips exec_method_in_class_hierarchy's
-        // seeding, so a callee of `C#(spec)` would resolve its bare static
-        // members to the shared `C::member` cell while interpreter routes
-        // use `C#spec::member` (silently split storage).
-        let saved_spec = self.seed_callee_spec_from_instance(handle, &md.class);
-        let mut locals = self.take_pooled_frame();
-        for ((name, _, _), v) in entry.coerce.iter().zip(args.iter()) {
-            locals.insert(name.to_string(), v.clone());
-        }
-        self.push_local_frame(locals);
-        self.method_local_base.push(self.local_stack.len() - 1);
-        self.local_iface_aliases.push(None);
-        let saved_m_scope = std::mem::take(&mut self.m_scope_stack);
+        let (saved_spec, saved_m_scope, saved_foreach_arena) = if pure_leaf {
+            (None, Vec::new(), Vec::new())
+        } else {
+            self.push_queue_frame();
+            self.class_context_stack.push(Some((*md_class).clone()));
+            let spec = self.seed_callee_spec_from_instance(handle, &md_class);
+            let locals = self.take_pooled_frame();
+            self.push_local_frame(locals);
+            self.method_local_base.push(self.local_stack.len() - 1);
+            self.local_iface_aliases.push(None);
+            (
+                spec,
+                std::mem::take(&mut self.m_scope_stack),
+                std::mem::take(&mut self.foreach_arena),
+            )
+        };
         let saved_break = self.break_flag;
         let saved_continue = self.continue_flag;
         let saved_return = self.return_flag;
@@ -4975,71 +5282,76 @@ impl Simulator {
         } else {
             None
         };
-        // Fresh register file for the callee (the caller's is swapped out,
-        // exactly like `try_run_compiled_method`).
-        let caller_regs = std::mem::take(&mut self.vm_regs);
-        let saved_foreach_arena = std::mem::take(&mut self.foreach_arena);
-        let mut regs = vec![Value::zero(1); entry.block.num_regs as usize];
-        regs[entry.this_reg as usize] = Value::from_u64(handle as u64, 32);
-        for (i, v) in args.into_iter().enumerate() {
+        let num_regs = entry.block.num_regs as usize;
+        let caller_regs = self.vm_regs.push_frame(num_regs);
+        self.vm_regs[entry.this_reg as usize] = Value::from_u64(handle as u64, 32);
+        for (i, (_, w, sgn)) in entry.coerce.iter().enumerate() {
+            let mut v = if i < n {
+                self.vm_regs.parent_get(caller_regs.0, arg_base + i).unwrap().clone()
+            } else {
+                static_defaults
+                    .as_ref()
+                    .and_then(|d| d.get(i))
+                    .and_then(|o| o.as_ref())
+                    .unwrap()
+                    .clone()
+            };
+            if *w > 0 && v.width != *w {
+                v = v.resize_for_assign(*w);
+            }
+            if let Some(s) = sgn {
+                v.is_signed = *s;
+            }
             let reg = entry.this_reg as usize + 1 + i;
-            if reg < entry.block.num_regs as usize {
-                regs[reg] = v;
+            if reg < num_regs {
+                self.vm_regs[reg] = v;
             }
         }
-        if (entry.is_void_result || entry.is_class_result)
-            && (entry.result_reg as usize) < entry.block.num_regs as usize
-        {
-            regs[entry.result_reg as usize] = entry.seed.clone();
+        if (entry.is_void_result || entry.is_class_result) && (entry.result_reg as usize) < num_regs {
+            self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
-        self.vm_regs = regs;
         self.exec_insns(&entry.block.instructions);
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
             .cloned()
             .unwrap_or_else(|| Value::zero(32));
-        let written_back: Vec<(usize, Value)> = entry
-            .writeback
-            .iter()
-            .zip(&actual_fits)
-            .filter_map(|(&i, fit)| {
-                let mut v = self.vm_regs.get(entry.this_reg as usize + 1 + i)?.clone();
-                if let Some((w, signed)) = *fit
-                    && !v.is_real
-                {
-                    if v.width != w {
-                        v = v.resize_for_assign(w);
+        if !entry.writeback.is_empty() {
+            for (&i, fit) in entry.writeback.iter().zip(&actual_fits) {
+                if let Some(mut v) = self.vm_regs.get(entry.this_reg as usize + 1 + i).cloned() {
+                    if let Some((w, signed)) = *fit
+                        && !v.is_real
+                    {
+                        if v.width != w {
+                            v = v.resize_for_assign(w);
+                        }
+                        v.is_signed = signed;
                     }
-                    v.is_signed = signed;
+                    self.vm_regs.parent_set(caller_regs.0, arg_base + i, v);
                 }
-                Some((arg_base + i, v))
-            })
-            .collect();
-        self.vm_regs = caller_regs;
-        for (slot, v) in written_back {
-            if let Some(r) = self.vm_regs.get_mut(slot) {
-                *r = v;
             }
         }
-        self.foreach_arena = saved_foreach_arena;
+        self.vm_regs.pop_frame(caller_regs);
         if let Some(prev) = _prev_meth {
             CUR_METHOD_HASH.store(prev, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(prev) = _prev_compiled {
             CUR_METHOD_COMPILED.store(prev, std::sync::atomic::Ordering::Relaxed);
         }
-        self.m_scope_stack = saved_m_scope;
         self.break_flag = saved_break;
         self.continue_flag = saved_continue;
         self.return_flag = saved_return;
-        self.method_local_base.pop();
-        self.pop_local_frame();
-        self.local_iface_aliases.pop();
-        self.class_context_stack.pop();
+        if !pure_leaf {
+            self.foreach_arena = saved_foreach_arena;
+            self.m_scope_stack = saved_m_scope;
+            self.method_local_base.pop();
+            self.pop_local_frame();
+            self.local_iface_aliases.pop();
+            self.class_context_stack.pop();
+            self.restore_spec_pooled(saved_spec);
+            self.pop_and_restore_queue_frame();
+        }
         self.this_stack.pop();
-        self.restore_spec_pooled(saved_spec);
-        self.pop_and_restore_queue_frame();
         // Result clamping mirrors `try_run_compiled_method`'s tail.
         let mut result = result;
         if result.is_real && !entry.is_class_result && !entry.is_void_result {
@@ -5052,6 +5364,91 @@ impl Simulator {
             result.is_signed = entry.result_signed;
         }
         Some(result)
+    }
+
+    /// True when the positional arguments `0..n` of `class_name::method_name`
+    /// can be bound directly from `Value` registers without building synthetic
+    /// AST expressions (`Input`, no unpacked dims, no vif, plain scalar/class).
+    pub(super) fn can_stage_vm_value_args(
+        &mut self,
+        handle: usize,
+        start_class: &str,
+        method_name: &str,
+        n: usize,
+    ) -> bool {
+        if n == 0
+            || handle == 0
+            || method_name == "new"
+            || matches!(
+                method_name,
+                "srandom"
+                    | "get_randstate"
+                    | "set_randstate"
+                    | "randomize"
+                    | "kill"
+                    | "await"
+                    | "suspend"
+                    | "resume"
+                    | "status"
+            )
+            || self.mailboxes.contains_key(&handle)
+            || self.semaphores.contains_key(&handle)
+            || Self::proc_handle_to_pid(handle as u64).is_some()
+        {
+            return false;
+        }
+        let Some(md) = self.method_defining_class(start_class, method_name) else {
+            return false;
+        };
+        let ports = match &md.method.kind {
+            crate::ast::decl::ClassMethodKind::Function(f) => &f.ports,
+            crate::ast::decl::ClassMethodKind::Task(t) => &t.ports,
+            _ => return false,
+        };
+        if n > ports.len() {
+            return false;
+        }
+        let plan = self.method_call_plan(&md.method);
+        if plan.type_gen != self.type_tables_gen || plan.ports.len() < n {
+            return false;
+        }
+        for i in 0..n {
+            let port = &ports[i];
+            let pp = &plan.ports[i];
+            if port.direction != PortDirection::Input
+                || !port.dimensions.is_empty()
+                || !pp.never_vif
+                || (!pp.plain_scalar && pp.class_ref.is_none())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) fn stage_vm_value_args(&mut self, base: usize, n: usize) {
+        let mut buf = self.vm_val_args_pool.pop().unwrap_or_default();
+        buf.clear();
+        for i in 0..n {
+            buf.push(
+                self.vm_regs
+                    .get(base + i)
+                    .cloned()
+                    .unwrap_or_else(|| Value::zero(32)),
+            );
+        }
+        self.pending_vm_value_args = Some(buf);
+    }
+
+    #[inline]
+    pub(super) fn clear_vm_value_args(&mut self) {
+        if let Some(mut buf) = self.pending_vm_value_args.take() {
+            buf.clear();
+            if self.vm_val_args_pool.len() < 32 {
+                self.vm_val_args_pool.push(buf);
+            }
+        }
     }
 
     /// class-perf: wrap a runtime `Value` as a constant `Expression` for the

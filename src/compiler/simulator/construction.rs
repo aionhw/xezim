@@ -4193,7 +4193,11 @@ impl Simulator {
                 return res;
             }
         }
-        if args.len() <= 1 && !self.compiled_method_plans.is_empty() && compiled_methods_enabled() {
+        if args.len() <= 1
+            && self.pending_vm_value_args.is_none()
+            && !self.compiled_method_plans.is_empty()
+            && compiled_methods_enabled()
+        {
             if let Some(md) = self.method_defining_class(&class_name, method_name) {
                 let spec_id = self.instance_spec_id(handle);
                 if let Some(entry) =

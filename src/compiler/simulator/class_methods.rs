@@ -847,6 +847,7 @@ impl Simulator {
                 hidden_collections.extend(cdef.properties.keys().map(String::as_str));
             }
         }
+        let meta_id = self.resolve_class_meta_id(&chain[0].name);
         let id = self.next_class_id.get();
         self.next_class_id.set(id.wrapping_add(1));
         ClassLayout {
@@ -857,6 +858,7 @@ impl Simulator {
             write_bits,
             fits,
             coll_slots,
+            meta_id,
         }
     }
 
@@ -1917,9 +1919,16 @@ impl Simulator {
     ) -> Value {
         use crate::ast::decl::ClassMethodKind;
         let call_static_class = self.pending_call_static_class.take();
+        let mut vm_val_args = self.pending_vm_value_args.take();
         if method_name == "new"
             && let Some(value) = self.try_implicit_class_constructor(handle, start_class, args)
         {
+            if let Some(mut buf) = vm_val_args.take() {
+                buf.clear();
+                if self.vm_val_args_pool.len() < 32 {
+                    self.vm_val_args_pool.push(buf);
+                }
+            }
             return value;
         }
         // Re-entrant registration guard: a factory `register(obj)` whose
@@ -1931,15 +1940,28 @@ impl Simulator {
         // `register`'s argument is a handle; `insert` returns false when the
         // handle is already mid-registration.
         let reg_guard_obj: Option<usize> = if method_name == "register" {
-            args.first()
-                .and_then(|a| self.eval_expr(a).to_u64())
-                .map(|h| h as usize)
-                .filter(|&h| h != 0)
+            if let Some(vals) = vm_val_args.as_ref() {
+                vals.first()
+                    .and_then(|v| v.to_u64())
+                    .map(|h| h as usize)
+                    .filter(|&h| h != 0)
+            } else {
+                args.first()
+                    .and_then(|a| self.eval_expr(a).to_u64())
+                    .map(|h| h as usize)
+                    .filter(|&h| h != 0)
+            }
         } else {
             None
         };
         if let Some(h) = reg_guard_obj {
             if !self.factory_reg_in_progress.insert(h) {
+                if let Some(mut buf) = vm_val_args.take() {
+                    buf.clear();
+                    if self.vm_val_args_pool.len() < 32 {
+                        self.vm_val_args_pool.push(buf);
+                    }
+                }
                 return Value::zero(32);
             }
         }
@@ -2039,13 +2061,19 @@ impl Simulator {
                     .map(|(_, sp)| sp.as_slice())
                     .filter(|sp| sp.len() == ports.len())
                     .unwrap_or(ports.as_slice());
-                let normalized = Self::normalize_call_args(norm_ports, args);
-                let supplied = normalized
-                    .as_ref()
-                    .map(|_| Self::supplied_argument_mask(norm_ports, args));
+                let (normalized, supplied) = if vm_val_args.is_some() {
+                    (None, None)
+                } else {
+                    let norm = Self::normalize_call_args(norm_ports, args);
+                    let sup = norm
+                        .as_ref()
+                        .map(|_| Self::supplied_argument_mask(norm_ports, args));
+                    (norm, sup)
+                };
                 let args: &[Expression] = normalized.as_deref().unwrap_or(args);
+                let supplied_len = vm_val_args.as_ref().map_or(args.len(), |v| v.len());
                 let arg_supplied = |i: usize| {
-                    i < args.len()
+                    i < supplied_len
                         && supplied
                             .as_ref()
                             .is_none_or(|mask| mask.get(i).copied().unwrap_or(false))
@@ -2449,6 +2477,19 @@ impl Simulator {
                             };
                             self.formal_type_default(dt, width.max(1))
                         }
+                    } else if let Some(v) = vm_val_args
+                        .as_ref()
+                        .filter(|_| arg_supplied(i))
+                        .and_then(|vs| vs.get(i))
+                    {
+                        let mut value = v.clone();
+                        if let Some(w) = actual_ctx
+                            && !value.is_real
+                            && value.width != w
+                        {
+                            value = value.resize(w);
+                        }
+                        value
                     } else if arg_supplied(i) {
                         let value = match self.formal_pattern_value(port, &args[i]) {
                             Some(v) => v,
@@ -2714,6 +2755,12 @@ impl Simulator {
                         self.note_plain_formal_range(&port.name.name, &port.data_type);
                     }
                     locals.insert(port.name.name.clone(), val);
+                }
+                if let Some(mut buf) = vm_val_args.take() {
+                    buf.clear();
+                    if self.vm_val_args_pool.len() < 32 {
+                        self.vm_val_args_pool.push(buf);
+                    }
                 }
                 if let Some(rn) = fn_ret_name {
                     // An UNPACKED-struct return type keeps its members in the

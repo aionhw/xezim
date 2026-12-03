@@ -4097,7 +4097,21 @@ impl Simulator {
         if derived == base {
             return true;
         }
-        // Memoized per (derived, base): class tables are immutable during simulation.
+        if let (Some(sub_id), Some(sup_id)) = (
+            self.resolve_class_meta_id(derived),
+            self.resolve_class_meta_id(base),
+        ) {
+            let ans = self.class_meta.borrow().is_a_ids(sub_id, sup_id);
+            debug_assert_eq!(
+                ans,
+                self.class_is_a_uncached(derived, base),
+                "ClassMeta mismatch for derived='{}' base='{}'",
+                derived,
+                base
+            );
+            return ans;
+        }
+        // Fallback when either name does not resolve to a registered class entry.
         let key = (derived.to_string(), base.to_string());
         if let Some(&ans) = self.class_is_a_cache.borrow().get(&key) {
             return ans;
@@ -4244,22 +4258,27 @@ impl Simulator {
         // §6.24.1: casting to an ENUM succeeds only when the value is one of
         // its members. Checked before the class logic, whose "not a live class
         // object" escape hatch would otherwise wave every integer through.
-        if let ExprKind::Ident(hh) = &dest.kind {
-            if hh.path.len() == 1 {
-                // Resolve the destination variable's ENUM type name through
-                // every available registry (module signal/local, recorded
-                // method-local decl, or a property of the current `this`
-                // object) and validate the source against that enum's members.
-                if let Some(tn) = self.enum_typename_of_var(&hh.path[0].name.name) {
-                    if let Some(members) = self.module.enum_members.get(&tn) {
-                        // An x or z bit matches no member.
-                        if src.has_xz() {
-                            return false;
+        let ovr_is_known_class = ovr.is_some_and(|c| {
+            self.module.classes.contains_key(c) && !self.module.enum_members.contains_key(c)
+        });
+        if !ovr_is_known_class {
+            if let ExprKind::Ident(hh) = &dest.kind {
+                if hh.path.len() == 1 {
+                    // Resolve the destination variable's ENUM type name through
+                    // every available registry (module signal/local, recorded
+                    // method-local decl, or a property of the current `this`
+                    // object) and validate the source against that enum's members.
+                    if let Some(tn) = self.enum_typename_of_var(&hh.path[0].name.name) {
+                        if let Some(members) = self.module.enum_members.get(&tn) {
+                            // An x or z bit matches no member.
+                            if src.has_xz() {
+                                return false;
+                            }
+                            return match src.to_u64() {
+                                Some(x) => members.iter().any(|(_, mv)| *mv == x),
+                                None => false,
+                            };
                         }
-                        return match src.to_u64() {
-                            Some(x) => members.iter().any(|(_, mv)| *mv == x),
-                            None => false,
-                        };
                     }
                 }
             }
@@ -4323,8 +4342,8 @@ impl Simulator {
             }
             return false;
         }
-        let src_class = match self.heap.get(h).and_then(|o| o.as_ref()) {
-            Some(i) => i.class_name.to_string(),
+        let (src_class, src_meta_id) = match self.heap.get(h).and_then(|o| o.as_ref()) {
+            Some(i) => (i.class_name.as_str(), i.class_meta_id()),
             None => return true, // not a live class object — don't enforce
         };
         // A module-scope class handle is not in `var_class_types` (only
@@ -4376,16 +4395,31 @@ impl Simulator {
                 let resolved = base;
                 // Hierarchy check: the src instance must be `resolved` or a
                 // subclass of it, else the downcast must fail.
-                let is_a = self.class_is_a(&src_class, &resolved);
+                let dst_meta_id = self.resolve_class_meta_id(&resolved);
+                let is_a = if let (Some(sid), Some(did)) = (src_meta_id, dst_meta_id) {
+                    let fast = self.class_meta.borrow().is_a_ids(sid, did);
+                    debug_assert_eq!(fast, self.class_is_a(src_class, &resolved));
+                    fast
+                } else {
+                    self.class_is_a(src_class, &resolved)
+                };
                 if !is_a {
                     return false;
+                }
+                if spec_args_from_name.is_none()
+                    && let Some(did) = dst_meta_id
+                {
+                    let (has_params, is_dep) = self.class_meta_flags(did);
+                    if !has_params && !is_dep {
+                        return true;
+                    }
                 }
                 // §8.25: specializations of a class whose base is a type
                 // parameter are distinct class entries; the source must
                 // derive from the destination's own specialization.
                 if self.is_dep_class(&resolved)
                     && !self.cast_dep_spec_ok(
-                        &src_class,
+                        src_class,
                         &resolved,
                         spec_args_from_name.as_deref(),
                         dest,
@@ -4412,7 +4446,7 @@ impl Simulator {
                 // that specialization; any other unknown type stays
                 // permissive.
                 self.dep_typedefs.is_empty()
-                    || self.cast_dep_typedef_ok(&src_class, dest).unwrap_or(true)
+                    || self.cast_dep_typedef_ok(src_class, dest).unwrap_or(true)
             }
         }
     }

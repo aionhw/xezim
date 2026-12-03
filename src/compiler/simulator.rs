@@ -2869,8 +2869,14 @@ pub struct Simulator {
     /// Flat copy of each compiled edge block's instruction count so the hot
     /// dispatch loop doesn't chase the `Option<CompiledBlock>` header.
     edge_block_insn_len: Vec<u32>,
-    /// VM register file (reusable across executions to avoid allocation).
-    vm_regs: Vec<Value>,
+    /// VM register file (contiguous reusable stack across compiled calls).
+    vm_regs: class_state::VmRegStack,
+    /// Staged positional register values passed directly from VM to AST methods.
+    #[serde(skip)]
+    pending_vm_value_args: Option<Vec<Value>>,
+    /// Recycled buffers for `pending_vm_value_args`.
+    #[serde(skip)]
+    vm_val_args_pool: Vec<Vec<Value>>,
     /// class-perf Step 9d: foreach key arenas for compiled methods — slot
     /// i holds the materialized key `Value`s plus the per-slot position
     /// cursor of the i-th (compile-time numbered) `foreach` in the
@@ -3239,6 +3245,9 @@ pub struct Simulator {
     nonvirtual_target_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
     /// `class_is_a` answer cache: (derived, base) -> bool.
     class_is_a_cache: std::cell::RefCell<HashMap<(String, String), bool>>,
+    /// O(1) Cohen's display + sorted interface ID table for `$cast` / `class_is_a`.
+    #[serde(skip)]
+    class_meta: std::cell::RefCell<class_meta::ClassMetaTable>,
     /// `resolve_interface_port` answer cache: raw name -> bound string.
     interface_resolve_cache: std::cell::RefCell<HashMap<String, Option<String>>>,
     /// `canonicalize_spec_sig` cache: (class_name, sig) -> canonical signature.
@@ -3253,6 +3262,12 @@ pub struct Simulator {
     /// See `method_defining_class`.
     #[allow(clippy::type_complexity)]
     method_def_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<MethodDef>>>>,
+    /// Dense method-name slot ids for VTable dispatch (`u16::MAX` slots max).
+    #[serde(skip)]
+    method_slot_ids: std::cell::RefCell<HashMap<String, u16>>,
+    /// Per-`(ClassId, SpecId)` virtual method table indexed by dense method slot.
+    #[serde(skip)]
+    class_vtables: HashMap<(u32, u32), Vec<Option<VTableSlot>>>,
     /// Every covergroup key and its leaf after the last `::` or `.` (see
     /// `covergroup_def_for`).
     #[serde(skip)]
@@ -5075,6 +5090,7 @@ mod object_heap;
 
 mod builtins;
 mod call_frames;
+mod class_meta;
 mod class_state;
 mod comb_network;
 mod coverage_state;

@@ -3271,6 +3271,8 @@ impl<'a> BytecodeCompiler<'a> {
                                 Box::new(super::instructions::MethodCallTarget {
                                     method: member.name.clone().into_boxed_str(),
                                     static_class,
+                                    vslot_plus1: std::cell::Cell::new(0),
+                                    static_const_defaults: std::cell::RefCell::new(None),
                                 }),
                                 arg_start,
                                 n,
@@ -3454,6 +3456,8 @@ impl<'a> BytecodeCompiler<'a> {
                                 static_class: this_cls.as_deref().map(|c| {
                                     c.split('#').next().unwrap_or(c).to_owned().into_boxed_str()
                                 }),
+                                vslot_plus1: std::cell::Cell::new(0),
+                                static_const_defaults: std::cell::RefCell::new(None),
                             }),
                             arg_start,
                             n,

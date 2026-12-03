@@ -236,6 +236,9 @@ pub(super) struct FastCallEntry {
     /// is copied back into the caller's argument slot, as the interpreter
     /// route's write-back temps (`vm_drain_arg_temps`) would.
     pub(super) writeback: Box<[usize]>,
+    /// True when the compiled block executes no calls, static/coll accesses, or
+    /// fallbacks, allowing `vm_try_direct_call_from` to omit auxiliary stack frames.
+    pub(super) is_pure_leaf: bool,
 }
 
 /// class-perf P3: is the direct VM->VM dispatch enabled? (XEZIM_FAST_CALLS=0

@@ -808,6 +808,12 @@ pub struct Name(pub Box<str>);
 pub struct MethodCallTarget {
     pub method: Box<str>,
     pub static_class: Option<Box<str>>,
+    /// Cached dense method-name slot index (`0` = uncached, `slot + 1` = cached).
+    #[serde(skip)]
+    pub vslot_plus1: std::cell::Cell<u16>,
+    /// Cached constant default-argument table resolved from `static_class` (§8.20).
+    #[serde(skip)]
+    pub static_const_defaults: std::cell::RefCell<Option<Option<Box<[Option<Value>]>>>>,
 }
 
 /// One boxed `(name, name)` pair — the 2-string payloads of the class
@@ -837,6 +843,12 @@ pub struct CastInsn {
     /// Declared class of `src` when it is a simple local handle whose type
     /// is known at compile time without `#` specialization.
     pub src_decl_class: Option<Box<str>>,
+    /// Cached `ClassMetaId + 1` (`0` = uncached, `u32::MAX` = slow path) for O(1) `$cast`.
+    #[serde(skip)]
+    pub cached_dest_meta: std::cell::Cell<u32>,
+    /// `type_tables_gen` at which `cached_dest_meta` was populated.
+    #[serde(skip)]
+    pub cached_gen: std::cell::Cell<u64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

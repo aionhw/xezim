@@ -539,7 +539,6 @@ impl Simulator {
             static_local_vars,
             join_waiters,
             await_waiters,
-            vm_regs,
             vm_ret_vals,
             foreach_arena,
             ts_regs,
@@ -617,6 +616,7 @@ impl Simulator {
             method_receiver_cache,
             cond_waiter_conditions,
         );
+        trace.trace(self.vm_regs.active_slice())?;
         for (_, value) in self.vc_saved.values() {
             trace.trace(value)?;
         }
