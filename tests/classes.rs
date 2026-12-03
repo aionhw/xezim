@@ -1446,3 +1446,5 @@ mod spec_width_paths;
 mod class_scope_arg_design_params;
 #[path = "classes/class_scope_typedef_alias.rs"]
 mod class_scope_typedef_alias;
+#[path = "classes/class_scope_arg_use_site.rs"]
+mod class_scope_arg_use_site;
