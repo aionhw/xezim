@@ -436,25 +436,62 @@ pub(super) struct MethodDef {
     pub(super) plan: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<MethodCallPlan>>>>,
 }
 
-/// Cached dispatch entry in per-`(ClassId, SpecId)` vtable indexed by `vslot`.
+pub(super) const VTABLE_FLAG_STATIC: u8 = 1 << 0;
+pub(super) const VTABLE_FLAG_FAST_NEVER: u8 = 1 << 1;
+
+/// Compact cached dispatch entry in flat `class_vtables` keyed by
+/// `(ClassId, SpecId, vslot)` — 32 bytes with zero sparse-Vec padding or
+/// duplicate `MethodDef` wrappers.
 #[derive(Clone)]
 pub(super) struct VTableSlot {
     pub(super) def_class_id: u32,
     pub(super) def_method_id: u32,
-    pub(super) method_def: Option<MethodDef>,
+    pub(super) def_class: Option<std::rc::Rc<String>>,
     pub(super) fast_entry: Option<std::rc::Rc<super::FastCallEntry>>,
-    pub(super) fast_never: bool,
-    pub(super) is_static: bool,
+    pub(super) flags: u8,
+}
+
+impl VTableSlot {
+    #[inline]
+    pub(super) fn is_static(&self) -> bool {
+        self.flags & VTABLE_FLAG_STATIC != 0
+    }
+
+    #[inline]
+    pub(super) fn fast_never(&self) -> bool {
+        self.flags & VTABLE_FLAG_FAST_NEVER != 0
+    }
+
+    #[inline]
+    pub(super) fn set_fast_never(&mut self) {
+        self.flags |= VTABLE_FLAG_FAST_NEVER;
+    }
+}
+
+/// Per-chunk register capacity for `VmRegStack` (~20–28 KiB, strictly below
+/// mimalloc's 64 KiB small-page threshold so deep recursion never triggers
+/// large-page arena commits).
+pub(super) const VM_REG_CHUNK_CAP: usize = 512;
+
+/// Opaque frame token returned by `VmRegStack::push_frame` and passed back to
+/// `pop_frame`, `parent_get`, and `parent_set`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VmFrameToken {
+    pub(super) fp: usize,
+    pub(super) len: usize,
+    pub(super) switched: bool,
 }
 
 /// Contiguous, reusable register stack across nested compiled calls (`fp`, `len`
-/// window inside `buf`). Replaces per-call `Vec<Value>` heap allocations while
-/// preserving `self.vm_regs[idx]` indexing syntax across the VM.
+/// window inside `buf`, overflowing into bounded chunks on deep recursion).
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct VmRegStack {
     buf: Vec<Value>,
     fp: usize,
     len: usize,
+    saved_chunks: Vec<Vec<Value>>,
+    #[serde(skip)]
+    free_chunks: Vec<Vec<Value>>,
 }
 
 impl VmRegStack {
@@ -471,6 +508,9 @@ impl VmRegStack {
     #[inline]
     pub(super) fn clear(&mut self) {
         self.len = 0;
+        self.fp = 0;
+        self.saved_chunks.clear();
+        self.free_chunks.clear();
     }
 
     #[inline]
@@ -525,14 +565,53 @@ impl VmRegStack {
     }
 
     #[inline]
-    pub(super) fn push_frame(&mut self, num_regs: usize) -> (usize, usize) {
-        let saved = (self.fp, self.len);
+    pub(super) fn push_frame(&mut self, num_regs: usize) -> VmFrameToken {
+        let saved = VmFrameToken {
+            fp: self.fp,
+            len: self.len,
+            switched: false,
+        };
         let new_fp = self.fp + self.len;
         let end = new_fp + num_regs;
-        if self.buf.len() < end {
-            self.buf.resize(end, Value::zero(1));
+        if end <= VM_REG_CHUNK_CAP || (new_fp == 0 && self.saved_chunks.is_empty()) {
+            if self.buf.len() < end {
+                self.buf.resize(end, Value::zero(1));
+            }
+            for slot in &mut self.buf[new_fp..end] {
+                if slot.width != 1
+                    || slot.is_real
+                    || slot.is_signed
+                    || slot.inline_bits() != Some((0, 0))
+                {
+                    *slot = Value::zero(1);
+                }
+            }
+            self.fp = new_fp;
+            self.len = num_regs;
+            saved
+        } else {
+            self.push_frame_overflow(saved, num_regs)
         }
-        for slot in &mut self.buf[new_fp..end] {
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_frame_overflow(&mut self, mut saved: VmFrameToken, num_regs: usize) -> VmFrameToken {
+        saved.switched = true;
+        self.saved_chunks.push(std::mem::take(&mut self.buf));
+        let mut chunk = if let Some(pos) = self
+            .free_chunks
+            .iter()
+            .rposition(|c| c.capacity() >= num_regs)
+        {
+            self.free_chunks.swap_remove(pos)
+        } else {
+            Vec::with_capacity(VM_REG_CHUNK_CAP.max(num_regs))
+        };
+        if chunk.len() < num_regs {
+            chunk.resize(num_regs, Value::zero(1));
+        }
+        for slot in &mut chunk[..num_regs] {
             if slot.width != 1
                 || slot.is_real
                 || slot.is_signed
@@ -541,20 +620,34 @@ impl VmRegStack {
                 *slot = Value::zero(1);
             }
         }
-        self.fp = new_fp;
+        self.buf = chunk;
+        self.fp = 0;
         self.len = num_regs;
         saved
     }
 
     #[inline]
-    pub(super) fn pop_frame(&mut self, saved: (usize, usize)) {
-        self.fp = saved.0;
-        self.len = saved.1;
+    pub(super) fn pop_frame(&mut self, tok: VmFrameToken) {
+        if tok.switched {
+            self.pop_frame_overflow();
+        }
+        self.fp = tok.fp;
+        self.len = tok.len;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_frame_overflow(&mut self) {
+        let finished =
+            std::mem::replace(&mut self.buf, self.saved_chunks.pop().unwrap_or_default());
+        if self.free_chunks.len() < 2 && finished.capacity() <= VM_REG_CHUNK_CAP {
+            self.free_chunks.push(finished);
+        }
     }
 
     #[inline]
-    pub(super) fn push_vec_frame(&mut self, vec: &mut Vec<Value>) -> Option<(usize, usize)> {
-        if self.fp == 0 && self.len == 0 {
+    pub(super) fn push_vec_frame(&mut self, vec: &mut Vec<Value>) -> Option<VmFrameToken> {
+        if self.fp == 0 && self.len == 0 && self.saved_chunks.is_empty() {
             let n = vec.len();
             std::mem::swap(&mut self.buf, vec);
             self.len = n;
@@ -567,7 +660,7 @@ impl VmRegStack {
     }
 
     #[inline]
-    pub(super) fn pop_vec_frame(&mut self, saved: Option<(usize, usize)>, vec: &mut Vec<Value>) {
+    pub(super) fn pop_vec_frame(&mut self, saved: Option<VmFrameToken>, vec: &mut Vec<Value>) {
         match saved {
             None => {
                 std::mem::swap(&mut self.buf, vec);
@@ -583,20 +676,37 @@ impl VmRegStack {
     }
 
     #[inline]
-    pub(super) fn parent_get(&self, parent_fp: usize, idx: usize) -> Option<&Value> {
-        self.buf.get(parent_fp + idx)
-    }
-
-    #[inline]
-    pub(super) fn parent_set(&mut self, parent_fp: usize, idx: usize, v: Value) {
-        if let Some(slot) = self.buf.get_mut(parent_fp + idx) {
-            *slot = v;
+    pub(super) fn parent_get(&self, tok: VmFrameToken, idx: usize) -> Option<&Value> {
+        if tok.switched {
+            self.saved_chunks.last()?.get(tok.fp + idx)
+        } else {
+            self.buf.get(tok.fp + idx)
         }
     }
 
     #[inline]
-    pub(super) fn active_slice(&self) -> &[Value] {
-        &self.buf[..self.fp + self.len]
+    pub(super) fn parent_set(&mut self, tok: VmFrameToken, idx: usize, v: Value) {
+        let slot = if tok.switched {
+            self.saved_chunks
+                .last_mut()
+                .and_then(|c| c.get_mut(tok.fp + idx))
+        } else {
+            self.buf.get_mut(tok.fp + idx)
+        };
+        if let Some(slot) = slot {
+            *slot = v;
+        }
+    }
+
+    pub(super) fn trace_active(
+        &self,
+        trace: &mut super::heap_trace::HandleTrace,
+    ) -> Result<(), super::heap_trace::TraceError> {
+        for chunk in &self.saved_chunks {
+            trace.trace(chunk.as_slice())?;
+        }
+        let end = (self.fp + self.len).min(self.buf.len());
+        trace.trace(&self.buf[..end])
     }
 }
 
@@ -708,9 +818,9 @@ pub(super) struct ClassLayout {
     /// queues/dynamic arrays, and plain 1-D fixed arrays), indexed by dense
     /// `u16` slot in `ClassInstance::collections`.
     pub(super) coll_slots: Vec<CollSlotDef>,
-    /// O(1) `ClassMeta` table ID for `$cast` / `class_is_a` dispatch.
+    /// Lazy `ClassMeta` table ID (`0` = uncomputed, `id + 1` = cached, `u32::MAX` = none).
     #[serde(skip)]
-    pub(super) meta_id: Option<u32>,
+    pub(super) meta_id: std::cell::Cell<u32>,
 }
 
 impl ClassLayout {
@@ -759,11 +869,6 @@ impl ClassInstance {
             fields: Box::new([]),
             collections: None,
         }
-    }
-
-    #[inline]
-    pub(super) fn class_meta_id(&self) -> Option<u32> {
-        self.layout.as_deref().and_then(|l| l.meta_id)
     }
 
     #[inline]
@@ -1467,7 +1572,7 @@ mod tests {
             ],
             fits: vec![SlotFit::Dynamic; 4],
             coll_slots: Vec::new(),
-            meta_id: None,
+            meta_id: std::cell::Cell::new(0),
         };
         // Shadowed Base::v must wake the SAME waiters as the unqualified name.
         assert_eq!(layout.write_bits[1], name_bit("v"));
@@ -1505,7 +1610,7 @@ mod tests {
             write_bits: vec![name_bit("x"), name_bit("w")],
             fits: vec![SlotFit::Dynamic; 2],
             coll_slots: Vec::new(),
-            meta_id: None,
+            meta_id: std::cell::Cell::new(0),
         };
         // A real object: layout attached, fields seeded from the defaults.
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -1547,7 +1652,7 @@ mod tests {
             write_bits: vec![name_bit("x"), name_bit("w")],
             fits: vec![SlotFit::Dynamic; 2],
             coll_slots: Vec::new(),
-            meta_id: None,
+            meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -1651,7 +1756,7 @@ mod tests {
                 SlotFit::Dynamic,
             ],
             coll_slots: Vec::new(),
-            meta_id: None,
+            meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();
@@ -1722,7 +1827,7 @@ mod tests {
                 },
             ],
             coll_slots: Vec::new(),
-            meta_id: None,
+            meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());
         obj.fields = layout.defaults.clone().into_boxed_slice();

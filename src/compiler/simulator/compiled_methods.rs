@@ -4127,7 +4127,7 @@ impl Simulator {
         } else {
             FastAccessor::None
         };
-        let is_pure_leaf = block.instructions.iter().all(|insn| {
+        let is_pure_leaf_insn = |insn: &Insn| {
             matches!(
                 insn,
                 Insn::LoadConst(..)
@@ -4199,7 +4199,13 @@ impl Simulator {
                     | Insn::BinOpConst(..)
                     | Insn::BinOpConstAdd2(..)
             )
-        });
+        };
+        let is_pure_leaf = block.instructions.iter().all(is_pure_leaf_insn);
+        let is_light_vm = is_pure_leaf
+            || block.instructions.iter().all(|insn| {
+                is_pure_leaf_insn(insn)
+                    || matches!(insn, Insn::CallMethod(..) | Insn::CallScopedMethod(..))
+            });
         let entry = std::rc::Rc::new(FastCallEntry {
             block,
             this_reg: rc_entry.this_reg,
@@ -4213,6 +4219,7 @@ impl Simulator {
             accessor,
             writeback,
             is_pure_leaf,
+            is_light_vm,
         });
         self.compiled_fast_calls
             .insert((cid, mid, spec_id), FastCallState::Entry(entry.clone()));
@@ -4376,6 +4383,7 @@ impl Simulator {
             accessor: FastAccessor::None,
             writeback: Box::new([]),
             is_pure_leaf: false,
+            is_light_vm: false,
         });
         self.compiled_fast_calls
             .insert((cid, mid, 0), FastCallState::Entry(entry.clone()));
@@ -4598,6 +4606,7 @@ impl Simulator {
             accessor: FastAccessor::None,
             writeback: Box::new([]),
             is_pure_leaf: false,
+            is_light_vm: false,
         });
         self.compiled_fast_static_calls
             .insert((cid, mid, 0), FastCallState::Entry(entry.clone()));
@@ -4852,7 +4861,7 @@ impl Simulator {
         mref: &super::bytecode::MethodCallTarget,
         fallback_class: &str,
         expected_ports: usize,
-    ) -> Option<Box<[Option<Value>]>> {
+    ) -> Option<std::rc::Rc<[Option<Value>]>> {
         if let Some(cached) = mref.static_const_defaults.borrow().as_ref() {
             return cached.clone();
         }
@@ -4880,19 +4889,20 @@ impl Simulator {
                 .get(&cn)
                 .and_then(|cd| cd.extends.clone());
         }
-        let computed = found_ports
+        let computed: Option<std::rc::Rc<[Option<Value>]>> = found_ports
             .filter(|ports| ports.len() == expected_ports)
             .map(|ports| {
-                ports
-                    .iter()
-                    .map(|p| {
-                        p.default
-                            .as_deref()
-                            .filter(|e| Self::is_pure_literal_default_expr(e))
-                            .map(|e| self.eval_expr(e))
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
+                std::rc::Rc::from(
+                    ports
+                        .iter()
+                        .map(|p| {
+                            p.default
+                                .as_deref()
+                                .filter(|e| Self::is_pure_literal_default_expr(e))
+                                .map(|e| self.eval_expr(e))
+                        })
+                        .collect::<Vec<_>>(),
+                )
             });
         *mref.static_const_defaults.borrow_mut() = Some(computed.clone());
         computed
@@ -4970,24 +4980,19 @@ impl Simulator {
             None
         };
 
-        let mut cached_md: Option<(MethodDef, u32, u32)> = None;
+        let mut cached_md: Option<(std::rc::Rc<String>, u32, u32)> = None;
         let mut cached_entry: Option<(std::rc::Rc<String>, std::rc::Rc<FastCallEntry>)> = None;
 
         if let Some((cid_key, slot)) = vslot_idx
-            && let Some(vs) = self
-                .class_vtables
-                .get(&(cid_key, spec_id))
-                .and_then(|v| v.get(slot as usize))
-                .and_then(|e| e.as_ref())
+            && let Some(vs) = self.class_vtables.get(&(cid_key, spec_id, slot))
         {
-            if vs.is_static || vs.fast_never {
+            if vs.is_static() || vs.fast_never() {
                 return None;
             }
-            if let Some(entry) = &vs.fast_entry {
-                let md = vs.method_def.as_ref()?;
-                cached_entry = Some((md.class.clone(), entry.clone()));
-            } else if let Some(md) = &vs.method_def {
-                cached_md = Some((md.clone(), vs.def_class_id, vs.def_method_id));
+            if let (Some(entry), Some(dc)) = (&vs.fast_entry, &vs.def_class) {
+                cached_entry = Some((dc.clone(), entry.clone()));
+            } else if let Some(dc) = &vs.def_class {
+                cached_md = Some((dc.clone(), vs.def_class_id, vs.def_method_id));
             }
         }
 
@@ -4995,24 +5000,26 @@ impl Simulator {
             if let Some(pair) = cached_entry {
                 pair
             } else {
-                let (md, cid, mid) = if let Some(hit) = cached_md {
-                    hit
+                let (def_cls, mdef, cid, mid) = if let Some((dc, cid, mid)) = cached_md {
+                    let Some(mdef) = self.cached_class_method(dc.as_str(), method) else {
+                        return None;
+                    };
+                    (dc, mdef, cid, mid)
                 } else {
                     let leaf = start.unwrap_or_else(|| inst_class_rc.as_str());
                     if self.is_static_method(leaf, method) {
                         if let Some((cid_key, slot)) = vslot_idx {
-                            let row = self.class_vtables.entry((cid_key, spec_id)).or_default();
-                            if row.len() <= slot as usize {
-                                row.resize(slot as usize + 1, None);
-                            }
-                            row[slot as usize] = Some(super::class_state::VTableSlot {
-                                def_class_id: 0,
-                                def_method_id: 0,
-                                method_def: None,
-                                fast_entry: None,
-                                fast_never: true,
-                                is_static: true,
-                            });
+                            self.class_vtables.insert(
+                                (cid_key, spec_id, slot),
+                                super::class_state::VTableSlot {
+                                    def_class_id: 0,
+                                    def_method_id: 0,
+                                    def_class: None,
+                                    fast_entry: None,
+                                    flags: super::class_state::VTABLE_FLAG_STATIC
+                                        | super::class_state::VTABLE_FLAG_FAST_NEVER,
+                                },
+                            );
                         }
                         return None;
                     }
@@ -5035,34 +5042,28 @@ impl Simulator {
                         }
                     };
                     if let Some((cid_key, slot)) = vslot_idx {
-                        let row = self.class_vtables.entry((cid_key, spec_id)).or_default();
-                        if row.len() <= slot as usize {
-                            row.resize(slot as usize + 1, None);
-                        }
-                        row[slot as usize] = Some(super::class_state::VTableSlot {
-                            def_class_id: cid,
-                            def_method_id: mid,
-                            method_def: Some(md.clone()),
-                            fast_entry: None,
-                            fast_never: false,
-                            is_static: false,
-                        });
+                        self.class_vtables.insert(
+                            (cid_key, spec_id, slot),
+                            super::class_state::VTableSlot {
+                                def_class_id: cid,
+                                def_method_id: mid,
+                                def_class: Some(md.class.clone()),
+                                fast_entry: None,
+                                flags: 0,
+                            },
+                        );
                     }
-                    (md, cid, mid)
+                    (md.class, md.method, cid, mid)
                 };
 
                 // Fast-path accessor check: executes before the tier threshold.
-                if let Some(entry) = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id)
-                {
+                if let Some(entry) = self.vm_fast_entry_for(&def_cls, method, &mdef, spec_id) {
                     if matches!(
                         (&entry.accessor, n),
                         (FastAccessor::Getter(_), 0) | (FastAccessor::Setter(_), 1)
                     ) {
                         if let Some((cid_key, slot)) = vslot_idx
-                            && let Some(Some(vs)) = self
-                                .class_vtables
-                                .get_mut(&(cid_key, spec_id))
-                                .and_then(|v| v.get_mut(slot as usize))
+                            && let Some(vs) = self.class_vtables.get_mut(&(cid_key, spec_id, slot))
                         {
                             vs.fast_entry = Some(entry.clone());
                         }
@@ -5138,12 +5139,9 @@ impl Simulator {
                         }
                     }
                 }
-                let entry_opt = self.vm_fast_entry_for(&md.class, method, &md.method, spec_id);
+                let entry_opt = self.vm_fast_entry_for(&def_cls, method, &mdef, spec_id);
                 if let Some((cid_key, slot)) = vslot_idx
-                    && let Some(Some(vs)) = self
-                        .class_vtables
-                        .get_mut(&(cid_key, spec_id))
-                        .and_then(|v| v.get_mut(slot as usize))
+                    && let Some(vs) = self.class_vtables.get_mut(&(cid_key, spec_id, slot))
                 {
                     if let Some(ref e) = entry_opt {
                         vs.fast_entry = Some(e.clone());
@@ -5151,13 +5149,13 @@ impl Simulator {
                         self.compiled_fast_calls.get(&(cid, mid, spec_id)),
                         Some(FastCallState::Never)
                     ) {
-                        vs.fast_never = true;
+                        vs.set_fast_never();
                     }
                 }
                 let Some(entry) = entry_opt else {
                     return None;
                 };
-                (md.class.clone(), entry)
+                (def_cls, entry)
             };
 
         // Cached-hit accessor fast path.
@@ -5250,9 +5248,14 @@ impl Simulator {
         };
         // --- every guard passed; state changes from here on ---
         self.vm_direct_calls += 1;
-        let pure_leaf = entry.is_pure_leaf;
+        let skip_aux = entry.is_pure_leaf
+            || (entry.is_light_vm && spec_id == 0 && self.current_spec.is_none());
+        let saved_light_class = self.vm_light_class.take();
         self.this_stack.push(Some(handle));
-        let (saved_spec, saved_m_scope, saved_foreach_arena) = if pure_leaf {
+        let (saved_spec, saved_m_scope, saved_foreach_arena) = if skip_aux {
+            if !entry.is_pure_leaf {
+                self.vm_light_class = Some(md_class.clone());
+            }
             (None, Vec::new(), Vec::new())
         } else {
             self.push_queue_frame();
@@ -5287,7 +5290,7 @@ impl Simulator {
         self.vm_regs[entry.this_reg as usize] = Value::from_u64(handle as u64, 32);
         for (i, (_, w, sgn)) in entry.coerce.iter().enumerate() {
             let mut v = if i < n {
-                self.vm_regs.parent_get(caller_regs.0, arg_base + i).unwrap().clone()
+                self.vm_regs.parent_get(caller_regs, arg_base + i).unwrap().clone()
             } else {
                 static_defaults
                     .as_ref()
@@ -5327,7 +5330,7 @@ impl Simulator {
                         }
                         v.is_signed = signed;
                     }
-                    self.vm_regs.parent_set(caller_regs.0, arg_base + i, v);
+                    self.vm_regs.parent_set(caller_regs, arg_base + i, v);
                 }
             }
         }
@@ -5341,7 +5344,7 @@ impl Simulator {
         self.break_flag = saved_break;
         self.continue_flag = saved_continue;
         self.return_flag = saved_return;
-        if !pure_leaf {
+        if !skip_aux {
             self.foreach_arena = saved_foreach_arena;
             self.m_scope_stack = saved_m_scope;
             self.method_local_base.pop();
@@ -5351,6 +5354,7 @@ impl Simulator {
             self.restore_spec_pooled(saved_spec);
             self.pop_and_restore_queue_frame();
         }
+        self.vm_light_class = saved_light_class;
         self.this_stack.pop();
         // Result clamping mirrors `try_run_compiled_method`'s tail.
         let mut result = result;

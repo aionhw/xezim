@@ -813,7 +813,8 @@ pub struct MethodCallTarget {
     pub vslot_plus1: std::cell::Cell<u16>,
     /// Cached constant default-argument table resolved from `static_class` (§8.20).
     #[serde(skip)]
-    pub static_const_defaults: std::cell::RefCell<Option<Option<Box<[Option<Value>]>>>>,
+    pub static_const_defaults:
+        std::cell::RefCell<Option<Option<std::rc::Rc<[Option<Value>]>>>>,
 }
 
 /// One boxed `(name, name)` pair — the 2-string payloads of the class

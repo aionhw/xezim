@@ -2871,6 +2871,10 @@ pub struct Simulator {
     edge_block_insn_len: Vec<u32>,
     /// VM register file (contiguous reusable stack across compiled calls).
     vm_regs: class_state::VmRegStack,
+    /// Active defining class name when the current direct VM frame omitted
+    /// auxiliary interpreter frames (`is_light_vm`), materialized lazily on AST fallback.
+    #[serde(skip)]
+    vm_light_class: Option<std::rc::Rc<String>>,
     /// Staged positional register values passed directly from VM to AST methods.
     #[serde(skip)]
     pending_vm_value_args: Option<Vec<Value>>,
@@ -3265,9 +3269,9 @@ pub struct Simulator {
     /// Dense method-name slot ids for VTable dispatch (`u16::MAX` slots max).
     #[serde(skip)]
     method_slot_ids: std::cell::RefCell<HashMap<String, u16>>,
-    /// Per-`(ClassId, SpecId)` virtual method table indexed by dense method slot.
+    /// Per-`(ClassId, SpecId, vslot)` virtual method table (compact flat entries).
     #[serde(skip)]
-    class_vtables: HashMap<(u32, u32), Vec<Option<VTableSlot>>>,
+    class_vtables: HashMap<(u32, u32, u16), VTableSlot>,
     /// Every covergroup key and its leaf after the last `::` or `.` (see
     /// `covergroup_def_for`).
     #[serde(skip)]

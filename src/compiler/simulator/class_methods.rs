@@ -847,7 +847,6 @@ impl Simulator {
                 hidden_collections.extend(cdef.properties.keys().map(String::as_str));
             }
         }
-        let meta_id = self.resolve_class_meta_id(&chain[0].name);
         let id = self.next_class_id.get();
         self.next_class_id.set(id.wrapping_add(1));
         ClassLayout {
@@ -858,7 +857,7 @@ impl Simulator {
             write_bits,
             fits,
             coll_slots,
-            meta_id,
+            meta_id: std::cell::Cell::new(0),
         }
     }
 
@@ -1677,7 +1676,8 @@ impl Simulator {
     }
 
     /// The class on `start_class`'s chain that defines function/task
-    /// `method_name`, with the method; memoized per (start class, method).
+    /// `method_name`, with the method; memoized per (start class, method)
+    /// and shared across subclasses that inherit the same defining class.
     pub(super) fn method_defining_class(
         &self,
         start_class: &str,
@@ -1692,15 +1692,28 @@ impl Simulator {
             return hit.clone();
         }
         let mut found = None;
+        let mut def_class: Option<&str> = None;
         let mut probe: Option<&str> = Some(start_class);
         while let Some(cn) = probe {
             if let Some(m) = self.cached_class_method(cn, method_name) {
-                found = Some(MethodDef {
-                    class: std::rc::Rc::new(cn.to_string()),
-                    method: m,
-                    string_props: self.class_string_props_of(cn),
-                    plan: std::rc::Rc::new(std::cell::RefCell::new(None)),
-                });
+                if cn != start_class
+                    && let Some(shared) = self
+                        .method_def_cache
+                        .borrow()
+                        .get(cn)
+                        .and_then(|map| map.get(method_name))
+                        .and_then(|opt| opt.as_ref())
+                {
+                    found = Some(shared.clone());
+                } else {
+                    found = Some(MethodDef {
+                        class: std::rc::Rc::new(cn.to_string()),
+                        method: m,
+                        string_props: self.class_string_props_of(cn),
+                        plan: std::rc::Rc::new(std::cell::RefCell::new(None)),
+                    });
+                    def_class = Some(cn);
+                }
                 break;
             }
             probe = self
@@ -1709,8 +1722,17 @@ impl Simulator {
                 .get(cn)
                 .and_then(|class_def| class_def.extends.as_deref());
         }
-        self.method_def_cache
-            .borrow_mut()
+        let mut cache = self.method_def_cache.borrow_mut();
+        if let (Some(cn), Some(md)) = (def_class, &found)
+            && cn != start_class
+        {
+            cache
+                .entry(cn.to_string())
+                .or_default()
+                .entry(method_name.to_string())
+                .or_insert_with(|| Some(md.clone()));
+        }
+        cache
             .entry(start_class.to_string())
             .or_default()
             .insert(method_name.to_string(), found.clone());

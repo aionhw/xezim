@@ -616,7 +616,7 @@ impl Simulator {
             method_receiver_cache,
             cond_waiter_conditions,
         );
-        trace.trace(self.vm_regs.active_slice())?;
+        self.vm_regs.trace_active(&mut trace)?;
         for (_, value) in self.vc_saved.values() {
             trace.trace(value)?;
         }

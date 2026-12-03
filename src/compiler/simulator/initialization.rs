@@ -5084,6 +5084,7 @@ impl Simulator {
             edge_block_light: Vec::new(),
             edge_block_insn_len: Vec::new(),
             vm_regs: Default::default(),
+            vm_light_class: None,
             pending_vm_value_args: None,
             vm_val_args_pool: Vec::new(),
             foreach_arena: Vec::new(),

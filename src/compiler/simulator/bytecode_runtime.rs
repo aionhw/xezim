@@ -5,6 +5,34 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    /// Materialize auxiliary interpreter caller frames on demand when a light
+    /// direct VM frame (`is_light_vm`) falls through to an AST method call.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enter_light_ast_fallback(&mut self) -> Option<std::rc::Rc<String>> {
+        let lc = self.vm_light_class.take()?;
+        self.push_queue_frame();
+        self.class_context_stack.push(Some((*lc).clone()));
+        let locals = self.take_pooled_frame();
+        self.push_local_frame(locals);
+        self.method_local_base.push(self.local_stack.len() - 1);
+        self.local_iface_aliases.push(None);
+        Some(lc)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn exit_light_ast_fallback(&mut self, saved: Option<std::rc::Rc<String>>) {
+        if let Some(lc) = saved {
+            self.method_local_base.pop();
+            self.pop_local_frame();
+            self.local_iface_aliases.pop();
+            self.class_context_stack.pop();
+            self.pop_and_restore_queue_frame();
+            self.vm_light_class = Some(lc);
+        }
+    }
+
     pub(in crate::compiler::simulator) fn negate_value(v: &Value) -> Value {
         let mut r = if v.is_real {
             // §6.12, §11.4.3: real unary minus flips the sign, including for zero.
@@ -2142,6 +2170,11 @@ impl Simulator {
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
                 } else {
+                    let saved_light = self
+                        .vm_light_class
+                        .is_some()
+                        .then(|| self.enter_light_ast_fallback())
+                        .flatten();
                     // class-perf row 2: resolve the callee once more for the
                     // write-back temp set. A wrong guess here (ctor-stack
                     // dispatch edge) merely keeps the constant wrapper —
@@ -2190,6 +2223,9 @@ impl Simulator {
                         self.vm_ret_coll = self.pending_ret_collection.take();
                         local_count += 1;
                     }
+                    if saved_light.is_some() {
+                        self.exit_light_ast_fallback(saved_light);
+                    }
                 }
             }
             Insn::CallScopedMethod(dest, this_reg, names, arg_start, n_args) => {
@@ -2215,6 +2251,11 @@ impl Simulator {
                     local_count += 1;
                     return local_count;
                 }
+                let saved_light = self
+                    .vm_light_class
+                    .is_some()
+                    .then(|| self.enter_light_ast_fallback())
+                    .flatten();
                 if handle != 0 && self.can_stage_vm_value_args(handle, start_class, method, n) {
                     self.stage_vm_value_args(base, n);
                     let result =
@@ -2246,6 +2287,9 @@ impl Simulator {
                     self.vm_regs[*dest as usize] = result;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
+                }
+                if saved_light.is_some() {
+                    self.exit_light_ast_fallback(saved_light);
                 }
             }
             Insn::CallFreeFunction(dest, fname, arg_start, n_args) => 'call: {
@@ -2868,7 +2912,31 @@ impl Simulator {
                     let mut cached = ci.cached_dest_meta.get();
                     if cached == 0 || ci.cached_gen.get() != self.type_tables_gen {
                         cached = u32::MAX;
-                        if let Some(dc) = ci.decl_class.as_deref()
+                        let dest_cls: Option<std::borrow::Cow<'_, str>> =
+                            if let Some(dc) = ci.decl_class.as_deref() {
+                                Some(std::borrow::Cow::Borrowed(dc))
+                            } else if matches!(dest, CastDest::Reg(_))
+                                && self.current_spec.is_none()
+                                && self
+                                    .vm_light_class
+                                    .as_deref()
+                                    .or_else(|| {
+                                        self.class_context_stack
+                                            .last()
+                                            .and_then(|c| c.as_ref())
+                                    })
+                                    .and_then(|cc| self.resolve_class_meta_id(cc.as_str()))
+                                    .is_some_and(|id| {
+                                        let (hp, dep) = self.class_meta_flags(id);
+                                        !hp && !dep
+                                    })
+                            {
+                                self.cast_dest_declared_type(dest_expr)
+                                    .map(std::borrow::Cow::Owned)
+                            } else {
+                                None
+                            };
+                        if let Some(dc) = dest_cls.as_deref()
                             && !dc.contains('#')
                             && !self.dep_typedefs.contains(dc)
                             && !self.is_current_class_type_param(dc)
@@ -2888,7 +2956,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .and_then(|inst| inst.class_meta_id())
+                            .and_then(|inst| self.instance_meta_id(inst))
                     {
                         let fast_ok = self.class_meta.borrow().is_a_ids(sub_id, cached - 1);
                         debug_assert_eq!(
@@ -2932,18 +3000,20 @@ impl Simulator {
                             // included — byte-identical to the AST
                             // path's frame write.
                             let r = *r as usize;
-                            let prev = Some(self.vm_regs[r].clone());
-                            let fitted = match prev.as_ref() {
-                                Some(p) if p.is_real && !v.is_real => Value::from_f64(v.to_f64()),
-                                Some(p) if !p.is_real && !v.is_real && p.width > 0 => {
-                                    v.resize(p.width)
-                                }
-                                Some(p) if !p.is_real && v.is_real => {
-                                    let mut f = Self::real_to_int(v.to_f64(), p.width.max(1));
-                                    f.is_signed = p.is_signed;
-                                    f
-                                }
-                                _ => v.clone(),
+                            let (p_real, p_width, p_signed) = {
+                                let p = &self.vm_regs[r];
+                                (p.is_real, p.width, p.is_signed)
+                            };
+                            let fitted = if p_real && !v.is_real {
+                                Value::from_f64(v.to_f64())
+                            } else if !p_real && !v.is_real && p_width > 0 && v.width != p_width {
+                                v.resize(p_width)
+                            } else if !p_real && v.is_real {
+                                let mut f = Self::real_to_int(v.to_f64(), p_width.max(1));
+                                f.is_signed = p_signed;
+                                f
+                            } else {
+                                v
                             };
                             self.vm_regs[r] = fitted;
                         }

@@ -239,6 +239,12 @@ pub(super) struct FastCallEntry {
     /// True when the compiled block executes no calls, static/coll accesses, or
     /// fallbacks, allowing `vm_try_direct_call_from` to omit auxiliary stack frames.
     pub(super) is_pure_leaf: bool,
+    /// True when the compiled block executes only pure-leaf instructions plus
+    /// direct method calls (`CallMethod`/`CallScopedMethod`), allowing
+    /// unspecialized direct calls to elide auxiliary interpreter frames unless
+    /// an AST fallback materializes them on demand.
+    #[serde(default)]
+    pub(super) is_light_vm: bool,
 }
 
 /// class-perf P3: is the direct VM->VM dispatch enabled? (XEZIM_FAST_CALLS=0

@@ -4343,7 +4343,7 @@ impl Simulator {
             return false;
         }
         let (src_class, src_meta_id) = match self.heap.get(h).and_then(|o| o.as_ref()) {
-            Some(i) => (i.class_name.as_str(), i.class_meta_id()),
+            Some(i) => (i.class_name.as_str(), self.instance_meta_id(i)),
             None => return true, // not a live class object — don't enforce
         };
         // A module-scope class handle is not in `var_class_types` (only
@@ -4370,7 +4370,7 @@ impl Simulator {
                 // `None` fallback made `$cast` permissive and accepted an
                 // object of `special_comp#(2)` as a `special_comp#(1)`.
                 let raw = if self.module.classes.contains_key(&dt) || dt.contains('#') {
-                    dt.clone()
+                    dt
                 } else {
                     match self.resolve_type_param_binding(&dt) {
                         Some(c) => c,
@@ -4386,7 +4386,11 @@ impl Simulator {
                 // type is unknown and `$cast` falls back to permissive —
                 // leaking a `special_comp#(2)` typewide callback onto a
                 // `special_comp#(1)` instance (a UVM callbacks specialization case).
-                let (base, spec_args_from_name) = Self::strip_class_specialization(&raw);
+                let (base, spec_args_from_name) = if raw.contains('#') {
+                    Self::strip_class_specialization(&raw)
+                } else {
+                    (raw, None)
+                };
                 // If the dest's base class is genuinely unknown, stay
                 // permissive like the None case.
                 if !self.module.classes.contains_key(&base) {

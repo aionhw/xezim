@@ -61,13 +61,13 @@ impl Simulator {
     /// the combinational logic a settle evaluates, and return the caller's
     /// saved frame descriptor.
     #[inline]
-    pub(super) fn enter_private_regs(&mut self) -> (usize, usize) {
+    pub(super) fn enter_private_regs(&mut self) -> super::class_state::VmFrameToken {
         self.vm_regs.push_frame(0)
     }
 
     /// Put the caller's register frame back (see `enter_private_regs`).
     #[inline]
-    pub(super) fn leave_private_regs(&mut self, caller: (usize, usize)) {
+    pub(super) fn leave_private_regs(&mut self, caller: super::class_state::VmFrameToken) {
         self.vm_regs.pop_frame(caller);
     }
 
