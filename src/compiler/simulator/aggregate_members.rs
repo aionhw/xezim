@@ -4702,6 +4702,26 @@ impl Simulator {
             for m in &su.members {
                 for md in &m.declarators {
                     let mn = md.name.name.as_str();
+                    // §7.2.2: a member with unpacked dimensions has no single
+                    // cell; it copies per element (a fixed array) or as the
+                    // whole collection (a dynamic one). Read as one scalar,
+                    // `arr[k] = d[1]` left every element of `arr[k].v` as it
+                    // was.
+                    let dims = self.member_dims(&m.data_type, &md.dimensions);
+                    if !dims.is_empty() {
+                        if let Some(tups) = self.member_elem_indices(&dims) {
+                            for tup in tups {
+                                let lhs_f = Self::append_elem_path(lvalue, mn, &tup);
+                                let rhs_f = Self::append_elem_path(rvalue, mn, &tup);
+                                self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &[]);
+                            }
+                        } else {
+                            let lhs_f = Self::append_member_expr(lvalue, mn);
+                            let rhs_f = Self::append_member_expr(rvalue, mn);
+                            self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &dims);
+                        }
+                        continue;
+                    }
                     let lhs_f = Self::append_member_expr(lvalue, mn);
                     let rhs_f = Self::append_member_expr(rvalue, mn);
                     if let Some(inner) = self.unpacked_struct_of(&m.data_type) {
