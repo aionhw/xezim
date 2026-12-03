@@ -1440,3 +1440,7 @@ mod static_collection_member_scope;
 mod undeclared_class_member;
 #[path = "classes/review_undeclared_class_member.rs"]
 mod review_undeclared_class_member;
+#[path = "classes/spec_width_paths.rs"]
+mod spec_width_paths;
+#[path = "classes/class_scope_arg_design_params.rs"]
+mod class_scope_arg_design_params;
