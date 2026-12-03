@@ -3882,14 +3882,41 @@ impl Simulator {
         }
         // Static property / localparam fallback.
         let mut chain_classes: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         let mut cur: Option<&str> = Some(start_class);
         while let Some(cn) = cur {
+            if seen.contains(&cn.to_string()) {
+                break;
+            }
+            seen.push(cn.to_string());
             chain_classes.push(cn.to_string());
-            cur = self
-                .module
-                .classes
-                .get(cn)
-                .and_then(|cd| cd.extends.as_deref());
+            let cd = self.module.classes.get(cn);
+            // §8.26.5: an interface class's extra `extends` bases (and any
+            // directly implemented interfaces) contribute their constants to
+            // its scope, just as its first base does.
+            if let Some(cd) = cd
+                && cd.is_interface
+            {
+                for imp in &cd.implements {
+                    if !seen.contains(imp) {
+                        chain_classes.push(imp.clone());
+                        seen.push(imp.clone());
+                        // Their first-base extends chain is folded in too.
+                        if let Some(e) = self
+                            .module
+                            .classes
+                            .get(imp)
+                            .and_then(|d| d.extends.clone())
+                        {
+                            if !seen.contains(&e) {
+                                chain_classes.push(e.clone());
+                                seen.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+            cur = cd.and_then(|d| d.extends.as_deref());
         }
         for cn in &chain_classes {
             if let Some(v) = self.class_static_get(cn, member) {

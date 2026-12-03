@@ -1347,6 +1347,15 @@ impl Simulator {
                             if let Some(v) = self.class_static_get(cls, prop) {
                                 return v;
                             }
+                            // §8.26.5: a class-scoped constant inherited from an
+                            // interface class's extra `extends` base (or a directly
+                            // implemented interface) lives only on that interface
+                            // class in the static table — fall back to the full
+                            // inheritance-chain lookup, which walks `implements`
+                            // for interface classes.
+                            if let Some(v) = self.class_scoped_const(cls, prop) {
+                                return v;
+                            }
                             if let Some(Some(this_h)) = self.this_stack.last().copied()
                                 && this_h != 0
                                 && let Some(inst) = self.heap.get(this_h).and_then(|o| o.as_ref())
