@@ -1456,3 +1456,5 @@ mod class_struct_element_push_conditional;
 mod class_struct_prop_string_member_text;
 #[path = "classes/compiled_method_struct_property_copy.rs"]
 mod compiled_method_struct_property_copy;
+#[path = "classes/compiled_method_string_local_shadowed_name.rs"]
+mod compiled_method_string_local_shadowed_name;
