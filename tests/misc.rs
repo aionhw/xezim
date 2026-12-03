@@ -493,6 +493,8 @@ mod package_property_assertions;
 mod packed_mem_nba_region;
 #[path = "misc/pragma_protect_begin.rs"]
 mod pragma_protect_begin;
+#[path = "misc/pragma_protect_keywords.rs"]
+mod pragma_protect_keywords;
 #[path = "misc/preprocessor_directives.rs"]
 mod preprocessor_directives;
 #[path = "misc/process_status_name.rs"]
