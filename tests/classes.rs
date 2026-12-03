@@ -1450,3 +1450,5 @@ mod class_scope_typedef_alias;
 mod class_scope_arg_use_site;
 #[path = "classes/class_scope_typedef_property.rs"]
 mod class_scope_typedef_property;
+#[path = "classes/class_struct_element_push_conditional.rs"]
+mod class_struct_element_push_conditional;
