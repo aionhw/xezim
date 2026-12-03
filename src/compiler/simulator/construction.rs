@@ -2930,17 +2930,29 @@ impl Simulator {
                         }
                     } else if let Some(v) = leaf_params.get(frag) {
                         binds.insert(pname.clone(), v.clone());
-                    } else if child.extends_args.len() == child.extends_type_args.len() {
-                        // EXPRESSION arg (`extends Base#(N * 3)`): the
-                        // textual fragment is neither a literal nor a bare
-                        // leaf param — evaluate the parsed extends
-                        // expression against the leaf's bindings. (Guarded
-                        // on 1:1 alignment with the textual list, since
-                        // extends_args filters non-expression items.)
-                        if let Some(e) = child.extends_args.get(i) {
-                            if let Some(v) =
-                                crate::elaborate::const_eval_i64_with_params(e, Some(&leaf_params))
-                            {
+                    } else {
+                        // EXPRESSION arg (`extends Base#(N * 3)` or, mixed
+                        // with type args, `extends Stack#(logic[W-1:0], W*2)`):
+                        // the textual fragment is neither a literal nor a bare
+                        // leaf param — evaluate the parsed extends expression
+                        // against the leaf's bindings. `extends_args` is 1:1
+                        // only when every argument is an expression (the type
+                        // args it filters are dropped); `extends_param_values`
+                        // keeps every `ParamValue::Expr` positionally, so use
+                        // it as the longer alignment source.
+                        let expr = if child.extends_args.len() == child.extends_type_args.len() {
+                            child.extends_args.get(i)
+                        } else {
+                            child.extends_param_values.get(i).and_then(|pv| match pv {
+                                crate::ast::decl::ParamValue::Expr(e) => Some(e),
+                                crate::ast::decl::ParamValue::Type(_) => None,
+                            })
+                        };
+                        if let Some(e) = expr {
+                            if let Some(v) = crate::elaborate::const_eval_i64_with_params(
+                                e,
+                                Some(&leaf_params),
+                            ) {
                                 binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
                             }
                         }

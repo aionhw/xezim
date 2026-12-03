@@ -51,7 +51,6 @@ fn c8_25_param_sized_array() {
 // §8.25.1: parameterized classes
 #[test]
 fn c8_25_parameterized_classes() {
-    // Known gap (§8.25): `8.25`: 2 reference lines differ from xezim's 2, e.g. reference `ext W=5 depth=10 bits=5`, xezim `ext W=5 depth=X bits=1`
     check(
         "c8_param",
         include_str!("sv/c8_param.sv"),
@@ -61,13 +60,15 @@ fn c8_25_parameterized_classes() {
             "T|8.25|default 20 4 bits=32",
             "T|8.25|string bc depth=2",
             "T|8.25|typedef spec depth=8 bits=8",
+            "T|8.25|ext W=5 depth=10 bits=5",
             "T|8.25.1|static per spec int4=3 str2=1 byte8=1",
             "T|8.25.1|cnt c1=4 c5=6 c0=1",
             "T|8.25|type param maxv byte=-1 bit4=1111",
+            "T|8.25|typedef in param -3 bits=16",
             "T|8.25|no default 6",
             "T|8.25|real q 1.500000",
         ],
-        &["T|8.25|ext W=5 depth=", "T|8.25|typedef in param "],
+        &[],
     );
 }
 

@@ -1975,7 +1975,28 @@ impl Simulator {
                             .next()
                             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                             && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                        v.push(if is_name { name_arg(t) } else { t.to_string() });
+                        v.push(if is_name {
+                            name_arg(t)
+                        } else {
+                            // A parametric type or value fragment: `logic[(W-1):0]`
+                            // or `(W*2)` in an `extends` clause. Substitute this
+                            // class's bound parameters, then fold the result so an
+                            // ancestor method's parameters resolve (e.g. `N` = W*2,
+                            // `$bits(T)` over `logic[W-1:0]`).
+                            let mut sub = t.to_string();
+                            for (p, binding) in bindings.iter() {
+                                if cd.param_order.iter().any(|x| x == p) {
+                                    sub = Self::replace_ident_token(&sub, p, binding);
+                                }
+                            }
+                            if let Some(folded) = self.fold_vector_frag_ranges(&sub) {
+                                folded
+                            } else if let Some(folded) = self.fold_const_spec_text(&sub) {
+                                folded
+                            } else {
+                                sub
+                            }
+                        });
                     }
                     v
                 };
