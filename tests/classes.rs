@@ -1468,4 +1468,6 @@ mod lrm_ch8_inheritance_ctor_cast;
 mod lrm_ch8_encap_virtual_scope;
 #[path = "classes/lrm_ch8_vtable_cast_perf.rs"]
 mod lrm_ch8_vtable_cast_perf;
+#[path = "classes/interface_class_method_default_1713.rs"]
+mod interface_class_method_default_1713;
 

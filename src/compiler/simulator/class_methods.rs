@@ -2065,6 +2065,23 @@ impl Simulator {
                             }
                             break;
                         }
+                        // Fallback for interface classes: `cached_class_method`
+                        // filters out `PureVirtual` declarations, so a method
+                        // declared `pure virtual` in an interface class is never
+                        // found there. Read the class's direct method table and
+                        // use the pure-virtual declaration (with ITS defaults) as
+                        // the static-handle default source when a call through an
+                        // interface-class handle resolves to a concrete override.
+                        if let Some(m) = self
+                            .module
+                            .classes
+                            .get(&cn)
+                            .and_then(|cd| cd.methods.get(method_name))
+                            && let crate::ast::decl::ClassMethodKind::PureVirtual(f) = &m.kind
+                        {
+                            out = Some((cn, f.ports.clone()));
+                            break;
+                        }
                         probe = self
                             .module
                             .classes
