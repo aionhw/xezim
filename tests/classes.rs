@@ -1444,3 +1444,5 @@ mod review_undeclared_class_member;
 mod spec_width_paths;
 #[path = "classes/class_scope_arg_design_params.rs"]
 mod class_scope_arg_design_params;
+#[path = "classes/class_scope_typedef_alias.rs"]
+mod class_scope_typedef_alias;
