@@ -131,6 +131,25 @@ impl Simulator {
         }
     }
 
+    /// §6.16: whether `base` of `base[i]` names a `string` member of an
+    /// unpacked struct by a dotted path (`h.p.name`, `p.name` in a method of
+    /// the class that holds `p`), so the select reads a character. The leaf
+    /// name gates the declared-type walk.
+    pub(super) fn string_member_char_base(&self, base: &Expression) -> bool {
+        if self.string_member_names.is_empty() {
+            return false;
+        }
+        let leaf = match &base.kind {
+            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::Ident(h) if h.path.len() >= 2 => match h.path.last() {
+                Some(s) if s.selects.is_empty() => s.name.name.as_str(),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        self.string_member_names.contains_key(leaf) && self.member_chain_is_string(base)
+    }
+
     /// Whether storing `val` in the member cell `cell` of width `w` keeps the
     /// value whole: a text longer than the placeholder width of a `string`
     /// cell (§6.16). Every other value is fitted to the cell.

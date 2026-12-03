@@ -2906,6 +2906,13 @@ impl Simulator {
                     );
                     return self.eval_expr_ctx(&selected, ctx_width);
                 }
+                // §6.16: `p.name[i]` on a `string` member of an unpacked struct
+                // (one held in a class property too) reads a character.
+                if self.string_member_char_base(expr) {
+                    let text = self.eval_expr(expr).sv_string_bytes();
+                    let i = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
+                    return Self::sv_byte(text.get(i).copied().unwrap_or(0));
+                }
 
                 // §14.3: `cb.sig[i]` on an unpacked-array clockvar reads the
                 // element's sample (see `tick_clocking_blocks`).
