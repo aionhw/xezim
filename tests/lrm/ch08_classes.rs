@@ -306,3 +306,20 @@ fn c8_virtual_methods() {
         &["T|8.26.6|"],
     );
 }
+
+// §8.24: A default argument value specified in the prototype may be omitted
+// in the out-of-block declaration; the prototype's default still applies.
+#[test]
+fn c8_24_extern_default_merge() {
+    check(
+        "c8_24_extern_default_merge",
+        include_str!("sv/8.24_extern_default_merge.sv"),
+        "t8_24",
+        Order::Exact,
+        &[
+            "T|8.24-defaults|f()=30",
+            "T|8.24-defaults|b.x=4 b.y=5",
+        ],
+        &[],
+    );
+}
