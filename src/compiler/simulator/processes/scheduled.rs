@@ -89,7 +89,9 @@ impl Simulator {
                 | Insn::BlockingAssignArrayRange(..) => return None,
                 // A delegated function or queue pop runs on the interpreter and
                 // may mutate runtime state outside fixed signal ids.
-                Insn::CallFreeFunction(..) | Insn::QueuePop(..) => return None,
+                Insn::CallFreeFunction(..) | Insn::QueuePop(..) | Insn::StoreDynElem(..) => {
+                    return None;
+                }
                 _ => {}
             }
         }

@@ -537,8 +537,9 @@ impl Simulator {
                             val.clone()
                         }
                     }
+                    // §6.16: a `string` member keeps a longer text whole.
                     Some(p) if !p.is_real && !val.is_real && p.width > 0 => {
-                        let mut r = val.resize_for_assign(p.width);
+                        let mut r = self.fit_member_cell(&key, p.width, val);
                         if r.has_xz() && self.name_is_two_state(&key) {
                             r = r.to_two_state();
                         }
@@ -696,7 +697,7 @@ impl Simulator {
                             } else if !val.is_real && !is_str {
                                 if let Some(&target_w) = self.widths.get(&joined) {
                                     if val.width != target_w || val.is_fill {
-                                        val.resize_for_assign(target_w)
+                                        self.fit_member_cell(&joined, target_w, val)
                                     } else {
                                         val.clone()
                                     }
@@ -1252,7 +1253,8 @@ impl Simulator {
                     || hier
                         .path
                         .last()
-                        .is_some_and(|s| self.string_signals.contains(&s.name.name));
+                        .is_some_and(|s| self.string_signals.contains(&s.name.name))
+                    || self.member_text_overflows(&name, width, val);
                 let mut resized = if is_real {
                     if self.name_is_shortreal(&name) {
                         Value::from_f64(val.to_f64() as f32 as f64)
@@ -2620,7 +2622,7 @@ impl Simulator {
                         } else if val.is_real {
                             Self::real_to_int(val.to_f64(), width)
                         } else {
-                            val.resize_for_assign(width)
+                            self.fit_member_cell(&flat, width, val)
                         };
                         resized.is_signed = self.signal_signed[id];
                         let prev = self.get_signal_value_by_name(&flat);
@@ -2766,7 +2768,10 @@ impl Simulator {
                                             Value::from_f64(val.to_f64())
                                         }
                                     }
-                                    Some(p) if !p.is_real && !val.is_real => val.resize_for_assign(p.width),
+                                    // §6.16: a `string` member keeps a longer text.
+                                    Some(p) if !p.is_real && !val.is_real => {
+                                        self.fit_member_cell(&flat_s, p.width, val)
+                                    }
                                     // §6.12.2: a real into an integral leaf rounds.
                                     Some(p) if !p.is_real && val.is_real => {
                                         Self::real_into_slot(p, val.to_f64())

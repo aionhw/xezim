@@ -536,12 +536,21 @@ impl Simulator {
             // §7.9.11/§8.7: an associative-array property initializer
             // (`int m[string] = '{"a": 1}`) fills the instance's own
             // entries; evaluated whole it became one scalar nobody reads.
-            if matches!(init.kind, ExprKind::AssignmentPattern(_))
-                && cdef.assoc_properties.contains_key(&pname)
-            {
+            // §7.9.9: so does another associative array (`= other`, a row
+            // `= m[k]` of a multidimensional one, a call returning one).
+            if cdef.assoc_properties.contains_key(&pname) {
                 let scoped = format!("{}#{}", handle, pname);
-                if self.is_associative_array(&scoped) {
-                    self.assign_whole_coll(&scoped, None, init);
+                if matches!(init.kind, ExprKind::AssignmentPattern(_)) {
+                    if self.is_associative_array(&scoped) {
+                        self.assign_whole_coll(&scoped, None, init);
+                        continue;
+                    }
+                } else if matches!(
+                    init.kind,
+                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                ) && self.is_associative_array(&scoped)
+                    && self.assign_whole_coll(&scoped, None, init)
+                {
                     continue;
                 }
             }

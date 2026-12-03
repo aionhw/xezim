@@ -98,6 +98,8 @@ mod multidim_assoc_array;
 mod nested_assoc_entries;
 #[path = "collections/nested_assoc_under_outer_dim.rs"]
 mod nested_assoc_under_outer_dim;
+#[path = "collections/nested_assoc_row_copy.rs"]
+mod nested_assoc_row_copy;
 #[path = "collections/noparen_array_methods.rs"]
 mod noparen_array_methods;
 #[path = "collections/pp_queue_slice.rs"]
@@ -243,6 +245,8 @@ mod row_value_into_collection_rows;
 
 #[path = "collections/conditional_aggregate_659.rs"]
 mod conditional_aggregate_659;
+#[path = "collections/conditional_struct_operands_1688.rs"]
+mod conditional_struct_operands_1688;
 
 #[path = "collections/assoc_key_enumeration_cache.rs"]
 mod assoc_key_enumeration_cache;
@@ -439,3 +443,6 @@ mod row_read_operands;
 
 #[path = "collections/dynamic_row_input_foreach.rs"]
 mod dynamic_row_input_foreach;
+
+#[path = "collections/compiled_dyn_elem_store.rs"]
+mod compiled_dyn_elem_store;

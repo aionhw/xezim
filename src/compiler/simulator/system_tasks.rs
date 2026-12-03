@@ -1498,6 +1498,35 @@ impl Simulator {
         )
     }
 
+    /// The declaring scope's unit exponent of a `$time` or `$stime` read
+    /// rewritten for a package, class or compilation-unit subroutine
+    /// (`$__xz_time_at(u)`, §3.14.2.3) that `e` computes from.
+    fn scoped_time_unit(e: &Expression) -> Option<i32> {
+        match &e.kind {
+            ExprKind::SystemCall { name, args }
+                if matches!(name.as_str(), "$__xz_time_at" | "$__xz_stime_at")
+                    && args.len() == 1 =>
+            {
+                match &args[0].kind {
+                    ExprKind::Number(NumberLiteral::Real(u)) => Some(*u as i32),
+                    _ => None,
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                Self::scoped_time_unit(inner)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::scoped_time_unit(left).or_else(|| Self::scoped_time_unit(right))
+            }
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => Self::scoped_time_unit(then_expr).or_else(|| Self::scoped_time_unit(else_expr)),
+            _ => None,
+        }
+    }
+
     pub(super) fn format_args(&mut self, args: &[Expression], tn: &str) -> String {
         if args.is_empty() {
             return String::new();
@@ -2814,14 +2843,11 @@ impl Simulator {
                                     // §3.14.2.3: a read in a package, class
                                     // or compilation-unit subroutine is in
                                     // the declaring scope's unit, which the
-                                    // display then scales from.
-                                    ExprKind::SystemCall { name, args: unit }
-                                        if matches!(
-                                            name.as_str(),
-                                            "$__xz_time_at" | "$__xz_stime_at"
-                                        ) && unit.len() == 1 =>
-                                    {
-                                        let unit_exp = self.eval_expr(&unit[0]).to_f64() as i32;
+                                    // display then scales from, also inside
+                                    // parentheses or arithmetic (#1689).
+                                    _ if Self::scoped_time_unit(&args[ai]).is_some() => {
+                                        let unit_exp =
+                                            Self::scoped_time_unit(&args[ai]).unwrap_or(0);
                                         let value = self.eval_expr(&args[ai]);
                                         self.format_time_parts_in(&value, unit_exp)
                                     }

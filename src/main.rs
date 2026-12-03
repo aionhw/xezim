@@ -4230,6 +4230,9 @@ suppressed but the explicit SDF annotation still applies."
                     elab.source_texts.shrink_to_fit();
                     elab.source_line_maps.clear();
                     elab.source_line_maps.shrink_to_fit();
+                    // The library texts serve only the VPI object model,
+                    // which an artifact without sources does not build.
+                    elab.adopted_libs.clear();
                     xezim_core::scope_tree::clear();
                     xezim_core::release_free_memory();
                     match xezim::write_compiled(&elab, out) {

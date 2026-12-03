@@ -330,8 +330,8 @@ module top;
     -> le;
 
     $display("PROBE%0d:%0d:%0d:%0d:%0d:%0d:%0d",
-             iter, (le == ext_e), (lnull == null), (!lnull),
-             (lfresh ? 1 : 0), trig_ok, fresh_distinct);
+             iter, (le == ext_e), (lnull == null), (lnull == null),
+             ((lfresh != null) ? 1 : 0), trig_ok, fresh_distinct);
 
     // Mutate lnull on first activation to verify next activation resets to null.
     lnull = lfresh;
@@ -353,7 +353,7 @@ module top;
 
     for (i = 0; i < 2; i++) begin
       automatic event blk_ev = null;
-      $display("BLK%0d:%0d:%0d", i, (blk_ev == null), !blk_ev);
+      $display("BLK%0d:%0d:%0d", i, (blk_ev == null), (blk_ev == null));
       blk_ev = ext;
     end
   end

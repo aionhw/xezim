@@ -1802,11 +1802,14 @@ impl Simulator {
             for b in &initial_blocks {
                 Self::for_each_decl_name(&b.stmt, &mut |n, _| *counts.entry(n).or_insert(0) += 1);
             }
+            // Or by a task's frame, typed under the same bare name (#1727).
+            let task_names = Self::task_frame_names(m, &|n| counts.contains_key(n));
             scoped_conflicts.extend(
                 counts
                     .into_iter()
                     .filter(|&(n, c)| {
                         c >= 2
+                            || task_names.contains(n)
                             || self.signal_name_to_id.contains_key(n)
                             || m.parameters.contains_key(n)
                             || m.arrays.contains_key(n)

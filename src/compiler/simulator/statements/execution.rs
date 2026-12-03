@@ -619,7 +619,15 @@ impl Simulator {
                 // The caller's actual of a `ref` formal names the caller's
                 // variables, not this frame's.
                 let rebound = !std::ptr::eq(lvalue, written);
-                let w = self.infer_lhs_width(lvalue);
+                let mut w = self.infer_lhs_width(lvalue);
+                // §6.16: a `string` member queues a longer text whole.
+                if w == crate::compiler::simulator::string_members::STRING_CELL_WIDTH
+                    && val.width > w
+                    && !val.is_real
+                    && self.lvalue_member_is_string(lvalue)
+                {
+                    w = val.width;
+                }
                 let d = match intra_d {
                     Some(d) => d,
                     None => delay

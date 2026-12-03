@@ -1379,6 +1379,7 @@ impl Simulator {
                         Insn::StmtFallback(..)
                         | Insn::EvalExprFallback(..)
                         | Insn::QueuePop(..)
+                        | Insn::StoreDynElem(..)
                         | Insn::NbaAssignArray(..)
                         | Insn::BlockingAssignArray(..)
                         | Insn::NbaAssignArrayRange(..)
@@ -1589,11 +1590,15 @@ impl Simulator {
             let mut opaque = false;
             for insn in &cb.instructions {
                 match insn {
-                    // A counted block must run on every edge.
+                    // A counted block must run on every edge, and so must one
+                    // whose static local carries a value between fires.
                     Insn::StmtFallback(..)
                     | Insn::EvalExprFallback(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
+                    | Insn::StoreDynElem(..)
+                    | Insn::LoadStaticLocal(..)
+                    | Insn::StoreStaticLocal(..)
                     | Insn::CovHit(..) => opaque = true,
                     // Constant bit/part selects record only the SLICE they
                     // read (see `edge_block_reads_meta`); everything else is

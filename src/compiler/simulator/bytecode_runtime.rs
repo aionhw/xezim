@@ -100,6 +100,10 @@ impl Simulator {
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                 }
+                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                    debug_assert!(false, "static-local insn in isolated exec");
+                    break;
+                }
                 Insn::Resize(reg, width) => {
                     let r = *reg as usize;
                     if vm_regs[r].width != *width {
@@ -780,6 +784,7 @@ impl Simulator {
                 | Insn::EvalExprFallback(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignString(..)
                 | Insn::BlockingAssignRange(..)
@@ -909,6 +914,10 @@ impl Simulator {
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                     unsupported = true;
+                }
+                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                    unsupported = true;
+                    break;
                 }
                 Insn::Resize(reg, width) => {
                     let r = *reg as usize;
@@ -1723,6 +1732,7 @@ impl Simulator {
                 | Insn::EvalExprFallback(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
                 | Insn::CovHit(..) => {
                     unsupported = true;
                 }
@@ -3130,6 +3140,26 @@ impl Simulator {
                         .unwrap_or_else(|| Value::new(1));
                     self.vm_regs[*dest as usize] = value;
                 }
+                // §6.21: a process block's static variable lives in the
+                // interpreter's cell of its name; the compiled block works on
+                // a register between these two.
+                Insn::LoadStaticLocal(dest, cell) => {
+                    let value = self
+                        .signals
+                        .get(cell.0.as_ref())
+                        .cloned()
+                        .unwrap_or_else(|| cell.1.clone());
+                    self.vm_regs[*dest as usize] = value;
+                }
+                Insn::StoreStaticLocal(name, src) => {
+                    let value = self.vm_regs[*src as usize].clone();
+                    match self.signals.get_mut(name.as_ref()) {
+                        Some(slot) => *slot = value,
+                        None => {
+                            self.signals.insert(name.to_string(), value);
+                        }
+                    }
+                }
                 Insn::LoadProcessStatus(dest, handle) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0);
@@ -4167,6 +4197,13 @@ impl Simulator {
                         .eval_builtin_method(&queue.0, method, &[])
                         .unwrap_or_else(|| Value::zero(32));
                 }
+                Insn::StoreDynElem(op, idx_reg, val_reg) => {
+                    self.store_dyn_elem(op, *idx_reg, *val_reg);
+                    // §20.2: as after a statement fallback.
+                    if self.finished {
+                        break;
+                    }
+                }
                 Insn::EvalExprFallback(payload, r, ctxw) => {
                     // Expression-level AST escape hatch: interpret one
                     // sub-expression; the rest of the statement stays
@@ -5026,6 +5063,45 @@ impl Simulator {
             pc += 1;
         }
         self.prof_insns_executed += local_count;
+    }
+
+    /// `Insn::StoreDynElem`: the interpreter's store of `op.lvalue` with the
+    /// index register as its index (§7.5, §7.10). A member store inside the
+    /// collection writes the element with the member's bits replaced, read
+    /// as `load_dyn_elem` reads it — what the interpreter does for a member
+    /// of a packed element (§7.2.1); outside it the interpreter's own member
+    /// store decides.
+    pub(super) fn store_dyn_elem(
+        &mut self,
+        op: &super::bytecode::DynStoreOp,
+        idx_reg: super::bytecode::RegId,
+        val_reg: super::bytecode::RegId,
+    ) {
+        let idx = self.vm_regs[idx_reg as usize].clone();
+        let mut val = self.vm_regs[val_reg as usize].clone();
+        let mut lvalue = &op.lvalue;
+        if let Some(m) = &op.member {
+            let inside = !idx.has_xz()
+                && idx.to_i64().is_some_and(|i| {
+                    i >= 0
+                        && *self.spec_static_coll_key(&m.elem.name) == *m.elem.name
+                        && (i as u64) < self.get_queue_size(&m.elem.name)
+                });
+            if inside {
+                let mut elem = self.load_dyn_elem(&m.elem, idx_reg);
+                if elem.width != m.elem.ctx_width {
+                    elem = elem.resize(m.elem.ctx_width);
+                }
+                let piece = val.resize_for_assign(m.width);
+                elem.copy_bits_from(m.offset as usize, &piece, 0, m.width as usize);
+                val = elem;
+            } else {
+                lvalue = &m.lvalue;
+            }
+        }
+        let saved = std::mem::replace(&mut self.vm_store_index, idx);
+        self.assign_value(lvalue, &val);
+        self.vm_store_index = saved;
     }
 
     /// `Insn::LoadDynElem`: element `idx_reg` of a design-scope dynamic array

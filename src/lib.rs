@@ -1590,6 +1590,11 @@ fn simulate_multi_inner(
         if elab.source_files.is_empty() {
             elab.source_files = source_paths.to_vec();
         }
+        // A cache HIT skips elaboration, which is what records the `-v`/`-y`
+        // library files it adopted definitions from; restore that record
+        // from the artifact so its readers (`--dump-merged-sv`) see the
+        // library files a miss would (#1723).
+        xezim_core::restore_adopted_libs(&elab.adopted_libs);
         // A cache HIT skips elaboration, so its diagnostics (implicit-net
         // warnings, port-width lint, unresolved-module notes, width-underflow)
         // would silently vanish — replay the ones captured on the cold run.

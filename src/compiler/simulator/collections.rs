@@ -583,7 +583,18 @@ impl Simulator {
             return None;
         }
         let leaf = name.rsplit('.').next().unwrap_or(name);
-        self.module.assoc_elem_widths.get(leaf).copied()
+        self.module
+            .assoc_elem_widths
+            .get(leaf)
+            .copied()
+            .or_else(|| {
+                // §7.4.5, §7.8: a row of a multidimensional associative array
+                // (`m[k]` of `byte m[int][int]`) has the root's element type.
+                let root = name.split('[').next().unwrap_or(name);
+                (root.len() < name.len() && !root.contains('.'))
+                    .then(|| self.module.assoc_elem_widths.get(root).copied())
+                    .flatten()
+            })
     }
 
     /// §8.25: a per-specialization static collection key
@@ -918,7 +929,7 @@ impl Simulator {
     }
 
     /// The declared shape stored under the unselected name `root`.
-    fn root_coll_shape(&self, root: &str) -> Option<&CollShape> {
+    pub(super) fn root_coll_shape(&self, root: &str) -> Option<&CollShape> {
         if let Some(shape) = self.module.coll_shapes.get(root) {
             return Some(shape);
         }
@@ -3345,6 +3356,15 @@ impl Simulator {
                 let fitted = match self.frame_get(name) {
                     Some(p) if p.is_real && !val.is_real => Value::from_f64(val.to_f64()),
                     // §6.11.3: the leaf keeps its member's signedness.
+                    // §6.16: a `string` member keeps a longer text whole.
+                    Some(p)
+                        if !p.is_real
+                            && !val.is_real
+                            && p.width > 0
+                            && self.member_text_overflows(name, p.width, &val) =>
+                    {
+                        val
+                    }
                     Some(p) if !p.is_real && !val.is_real && p.width > 0 => {
                         let mut v = val.resize(p.width);
                         v.is_signed = p.is_signed;
@@ -3394,7 +3414,8 @@ impl Simulator {
                 return;
             }
             let w = self.signal_widths[id];
-            let is_str = self.signal_is_string.get(id).copied().unwrap_or(false);
+            let is_str = self.signal_is_string.get(id).copied().unwrap_or(false)
+                || self.member_text_overflows(name, w, &val);
             let mut resized = if is_str {
                 val
             } else {
@@ -3574,7 +3595,15 @@ impl Simulator {
         // it chops the text. This is the path `push_back` takes, so without
         // it a `string q[$]` element was still clamped to 128 characters
         // after scalar strings had been fixed.
-        let is_str = self.signal_is_string.get(id).copied().unwrap_or(false);
+        // §6.16: so does a `string` member cell the elaborator did not flag
+        // (one made at run time), for a text longer than its placeholder.
+        let is_str = self.signal_is_string.get(id).copied().unwrap_or(false)
+            || (w == super::string_members::STRING_CELL_WIDTH
+                && val.width > w
+                && self
+                    .id_to_name
+                    .get(id)
+                    .is_some_and(|n| self.member_text_overflows(n, w, &val)));
         let mut resized = if w == 0 || is_str {
             val
         } else {
@@ -5564,22 +5593,32 @@ impl Simulator {
         if let Some(formals) = self.formal_dyn.pop() {
             for (_bare, key) in &formals {
                 // A `ref` formal's alias (see `bind_queue_param`) names
-                // storage an enclosing frame owns: leave it alone.
+                // storage an enclosing frame owns: leave it alone. §13.5.2:
+                // that includes a row of an enclosing frame's collection
+                // (`@a#3[1]` of `int a[2][$]`); cleaning it released every
+                // key of the caller's whole local.
                 if key.starts_with('@')
                     && (self
                         .local_dyn
                         .iter()
-                        .any(|f| f.iter().any(|(_, k)| k == key))
+                        .any(|f| f.iter().any(|(_, k)| Self::dyn_key_within(key, k)))
                         || self
                             .formal_dyn
                             .iter()
-                            .any(|f| f.iter().any(|(_, k)| k == key)))
+                            .any(|f| f.iter().any(|(_, k)| Self::dyn_key_within(key, k))))
                 {
                     continue;
                 }
                 self.cleanup_dyn_storage(key);
             }
         }
+    }
+
+    /// Whether the storage key `key` is `owner` itself or one of its rows,
+    /// elements or members (`@a#3[1]` under `@a#3`, `@s#4.q` under `@s#4`).
+    fn dyn_key_within(key: &str, owner: &str) -> bool {
+        key.strip_prefix(owner)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
     }
 
     /// Names of built-in unpacked-array/queue reduction & query methods that

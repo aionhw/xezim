@@ -111,7 +111,7 @@ impl<'a> BytecodeCompiler<'a> {
                 .map(|v| v != "0" && !v.is_empty())
                 .unwrap_or(false)
         });
-        if !on {
+        if !on || self.fallback_trace_muted {
             return;
         }
         let carries = if locals.is_empty() {

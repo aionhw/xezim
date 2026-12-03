@@ -146,7 +146,6 @@ fn c11_9_tagged_union_inactive_member() {
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
 #[test]
 fn c11_operators() {
-    // Known gap (§11.4.3): `11.4.3d` reference `x -1 1`, xezim `0 -1 1`
     // Known gap (§11.4.3): `11.4.3i` reference `13`, xezim `-3`
     // Known gap (§11.4.11): `11.4.11c` reference `0.000000`, xezim `2.000000`
     // Known gap (§11.4.13): `11.4.13c` reference `x 1`, xezim `0 1`
@@ -161,6 +160,7 @@ fn c11_operators() {
             "T|11.4.3a|xxxx xxxx",
             "T|11.4.3b|-3 -1 1 -1",
             "T|11.4.3c|1024 -8 0",
+            "T|11.4.3d|x -1 1",
             "T|11.4.3e|xxxx",
             "T|11.4.3f|-56",
             "T|11.4.3g|-56",
@@ -266,6 +266,6 @@ fn c11_operators() {
             "T|11.10|1",
             "T|11.4.11f|3.000000",
         ],
-        &["T|11.4.3d|", "T|11.4.3i|", "T|11.4.11c|", "T|11.4.13c|"],
+        &["T|11.4.3i|", "T|11.4.11c|", "T|11.4.13c|"],
     );
 }

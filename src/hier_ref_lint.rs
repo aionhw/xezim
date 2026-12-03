@@ -99,6 +99,10 @@ struct Names<'a> {
     /// Named blocks of processes (`u.blk`): their locals are not all in the
     /// tables, so a name through one is not checked.
     blocks: HashSet<String>,
+    /// §27.6: the scopes that hold a named block (`g[0]` of `g[0].blk`). A
+    /// generate block whose only items are processes declares nothing the
+    /// tables keep, but it is a scope all the same.
+    block_scopes: HashSet<String>,
 }
 
 impl<'a> Names<'a> {
@@ -196,6 +200,7 @@ impl<'a> Names<'a> {
             opaque,
             members,
             blocks: HashSet::new(),
+            block_scopes: HashSet::new(),
         }
     }
 
@@ -230,6 +235,7 @@ impl<'a> Names<'a> {
     fn scope(&self, n: &str) -> bool {
         self.insts.contains_key(n)
             || self.blocks.contains(n)
+            || self.block_scopes.contains(n)
             || self.generate_scope(n)
             || self.under(&format!("{n}."))
     }
@@ -1064,6 +1070,15 @@ pub fn check(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> Vec<String>
         return Vec::new();
     }
     let mut names = Names::new(defs, elab);
+    for b in &blocks {
+        let mut cur = b.as_str();
+        while let Some(p) = parent(cur).filter(|p| !p.is_empty()) {
+            if !names.block_scopes.insert(p.to_string()) {
+                break;
+            }
+            cur = p;
+        }
+    }
     names.blocks = blocks;
     let debug = std::env::var_os("XEZIM_HIER_REF_DEBUG").is_some();
     let mut seen = HashSet::new();

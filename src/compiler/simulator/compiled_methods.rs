@@ -3507,6 +3507,7 @@ impl Simulator {
                             | I::EvalExprFallback(..)
                             | I::LoadDynElem(..)
                             | I::QueuePop(..)
+                            | I::StoreDynElem(..)
                     )
                 };
                 let reentrant_static =
@@ -3998,6 +3999,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )
@@ -4235,6 +4237,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )
@@ -4502,6 +4505,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )

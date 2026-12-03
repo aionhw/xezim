@@ -473,6 +473,20 @@ impl Simulator {
             self.fit_value_to_signal(id, val)
         } else {
             let width = self.signal_widths[id];
+            // §6.16: a string cell keeps a text longer than its placeholder
+            // width, as the interpreter's `store_named_cell` does.
+            if val.width > width
+                && width == super::string_members::STRING_CELL_WIDTH
+                && self.signal_is_string.get(id).copied().unwrap_or(false)
+            {
+                let changed = self.signal_table[id] != *val;
+                if changed {
+                    write_sig!(self, id, val.clone());
+                    self.table_modified = true;
+                    self.mark_dirty_id(id);
+                }
+                return changed;
+            }
             let mut resized = val.resize(width);
             // §6.11.1/§10.7: a 2-state destination drops X/Z on every write.
             if self.signal_two_state.get(id).copied().unwrap_or(false) && resized.has_xz() {

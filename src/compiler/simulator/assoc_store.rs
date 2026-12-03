@@ -747,6 +747,15 @@ impl Simulator {
     /// Fit `val` to the declared element width, 2-state value set, and signedness of AA `name`.
     pub(super) fn fit_assoc_elem_val(&self, name: &str, val: Value) -> Value {
         if val.is_real || self.is_string_collection(name) {
+            // §6.12: a `shortreal` element holds a binary32, so a double
+            // rounds to the nearest single (`1.0/3.0` reads back as the
+            // f32 pattern, not the full f64), like the fixed/local-array
+            // paths in `fit_block_local_array_elem`. A plain `real` element
+            // keeps the double (and `is_string_collection` always keeps the
+            // original).
+            if val.is_real && !self.is_string_collection(name) && self.name_is_shortreal(name) {
+                return Value::from_f64(val.to_f64() as f32 as f64);
+            }
             return val;
         }
         let mut fitted = match self.assoc_elem_width(name) {

@@ -6539,6 +6539,7 @@ impl Simulator {
                     | Insn::EvalExprFallback(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::NbaAssignArray(..)
                     | Insn::BlockingAssignArray(..)
                     | Insn::NbaAssignArrayRange(..)
@@ -7700,6 +7701,7 @@ impl Simulator {
                             | super::bytecode::Insn::EvalExprFallback(..)
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
+                            | super::bytecode::Insn::StoreDynElem(..)
                     )
                 })
             });
@@ -7730,8 +7732,11 @@ impl Simulator {
                         BcInsn::StmtFallback(..)
                         | BcInsn::CovHit(..)
                         | BcInsn::EvalExprFallback(..)
+                        | BcInsn::LoadStaticLocal(..)
+                        | BcInsn::StoreStaticLocal(..)
                         | BcInsn::LoadDynElem(..)
                         | BcInsn::QueuePop(..)
+                        | BcInsn::StoreDynElem(..)
                         | BcInsn::BlockingAssign(..)
                         | BcInsn::BlockingAssignRange(..)
                         | BcInsn::BlockingAssignRangeDyn(..)
@@ -7839,9 +7844,10 @@ impl Simulator {
                 for insn in &cb.instructions {
                     let c = match insn {
                         Insn::StmtFallback(..) => 0,
-                        Insn::EvalExprFallback(..) | Insn::LoadDynElem(..) | Insn::QueuePop(..) => {
-                            0
-                        }
+                        Insn::EvalExprFallback(..)
+                        | Insn::LoadDynElem(..)
+                        | Insn::QueuePop(..)
+                        | Insn::StoreDynElem(..) => 0,
                         Insn::BlockingAssign(..) => 1,
                         Insn::BlockingAssignRange(..)
                         | Insn::BlockingAssignRangeDyn(..)
@@ -7932,6 +7938,7 @@ impl Simulator {
                             | Insn::EvalExprFallback(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
+                            | Insn::StoreDynElem(..)
                             | Insn::BlockingAssign(..)
                             | Insn::BlockingAssignRange(..)
                             | Insn::BlockingAssignRangeDyn(..)

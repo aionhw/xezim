@@ -495,6 +495,102 @@ impl<'a> BytecodeCompiler<'a> {
         Simulator::select_mentions_dollar(target)
     }
 
+    /// §11.4.2: an increment or decrement statement in a module process
+    /// (`q[0].cnt--;`, `lane_bits[k]++;`) behaves as the blocking assignment
+    /// `x = x + 1` (`x - 1`), so it compiles through exactly that assignment
+    /// whenever its target does. Only an operand without side effects
+    /// qualifies, since the lowering evaluates it twice. Returns false with
+    /// nothing emitted when the assignment does not compile.
+    pub(super) fn compile_incdec_as_assign(
+        &mut self,
+        operand: &Expression,
+        op: BinaryOp,
+        span: crate::ast::Span,
+    ) -> bool {
+        if self.method_mode || !Self::incdec_operand_pure(operand) {
+            return false;
+        }
+        let one = Expression::new(
+            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                size: None,
+                signed: true,
+                base: crate::ast::expr::NumberBase::Decimal,
+                value: "1".to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }),
+            span,
+        );
+        let rvalue = Expression::new(
+            ExprKind::Binary {
+                op,
+                left: Box::new(operand.clone()),
+                right: Box::new(one),
+            },
+            span,
+        );
+        let assign = Statement::new(
+            StatementKind::BlockingAssign {
+                lvalue: operand.clone(),
+                rvalue,
+            },
+            span,
+        );
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let saved_reason = self.bail_reason;
+        let saved_mute = std::mem::replace(&mut self.fallback_trace_muted, true);
+        // An assignment that only compiled as its own interpreter fallback is
+        // no gain: the caller falls the original statement back instead.
+        let compiled = self.compile_stmt_strict(&assign)
+            && !self.register_overflow
+            && !self.insns[start..]
+                .iter()
+                .any(|i| matches!(i, Insn::StmtFallback(..)));
+        self.fallback_trace_muted = saved_mute;
+        if compiled {
+            return true;
+        }
+        self.truncate_insns(start);
+        self.next_reg = start_reg;
+        self.bail_reason = saved_reason;
+        false
+    }
+
+    /// An increment/decrement operand that can be read and written as two
+    /// separate evaluations: names, constant or name-valued selects and
+    /// member selects, with no call, assignment or nested increment.
+    fn incdec_operand_pure(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Ident(h) => h
+                .path
+                .iter()
+                .all(|seg| seg.selects.iter().all(Self::incdec_operand_pure)),
+            ExprKind::Number(_) => true,
+            ExprKind::Paren(inner) => Self::incdec_operand_pure(inner),
+            ExprKind::MemberAccess { expr, .. } => Self::incdec_operand_pure(expr),
+            ExprKind::Index { expr, index } => {
+                Self::incdec_operand_pure(expr) && Self::incdec_operand_pure(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::incdec_operand_pure(expr)
+                    && Self::incdec_operand_pure(left)
+                    && Self::incdec_operand_pure(right)
+            }
+            ExprKind::Unary { op, operand } => {
+                !matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) && Self::incdec_operand_pure(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::incdec_operand_pure(left) && Self::incdec_operand_pure(right)
+            }
+            _ => false,
+        }
+    }
+
     fn compile_stmt_strict(&mut self, stmt: &Statement) -> bool {
         // §7.10: a target whose select holds `$` goes to the interpreter
         // whole; `assign_value` binds each `$` to its own base before it
@@ -1257,16 +1353,21 @@ impl<'a> BytecodeCompiler<'a> {
             }
             StatementKind::SeqBlock { name, stmts } => {
                 // §6.21: a static local of a process block keeps its value
-                // between activations, which a register seeded at the
-                // declaration cannot do. Leave the block to the interpreter
-                // when such a local can be observed doing so.
-                if !self.method_mode
-                    && self.inlining_stack.is_empty()
-                    && Self::block_has_carried_static(stmts, Some(self))
-                {
-                    self.bail("static_block_local");
-                    return false;
-                }
+                // between activations. The block works on it in a register
+                // seeded from the variable's cell after its declaration and
+                // written back where the block ends (`static_cells_fit`);
+                // any other shape stays with the interpreter.
+                let carried: Vec<String> = if !self.method_mode && self.inlining_stack.is_empty() {
+                    let decls = Self::carried_static_decls(stmts, Some(self));
+                    if !decls.is_empty() && !self.static_cells_fit(stmts, name.as_ref(), &decls) {
+                        self.bail("static_block_local");
+                        return false;
+                    }
+                    decls.iter().map(|d| d.name.name.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                let mut cells: Vec<(String, RegId)> = Vec::new();
                 let saved_locals = self.local_var_regs.clone();
                 let saved_decl_locals = self.decl_local_regs.clone();
                 // A block's declarations re-type their names only inside it.
@@ -1285,7 +1386,37 @@ impl<'a> BytecodeCompiler<'a> {
                         ok = false;
                         break;
                     }
+                    if let StatementKind::VarDecl {
+                        declarators,
+                        data_type,
+                        ..
+                    } = &s.kind
+                        && !carried.is_empty()
+                    {
+                        for d in declarators
+                            .iter()
+                            .filter(|d| carried.contains(&d.name.name))
+                        {
+                            match self.static_cell_reg(&d.name.name, data_type) {
+                                Some((reg, default)) => {
+                                    self.emit(Insn::LoadStaticLocal(
+                                        reg,
+                                        Box::new((d.name.name.as_str().into(), default)),
+                                    ));
+                                    cells.push((d.name.name.clone(), reg));
+                                }
+                                None => {
+                                    self.bail("static_block_local");
+                                    ok = false;
+                                }
+                            }
+                        }
+                        if !ok {
+                            break;
+                        }
+                    }
                 }
+                // A `disable` of this block jumps to the write-backs.
                 if let Some(n) = name {
                     if let Some(patches) = self.named_block_patches.remove(&n.name) {
                         let end = self.insns.len() as u32;
@@ -1295,6 +1426,11 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     if let Some(prev) = prev_block_patches {
                         self.named_block_patches.insert(n.name.clone(), prev);
+                    }
+                }
+                if ok {
+                    for (nm, reg) in &cells {
+                        self.emit(Insn::StoreStaticLocal(nm.as_str().into(), *reg));
                     }
                 }
                 self.m_labels.truncate(m_depth);
@@ -1442,6 +1578,9 @@ impl<'a> BytecodeCompiler<'a> {
                             self.truncate_insns(start);
                             self.next_reg = start_reg;
                         }
+                        if self.compile_incdec_as_assign(operand, BinaryOp::Add, stmt.span) {
+                            return true;
+                        }
                         self.bail("Expr_PreIncr");
                         return self.emit_fallback(stmt);
                     }
@@ -1499,6 +1638,9 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                             self.truncate_insns(start);
                             self.next_reg = start_reg;
+                        }
+                        if self.compile_incdec_as_assign(operand, BinaryOp::Sub, stmt.span) {
+                            return true;
                         }
                         self.bail("Expr_PreDecr");
                         return self.emit_fallback(stmt);
@@ -1790,7 +1932,11 @@ impl<'a> BytecodeCompiler<'a> {
                             data_type,
                             name,
                             init,
-                        } if self.for_body_is_simple(body) && !self.stmt_touches_reg_bank(body) => {
+                        } if (self.for_body_is_simple(body)
+                            || (self.fold_const_i64(init).is_none()
+                                && self.for_body_is_simple_with(body, true)))
+                            && !self.stmt_touches_reg_bank(body) =>
+                        {
                             // §12.7.1: `for (int i = ...)` — the loop var
                             // lives in a VM REGISTER (it has no signal).
                             // Body/step reads resolve through local_var_regs,
