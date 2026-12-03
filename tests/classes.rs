@@ -1454,3 +1454,5 @@ mod class_scope_typedef_property;
 mod class_struct_element_push_conditional;
 #[path = "classes/class_struct_prop_string_member_text.rs"]
 mod class_struct_prop_string_member_text;
+#[path = "classes/compiled_method_struct_property_copy.rs"]
+mod compiled_method_struct_property_copy;
