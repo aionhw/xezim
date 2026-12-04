@@ -873,7 +873,13 @@ endmodule
 #[test]
 fn vpi_cb_actions_and_control() {
     let (out, ok) = run("action", ACTION_C, ACTION_SV, &[]);
-    assert!(ok, "{out}");
+    // §20.2: ACTION_SV ends with `$stop;`, which exits non-zero in batch mode
+    // with a `$stop` message rather than looking like `$finish`.
+    assert!(!ok, "expected non-zero exit from $stop:\n{out}");
+    assert!(
+        out.contains("Simulation stopped at time 12 ($stop called)"),
+        "{out}"
+    );
     let got = lines_with(
         &out,
         &[

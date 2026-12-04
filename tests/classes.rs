@@ -13,6 +13,10 @@
 
 #[path = "classes/array_equality_class.rs"]
 mod array_equality_class;
+#[path = "classes/class_struct_percent_p.rs"]
+mod class_struct_percent_p;
+#[path = "classes/solve_before_modulo_distribution.rs"]
+mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
 mod assoc_typedef_element_class;
 #[path = "classes/bit_class_property_signedness.rs"]

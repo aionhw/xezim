@@ -13,6 +13,10 @@
 
 #[path = "scheduling/concurrent_struct_formal_geometry.rs"]
 mod concurrent_struct_formal_geometry;
+#[path = "scheduling/always_comb_mutual_default_settle.rs"]
+mod always_comb_mutual_default_settle;
+#[path = "scheduling/static_local_init_call_hoisted.rs"]
+mod static_local_init_call_hoisted;
 
 #[path = "scheduling/finite_zero_delay_phase.rs"]
 mod finite_zero_delay_phase;
