@@ -1506,3 +1506,5 @@ mod struct_class_param_member_1704;
 mod compiled_method_string_output_writeback;
 #[path = "classes/class_static_struct_array_element_push.rs"]
 mod class_static_struct_array_element_push;
+#[path = "classes/class_nested_struct_member_pattern_call.rs"]
+mod class_nested_struct_member_pattern_call;
