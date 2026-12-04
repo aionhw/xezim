@@ -5903,6 +5903,111 @@ impl Simulator {
         }
     }
 
+    /// §7.2.2, §10.9.2, §13.4.1: an assignment pattern or a call assigned to
+    /// a nested unpacked-struct member held by a class object
+    /// (`arr[0].inner = '{a: 5, b: 6}`, `q[1].inner = mk(7)`,
+    /// `one.inner = '{1, 2}`). Its leaves live in the object, so the source
+    /// is evaluated once into leaf values and each leaf is stored through
+    /// its own member path. Returns whether the assignment was done.
+    pub(super) fn assign_class_nested_struct_value(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        let (hier, leaf) = match &lvalue.kind {
+            ExprKind::MemberAccess { member, .. } => (None, member.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                (Some(h), h.path[h.path.len() - 1].name.name.as_str())
+            }
+            _ => return false,
+        };
+        // Only a member some struct declares with an unpacked-struct type can
+        // be such a target; the name set is built once.
+        if self.no_class_objects()
+            || !self.struct_member_name_possible(leaf)
+            || !self.chain_may_name_struct_prop(lvalue)
+        {
+            return false;
+        }
+        let mut call = rvalue;
+        while let ExprKind::Paren(inner) = &call.kind {
+            call = inner;
+        }
+        let pattern = !matches!(call.kind, ExprKind::Call { .. });
+        if pattern
+            && !matches!(
+                self.unpacked_pattern(rvalue).kind,
+                ExprKind::AssignmentPattern(_)
+            )
+        {
+            return false;
+        }
+        // `h.one.inner` through a handle arrives as one hierarchical name.
+        let chain;
+        let lvalue = match hier {
+            Some(h) => {
+                chain = Self::hier_select_chain(h, lvalue.span);
+                &chain
+            }
+            None => lvalue,
+        };
+        let Some(su) = self.class_nested_struct_type(lvalue, 0) else {
+            return false;
+        };
+        let layout = self.struct_leaf_layout("X", &su);
+        let leaves: Vec<(String, Value)> = if pattern {
+            let keys: Vec<(String, u32, bool)> = layout
+                .iter()
+                .map(|(k, _, w, real)| (k.clone(), *w, *real))
+                .collect();
+            let Some(vals) = self.struct_pattern_leaf_values("X", &su, rvalue, &keys) else {
+                return false;
+            };
+            keys.into_iter().map(|(k, ..)| k).zip(vals).collect()
+        } else {
+            let v = self.eval_expr(call);
+            self.split_packed_struct("X", &su, &v)
+        };
+        for (key, v) in leaves {
+            if let Some(lv) = Self::leaf_lvalue_of(lvalue, &key[1..]) {
+                self.assign_value(&lv, &v);
+            }
+        }
+        true
+    }
+
+    /// The unpacked-struct type of `e` when it is a struct MEMBER below an
+    /// object's storage: a member of a collection element (`arr[0].inner`,
+    /// see `struct_elem_type`) or of a struct property (`one.inner`,
+    /// `dp[1].mid.inner`). `None` for the property or element itself, which
+    /// the whole-structure paths own.
+    pub(super) fn class_nested_struct_type(
+        &mut self,
+        e: &Expression,
+        depth: u32,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        let ExprKind::MemberAccess { expr: base, member } = &e.kind else {
+            return None;
+        };
+        if depth > 8 {
+            return None;
+        }
+        if let Some(su) = self.struct_elem_type(e) {
+            return Some(su);
+        }
+        let parent = match self.class_prop_struct_of(base) {
+            Some(su) => su,
+            None => self.class_nested_struct_type(base, depth + 1)?,
+        };
+        let dt = parent.members.iter().find_map(|m| {
+            m.declarators
+                .iter()
+                .any(|d| d.name.name == member.name && d.dimensions.is_empty())
+                .then(|| m.data_type.clone())
+        })?;
+        self.unpacked_struct_of(&dt)
+    }
+
     /// The unpacked-struct type of an element reference (`q[i]`, `o.q[i]`,
     /// `fa[i]`, `q[i].inner`) whose leaves live under a class instance rather
     /// than under the flat name. `None` for anything else, including an

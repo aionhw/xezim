@@ -2420,6 +2420,10 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        if self.assign_class_nested_struct_value(lvalue, rvalue) {
+            self.settle_after_proc_write();
+            return;
+        }
         if let ExprKind::AssignmentPattern(items) = &rvalue.kind {
             let spread = self.assign_class_fixed_array_pattern(lvalue, items)
                 || self.assign_class_collection_pattern(lvalue, items)
