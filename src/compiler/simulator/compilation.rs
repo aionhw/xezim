@@ -609,6 +609,17 @@ impl Simulator {
         // inherited access walks the chain via `static_fixed_key_in`). Two
         // classes declaring the same member name get separate stores.
         for (cls, name, lo, hi, width) in static_fixed {
+            // §7.4.5: a multi-dimensional static array is registered below
+            // with its full shape; a 1-D shape here would take its element
+            // selects as bit selects of first-dimension cells.
+            if self
+                .module
+                .classes
+                .get(&cls)
+                .is_some_and(|c| c.static_nd_arrays.contains_key(&name))
+            {
+                continue;
+            }
             let key = format!("{}::{}", cls, name);
             // §6.8: a 4-STATE element type defaults to x, not 0 — only
             // two-state elements (int/byte/bit...) start at zero. The
@@ -638,6 +649,25 @@ impl Simulator {
             }
         }
 
+        // §7.4.5, §8.9: a MULTI-dimensional static fixed array
+        // (`static int S[2][2]`) is one shared store of ELEMENTS: its key is
+        // registered as a 2-D or N-D array, with a cell per element
+        // (`C::S[1][0]`), as a module-scope array of that shape is.
+        let static_nd: Vec<(String, String, Vec<(i64, i64)>, u32)> = self
+            .module
+            .classes
+            .values()
+            .flat_map(|c| {
+                c.static_nd_arrays
+                    .iter()
+                    .map(|(n, (shape, w))| (c.name.clone(), n.clone(), shape.clone(), *w))
+            })
+            .collect();
+        for (cls, name, shape, width) in static_nd {
+            let key = format!("{}::{}", cls, name);
+            self.register_static_nd_store(&cls, &name, &key, &shape, width);
+        }
+
         // §8.9 (issue #423): a static fixed array property with an
         // INITIALIZER (`static int unsigned ARR [3] = '{10, 20, 30};`)
         // got its shape and default cells above, but the pattern's values
@@ -665,6 +695,21 @@ impl Simulator {
             })
             .collect();
         for (cn, prop, init) in static_fixed_inits {
+            if let Some((shape, width)) = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|c| c.static_nd_arrays.get(&prop))
+                .cloned()
+            {
+                let key = format!("{}::{}", cn, prop);
+                self.class_context_stack.push(Some(cn.clone()));
+                self.this_stack.push(None);
+                self.store_static_nd_init(&key, &init, &shape, width);
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                continue;
+            }
             self.initialize_class_fixed_array(&cn, &prop, &init);
         }
 

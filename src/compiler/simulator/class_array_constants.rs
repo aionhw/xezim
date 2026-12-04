@@ -644,6 +644,111 @@ impl Simulator {
 
     /// §8.9 / §10.9.1: fixed static arrays share their initialized cells;
     /// patterns use the same keys, directions and conversions as constants.
+    /// §7.4.5, §8.9: one shared store for a multi-dimensional static array
+    /// (`static int S[2][2]`) under `key`: a 2-D or N-D shape with a cell per
+    /// element (`C::S[1][0]`), each at its type's default (§6.8: x for a
+    /// four-state element, 0 for a two-state one).
+    pub(super) fn register_static_nd_store(
+        &mut self,
+        class: &str,
+        prop: &str,
+        key: &str,
+        shape: &[(i64, i64)],
+        width: u32,
+    ) {
+        let two_state = self
+            .module
+            .classes
+            .get(class)
+            .and_then(|c| c.property_types.get(prop))
+            .is_some_and(|dt| {
+                super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
+            });
+        let default = if two_state {
+            Value::zero(width)
+        } else {
+            Value::all_x(width)
+        };
+        if shape.len() == 2 {
+            class_metadata!(
+                self.module.arrays_2d,
+                insert(key.to_string(), (shape[0], shape[1], width))
+            );
+        } else {
+            class_metadata!(
+                self.module.arrays_nd,
+                insert(key.to_string(), (shape.to_vec(), width))
+            );
+        }
+        let total: i64 = shape.iter().map(|&(lo, hi)| (hi - lo + 1).max(0)).product();
+        if total <= 0 || total > 65536 {
+            return;
+        }
+        let mut idx: Vec<i64> = shape.iter().map(|d| d.0).collect();
+        'fill: loop {
+            let mut elem = key.to_string();
+            for v in &idx {
+                elem.push('[');
+                Self::push_i64(&mut elem, *v);
+                elem.push(']');
+            }
+            self.widths.insert(elem.clone(), width);
+            if !self.signals.contains_key(&elem) {
+                self.signals.insert(elem, default.clone());
+            }
+            let mut k = shape.len();
+            loop {
+                if k == 0 {
+                    break 'fill;
+                }
+                k -= 1;
+                idx[k] += 1;
+                if idx[k] <= shape[k].1 {
+                    break;
+                }
+                idx[k] = shape[k].0;
+            }
+        }
+    }
+
+    /// §10.9.1: a nested positional pattern initializing a multi-dimensional
+    /// static array stores each leaf in its element cell, from the left
+    /// bound of every dimension.
+    pub(super) fn store_static_nd_init(
+        &mut self,
+        key: &str,
+        init: &Expression,
+        shape: &[(i64, i64)],
+        width: u32,
+    ) {
+        let init = Self::unparen(init.peel_typed_pattern());
+        let Some((&(lo, hi), rest)) = shape.split_first() else {
+            let v = self.eval_expr(init).resize(width);
+            self.signals.insert(key.to_string(), v);
+            return;
+        };
+        let ExprKind::AssignmentPattern(items) = &init.kind else {
+            return;
+        };
+        let ordered: Vec<&Expression> = items
+            .iter()
+            .filter_map(|it| match it {
+                AssignmentPatternItem::Ordered(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        if ordered.len() != items.len() || ordered.len() as i64 != hi - lo + 1 {
+            return;
+        }
+        for (k, e) in ordered.into_iter().enumerate() {
+            let mut elem = key.to_string();
+            elem.push('[');
+            Self::push_i64(&mut elem, lo + k as i64);
+            elem.push(']');
+            self.store_static_nd_init(&elem, e, rest, width);
+        }
+    }
+
     pub(super) fn initialize_class_fixed_array(
         &mut self,
         class: &str,

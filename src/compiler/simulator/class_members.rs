@@ -12,6 +12,15 @@ impl Simulator {
         base: &Expression,
         has_shape: impl Fn(&Self, &str) -> bool,
     ) -> std::borrow::Cow<'h, str> {
+        // §8.9, §7.4.5: `Cls::m[i][j]` names the declaring class's shared
+        // store of a multi-dimensional static array (`Base::m` when `m` is
+        // inherited), whatever the spelling resolves to.
+        if (hier.path.len() == 2 || hier.path[0].name.name.contains("::"))
+            && let Some(key) = self.static_fixed_key_from_hier(hier)
+            && has_shape(self, &key)
+        {
+            return key.into();
+        }
         let name = self.resolve_hier_name(hier);
         let bare_leaf = hier.path.last().is_some_and(|seg| {
             seg.selects.is_empty() && seg.name.name == name.as_ref()

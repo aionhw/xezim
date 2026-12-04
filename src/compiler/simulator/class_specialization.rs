@@ -1621,12 +1621,27 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.module.arrays.contains_key(&spec_key) {
+            if self.module.arrays.contains_key(&spec_key)
+                || self.module.arrays_2d.contains_key(&spec_key)
+                || self.module.arrays_nd.contains_key(&spec_key)
+            {
                 continue;
             }
             self.class_context_stack.push(Some(cname.clone()));
             self.this_stack.push(None);
-            if let Some(layout) = self.class_array_layout(&cname, &prop) {
+            // §7.4.5: a multi-dimensional static array has its full shape.
+            let nd = self
+                .module
+                .classes
+                .get(&cname)
+                .and_then(|c| c.static_nd_arrays.get(&prop))
+                .cloned();
+            if let Some((shape, width)) = nd {
+                self.register_static_nd_store(&cname, &prop, &spec_key, &shape, width);
+                if let Some(init) = init {
+                    self.store_static_nd_init(&spec_key, &init, &shape, width);
+                }
+            } else if let Some(layout) = self.class_array_layout(&cname, &prop) {
                 let default = layout.default_value();
                 class_metadata!(
                     self.module.arrays,

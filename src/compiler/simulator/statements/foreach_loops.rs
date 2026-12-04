@@ -1122,6 +1122,14 @@ impl Simulator {
                     name = std::borrow::Cow::Owned(scoped);
                 }
             }
+            // §8.9, §7.4.5: `foreach (Cls::m[i, j])` over a multi-dimensional
+            // static array iterates the declaring class's shared store.
+            if let Some(key) = self.static_fixed_key_from_hier(hier)
+                && (self.module.arrays_2d.contains_key(&key)
+                    || self.module.arrays_nd.contains_key(&key))
+            {
+                name = std::borrow::Cow::Owned(key);
+            }
             // §12.7.3: a declared collection of collections (see the
             // member arm).
             if vars.len() >= 2 && self.foreach_shaped(&name, vars, body, iterations) {
