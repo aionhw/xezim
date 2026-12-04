@@ -4546,7 +4546,12 @@ impl Simulator {
             ExprKind::Index { .. } => {
                 let (base, indices) = Self::split_row_selects(e);
                 let mut key = self.expr_assoc_name(&base)?;
-                Self::class_storage_owner(&key)?;
+                // §8.9: a static fixed array of structs keeps its elements in
+                // the class-qualified store (`C::sarr[k].<m>`), which a bare
+                // `sarr[k]` in a method names too.
+                if Self::class_storage_owner(&key).is_none() && !key.contains("::") {
+                    return None;
+                }
                 for index in &indices {
                     let value = if Self::expr_contains_dollar(index) {
                         self.eval_index_of_queue(&key, index)
