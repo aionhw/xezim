@@ -6801,6 +6801,20 @@ fn monitor_idents(e: &Expression, out: &mut Vec<String>) {
 // type that exists but is not visible from the use is left to elaboration.
 // Scoped names (`pkg::T`, `C::T`) are left alone too.
 
+/// The short, bare class name a class's `extends` clause names, for following
+/// the inheritance chain when harvesting class-scoped typedefs. Drops a leading
+/// package scope (`pkg::Base` -> `Base`) and any specialization or type args.
+fn short_extends_name(x: &xezim_core::ast::decl::ClassExtends) -> String {
+    let mut n = x.name.name.clone();
+    if let Some(pos) = n.rfind("::") {
+        n = n[pos + 2..].to_string();
+    }
+    if let Some(pos) = n.find('#') {
+        n.truncate(pos);
+    }
+    n
+}
+
 /// Walks every definition twice: once harvesting the type-like names the #888
 /// harvest does not reach (`collecting`), once checking the type positions.
 struct UndeclaredTypeFinder<'a> {
@@ -6812,10 +6826,43 @@ struct UndeclaredTypeFinder<'a> {
     owner: String,
     seen: HashSet<String>,
     errs: Vec<String>,
+    /// Every typedef name declared inside *any* class body. These are class-
+    /// scoped (§8.19, §8.26.3): they are only visible unqualified within the
+    /// declaring class, an `extends` ancestor (§8.13), or via an explicit
+    /// import or `C::T` qualification. In particular they are *not* visible
+    /// unqualified merely because `implements` pulls in an interface class's
+    /// members — Questa rejects `class C implements I; t1 x;` where `t1` is a
+    /// typedef member of interface `I` (`Invalid type 't1'`).
+    class_member_types: HashSet<String>,
+    /// Own typedef names per class (keyed by bare class name).
+    class_own_types: HashMap<String, HashSet<String>>,
+    /// Per-class base class short name (last `::` segment of `extends`).
+    extends_map: HashMap<String, Option<String>>,
+    /// typedef names visible unqualified per class = own + `extends` closure.
+    visible_types: HashMap<String, HashSet<String>>,
+    /// The class body currently being walked (unqualified reference scope).
+    cur_class: Option<String>,
 }
 
 impl<'a> UndeclaredTypeFinder<'a> {
     fn known(&self, n: &str) -> bool {
+        if self.cur_class.is_some() && self.class_member_types.contains(n) {
+            // A class-member typedef is only visible unqualified from a class
+            // that can see it: its own body or an `extends` ancestor (§8.13).
+            // In particular `implements` does not open a *typedef* into scope
+            // (interface members do not flow in unqualified, and Questa rejects
+            // `class C implements I; t1 x;` with `Invalid type 't1'`). The flat
+            // global maps (`declared`, `elab.typedefs`, ...) do not track class
+            // scope, so a class-scoped typedef resolves there as if global;
+            // override them with the per-class visibility set.
+            return !is_plain_ident(n)
+                || is_builtin_type(n)
+                || self
+                    .cur_class
+                    .as_ref()
+                    .and_then(|c| self.visible_types.get(c))
+                    .is_some_and(|s| s.contains(n));
+        }
         !is_plain_ident(n)
             || is_builtin_type(n)
             || reserved_type_arg_name(n)
@@ -6826,6 +6873,36 @@ impl<'a> UndeclaredTypeFinder<'a> {
             || self.elab.checker_decls.contains_key(n)
             || self.elab.nettype_resolvers.contains_key(n)
             || self.elab.forward_typedef_names.contains(n)
+    }
+
+    /// After collecting all classes' own typedefs and `extends` edges, compute
+    /// the transitive closure of typedefs visible unqualified in each class.
+    fn compute_visible_types(&mut self) {
+        use std::collections::HashSet;
+        // Include classes that declare no typedefs of their own but can be
+        // the *base* of a typedef-bearing class (they still need their own map
+        // so the chain resolves through them).
+        let all: HashSet<String> = self
+            .extends_map
+            .keys()
+            .chain(self.class_own_types.keys())
+            .cloned()
+            .collect();
+        for c in &all {
+            let mut acc = HashSet::new();
+            let mut seen = HashSet::new();
+            let mut cur = Some(c.clone());
+            while let Some(k) = cur {
+                if !seen.insert(k.clone()) {
+                    break;
+                }
+                if let Some(own) = self.class_own_types.get(&k) {
+                    acc.extend(own.iter().cloned());
+                }
+                cur = self.extends_map.get(&k).and_then(|b| b.clone());
+            }
+            self.visible_types.insert(c.clone(), acc);
+        }
     }
 
     fn report(&mut self, n: &str, span: xezim_core::ast::Span, message: String) {
@@ -6982,7 +7059,14 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 );
                 self.report(&n, x.span, message);
             }
+            if self.collecting {
+                self.extends_map
+                    .insert(c.name.name.clone(), Some(short_extends_name(x)));
+            }
+        } else if self.collecting {
+            self.extends_map.insert(c.name.name.clone(), None);
         }
+        let prev = self.cur_class.replace(c.name.name.clone());
         for it in &c.items {
             match it {
                 ClassItem::Property(pr) => self.declarators(&pr.data_type, &pr.declarators),
@@ -6992,12 +7076,23 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     | ClassMethodKind::Extern(f) => self.function(f),
                     ClassMethodKind::Task(t) => self.task(t),
                 },
-                ClassItem::Typedef(td) => self.typedef_name(td),
+                ClassItem::Typedef(td) => {
+                    if self.collecting {
+                        self.class_member_types.insert(td.name.name.clone());
+                        self.class_own_types
+                            .entry(c.name.name.clone())
+                            .or_default()
+                            .insert(td.name.name.clone());
+                    } else {
+                        self.data_type(&td.data_type, &td.name.name);
+                    }
+                }
                 ClassItem::Class(inner) => self.class(inner),
                 ClassItem::Covergroup(cg) => self.covergroup(cg),
                 _ => {}
             }
         }
+        self.cur_class = prev;
     }
 
     fn items(&mut self, items: &[ModuleItem]) {
@@ -7098,8 +7193,14 @@ fn check_undeclared_type_names(
         owner: String::new(),
         seen: HashSet::new(),
         errs: Vec::new(),
+        class_member_types: HashSet::new(),
+        class_own_types: HashMap::new(),
+        extends_map: HashMap::new(),
+        visible_types: HashMap::new(),
+        cur_class: None,
     };
     f.definitions(defs);
+    f.compute_visible_types();
     f.collecting = false;
     f.definitions(defs);
     // `defs` iterates a hash map; keep the report order stable.
