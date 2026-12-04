@@ -2694,7 +2694,8 @@ impl Simulator {
             )
             && Self::cond_expr_is_effect_free(rvalue, false)
             && let Some(su) = [lvalue, rvalue].into_iter().find_map(|e| {
-                (matches!(e.kind, ExprKind::MemberAccess { .. })
+                (matches!(&e.kind, ExprKind::MemberAccess { member, .. }
+                    if self.struct_member_name_possible(&member.name))
                     && Self::is_struct_elem_ref(e)
                     && self.chain_may_name_struct_prop(e))
                 .then(|| self.struct_elem_type(e))
