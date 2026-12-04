@@ -186,3 +186,23 @@ fn packed_struct_array_element_member_is_checked() {
         "{e}"
     );
 }
+
+/// §6.18, §6.19.3: a compilation-unit struct typedef whose member has a
+/// compilation-unit enum type keeps the enum type, so a plain value written
+/// to the member is rejected and a member of the enum is accepted.
+#[test]
+fn unit_struct_typedef_member_keeps_its_enum_type() {
+    let src = |stmt: &str| {
+        format!(
+            "typedef enum logic [1:0] {{V, C, S, P}} f_t;\n\
+             typedef struct packed {{ bit s; f_t scoop; }} g_t;\n\
+             module top;\n  g_t g;\n  f_t x;\n  initial begin {stmt} $display(\"T|ok\"); end\nendmodule\n"
+        )
+    };
+    let e = match simulate(&src("g.scoop = 2'b11;"), 10) {
+        Ok(_) => panic!("a plain value into an enum member must be rejected"),
+        Err(e) => e,
+    };
+    assert!(e.contains("an enum takes only its own members"), "{e}");
+    assert_eq!(lines(&src("g.scoop = P; x = g.scoop;")), ["T|ok"]);
+}
