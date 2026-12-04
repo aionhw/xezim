@@ -4162,6 +4162,11 @@ impl Simulator {
                     if matches!(&arg.kind, ExprKind::StringLiteral(s) if s.is_empty()) {
                         return Value::from_u64(8, 32);
                     }
+                    // §20.6.2, §11.4.14.1: a class type or class handle is
+                    // sized by the data members of its object.
+                    if let Some(bits) = self.class_bits_operand(arg) {
+                        return Value::from_u64(bits, 32);
+                    }
                     // §20.6.2: `$bits(logic [7:0])` — a TYPE operand.
                     if let ExprKind::TypeLiteral(dt) = &arg.kind {
                         if let Some(w) = self.bound_type_param_width(dt) {

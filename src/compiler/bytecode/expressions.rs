@@ -2451,6 +2451,12 @@ impl<'a> BytecodeCompiler<'a> {
                             self.cast_widths
                                 .and_then(|m| m.get(nm).map(|&(w, _)| w))
                                 .or_else(|| {
+                                    // §20.6.2, §11.4.14.1: a class handle is
+                                    // sized by its object at run time, not
+                                    // by the handle's storage.
+                                    if self.decl_names_class(nm) {
+                                        return None;
+                                    }
                                     self.lookup_signal_id(h).map(|id| self.signal_widths[id])
                                 })
                         }

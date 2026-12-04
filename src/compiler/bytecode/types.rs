@@ -453,6 +453,24 @@ impl<'a> BytecodeCompiler<'a> {
         self.decl_width_with_arrays(dt, inst_scope)
     }
 
+    /// Whether variable `nm` is declared with a type name that no typedef
+    /// defines: a class (a handle) or a name only the run time resolves.
+    pub(super) fn decl_names_class(&self, nm: &str) -> bool {
+        use crate::ast::types::DataType;
+        let Some(DataType::TypeReference {
+            name, dimensions, ..
+        }) = self.var_decl_types.and_then(|m| m.get(nm))
+        else {
+            return false;
+        };
+        dimensions.is_empty()
+            && !name.has_scope()
+            && !self.local_typedef_types.contains_key(&name.name.name)
+            && !self
+                .typedef_types
+                .is_some_and(|t| t.contains_key(&name.name.name))
+    }
+
     fn decl_width_with_arrays(&self, dt: &crate::ast::types::DataType, scope: Option<&str>) -> u32 {
         use crate::compiler::scoped_arrays;
         let mut view = HashMap::default();

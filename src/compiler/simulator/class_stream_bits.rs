@@ -1,0 +1,441 @@
+//! `$bits` of a class-typed operand (§20.6.2).
+//!
+//! §20.6.2 sizes its operand as a bit stream and defers to §6.24.3 for the
+//! legal types; §6.24.3 makes a class of bit-stream types a bit-stream type,
+//! and §11.4.14.1 streams a class handle as the data members of the object it
+//! references, in declaration order with the base class members first, not as
+//! the handle itself (§8.4 gives a handle no bit representation). A null
+//! handle contributes nothing. So `$bits` of a class handle is the size of
+//! the referenced object's data members, and `$bits` of a class TYPE (a class
+//! name, a typedef of one, a specialization, a type parameter bound to one) is
+//! that of an object of the class whose handle and dynamically sized members
+//! are still null or empty — the only sizes the type itself fixes.
+
+use super::*;
+
+impl Simulator {
+    /// The class (and specialization signature) a type name denotes: a class
+    /// name, a `Base#(args)` text, a typedef of either, or a type parameter
+    /// bound to one of them. `None` for any other type.
+    fn class_of_type_text(&self, name: &str) -> Option<(String, Option<String>)> {
+        let bound = self.resolve_type_param_binding(name);
+        let t = bound.as_deref().unwrap_or(name).trim();
+        if self.module.classes.contains_key(t) {
+            return Some((t.to_string(), None));
+        }
+        if let Some((b, sig)) = self
+            .extract_spec_from_string(t)
+            .or_else(|| self.resolve_typedef_spec(t))
+        {
+            return Some((b, Some(sig)));
+        }
+        self.resolve_simple_typedef_class(t)
+            .filter(|c| self.module.classes.contains_key(c.as_str()))
+            .map(|c| (c, None))
+    }
+
+    /// Whether a bare identifier is a variable or property in scope (it then
+    /// is an expression operand, not a type operand).
+    fn bits_ident_is_value(&self, hier: &HierarchicalIdentifier) -> bool {
+        let name = self.resolve_hier_name(hier);
+        self.signal_name_to_id.contains_key(name.as_ref())
+            || self
+                .local_stack
+                .iter()
+                .rev()
+                .any(|m| m.contains_key(&*name))
+            || self
+                .this_stack
+                .last()
+                .copied()
+                .flatten()
+                .is_some_and(|h| self.class_prop_declarer(h, &name).is_some())
+            || self
+                .get_expr_type_name(&Expression::new(
+                    ExprKind::Ident(hier.clone()),
+                    crate::ast::Span::dummy(),
+                ))
+                .is_some()
+    }
+
+    /// §20.6.2: `$bits` of a class-typed operand, or `None` when `arg` is
+    /// not class-typed. See the module documentation.
+    pub(super) fn class_bits_operand(&mut self, arg: &Expression) -> Option<u64> {
+        if self.module.classes.is_empty() {
+            return None;
+        }
+        // The common operand, a bare property of `this` or a module variable,
+        // is decided from its declaration alone: only a type name can be a
+        // class.
+        if let ExprKind::Ident(hier) = &arg.kind
+            && hier.root.is_none()
+            && hier.path.len() == 1
+            && hier.path[0].selects.is_empty()
+        {
+            let n = hier.path[0].name.name.as_str();
+            let local = self.local_stack.last().is_some_and(|l| l.contains_key(n));
+            if !local
+                && let Some(this) = self.this_stack.last().copied().flatten()
+                && let Some(cd) = self.class_prop_declarer(this, n)
+            {
+                if cd.properties.get(n).is_none_or(|s| s.type_name.is_none())
+                    || self.prop_handle_class(this, n).is_none()
+                {
+                    return None;
+                }
+                let handle = self.eval_handle_expr(arg).or_else(|| {
+                    self.eval_expr(arg)
+                        .to_u64()
+                        .and_then(|h| usize::try_from(h).ok())
+                })?;
+                let mut seen = Vec::new();
+                return Some(self.object_stream_bits(arg, handle, &mut seen));
+            }
+            if !local
+                && let Some(id) = self
+                    .signal_name_to_id
+                    .get(self.resolve_hier_name(hier).as_ref())
+                && !self.signal_type_names.contains_key(id)
+            {
+                return None;
+            }
+        }
+        // A TYPE operand.
+        let type_name = match &arg.kind {
+            ExprKind::TypeLiteral(dt) => match dt.as_ref() {
+                DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } if dimensions.is_empty() && type_args.is_empty() && !name.has_scope() => {
+                    Some(name.name.name.clone())
+                }
+                _ => None,
+            },
+            ExprKind::Ident(hier)
+                if hier.root.is_none()
+                    && hier.path.len() == 1
+                    && hier.path[0].selects.is_empty()
+                    && !self.bits_ident_is_value(hier) =>
+            {
+                Some(hier.path[0].name.name.clone())
+            }
+            ExprKind::Specialization {
+                base,
+                type_args_text,
+            } => {
+                let b = self.expr_type_leaf_name(base);
+                return self
+                    .module
+                    .classes
+                    .contains_key(b.as_str())
+                    .then(|| self.class_type_stream_bits(&b, Some(type_args_text)));
+            }
+            _ => None,
+        };
+        if let Some(t) = type_name {
+            let (base, sig) = self.class_of_type_text(&t)?;
+            return Some(self.class_type_stream_bits(&base, sig.as_deref()));
+        }
+        // An EXPRESSION operand: a class-typed variable, property or `this`.
+        if !matches!(
+            arg.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::This
+        ) {
+            return None;
+        }
+        if !matches!(arg.kind, ExprKind::This) && !self.operand_is_class_handle(arg) {
+            return None;
+        }
+        let handle = self.eval_handle_expr(arg).or_else(|| {
+            self.eval_expr(arg)
+                .to_u64()
+                .and_then(|h| usize::try_from(h).ok())
+        })?;
+        let mut seen = Vec::new();
+        Some(self.object_stream_bits(arg, handle, &mut seen))
+    }
+
+    /// Whether a variable or property operand is declared with a class type.
+    /// A property's type is read from the class that declares it.
+    fn operand_is_class_handle(&mut self, arg: &Expression) -> bool {
+        let prop = match &arg.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 => {
+                let n = &h.path[0].name.name;
+                let local = self
+                    .local_stack
+                    .last()
+                    .is_some_and(|l| l.contains_key(n.as_str()));
+                match self.this_stack.last().copied().flatten() {
+                    Some(this) if !local && h.path[0].selects.is_empty() => {
+                        self.class_prop_declarer(this, n).map(|_| (this, n.clone()))
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                self.class_prop_receiver(arg)
+            }
+            ExprKind::MemberAccess { .. } => self.class_prop_receiver(arg),
+            _ => return false,
+        };
+        if let Some((h, p)) = prop {
+            return self.prop_handle_class(h, &p).is_some();
+        }
+        matches!(&arg.kind, ExprKind::Ident(_))
+            && self
+                .get_expr_type_name(arg)
+                .is_some_and(|t| self.class_of_type_text(&t).is_some())
+    }
+
+    /// The class (and specialization) property `p` of object `h` is declared
+    /// with: a class, a type parameter bound to one, or a typedef of one.
+    fn prop_handle_class(&self, h: usize, p: &str) -> Option<(String, Option<String>)> {
+        let cd = self.class_prop_declarer(h, p)?;
+        let t = cd.properties.get(p)?.type_name.clone()?;
+        let t = t.as_str();
+        if self.module.classes.contains_key(t) {
+            return Some((t.to_string(), None));
+        }
+        if cd.type_param_names.iter().any(|n| n == t) {
+            let b = self.obj_type_param(h, &cd.name, t)?;
+            return self.class_of_type_text(&b);
+        }
+        // A typedef of the declaring class names its own target.
+        if let Some(dt) = cd.typedef_targets.get(t) {
+            return match dt {
+                DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } if dimensions.is_empty() && type_args.is_empty() => {
+                    self.class_of_type_text(&name.name.name)
+                }
+                _ => None,
+            };
+        }
+        self.class_of_type_text(t)
+    }
+
+    /// The class chain of `cls`, base class first.
+    fn class_chain_base_first(
+        &self,
+        cls: &str,
+    ) -> Vec<std::sync::Arc<super::elaborate::ElaboratedClass>> {
+        let mut chain = Vec::new();
+        let mut cur = Some(cls.to_string());
+        while let Some(cn) = cur {
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            if chain.len() == 64 {
+                break;
+            }
+            cur = cd.extends.clone();
+            chain.push(cd.clone());
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The data members of `cd` that an object streams (§11.4.14.1): every
+    /// property but statics, class parameters and class-body constants.
+    fn streamed_members(cd: &super::elaborate::ElaboratedClass) -> impl Iterator<Item = &String> {
+        cd.property_order.iter().filter(move |p| {
+            !cd.static_properties.contains(*p)
+                && !cd.param_order.contains(*p)
+                && !cd.param_defaults.iter().any(|(n, _)| n == *p)
+                && cd.properties.contains_key(*p)
+        })
+    }
+
+    /// Whether member `p` of `cd` is sized only by an object: a class or
+    /// covergroup handle, a virtual interface, a string or a dynamically
+    /// sized array.
+    fn member_sized_by_object(&self, cd: &super::elaborate::ElaboratedClass, p: &str) -> bool {
+        let sig = &cd.properties[p];
+        let handle_typed = sig.type_name.as_ref().is_some_and(|t| {
+            self.module.classes.contains_key(t.as_str())
+                || self.module.covergroups.contains_key(t.as_str())
+        });
+        handle_typed
+            || cd.string_properties.contains(p)
+            || cd.virtual_iface_properties.contains_key(p)
+            || cd.queue_property_names.contains(p)
+            || cd.queue_properties.contains_key(p)
+            || cd.assoc_properties.contains_key(p)
+            || cd.array_of_coll_properties.contains_key(p)
+            || cd.dynamic_assoc_properties.contains_key(p)
+            || cd.dynamic_tail_properties.contains_key(p)
+    }
+
+    /// `$bits` of the class TYPE `cls` (specialized by `sig`): the data
+    /// members of an object of it whose handles and dynamically sized
+    /// members are null or empty, which stream nothing (§11.4.14.1, §20.6.2).
+    pub(super) fn class_type_stream_bits(&mut self, cls: &str, sig: Option<&str>) -> u64 {
+        let saved = sig.map(|s| {
+            std::mem::replace(
+                &mut self.current_spec,
+                Some((cls.to_string(), s.to_string())),
+            )
+        });
+        let mut total = 0u64;
+        for cd in self.class_chain_base_first(cls) {
+            for p in Self::streamed_members(&cd) {
+                if self.member_sized_by_object(&cd, p) {
+                    continue;
+                }
+                total = total.saturating_add(self.type_member_bits(&cd, p));
+            }
+        }
+        if let Some(prev) = saved {
+            self.current_spec = prev;
+        }
+        total
+    }
+
+    /// The bits one fixed-size member `p` of `cd` holds, for the type form.
+    fn type_member_bits(&mut self, cd: &super::elaborate::ElaboratedClass, p: &str) -> u64 {
+        let sig = &cd.properties[p];
+        let count: u64 = if let Some(&(lo, hi, _)) = cd.array_properties.get(p) {
+            (hi - lo).unsigned_abs() + 1
+        } else if let Some((shape, _)) = cd.array_nd_properties.get(p) {
+            shape
+                .iter()
+                .map(|(l, h)| (h - l).unsigned_abs() + 1)
+                .product()
+        } else {
+            1
+        };
+        let elem = if let Some(&(_, _, ew)) = cd.array_properties.get(p) {
+            u64::from(ew)
+        } else if let Some((_, ew)) = cd.array_nd_properties.get(p) {
+            u64::from(*ew)
+        } else if sig.is_real {
+            64
+        } else if let Some(t) = sig
+            .type_name
+            .as_ref()
+            .filter(|t| cd.type_param_names.iter().any(|n| n == t.as_str()))
+        {
+            // §8.25: a member typed by a TYPE parameter is sized by the
+            // binding; one bound to a class is a handle and streams nothing.
+            match self.resolve_type_param_binding(t) {
+                Some(b) if self.class_of_type_text(&b).is_some() || b == "string" => 0,
+                Some(b) if matches!(b.as_str(), "real" | "realtime") => 64,
+                Some(b) if b == "shortreal" => 32,
+                Some(b) => self
+                    .concrete_type_width(&b)
+                    .map_or(u64::from(sig.width), u64::from),
+                None => u64::from(sig.width),
+            }
+        } else if self.current_spec.is_some()
+            && let Some(dt) = cd.property_types.get(p).cloned()
+            && let Some(w) = self.bound_type_param_width(&dt).or_else(|| {
+                let spec = self.class_spec_value_params();
+                let params = self.spec_param_env(&spec);
+                let w = super::elaborate::resolve_type_width_env(
+                    &dt,
+                    Some(&params),
+                    Some(&self.module.typedefs),
+                );
+                (w > 0).then_some(w)
+            })
+        {
+            u64::from(w)
+        } else {
+            u64::from(sig.width)
+        };
+        elem.saturating_mul(count)
+    }
+
+    /// `expr.p` as the parser spells it: a dotted name extends its path.
+    fn member_of_expr(expr: &Expression, p: &str) -> Expression {
+        let id = crate::ast::Identifier {
+            name: p.to_string(),
+            span: expr.span,
+        };
+        if let ExprKind::Ident(h) = &expr.kind
+            && h.path.last().is_some_and(|s| s.selects.is_empty())
+        {
+            let mut path = h.path.clone();
+            path.push(crate::ast::expr::HierPathSegment {
+                name: id,
+                selects: Vec::new(),
+            });
+            let hier = HierarchicalIdentifier {
+                root: h.root.clone(),
+                path,
+                span: h.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            };
+            return Expression::new(ExprKind::Ident(hier), expr.span);
+        }
+        Expression::new(
+            ExprKind::MemberAccess {
+                expr: Box::new(expr.clone()),
+                member: id,
+            },
+            expr.span,
+        )
+    }
+
+    /// `$bits` of the object `handle` that `expr` reads: the bit-stream size
+    /// of its data members, base class first (§11.4.14.1); 0 for null, and
+    /// 0 for an object already counted (a cycle, whose stream the LRM leaves
+    /// undefined). Each member is sized as `$bits(expr.member)` is, so a
+    /// string, queue or dynamic array counts its current contents.
+    fn object_stream_bits(
+        &mut self,
+        expr: &Expression,
+        handle: usize,
+        seen: &mut Vec<usize>,
+    ) -> u64 {
+        if handle == 0 || seen.contains(&handle) || seen.len() >= 64 {
+            return 0;
+        }
+        let Some(cls) = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .map(|i| i.class_name.clone())
+        else {
+            return 0;
+        };
+        seen.push(handle);
+        let mut total = 0u64;
+        for cd in self.class_chain_base_first(&cls) {
+            for p in Self::streamed_members(&cd) {
+                let member = Self::member_of_expr(expr, p);
+                let handle_typed = cd.properties[p.as_str()]
+                    .type_name
+                    .as_ref()
+                    .is_some_and(|t| self.module.covergroups.contains_key(t.as_str()))
+                    || self.prop_handle_class(handle, p).is_some();
+                let bits = if handle_typed {
+                    match self.member_handle(handle, p) {
+                        Some(h) => self.object_stream_bits(&member, h, seen),
+                        None => 0,
+                    }
+                } else if cd.virtual_iface_properties.contains_key(p.as_str()) {
+                    0
+                } else {
+                    let call = Expression::new(
+                        ExprKind::SystemCall {
+                            name: "$bits".to_string(),
+                            args: vec![member],
+                        },
+                        expr.span,
+                    );
+                    self.eval_expr(&call).to_u64().unwrap_or(0)
+                };
+                total = total.saturating_add(bits);
+            }
+        }
+        total
+    }
+}

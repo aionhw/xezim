@@ -659,6 +659,7 @@ mod class_access;
 mod class_members;
 mod class_methods;
 mod class_specialization;
+mod class_stream_bits;
 mod class_array_constants;
 mod property_initialization;
 mod clocking;
