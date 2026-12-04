@@ -1363,13 +1363,25 @@ impl Simulator {
                 || cd.queue_properties.contains_key(&member)
                 || cd.assoc_properties.contains_key(&member)
             {
-                let mut tn = cd.properties.get(&member)?.type_name.as_deref()?.clone();
-                // §8.25: an element typed by a class type parameter has the
-                // type this object bound to it.
-                if cd.type_param_names.contains(&tn) {
-                    tn = self.class_prop_type_name(handle, &member)?;
-                }
-                let dt = self.module.typedef_types.get(tn.as_str())?;
+                // §7.2, §7.4: an element of an anonymous struct type
+                // (`struct packed {..} arr [2];`, or a struct named through a
+                // class specialization) has no type name; its declared type
+                // is the struct.
+                let dt = match cd.properties.get(&member)?.type_name.as_deref() {
+                    Some(tn) => {
+                        let mut tn = tn.clone();
+                        // §8.25: an element typed by a class type parameter
+                        // has the type this object bound to it.
+                        if cd.type_param_names.contains(&tn) {
+                            tn = self.class_prop_type_name(handle, &member)?;
+                        }
+                        self.module.typedef_types.get(tn.as_str())?
+                    }
+                    None => match cd.property_types.get(&member)? {
+                        dt @ DataType::Struct(_) => dt,
+                        _ => return None,
+                    },
+                };
                 if let DataType::Struct(su) = Self::resolve_type_ref(dt, &self.module.typedef_types)
                 {
                     if !Self::spreads_member_wise(&su) {
