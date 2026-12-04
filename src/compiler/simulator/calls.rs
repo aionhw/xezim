@@ -127,6 +127,45 @@ impl Simulator {
         Some((tmp, mname))
     }
 
+    /// §6.18, §8.25: the class and specialization signature a typedef names,
+    /// directly (`typedef seq#(byte) byte_seq;`) or through a chain of plain
+    /// aliases; the signature is empty for an unparameterized class.
+    fn typedef_class_spec(&self, name: &str) -> Option<(String, String)> {
+        self.resolve_typedef_spec(name).or_else(|| {
+            let alias = self.resolve_plain_alias_chain(name)?;
+            self.resolve_typedef_spec(&alias)
+                .or_else(|| Some((alias, String::new())))
+        })
+    }
+
+    /// Run static method `method` of class `base` in specialization `sig`
+    /// (none when empty), with the specialization's statics in place.
+    fn exec_static_in_spec(
+        &mut self,
+        base: &str,
+        sig: String,
+        method: &str,
+        args: &[Expression],
+    ) -> Option<Value> {
+        if !self.module.classes.contains_key(base) {
+            return None;
+        }
+        if sig.is_empty() {
+            return self.exec_static_method(base, method, args);
+        }
+        self.ensure_spec_statics(base, &sig);
+        let previous = self.current_spec.replace((base.to_string(), sig));
+        if let Some(outer) = &previous {
+            self.spec_scope_stack.push(outer.clone());
+        }
+        let result = self.exec_static_method(base, method, args);
+        if previous.is_some() {
+            self.spec_scope_stack.pop();
+        }
+        self.current_spec = previous;
+        result
+    }
+
     /// §8.23, §8.25: resolve a member typedef in its receiver's specialization,
     /// then run the requested method in the member's own specialization.
     fn call_aliased_member_type(
@@ -156,13 +195,7 @@ impl Simulator {
                     .then(|| (name.to_owned(), String::new()))
             })
         });
-        let (base, spec) = concrete
-            .or_else(|| self.resolve_typedef_spec(receiver))
-            .or_else(|| {
-                let alias = self.resolve_plain_alias_chain(receiver)?;
-                self.resolve_typedef_spec(&alias)
-                    .or_else(|| Some((alias, String::new())))
-            })?;
+        let (base, spec) = concrete.or_else(|| self.typedef_class_spec(receiver))?;
         if !self.module.classes.contains_key(&base) {
             return None;
         }
@@ -199,6 +232,20 @@ impl Simulator {
     pub(super) fn eval_call_inner(&mut self, func: &Expression, args: &[Expression]) -> Value {
         if args.is_empty()
             && let Some(value) = self.reduction_iterator_method(func)
+        {
+            return value;
+        }
+        // §8.25: `T::m(args)` where the type parameter `T` is bound to a
+        // typedef of a class or of a specialization (`SEQ_T = byte_seq`,
+        // `typedef seq#(byte) byte_seq;`) runs `m` of that specialization.
+        if let ExprKind::MemberAccess { expr: recv, member } = &func.kind
+            && let ExprKind::Ident(h) = &recv.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && let Some(bound) = self.resolve_type_param_binding(&h.path[0].name.name)
+            && let Some((base, sig)) = self.typedef_class_spec(&bound)
+            && let Some(value) = self.exec_static_in_spec(&base, sig, &member.name, args)
         {
             return value;
         }
