@@ -1524,3 +1524,5 @@ mod compiled_method_class_scope_namesake;
 mod issue_1704_reproducers;
 #[path = "classes/class_member_select_chain_namesake.rs"]
 mod class_member_select_chain_namesake;
+#[path = "classes/static_multidim_class_array.rs"]
+mod static_multidim_class_array;
