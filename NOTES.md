@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Make an unknown supply path in `supply_on`, `supply_partial_on` and `supply_off` an error that names the supply nets; the power state is unchanged and nothing says the supply was applied (IEEE 1801 Annex G, aionhw/xezim-core#326).
 - A backslash before a line end inside a quoted or triple-quoted string literal is ignored, together with the line end (LF or CRLF), instead of keeping a newline and printing an unknown-escape note (§5.9, #1741, contributed by ds54e).
 - A later line of a string literal continued with a backslash, or of a triple-quoted string, stays string text: a macro use or directive in it is no longer expanded, and a continued string in a macro body drops the escaped line end as well. `` `__LINE__ `` on a line joined to the one before (a continued string or a macro's multi-line arguments) gives its own line number (§5.9, §22.5.1, §22.13, #1741, reported by ds54e).
 - Plaintext source between `` `pragma protect begin `` and `` `pragma protect end `` is compiled instead of being skipped, and a bare `` `pragma protect end `` no longer closes a `begin_protected` envelope (§34.2, #1742, contributed by ds54e).
