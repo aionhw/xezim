@@ -1502,3 +1502,5 @@ mod class_struct_element_array_member_copy;
 mod typed_value_param_declared_type;
 #[path = "classes/struct_class_param_member_1704.rs"]
 mod struct_class_param_member_1704;
+#[path = "classes/compiled_method_string_output_writeback.rs"]
+mod compiled_method_string_output_writeback;
