@@ -1472,6 +1472,8 @@ mod class_struct_array_property_members;
 mod class_static_struct_fill;
 #[path = "classes/class_struct_formal_width.rs"]
 mod class_struct_formal_width;
+#[path = "classes/class_in_module_specialization.rs"]
+mod class_in_module_specialization;
 #[path = "classes/class_struct_element_push_conditional.rs"]
 mod class_struct_element_push_conditional;
 #[path = "classes/class_struct_prop_string_member_text.rs"]
