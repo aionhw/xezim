@@ -491,6 +491,10 @@ mod package_const_fn_params;
 mod package_property_assertions;
 #[path = "misc/packed_mem_nba_region.rs"]
 mod packed_mem_nba_region;
+#[path = "misc/pragma_protect_begin.rs"]
+mod pragma_protect_begin;
+#[path = "misc/pragma_protect_keywords.rs"]
+mod pragma_protect_keywords;
 #[path = "misc/preprocessor_directives.rs"]
 mod preprocessor_directives;
 #[path = "misc/process_status_name.rs"]
@@ -705,3 +709,9 @@ mod ferror_status;
 
 #[path = "misc/power_negative_exp.rs"]
 mod power_negative_exp;
+
+#[path = "misc/string_line_cont.rs"]
+mod string_line_cont;
+
+#[path = "misc/string_line_cont_macros.rs"]
+mod string_line_cont_macros;

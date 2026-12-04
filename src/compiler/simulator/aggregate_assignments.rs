@@ -5203,6 +5203,20 @@ impl Simulator {
                         return;
                     }
                 }
+                // §11.4.11: a conditional between whole structures pushes the
+                // selected one (`q.push_back(c ? arr[1] : arr[2])`), copied
+                // member by member like a bare operand; evaluated as one
+                // packed value, an element's members were lost.
+                let mut bare = arg;
+                while let ExprKind::Paren(inner) = &bare.kind {
+                    bare = inner;
+                }
+                if matches!(bare.kind, ExprKind::Conditional { .. })
+                    && let Some(selected) = self.selected_aggregate_rhs(None, arg)
+                {
+                    self.queue_store_elem(obj_name, elem, &selected);
+                    return;
+                }
                 // §7.10.2/§7.2.1: a struct CLASS PROPERTY (`sq.push_back(s)`
                 // in a method, `q.push_back(o.s)`) keeps its members in the
                 // object: its cells, and `<handle>#s.<m>` for a dynamic one.
@@ -5215,6 +5229,19 @@ impl Simulator {
                         .is_some_and(|p| Self::spreads_member_wise(&p))
                 {
                     self.copy_class_struct_prop_to(elem, h, &prop, &su);
+                    return;
+                }
+                // §7.2.2, §7.10.2: an ELEMENT of a class property's collection
+                // of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a nested
+                // struct member of one) keeps its members in the object under
+                // `<handle>#arr[k].<m>`; its spelling names no storage, so the
+                // copy left the new element at its defaults.
+                if matches!(arg.kind, ExprKind::Index { .. } | ExprKind::MemberAccess { .. })
+                    && !self.no_class_objects()
+                    && self.chain_may_name_struct_prop(arg)
+                    && let Some(src) = self.class_struct_element_path(arg)
+                {
+                    self.copy_unpacked_struct(elem, &src, &su);
                     return;
                 }
                 if let Some(src) = self.flat_member_name(arg) {
@@ -7388,6 +7415,17 @@ impl Simulator {
     /// `T _t;` where `T`→`string`) through the active specialization so the
     /// `%p` argument quoting matches the concrete bound type.
     pub(super) fn p_local_is_string(&self, name: &str) -> bool {
+        // §6.16, §6.21: a compiled method's fallback statement carries its
+        // locals in a frame typed from their own declarations, whose string
+        // flags `fb_frame_push` set for the statement. The bare-name declared
+        // type below may be another subroutine's same-named local (an
+        // `int id` elsewhere made a carried `string id` take each key of
+        // `aa.next(id)` at the previous key's width).
+        if let Some(&d) = self.fb_frame_depths.last()
+            && self.frame_index_in_method(name) == Some(d)
+        {
+            return self.string_signals.contains(name);
+        }
         self.task_frame_string_flag(name)
             .unwrap_or_else(|| self.declared_name_is_string(name))
     }

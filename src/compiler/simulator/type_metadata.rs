@@ -2692,6 +2692,46 @@ impl Simulator {
         })
     }
 
+    /// §7.2: could `member` name a member of an unpacked struct whose own
+    /// type is an unpacked struct (`inner` of `arr[k].inner`)? The cheap gate
+    /// in front of the whole-struct copy of such a member: the design's
+    /// struct types are fixed at run time, so the set is built once.
+    pub(super) fn struct_member_name_possible(&self, member: &str) -> bool {
+        self.struct_typed_member_names
+            .get_or_init(|| {
+                let mut set: HashSet<String> = HashSet::default();
+                let mut work: Vec<DataType> = Vec::new();
+                work.extend(self.module.typedef_types.values().cloned());
+                work.extend(self.module.var_decl_types.values().cloned());
+                for cd in self.module.classes.values() {
+                    work.extend(cd.property_types.values().cloned());
+                    work.extend(cd.typedef_targets.values().cloned());
+                }
+                let mut seen: HashSet<String> = HashSet::default();
+                let mut budget = 65536usize;
+                while let Some(dt) = work.pop() {
+                    if budget == 0 {
+                        break;
+                    }
+                    budget -= 1;
+                    let Some(su) = self.unpacked_struct_of(&dt) else {
+                        continue;
+                    };
+                    if !seen.insert(format!("{:?}", su.span)) {
+                        continue;
+                    }
+                    for m in &su.members {
+                        if self.unpacked_struct_of(&m.data_type).is_some() {
+                            set.extend(m.declarators.iter().map(|d| d.name.name.clone()));
+                        }
+                        work.push(m.data_type.clone());
+                    }
+                }
+                set
+            })
+            .contains(member)
+    }
+
     /// Could `member` be a dynamic/queue/associative member of a struct some
     /// class property resolves to? The class/typedef tables are fixed at run
     /// time, so the answer is computed once.

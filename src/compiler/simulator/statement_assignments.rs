@@ -2679,6 +2679,29 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.2.2: a nested unpacked-struct MEMBER of an element of a class
+        // property's collection (`arr[0].inner = arr[2].inner`,
+        // `s.inner = q[1].inner`) is a whole structure whose leaves live in
+        // the object (`<handle>#arr[0].inner.<m>`); copy it member by member.
+        if !self.no_class_objects()
+            && matches!(
+                rvalue.kind,
+                ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+            )
+            && Self::cond_expr_is_effect_free(rvalue, false)
+            && let Some(su) = [lvalue, rvalue].into_iter().find_map(|e| {
+                (matches!(&e.kind, ExprKind::MemberAccess { member, .. }
+                    if self.struct_member_name_possible(&member.name))
+                    && Self::is_struct_elem_ref(e)
+                    && self.chain_may_name_struct_prop(e))
+                .then(|| self.struct_elem_type(e))
+                .flatten()
+            })
+        {
+            self.assign_struct_memberwise(lvalue, rvalue, &su, 0);
+            self.settle_after_proc_write();
+            return;
+        }
         // §7.2: whole-struct write into an ELEMENT of an
         // instance-scoped collection (`slices[i] = slice;` inside a
         // class method — UVM's uvm_hdl_path_concat::add_slice). The

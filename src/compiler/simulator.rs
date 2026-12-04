@@ -213,7 +213,16 @@ thread_local! {}
 // §6.21: `LoadStaticLocal`/`StoreStaticLocal` join the instruction set, so a process block whose
 // static locals carry a value compiles, and a local a later void call's output writes first is a
 // temporary (#1649).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3195;
+// §8.25, §6.18: a local or formal of a type named through a class specialization takes the
+// width its arguments give with the design's constants, and a class typedef that names another
+// typedef of the class is as wide as that typedef (#1755, #1768). §7.2.2, §8.5: a property of
+// unpacked struct type named through a typedef or a type parameter, and an element of a
+// collection of unpacked structs, are no longer admitted as one heap slot or collection element
+// slot, so statements that name them run on the interpreter (#1763). §8.25, §10.9.2: an
+// assignment-pattern or based-literal class specialization argument evaluates under its
+// parameter's type, and a member of a struct-typed class value parameter or class localparam
+// reads its value (#1704).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3196;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -3207,6 +3216,9 @@ pub struct Simulator {
     /// See `struct_prop_name_possible`.
     #[serde(skip)]
     struct_capable_prop_names: std::cell::OnceCell<HashSet<String>>,
+    /// See `struct_member_name_possible`.
+    #[serde(skip)]
+    struct_typed_member_names: std::cell::OnceCell<HashSet<String>>,
     /// Member names that appear as dynamic/queue/associative members of a
     /// struct type a class property (or a type-parameter binding, which can
     /// only name a typedef) can resolve to — the cheap gate in front of
