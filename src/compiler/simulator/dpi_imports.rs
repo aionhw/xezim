@@ -196,6 +196,13 @@ impl Simulator {
             }
         } else if self.dt_is_real(dt) && !value.is_real {
             value = Value::from_f64(value.to_f64());
+        } else if !value.is_real
+            && let Some(width) = self.packed_struct_formal_width(dt)
+            && width != value.width
+        {
+            // §13.5, §7.2.1: a packed-struct formal holds the actual
+            // converted to the struct's width.
+            value = value.resize_for_assign(width);
         }
         value
     }

@@ -1015,10 +1015,12 @@ impl Simulator {
             .map(|port| {
                 let class_ref = self.port_class_ref(port);
                 let dt = &port.data_type;
-                let fixed_width = (matches!(dt, DataType::IntegerAtom { .. })
-                    || Self::packed_dims_are_constant(dt))
-                .then(|| {
-                    self.specialized_decl_width(dt).unwrap_or_else(|| {
+                // §8.25: a formal named through a class specialization has
+                // that specialization's width.
+                let fixed_width = self.specialized_decl_width(dt).or_else(|| {
+                    (matches!(dt, DataType::IntegerAtom { .. })
+                        || Self::packed_dims_are_constant(dt))
+                    .then(|| {
                         super::elaborate::resolve_type_width(
                             dt,
                             Some(&self.module.parameters),
@@ -1161,6 +1163,31 @@ impl Simulator {
         self.class_context_stack.pop();
         self.this_stack.pop();
         self.restore_spec_pooled(saved_spec);
+    }
+
+    /// §7.2.1, §13.5: the width of a formal declared with a packed struct or
+    /// union type name; None for any other type.
+    pub(super) fn packed_struct_formal_width(&self, dt: &DataType) -> Option<u32> {
+        if let Some(w) = self.specialized_decl_width(dt) {
+            return Some(w);
+        }
+        if let DataType::TypeReference { name, .. } = dt
+            && name.has_specialized_scope()
+        {
+            return None;
+        }
+        if !matches!(
+            super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
+            DataType::Struct(su) if su.packed && !su.tagged
+        ) {
+            return None;
+        }
+        let w = super::elaborate::resolve_type_width(
+            dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(w)
     }
 
     /// §8.25, §13.5: the width of a formal or return type named through a
@@ -2284,6 +2311,16 @@ impl Simulator {
                                 )
                             {
                                 val = val.to_two_state();
+                            }
+                        } else if let Some(pw) = self.packed_struct_formal_width(&port.data_type)
+                            && !val.is_real
+                        {
+                            // §13.5, §7.2.1: a packed-struct formal holds
+                            // the actual converted to the struct's width, as
+                            // an assignment to it would; `$bits(x)` read the
+                            // actual's width (`'0` gave 1).
+                            if pw != val.width {
+                                val = val.resize_for_assign(pw);
                             }
                         } else if self.type_is_signed_concrete(&port.data_type) {
                             // A TYPE-PARAMETER formal (`T t` with `T`->`int`)
