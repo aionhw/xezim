@@ -882,6 +882,12 @@ pub struct Simulator {
     class_packed_layout_cache: std::cell::RefCell<HashMap<usize, ClassPackedLayouts>>,
     #[serde(skip)]
     aggregate_type_work: [std::cell::Cell<u64>; 2],
+    /// Deterministic specialization caching work counters:
+    /// `[0]` = runtime Lexer+Parser calls in `fold_const_spec_text`,
+    /// `[1]` = uncached `canonicalize_spec_sig` evaluations,
+    /// `[2]` = design-wide `handle_member_types` map clones.
+    #[serde(skip)]
+    spec_opt_work: [std::cell::Cell<u64>; 3],
     /// Parameter-table rows `decl_param_scope` and its lookups have read or
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
@@ -3169,6 +3175,11 @@ pub struct Simulator {
     /// (`2 + 2` -> `4`, `'h4` -> `4`), or None when the text is not a
     /// constant integer expression (see `fold_const_spec_frag`).
     spec_frag_fold_cache: RefCell<HashMap<String, Option<String>>>,
+    /// Memoized parsed ASTs for `fold_const_spec_text`, keyed by expression
+    /// text so repeated evaluations across scopes/specializations never
+    /// re-parse the same expression string.
+    #[serde(skip)]
+    spec_expr_parse_cache: RefCell<HashMap<String, Option<crate::ast::expr::Expression>>>,
     /// The leaf name of every design parameter key (`LP` of `tb.LP`), built
     /// on first use: the gate before a scoped parameter lookup.
     #[serde(skip)]
@@ -3254,8 +3265,10 @@ pub struct Simulator {
     class_meta: std::cell::RefCell<class_meta::ClassMetaTable>,
     /// `resolve_interface_port` answer cache: raw name -> bound string.
     interface_resolve_cache: std::cell::RefCell<HashMap<String, Option<String>>>,
-    /// `canonicalize_spec_sig` cache: (class_name, sig) -> canonical signature.
-    spec_sig_cache: std::cell::RefCell<HashMap<(String, String), String>>,
+    /// `canonicalize_spec_sig` cache: memoized both outside class context and
+    /// inside class methods keyed by active lexical specialization context.
+    #[serde(skip)]
+    spec_sig_cache: std::cell::RefCell<class_specialization::SpecSigCache>,
     /// Whether any class definition in the design has an N-D array property.
     has_any_array_nd_properties: std::cell::Cell<Option<bool>>,
     /// `class_has_method` answers by class then method (see there).

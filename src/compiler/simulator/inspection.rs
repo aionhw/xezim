@@ -27,6 +27,18 @@ impl Simulator {
         (self.aggregate_type_work[0].get(), self.aggregate_type_work[1].get())
     }
 
+    /// Deterministic specialization-caching work counters:
+    /// (runtime lexer/parser calls in `fold_const_spec_text`,
+    ///  uncached `canonicalize_spec_sig` calls,
+    ///  design-wide `handle_member_types` clones).
+    pub fn spec_opt_work_counters(&self) -> (u64, u64, u64) {
+        (
+            self.spec_opt_work[0].get(),
+            self.spec_opt_work[1].get(),
+            self.spec_opt_work[2].get(),
+        )
+    }
+
     /// Deterministic §23.10 work: the parameter-table rows read or copied to
     /// size declarations in their instance scopes.
     pub fn decl_param_rows(&self) -> u64 {

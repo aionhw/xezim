@@ -2586,21 +2586,20 @@ impl Simulator {
                     self.free_fn_table = Some(rc.clone());
                     rc
                 });
-                // Walks every class: built once, not per method compile.
-                // Cloned into an owned map below so a non-zero `handle` can
-                // additionally record per-instance TYPE-PARAMETER-bound property
-                // classes (the cached map resolves only statically-named
-                // classes). The walk is still cached; the clone is the cost of
-                // the per-handle type-param specialization (feature 38fc4804).
-                let mut handle_member_types = match &self.class_handle_member_types_cache {
-                    Some(rc) => (**rc).clone(),
+                // Walks every class: built once, shared by Rc across every
+                // method compile. When `handle != 0` binds per-instance
+                // TYPE-PARAMETER-bound property classes, only `cname`'s own
+                // inner member map is copied lazily on the first new entry
+                // rather than deep-cloning the design-wide nested map.
+                let base_handle_member_types = match &self.class_handle_member_types_cache {
+                    Some(rc) => rc.clone(),
                     None => {
-                        let map = self.class_handle_member_types();
-                        self.class_handle_member_types_cache =
-                            Some(std::rc::Rc::new(map.clone()));
-                        map
+                        let rc = std::rc::Rc::new(self.class_handle_member_types());
+                        self.class_handle_member_types_cache = Some(rc.clone());
+                        rc
                     }
                 };
+                let mut cname_handle_member_override: Option<HashMap<String, String>> = None;
                 if handle != 0 {
                     let mut cur = Some(cname.to_string());
                     let mut seen = HashSet::default();
@@ -2613,11 +2612,23 @@ impl Simulator {
                                 if let Some(cls) =
                                     self.resolve_type_param_class_for(handle, &cn, dt)
                                 {
-                                    handle_member_types
-                                        .entry(cname.to_string())
-                                        .or_default()
-                                        .entry(p.clone())
-                                        .or_insert(cls);
+                                    let already_present = match &cname_handle_member_override {
+                                        Some(m) => m.contains_key(p),
+                                        None => base_handle_member_types
+                                            .get(cname)
+                                            .is_some_and(|m| m.contains_key(p)),
+                                    };
+                                    if !already_present {
+                                        let m = cname_handle_member_override.get_or_insert_with(
+                                            || {
+                                                base_handle_member_types
+                                                    .get(cname)
+                                                    .cloned()
+                                                    .unwrap_or_default()
+                                            },
+                                        );
+                                        m.insert(p.clone(), cls);
+                                    }
                                 }
                             }
                             cur = cd.extends.clone();
@@ -2626,6 +2637,15 @@ impl Simulator {
                         }
                     }
                 }
+                let cname_handle_member_types: &HashMap<String, String> =
+                    cname_handle_member_override
+                        .as_ref()
+                        .or_else(|| base_handle_member_types.get(cname))
+                        .unwrap_or_else(|| {
+                            static EMPTY: std::sync::OnceLock<HashMap<String, String>> =
+                                std::sync::OnceLock::new();
+                            EMPTY.get_or_init(HashMap::default)
+                        });
                 // class-perf P2: FOREACH loop variables over a collection
                 // MEMBER whose element is a class handle (`foreach
                 // (m_successors[succ])` — uvm_phase::m_find_successor_by_name)
@@ -2634,12 +2654,7 @@ impl Simulator {
                 // the Step 9e map feeds; collections over LOCALS stay
                 // untyped (declined). Walk at any nesting depth.
                 {
-                    let member_elem_classes: &HashMap<String, String> =
-                        handle_member_types.get(cname).unwrap_or_else(|| {
-                            static EMPTY: std::sync::OnceLock<HashMap<String, String>> =
-                                std::sync::OnceLock::new();
-                            EMPTY.get_or_init(HashMap::default)
-                        });
+                    let member_elem_classes = cname_handle_member_types;
                     fn member_is_assoc(
                         sim: &Simulator,
                         cname: &str,
@@ -2816,11 +2831,7 @@ impl Simulator {
                 // to NON-parameterized classes (the ctor's specialization
                 // is runtime state). Drives `lhs = new(...)` lowering.
                 let mut new_type_map: HashMap<String, String> = HashMap::default();
-                for (m, t) in handle_member_types
-                    .get(cname)
-                    .map(|m| m.iter())
-                    .unwrap_or_default()
-                {
+                for (m, t) in cname_handle_member_types.iter() {
                     if !self.class_is_parameterized(t) {
                         new_type_map.insert(m.clone(), t.clone());
                     }
@@ -3421,6 +3432,9 @@ impl Simulator {
                     if method_trace_enabled() {
                         compiler.scope_hint = Some(format!("{}.{}", cname, method_name));
                     }
+                    if let Some(ref ov) = cname_handle_member_override {
+                        compiler.set_handle_member_types_override(cname, ov);
+                    }
                     let body_refs: Vec<&crate::ast::stmt::Statement> = body.iter().collect();
                     let compiler_outcome = compiler.compile_class_method(
                         &pre.formals,
@@ -3440,7 +3454,7 @@ impl Simulator {
                         &free_fn_table,
                         &pkg_enum_consts,
                         cname,
-                        &handle_member_types,
+                        &base_handle_member_types,
                         &shadow_names,
                         &member_safe,
                         &bare_members,

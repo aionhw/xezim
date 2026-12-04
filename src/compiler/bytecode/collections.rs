@@ -592,8 +592,7 @@ impl<'a> BytecodeCompiler<'a> {
         // STORED element type — Some iff the collection holds handles).
         let (coll, _bare, coll_recv) = self.member_coll_elem_target(coll_base)?;
         let elem_class = self.coll_owner_class(coll_recv.as_ref()).and_then(|cls| {
-            self.handle_member_types?
-                .get(&cls)?
+            self.handle_member_type_map(&cls)?
                 .get(coll.as_str())
                 .cloned()
         })?;
@@ -799,7 +798,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if self.static_member_names.contains(name) {
                     let cls = self.method_class.as_deref()?;
-                    return self.handle_member_types?.get(cls)?.get(name).cloned();
+                    return self.handle_member_type_map(cls)?.get(name).cloned();
                 }
                 if self.bare_member_names.contains(name) {
                     // Step 9e: a COLLECTION member carries its ELEMENT class
@@ -813,7 +812,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                     let cls = self.method_class.as_deref()?;
-                    return self.handle_member_types?.get(cls)?.get(name).cloned();
+                    return self.handle_member_type_map(cls)?.get(name).cloned();
                 }
                 None
             }
@@ -836,8 +835,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                     return self
-                        .handle_member_types?
-                        .get(&cur)?
+                        .handle_member_type_map(&cur)?
                         .get(member.name.as_str())
                         .cloned();
                 }
@@ -878,7 +876,7 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     return None;
                 }
-                self.handle_member_types?.get(&cur)?.get(mname).cloned()
+                self.handle_member_type_map(&cur)?.get(mname).cloned()
             }
             // An ELEMENT of a member collection of handles (`p.contents[i]`,
             // `q[i]`) is typed by the collection's element class.
@@ -891,8 +889,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let (coll, _, recv) = self.member_coll_elem_target(coll_base)?;
                 let owner = self.coll_owner_class(recv.as_ref())?;
-                self.handle_member_types?
-                    .get(&owner)?
+                self.handle_member_type_map(&owner)?
                     .get(coll.as_str())
                     .cloned()
             }
@@ -1470,8 +1467,7 @@ impl<'a> BytecodeCompiler<'a> {
         let elem_is_class = self
             .coll_owner_class(base_expr.as_ref())
             .and_then(|cls| {
-                self.handle_member_types?
-                    .get(&cls)?
+                self.handle_member_type_map(&cls)?
                     .get(coll.as_str())
                     .map(|_| true)
             })

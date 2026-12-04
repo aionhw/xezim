@@ -894,6 +894,10 @@ pub struct BytecodeCompiler<'a> {
     /// type (plan-provided), for TYPED handle-chain admission on DISPATCH
     /// receivers. See `method_handle_chain_class`.
     handle_member_types: Option<&'a HashMap<String, HashMap<String, String>>>,
+    /// Per-class override for `handle_member_types` when `handle != 0` binds
+    /// type-parameter properties for the compiled method's own class, avoiding
+    /// cloning the design-wide `handle_member_types` map.
+    handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when
     /// the class chain has value parameters (where `MethodAdmission` cannot
@@ -1382,6 +1386,7 @@ impl<'a> BytecodeCompiler<'a> {
             scope_static_receivers: HashSet::default(),
             method_class: None,
             handle_member_types: None,
+            handle_member_types_override: None,
             method_admission: None,
             this_field_widths: HashMap::default(),
             this_field_signed: HashSet::default(),

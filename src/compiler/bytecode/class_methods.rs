@@ -21,6 +21,24 @@ impl<'a> BytecodeCompiler<'a> {
     /// `result`: (this_reg, result_reg, return_val_reg) where `return_val_reg`
     /// is `Some` only for functions that can `return e`. The caller seeds
     /// `this`/formal registers before executing and reads the result after.
+    pub(crate) fn set_handle_member_types_override(
+        &mut self,
+        class_name: &'a str,
+        map: &'a HashMap<String, String>,
+    ) {
+        self.handle_member_types_override = Some((class_name, map));
+    }
+
+    #[inline]
+    pub(crate) fn handle_member_type_map(&self, cls: &str) -> Option<&HashMap<String, String>> {
+        if let Some((ov_cls, ov_map)) = self.handle_member_types_override
+            && ov_cls == cls
+        {
+            return Some(ov_map);
+        }
+        self.handle_member_types?.get(cls)
+    }
+
     pub fn compile_class_method(
         &mut self,
         formals: &[(String, u32)],
@@ -359,6 +377,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.dpi_import_fds = None;
             self.method_class = None;
             self.handle_member_types = None;
+            self.handle_member_types_override = None;
             self.class_method_names.clear();
             self.method_formal_widths.clear();
             self.method_result_reg = None;
