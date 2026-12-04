@@ -1518,3 +1518,7 @@ mod issue_1766_reproducers;
 mod issue_1769_reproducers;
 #[path = "classes/issue_1772_reproducers.rs"]
 mod issue_1772_reproducers;
+#[path = "classes/compiled_method_class_scope_namesake.rs"]
+mod compiled_method_class_scope_namesake;
+#[path = "classes/issue_1704_reproducers.rs"]
+mod issue_1704_reproducers;
