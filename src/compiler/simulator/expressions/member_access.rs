@@ -109,6 +109,22 @@ impl Simulator {
         if let Some(folded) = self.inst_array_member_canon_parts(expr, member) {
             return self.eval_expr_ctx(&folded, ctx_width);
         }
+        // §8.23: a member or select of a class-qualified property
+        // (`storage::s.f`) reads it through the current object.
+        if matches!(
+            expr.kind,
+            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+        ) && let Some(this_rel) = self.class_qualified_canon(expr)
+        {
+            let folded = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(this_rel),
+                    member: member.clone(),
+                },
+                expr.span,
+            );
+            return self.eval_expr_ctx(&folded, ctx_width);
+        }
         // §18.7 — inside `obj.randomize() with { obj.member … }` the
         // receiver `obj` is a caller-scope handle that no longer evals
         // in the randomized frame, so `obj.member` would read 0 and

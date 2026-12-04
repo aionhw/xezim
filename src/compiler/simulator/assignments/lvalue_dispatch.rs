@@ -17,6 +17,15 @@ impl Simulator {
         {
             return self.assign_value_inner(&folded, val);
         }
+        // §8.23: `storage::depth = v`, `storage::arr[i] = v` in a method
+        // write the current object's declaration that `storage` sees.
+        if matches!(
+            lhs.kind,
+            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+        ) && let Some(this_rel) = self.class_qualified_canon(lhs)
+        {
+            return self.assign_value_inner(&this_rel, val);
+        }
         // §19.7 `cg.option.<name> = v` on a covergroup instance.
         let cg_opt = match &lhs.kind {
             ExprKind::Ident(h) => match Self::cg_option_ident_field(h) {

@@ -249,6 +249,24 @@ impl Simulator {
         {
             return value;
         }
+        // §8.23: a method of a class-qualified property (`storage::obj.get()`,
+        // `storage::q.size()`) is called through the current object.
+        if let ExprKind::MemberAccess { expr: recv, member } = &func.kind
+            && matches!(
+                recv.kind,
+                ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            )
+            && let Some(this_rel) = self.class_qualified_canon(recv)
+        {
+            let func = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(this_rel),
+                    member: member.clone(),
+                },
+                func.span,
+            );
+            return self.eval_call_inner(&func, args);
+        }
         // §11.4.1, §7.8.7: a receiver's selects (`m[f()].push_back(x)`) are
         // evaluated once; the dispatch below resolves the receiver several
         // times, so a side-effecting select is folded to its value first.

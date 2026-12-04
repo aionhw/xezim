@@ -2887,6 +2887,22 @@ impl Simulator {
                 {
                     return v;
                 }
+                // §8.23: an element of a class-qualified property
+                // (`storage::arr[1]`) reads it through the current object.
+                if matches!(
+                    expr.kind,
+                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                ) && let Some(this_rel) = self.class_qualified_canon(expr)
+                {
+                    let folded = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(this_rel),
+                            index: index.clone(),
+                        },
+                        expr.span,
+                    );
+                    return self.eval_expr_ctx(&folded, ctx_width);
+                }
                 // #1108: an element of an array member of an instance-array
                 // element (`lane[0].nest[1][j]`).
                 if let Some(base) = self.inst_array_member_canon(expr) {
