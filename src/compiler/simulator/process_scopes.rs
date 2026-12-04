@@ -1707,6 +1707,42 @@ impl Simulator {
         !decls.is_empty()
     }
 
+    /// Does `e` reference `process::self()` (which requires a running process)?
+    fn expr_uses_process_self(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                (h.path.len() == 2 && h.path[0].name.name == "process" && h.path[1].name.name == "self")
+                    || h.path.iter().any(|seg| seg.selects.iter().any(Self::expr_uses_process_self))
+            }
+            ExprKind::MemberAccess { expr, member } => {
+                (member.name == "self"
+                    && matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "process"))
+                    || Self::expr_uses_process_self(expr)
+            }
+            ExprKind::Call { func, args } => {
+                Self::expr_uses_process_self(func)
+                    || args.iter().any(Self::expr_uses_process_self)
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                Self::expr_uses_process_self(x)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::expr_uses_process_self(left) || Self::expr_uses_process_self(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::expr_uses_process_self(condition)
+                    || Self::expr_uses_process_self(then_expr)
+                    || Self::expr_uses_process_self(else_expr)
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(Self::expr_uses_process_self),
+            _ => false,
+        }
+    }
+
     /// Is `e` built from literals and variable reads alone (no call)?
     pub(super) fn init_is_plain(e: &Expression) -> bool {
         match &e.kind {
@@ -1779,13 +1815,14 @@ impl Simulator {
                 // `static`.
                 let explicit = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
                 if !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
-                    // An initializer that calls something (`process::self()`,
-                    // `new`) runs where the block first reaches it.
+                    // §6.21: hoist explicit static initializers (including calls
+                    // and `new`) to run before any process starts; only
+                    // `process::self()` requires an active process handle.
                     let ds: Vec<VarDeclarator> = declarators
                         .iter()
                         .filter(|d| match &d.init {
                             None => true,
-                            Some(e) => explicit && Self::init_is_plain(e),
+                            Some(e) => explicit && !Self::expr_uses_process_self(e),
                         })
                         .cloned()
                         .collect();
