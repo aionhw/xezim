@@ -1018,11 +1018,13 @@ impl Simulator {
                 let fixed_width = (matches!(dt, DataType::IntegerAtom { .. })
                     || Self::packed_dims_are_constant(dt))
                 .then(|| {
-                    super::elaborate::resolve_type_width(
-                        dt,
-                        Some(&self.module.parameters),
-                        Some(&self.module.typedefs),
-                    )
+                    self.specialized_decl_width(dt).unwrap_or_else(|| {
+                        super::elaborate::resolve_type_width(
+                            dt,
+                            Some(&self.module.parameters),
+                            Some(&self.module.typedefs),
+                        )
+                    })
                 });
                 let never_vif = match dt {
                     DataType::Interface { .. } => false,
@@ -1082,11 +1084,13 @@ impl Simulator {
                     decl_string: Self::is_string_data_type(rt),
                     dyn_ret,
                     unpacked: self.unpacked_struct_of(rt),
-                    width: super::elaborate::resolve_type_width(
-                        rt,
-                        Some(&self.module.parameters),
-                        Some(self.method_typedef_widths()),
-                    ),
+                    width: self.specialized_decl_width(rt).unwrap_or_else(|| {
+                        super::elaborate::resolve_type_width(
+                            rt,
+                            Some(&self.module.parameters),
+                            Some(self.method_typedef_widths()),
+                        )
+                    }),
                     signed: super::elaborate::is_type_signed(rt),
                     real: self.dt_is_real(rt),
                     two_state: super::elaborate::is_type_two_state(rt),
@@ -1157,6 +1161,18 @@ impl Simulator {
         self.class_context_stack.pop();
         self.this_stack.pop();
         self.restore_spec_pooled(saved_spec);
+    }
+
+    /// §8.25, §13.5: the width of a formal or return type named through a
+    /// class specialization (`box#(PX)::item_t`), the specialization's
+    /// struct; the bare name is the default specialization's.
+    fn specialized_decl_width(&self, dt: &DataType) -> Option<u32> {
+        let st = self.design_specialized_decl_type(dt)?;
+        Some(super::elaborate::resolve_type_width(
+            &st,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        ))
     }
 
     pub(super) fn method_formal_param_width(
@@ -1852,8 +1868,14 @@ impl Simulator {
                     // Under the bare `T` no member layout was registered and
                     // `item.data` or `q[0].data` read 0.
                     let bound_port;
+                    // §8.25: so does a formal of a packed struct named
+                    // through a class specialization (`box#(PX)::item_t x`),
+                    // which is that specialization's struct.
                     let port = match (!plain)
-                        .then(|| self.formal_bound_typedef(handle, cname, &port.data_type))
+                        .then(|| {
+                            self.formal_bound_typedef(handle, cname, &port.data_type)
+                                .or_else(|| self.design_specialized_decl_type(&port.data_type))
+                        })
                         .flatten()
                     {
                         Some(data_type) => {

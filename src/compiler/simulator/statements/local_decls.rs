@@ -91,7 +91,14 @@ impl Simulator {
             None => self
                 .struct_with_bound_members(data_type)
                 .or_else(|| self.scope_args_bound_in_ctx(data_type)),
-        };
+        }
+        .or_else(|| {
+            // §7.2.1, §8.25: a packed struct named through a specialization
+            // (`box#(5)::pair_t v;`) is declared as the struct that
+            // specialization defines, so its members and elements are laid
+            // out with the specialization's values.
+            self.design_specialized_decl_type(data_type)
+        });
         let resolved_dt: std::borrow::Cow<'a, DataType> = match bound_typedef {
             Some(dt) => std::borrow::Cow::Owned(dt),
             None => std::borrow::Cow::Borrowed(data_type),

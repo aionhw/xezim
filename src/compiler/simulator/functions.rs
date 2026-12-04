@@ -2194,6 +2194,13 @@ impl Simulator {
     ) {
         // `clear_formal_metadata` notes `name` before any write.
         self.clear_formal_metadata(name);
+        // §8.25, §13.5: a formal of a packed struct named through a class
+        // specialization (`box#(PX)::item_t x`) is that specialization's
+        // struct; the bare `item_t` names the default specialization's. An
+        // argument read from the executing class is bound first (§6.20.2).
+        let bound = self.scope_args_bound_in_ctx(dt);
+        let spec = self.design_specialized_decl_type(bound.as_ref().unwrap_or(dt));
+        let dt = spec.as_ref().unwrap_or(dt);
         if let Some(members) = super::elaborate::struct_member_names(dt, &self.module.typedef_types)
             && !members.is_empty()
         {
@@ -2486,6 +2493,43 @@ impl Simulator {
                 }
             }
         }
+    }
+
+    /// §7.2.1, §8.25: `dt` named through a class specialization
+    /// (`box#(PX)::item_t`) as the packed type that specialization defines,
+    /// its arguments read with the design's constants. `None` when a value
+    /// argument reads a parameter or constant of the executing class, or one
+    /// of the named class that the design's constants do not fold (`W` in a
+    /// method of `box#(W)`): only the executing specialization binds it
+    /// (`scope_args_bound_in_ctx`, §6.20.2), and a design-scope reading would
+    /// take the class default.
+    pub(super) fn design_specialized_decl_type(&self, dt: &DataType) -> Option<DataType> {
+        let DataType::TypeReference { name, .. } = dt else {
+            return None;
+        };
+        let ctx = self.class_context_stack.last().and_then(|c| c.as_deref());
+        for scope in name.scopes.iter().filter(|s| !s.type_args.is_empty()) {
+            let Some(target) = self.module.classes.get(&scope.name.name) else {
+                continue;
+            };
+            for (idx, arg) in scope.type_args.iter().enumerate() {
+                let Some(e) = Self::scope_value_arg_expr(target, idx, arg) else {
+                    continue;
+                };
+                if ctx.is_some_and(|c| self.expr_reads_class_param_or_const(c, e))
+                    || (self.expr_reads_class_param_or_const(&scope.name.name, e)
+                        && super::elaborate::const_eval_i64_with_params(
+                            e,
+                            Some(&self.module.parameters),
+                        )
+                        .is_none())
+                {
+                    return None;
+                }
+            }
+        }
+        super::elaborate::specialized_decl_type(dt, &self.module)
+            .filter(super::elaborate::packed_specialized_type)
     }
 
     fn int_literal_expr(v: i64, span: crate::ast::Span) -> Expression {
@@ -2918,6 +2962,17 @@ impl Simulator {
             }
             None => dt,
         };
+        // §7.2.1, §8.25: a packed struct named through a specialization
+        // (`box#(PX)::item_t x`) has the member layout of the struct that
+        // specialization defines; class-scope arguments are bound above.
+        if let Some(st) = self.design_specialized_decl_type(dt) {
+            return super::elaborate::packed_struct_field_layout(
+                &st,
+                &self.module.parameters,
+                &self.module.typedefs,
+                &self.module.typedef_types,
+            );
+        }
         if let DataType::TypeReference {
             name,
             dimensions,
