@@ -326,6 +326,8 @@ mod library_file_shared_guarded_header;
 mod library_file_latin1;
 #[path = "hierarchy/library_module_colliding_package_typedef.rs"]
 mod library_module_colliding_package_typedef;
+#[path = "hierarchy/library_forward_typedef_imports.rs"]
+mod library_forward_typedef_imports;
 #[path = "hierarchy/library_unit_import_colliding_package.rs"]
 mod library_unit_import_colliding_package;
 #[path = "hierarchy/lrm_package_variable_scoping.rs"]
