@@ -265,6 +265,8 @@ mod packed_struct_member_width;
 mod param_cb_isolation;
 #[path = "types/param_registry_typeid_identity.rs"]
 mod param_registry_typeid_identity;
+#[path = "types/type_param_typedef_static_call.rs"]
+mod type_param_typedef_static_call;
 #[path = "types/param_range_signedness.rs"]
 mod param_range_signedness;
 #[path = "types/param_signedness_and_generate_scope.rs"]
