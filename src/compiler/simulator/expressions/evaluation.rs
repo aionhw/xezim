@@ -1285,7 +1285,10 @@ impl Simulator {
                     // The whole-value read of the same shape (`LpClass::LP`)
                     // already works; without this the projection falls through
                     // to the object-handle fallback and reads 0 or x.
-                    if hier.path.len() >= 3 && hier.path.iter().all(|s| s.selects.is_empty()) {
+                    if hier.path.len() >= 3
+                        && !self.module.classes.is_empty()
+                        && hier.path.iter().all(|s| s.selects.is_empty())
+                    {
                         let n = hier.path.len();
                         let mut h2 = hier.clone();
                         h2.path.truncate(n - 1);

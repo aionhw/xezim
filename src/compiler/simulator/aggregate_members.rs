@@ -1884,6 +1884,36 @@ impl Simulator {
         expr: &Expression,
         member: &crate::ast::Identifier,
     ) -> Option<Value> {
+        // Every ordinary member read reaches this arm first; without a class
+        // in the design there is no class parameter to project.
+        if self.module.classes.is_empty() {
+            return None;
+        }
+        // Outside a class body only a class-scope chain can name a class
+        // parameter (`C::Cfg.M`, `pkg::C::LP.M`, `alias_t::Cfg.M`), and its
+        // root is a class, a package or a typedef. A plain variable's member
+        // (`s[0].i.x`) leaves here, before the name chain is built.
+        if !matches!(self.class_context_stack.last(), Some(Some(_))) {
+            let mut cur = expr;
+            let root = loop {
+                match &cur.kind {
+                    ExprKind::Paren(e)
+                    | ExprKind::Specialization { base: e, .. }
+                    | ExprKind::MemberAccess { expr: e, .. }
+                    | ExprKind::Index { expr: e, .. }
+                    | ExprKind::Call { func: e, .. } => cur = e,
+                    ExprKind::Ident(h) => break h.path.first().map(|s| s.name.name.as_str()),
+                    _ => break None,
+                }
+            };
+            let root = root?;
+            if !self.module.classes.contains_key(root)
+                && !self.module.packages.contains(root)
+                && !self.module.typedef_types.contains_key(root)
+            {
+                return None;
+            }
+        }
         // ---- 0. `C::get_cfg().Member`: a class-scope, no-argument STATIC
         // FUNCTION whose return type is a packed struct. The call is the
         // receiver; run it once and slice the member out of what it returns.
