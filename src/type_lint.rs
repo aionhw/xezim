@@ -1553,6 +1553,139 @@ impl<'a> Ck<'a> {
                 self.check_type_actual(actual);
             }
         }
+        self.check_extends_type_param(name, args, &params);
+    }
+
+    /// §8.25: `class D4 #(type P = int) extends P;` — extending a TYPE
+    /// PARAMETER is legal only when the parameter is bound to a class. A
+    /// specialization that binds it to a non-class type (`D4#(int)`) makes
+    /// the class extend a non-class type, which the reference simulator
+    /// rejects at elaboration (vsim-8223 "extends a non-class type"). Only
+    /// an EXPLICIT `#(...)` argument is checked — the generic default cannot
+    /// be read here (type_lint sees only the default's presence).
+    fn check_extends_type_param(
+        &mut self,
+        name: &str,
+        args: &[Expression],
+        params: &[ClassParam],
+    ) {
+        let Some(ci) = self.class(name) else {
+            return;
+        };
+        let Some(base) = ci.base.as_deref() else {
+            return;
+        };
+        // The extends target must be one of THIS class's own type parameters.
+        let Some(pidx) = params.iter().position(|p| p.name == base && p.is_type) else {
+            return;
+        };
+        // Find the bound the explicit argument gives this extends type param.
+        let bound_name = match args.get(pidx).map(|a| &a.kind) {
+            Some(ExprKind::NamedArg {
+                name: an,
+                expr: Some(value),
+            }) if an.name == base => self.type_arg_leaf(value),
+            Some(ExprKind::NamedArg { .. }) => None,
+            Some(kind) => self.type_arg_leaf_kind(kind),
+            None => None,
+        };
+        let Some(leaf) = bound_name else {
+            return;
+        };
+        // `leaf` is the argument's base identifier; verify it names a class.
+        // A leaf that names a TYPE PARAMETER of the enclosing class (e.g. `B`
+        // in `class w3 #(type B = derived_c) extends wrap_c #(B)`) is a
+        // DEFERRED binding — its eventual value decides legality, so it is
+        // not a non-class type here. A leaf that resolves (through a typedef)
+        // to a class, or that is an unknown name, is not a non-class type
+        // either.
+        if self.enclosing_type_param(&leaf) {
+            return;
+        }
+        if !self.is_definite_nonclass_type(&leaf) {
+            return;
+        }
+        let first = args
+            .get(pidx)
+            .map(|a| a.span)
+            .unwrap_or(Span::new(0, 0));
+        if self.seen.insert(first.start as usize) {
+            self.report(
+                first,
+                format!(
+                    "class '{name}' extends non-class type '{leaf}' (IEEE 1800-2023 §8.25)"
+                ),
+            );
+        }
+    }
+
+    /// Whether `leaf` is a DEFINITE non-class data type: no class, no
+    /// typedef-to-a-class, no deferred type parameter, no unknown — just a
+    /// primitive type keyword or a name that resolves to a non-class type.
+    fn is_definite_nonclass_type(&self, leaf: &str) -> bool {
+        // A typedef that resolves (through the scope stack) to a class is
+        // legal; a definitely-non-class resolved type is not. Unknown stays
+        // out (uncertain).
+        if let Some(t) = self.lookup_type(leaf) {
+            return !matches!(t, Ty::Class(_) | Ty::Unknown);
+        }
+        if self.is_class_name(leaf) {
+            return false;
+        }
+        matches!(
+            leaf,
+            "bit"
+                | "logic"
+                | "reg"
+                | "byte"
+                | "shortint"
+                | "int"
+                | "longint"
+                | "integer"
+                | "time"
+                | "shortreal"
+                | "real"
+                | "realtime"
+                | "string"
+                | "chandle"
+                | "event"
+                | "void"
+        )
+    }
+
+    /// Whether `n` is a deferred TYPE PARAMETER binding rather than a
+    /// concrete type: either a header `#(...)` type parameter of the current
+    /// class (declared as `Ty::Unknown` in the current scope) or of the
+    /// enclosing enumerated class.
+    fn enclosing_type_param(&mut self, n: &str) -> bool {
+        if self.top().types.get(n) == Some(&Ty::Unknown) {
+            return true;
+        }
+        self.cur_class
+            .as_deref()
+            .and_then(|c| self.class(c))
+            .is_some_and(|ci| ci.params.iter().any(|p| p.name == n))
+    }
+
+    /// The base identifier a `#(...)` type argument names (`int`, `Parent`,
+    /// or `Parent#(8)` → `Parent`). Returns `None` for a non-ident argument.
+    fn type_arg_leaf(&self, arg: &Expression) -> Option<String> {
+        self.type_arg_leaf_kind(&arg.kind)
+    }
+
+    fn type_arg_leaf_kind(&self, kind: &ExprKind) -> Option<String> {
+        match kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                Some(h.path[0].name.name.clone())
+            }
+            ExprKind::TypeLiteral(dt) => match dt.as_ref() {
+                DataType::TypeReference { name, .. } if name.scopes.is_empty() => {
+                    Some(name.name.name.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn check_type_actual(&mut self, actual: &Expression) {
