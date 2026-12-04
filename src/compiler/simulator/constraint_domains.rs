@@ -803,6 +803,12 @@ impl Simulator {
         };
         if let Some((cn, spec)) = static_of {
             if let Some(key) = self.static_prop_key_spec(&cn, name, spec.as_ref()) {
+                // §5.7.1: an unsized fill takes the static cell's width.
+                let val = if val.is_fill {
+                    self.fit_static_cell(&key, name, val)
+                } else {
+                    val
+                };
                 let changed = self.class_statics.get(&key) != Some(&val);
                 if changed {
                     self.class_statics.insert(key, val);

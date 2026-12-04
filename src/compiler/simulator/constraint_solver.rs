@@ -4465,6 +4465,20 @@ impl Simulator {
             Some(DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }) => {
                 return Some((ps.width, ps.is_signed)).filter(|(w, _)| *w > 0);
             }
+            // §7.2.1, §5.7.1: a packed struct or union (named or anonymous)
+            // of a class without parameters has the width it was elaborated
+            // with; an unsized fill (`st = '1;`) takes it. Kept as given, a
+            // fill stored one bit and the members read through `C::st` past
+            // it.
+            Some(dt @ (DataType::Struct(_) | DataType::TypeReference { .. }))
+                if cd.param_order.is_empty()
+                    && matches!(
+                        super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
+                        DataType::Struct(su) if su.packed
+                    ) =>
+            {
+                return Some((ps.width, ps.is_signed)).filter(|(w, _)| *w > 0);
+            }
             _ => return None,
         };
         // Value parameters in declaration order: the signature's argument,
