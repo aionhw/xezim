@@ -7571,6 +7571,10 @@ impl Simulator {
     /// `T _t;` where `T`→`string`) through the active specialization so the
     /// `%p` argument quoting matches the concrete bound type.
     pub(super) fn p_local_is_string(&self, name: &str) -> bool {
+        // §6.16, §13.5.2: a compiled caller's temp for a `string` formal.
+        if name.starts_with(super::compiled_methods::VM_STRING_TEMP) {
+            return true;
+        }
         // §6.16, §6.21: a compiled method's fallback statement carries its
         // locals in a frame typed from their own declarations, whose string
         // flags `fb_frame_push` set for the statement. The bare-name declared

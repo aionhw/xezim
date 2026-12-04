@@ -4,6 +4,26 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Name prefix of a compiled caller's frame temp bound to a non-input
+/// `string` formal (`vm_args_with_writeback`); other temps are `\0vmarg<i>`.
+pub(super) const VM_STRING_TEMP: &str = "\u{0}vmstr";
+
+/// The argument positions `vm_args_with_writeback` bound as frame temps, and
+/// which of those are `string` temps, for `vm_drain_arg_temps`. A position
+/// past 63 sets `wide`, and the drain looks its temp up by name.
+#[derive(Clone, Copy, Default)]
+pub(super) struct VmArgTemps {
+    temps: u64,
+    strings: u64,
+    wide: bool,
+}
+
+impl VmArgTemps {
+    pub(super) fn any(self) -> bool {
+        self.temps != 0 || self.wide
+    }
+}
+
 impl Simulator {
     pub(super) fn class_value_param_names(&self, cname: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -4114,7 +4134,11 @@ impl Simulator {
             Box::new([])
         } else {
             use crate::ast::types::PortDirection;
-            let scalar = self.vm_writeback_scalar_positions(dclass, method);
+            let scalar: Vec<usize> = self
+                .vm_writeback_scalar_positions(dclass, method, 0)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect();
             let mut pos = Vec::new();
             for (i, port) in f.ports.iter().enumerate() {
                 if !pre.writeback_formals.iter().any(|n| n == &port.name.name) {
@@ -5308,12 +5332,16 @@ impl Simulator {
     /// string, enum or class-handle typed, no dimensions) — exactly the set
     /// the compiled CALLEE path now admits. Used by the VM's call handlers
     /// to bind those actuals as frame temps instead of constants so the
-    /// interpreter's write-back reaches the caller's arg registers.
+    /// interpreter's write-back reaches the caller's arg registers. Each
+    /// position carries whether its formal holds a `string` (directly,
+    /// through a typedef, or through a type parameter of `handle`'s
+    /// specialization; `handle` 0 resolves the active specialization).
     pub(super) fn vm_writeback_scalar_positions(
         &self,
         class_name: &str,
         method: &str,
-    ) -> Vec<usize> {
+        handle: usize,
+    ) -> Vec<(usize, bool)> {
         // §6.18, §8.23, §8.25.1: a class-scope receiver may be a typedef of
         // the class, a class type parameter or a `C#(..)` text; it names the
         // class the call itself dispatches to (`exec_class_scope_static_call`).
@@ -5337,25 +5365,50 @@ impl Simulator {
             if port.direction == PortDirection::Input || !port.dimensions.is_empty() {
                 continue;
             }
-            let is_type_param = match &port.data_type {
+            let type_param = match &port.data_type {
                 DataType::TypeReference {
                     name, dimensions, ..
-                } if dimensions.is_empty() => {
-                    self.module
+                } if dimensions.is_empty()
+                    && (self
+                        .module
                         .classes
                         .get(md.class.as_str())
                         .is_some_and(|cd| cd.type_param_names.contains(&name.name.name))
-                        || self.class_member_names().params.contains(&name.name.name)
+                        || self.class_member_names().params.contains(&name.name.name)) =>
+                {
+                    Some(name.name.name.as_str())
                 }
-                _ => false,
+                _ => None,
             };
-            let ok = self.typeref_names_class(&port.data_type)
-                || is_type_param
-                || Self::is_string_data_type(&port.data_type)
+            // §6.16, §13.5: a `string` formal written back to its actual
+            // keeps its whole text; the temp must not take the width of the
+            // value the actual held before the call.
+            let is_string = match type_param {
+                Some(tp) => {
+                    let bound = if handle != 0 {
+                        self.obj_type_param(handle, md.class.as_str(), tp)
+                    } else {
+                        self.resolve_type_param_binding(tp)
+                    };
+                    bound.is_some_and(|b| {
+                        let b = b.trim();
+                        b == "string"
+                            || self
+                                .module
+                                .typedef_types
+                                .get(b)
+                                .is_some_and(|dt| self.frame_formal_is_string(dt))
+                    })
+                }
+                None => self.frame_formal_is_string(&port.data_type),
+            };
+            let ok = is_string
+                || type_param.is_some()
+                || self.typeref_names_class(&port.data_type)
                 || self.enum_type_info(&port.data_type).is_some()
                 || self.scalar_formal_integral(&port.data_type).is_some();
             if ok {
-                pos.push(i);
+                pos.push((i, is_string));
             }
         }
         pos
@@ -5376,13 +5429,15 @@ impl Simulator {
         &mut self,
         class_name: &str,
         method: &str,
+        handle: usize,
         base: usize,
         n: usize,
-    ) -> (Vec<Expression>, bool) {
+    ) -> (Vec<Expression>, VmArgTemps) {
+        let mut temps = VmArgTemps::default();
         if n == 0 {
-            return (Vec::new(), false);
+            return (Vec::new(), temps);
         }
-        let pos = self.vm_writeback_scalar_positions(class_name, method);
+        let pos = self.vm_writeback_scalar_positions(class_name, method, handle);
         if pos.is_empty() || self.local_stack.is_empty() {
             let mut args = Vec::with_capacity(n);
             for i in 0..n {
@@ -5393,18 +5448,24 @@ impl Simulator {
                     .unwrap_or_else(|| Value::zero(32));
                 args.push(self.value_method_arg_expr(&v));
             }
-            return (args, false);
+            return (args, temps);
         }
         let mut args = Vec::with_capacity(n);
-        let mut any_temp = false;
         for i in 0..n {
             let v = self
                 .vm_regs
                 .get(base + i)
                 .cloned()
                 .unwrap_or_else(|| Value::zero(32));
-            if pos.contains(&i) {
-                let name = format!("\u{0}vmarg{i}");
+            if let Some(&(_, is_string)) = pos.iter().find(|(p, _)| *p == i) {
+                // §6.16, §13.5.2: a `string` temp is spelled apart so the
+                // write-back into it keeps the formal's whole text
+                // (`p_local_is_string`).
+                let name = if is_string {
+                    format!("\u{0}vmstr{i}")
+                } else {
+                    format!("\u{0}vmarg{i}")
+                };
                 let span = crate::ast::Span::dummy();
                 let expr = Expression::new(
                     ExprKind::Ident(HierarchicalIdentifier {
@@ -5425,14 +5486,19 @@ impl Simulator {
                 );
                 if let Some(fr) = self.local_stack.last_mut() {
                     fr.insert(name, v);
-                    any_temp = true;
+                    if i < 64 {
+                        temps.temps |= 1 << i;
+                        temps.strings |= u64::from(is_string) << i;
+                    } else {
+                        temps.wide = true;
+                    }
                     args.push(expr);
                     continue;
                 }
             }
             args.push(self.value_method_arg_expr(&v));
         }
-        (args, any_temp)
+        (args, temps)
     }
 
     /// class-perf row 2: after a VM call whose actuals included frame temps,
@@ -5440,13 +5506,28 @@ impl Simulator {
     /// can only come from the interpreter's non-input write-back — input
     /// formals are callee-frame locals and cannot touch the caller's temp)
     /// and remove the temps from the frame.
-    pub(super) fn vm_drain_arg_temps(&mut self, base: usize, n: usize) {
+    pub(super) fn vm_drain_arg_temps(&mut self, base: usize, n: usize, temps: VmArgTemps) {
         if self.local_stack.is_empty() {
             return;
         }
         for i in 0..n {
-            let name = format!("\u{0}vmarg{i}");
-            let picked = self.local_stack.last_mut().and_then(|fr| fr.remove(&name));
+            let string = if i < 64 {
+                if temps.temps & (1 << i) == 0 {
+                    continue;
+                }
+                temps.strings & (1 << i) != 0
+            } else {
+                false
+            };
+            let name = if string {
+                format!("\u{0}vmstr{i}")
+            } else {
+                format!("\u{0}vmarg{i}")
+            };
+            let picked = self.local_stack.last_mut().and_then(|fr| {
+                fr.remove(&name)
+                    .or_else(|| (i >= 64).then(|| fr.remove(&format!("\u{0}vmstr{i}")))?)
+            });
             if let Some(v) = picked {
                 if let Some(slot) = self.vm_regs.get_mut(base + i) {
                     *slot = v;

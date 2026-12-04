@@ -1,5 +1,6 @@
 //! Simulator bytecode runtime.
 
+use super::compiled_methods::VmArgTemps;
 use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
@@ -2145,7 +2146,7 @@ impl Simulator {
                         .get(handle)
                         .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
                     let (args, temps) = match callee_class {
-                        Some(cn) => self.vm_args_with_writeback(&cn, method, base, n),
+                        Some(cn) => self.vm_args_with_writeback(&cn, method, handle, base, n),
                         None => {
                             let mut a = Vec::with_capacity(n);
                             for i in 0..n {
@@ -2156,12 +2157,12 @@ impl Simulator {
                                     .unwrap_or_else(|| Value::zero(32));
                                 a.push(self.value_method_arg_expr(&v));
                             }
-                            (a, false)
+                            (a, VmArgTemps::default())
                         }
                     };
                     let result = self.exec_method_call(handle, method, &args);
-                    if temps {
-                        self.vm_drain_arg_temps(base, n);
+                    if temps.any() {
+                        self.vm_drain_arg_temps(base, n, temps);
                     }
                     self.vm_regs[*dest as usize] = result;
                     // class-perf collection-return: only a following
@@ -2191,7 +2192,8 @@ impl Simulator {
                     local_count += 1;
                     return local_count;
                 }
-                let (args, temps) = self.vm_args_with_writeback(start_class, method, base, n);
+                let (args, temps) =
+                    self.vm_args_with_writeback(start_class, method, handle, base, n);
                 let result = if handle == 0 {
                     // §8.23: a null receiver still has a legally callable
                     // STATIC target — a static method neither needs nor
@@ -2207,8 +2209,8 @@ impl Simulator {
                 } else {
                     self.exec_method_in_class_hierarchy(handle, start_class, method, &args)
                 };
-                if temps {
-                    self.vm_drain_arg_temps(base, n);
+                if temps.any() {
+                    self.vm_drain_arg_temps(base, n, temps);
                 }
                 self.vm_regs[*dest as usize] = result;
                 self.vm_ret_coll = self.pending_ret_collection.clone();
@@ -2349,22 +2351,23 @@ impl Simulator {
                 let v = if n == 0 && self.module.classes.contains_key(recv) {
                     self.vm_try_direct_static_call(recv, method, base, n)
                         .unwrap_or_else(|| {
-                            let (args, temps) = self.vm_args_with_writeback(recv, method, base, n);
+                            let (args, temps) =
+                                self.vm_args_with_writeback(recv, method, 0, base, n);
                             let v = self
                                 .exec_class_scope_static_call(recv, method, &args)
                                 .unwrap_or_else(|| Value::zero(32));
-                            if temps {
-                                self.vm_drain_arg_temps(base, n);
+                            if temps.any() {
+                                self.vm_drain_arg_temps(base, n, temps);
                             }
                             v
                         })
                 } else {
-                    let (args, temps) = self.vm_args_with_writeback(recv, method, base, n);
+                    let (args, temps) = self.vm_args_with_writeback(recv, method, 0, base, n);
                     let v = self
                         .exec_class_scope_static_call(recv, method, &args)
                         .unwrap_or_else(|| Value::zero(32));
-                    if temps {
-                        self.vm_drain_arg_temps(base, n);
+                    if temps.any() {
+                        self.vm_drain_arg_temps(base, n, temps);
                     }
                     v
                 };
@@ -2444,10 +2447,10 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
-                let (mut args, mut temps) = (Vec::with_capacity(n), false);
+                let (mut args, mut temps) = (Vec::with_capacity(n), VmArgTemps::default());
                 match callee_class {
                     Some(cn) => {
-                        let (a, t) = self.vm_args_with_writeback(&cn, method, base, n);
+                        let (a, t) = self.vm_args_with_writeback(&cn, method, handle, base, n);
                         args = a;
                         temps = t;
                     }
@@ -2543,8 +2546,8 @@ impl Simulator {
                         None => self.exec_method_call(handle, m, &args),
                     }
                 };
-                if temps {
-                    self.vm_drain_arg_temps(base, n);
+                if temps.any() {
+                    self.vm_drain_arg_temps(base, n, temps);
                 }
                 self.vm_regs[*dest as usize] = result;
                 // class-perf collection-return leak guard (see CallMethod).
