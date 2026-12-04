@@ -1522,3 +1522,5 @@ mod issue_1772_reproducers;
 mod compiled_method_class_scope_namesake;
 #[path = "classes/issue_1704_reproducers.rs"]
 mod issue_1704_reproducers;
+#[path = "classes/class_member_select_chain_namesake.rs"]
+mod class_member_select_chain_namesake;
