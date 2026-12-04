@@ -2535,15 +2535,25 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Compile an expression, returning the register holding the result.
     /// Returns None if the expression can't be compiled to bytecode.
-    /// class-perf method-mode: does `expr` (single-segment, rootless Ident)
-    /// name a CLASS-SCOPE entity the compiled path cannot model (shadowed
+    /// class-perf method-mode: does `expr` (single-segment, rootless Ident,
+    /// or a select chain rooted in one) name a CLASS-SCOPE entity the compiled path cannot model (shadowed
     /// member, static, localparam, array/struct member)? Locals and loadable
     /// bare members never match.
     pub(super) fn method_bares_to_shadowed(&self, expr: &Expression) -> bool {
         if !self.method_mode {
             return false;
         }
-        let ExprKind::Ident(h) = &expr.kind else {
+        // §7.4.5, §8.25, §23.9: the base of `g[1][0]` is itself a select;
+        // its root names the array. A class member array hides a same-named
+        // module array, whose flattened element the selects would resolve to.
+        let mut root = expr;
+        while let ExprKind::Index { expr: base, .. }
+        | ExprKind::RangeSelect { expr: base, .. }
+        | ExprKind::Paren(base) = &root.kind
+        {
+            root = base;
+        }
+        let ExprKind::Ident(h) = &root.kind else {
             return false;
         };
         if h.root.is_some() || h.path.len() != 1 {
