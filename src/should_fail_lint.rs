@@ -5488,6 +5488,16 @@ fn module_exprs<'a>(items: &'a [ModuleItem], f: &mut dyn FnMut(&'a Expression)) 
                     f(r);
                 }
             }
+            // §8.25.1: `int x = C::p;` — a bare `C::` on a parameterized class in a
+            // variable declaration's initializer is an illegal unspecialized
+            // scope reference, but no statement walk saw it.
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    if let Some(init) = &decl.init {
+                        f(init);
+                    }
+                }
+            }
             ModuleItem::InitialConstruct(i) => collect_stmt_exprs(&i.stmt, f),
             ModuleItem::AlwaysConstruct(a) => collect_stmt_exprs(&a.stmt, f),
             _ => {}

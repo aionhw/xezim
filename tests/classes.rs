@@ -1480,3 +1480,6 @@ mod extern_method_validation_1713;
 #[path = "classes/interface_class_legality_1713.rs"]
 mod interface_class_legality_1713;
 
+#[path = "classes/param_class_scope_17b_1713.rs"]
+mod param_class_scope_17b_1713;
+
