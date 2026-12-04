@@ -1277,6 +1277,27 @@ impl Simulator {
                             return v;
                         }
                     }
+                    // §8.25 / §10.9: a member of a struct-typed class VALUE
+                    // PARAMETER or class `localparam` that the elaborator
+                    // flattened into a single Ident — `LpClass::LP.Member`,
+                    // `alias1_t::Cfg.Member`, `Derived::Cfg.Member`,
+                    // `pkgF::LpCls::LP.Member`, `OuterLp::InnerLp::LP.Member`.
+                    // The whole-value read of the same shape (`LpClass::LP`)
+                    // already works; without this the projection falls through
+                    // to the object-handle fallback and reads 0 or x.
+                    if hier.path.len() >= 3 && hier.path.iter().all(|s| s.selects.is_empty()) {
+                        let n = hier.path.len();
+                        let mut h2 = hier.clone();
+                        h2.path.truncate(n - 1);
+                        h2.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                        h2.cached_resolved_name = crate::ast::cache::NameCache::new();
+                        let base = Expression::new(ExprKind::Ident(h2), hier.span);
+                        if let Some(v) =
+                            self.class_param_struct_member(&base, &hier.path[n - 1].name)
+                        {
+                            return v;
+                        }
+                    }
                     if hier.path.len() == 2 {
                         let prop = &hier.path[1].name.name;
                         // §8.25: the leading segment may be a class TYPE

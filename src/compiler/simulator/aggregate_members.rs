@@ -1681,6 +1681,465 @@ impl Simulator {
         }
         (total > 0).then_some((off, w, total))
     }
+    /// §8.25: the class in `start`'s inheritance chain that declares `name`
+    /// as a header VALUE parameter or a class-body `localparam` (`param_order`
+    /// / `param_defaults`), or `None`.
+    ///
+    /// A static PROPERTY (`multi_class::sp`) is deliberately NOT matched:
+    /// those already have a working, storage-backed read path, and taking
+    /// them over here would add risk without fixing anything.
+    fn class_declares_class_param(&self, start: &str, name: &str) -> Option<String> {
+        let mut cur: Option<String> = Some(start.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                return None;
+            }
+            let cd = self.module.classes.get(&cn)?;
+            // A TYPE parameter is a type, not a value — never project it.
+            if cd.type_param_names.iter().any(|t| t == name) {
+                return None;
+            }
+            if cd.param_order.iter().any(|p| p == name)
+                || cd.param_defaults.iter().any(|(n, _)| n == name)
+            {
+                return Some(cn);
+            }
+            cur = cd
+                .extends
+                .as_deref()
+                .map(|e| e.split('#').next().unwrap_or(e).to_string());
+        }
+        None
+    }
+
+    /// The type a class-scope value parameter / class `localparam` is
+    /// declared with, as registered on the declaring class.
+    ///
+    /// A header parameter (`class C #(parameter cfg_t Cfg)`) and an unpacked
+    /// array localparam both land in `property_types`; a SCALAR class-body
+    /// `localparam cfg_t LP = '{...};` does not — the elaborator records it
+    /// only as a const `Signal`, whose `type_name` is the declared typedef
+    /// name (`get_type_name` keeps it for a `TypeReference`). Fall back to
+    /// that so the struct gate sees the declaration.
+    pub(super) fn class_param_decl_type(&self, decl_class: &str, name: &str) -> Option<DataType> {
+        let cd = self.module.classes.get(decl_class)?;
+        if let Some(dt) = cd.property_types.get(name) {
+            return Some(dt.clone());
+        }
+        let tn = cd.properties.get(name).and_then(|s| s.type_name.as_ref())?;
+        self.module.typedef_types.get(tn.as_str()).cloned()
+    }
+
+    /// True when a class-scope value parameter / `localparam` is declared with
+    /// a packed struct or union type — the shape whose members are bit slices
+    /// of the whole value.
+    pub(super) fn class_param_decl_is_struct(&self, decl_class: &str, name: &str) -> bool {
+        self.class_param_decl_type(decl_class, name)
+            .is_some_and(|dt| {
+                matches!(
+                    Self::resolve_type_ref(&dt, &self.module.typedef_types),
+                    DataType::Struct(_)
+                )
+            })
+    }
+
+    /// §8.25 / §10.9: project the member chain `chain` (outermost first) out
+    /// of the value `whole` held by a struct/union-typed class parameter.
+    ///
+    /// Each level descends at its member's offset in its own layout — every
+    /// member of a packed UNION aliases offset 0 (§7.3.1), and the LAST
+    /// member of a struct sits at the LSB (§7.2.1). An UNPACKED struct is
+    /// stored the same way here: one integral value, one field per member
+    /// (§7.2), which is exactly what the whole-value read already returns.
+    fn project_class_param_struct(
+        &self,
+        whole: &Value,
+        su: &crate::ast::types::StructUnionType,
+        chain: &[&str],
+        value_params: &[(String, Value)],
+    ) -> Option<Value> {
+        let mut level = std::borrow::Cow::Borrowed(su);
+        let mut off = 0u32;
+        let mut w = 0u32;
+        let mut leaf_dt: Option<DataType> = None;
+        let last = chain.len().checked_sub(1)?;
+        for (k, name) in chain.iter().enumerate() {
+            let layout = if value_params.is_empty() {
+                self.packed_agg_layout(&level)
+            } else {
+                let map: HashMap<String, Value> = value_params.iter().cloned().collect();
+                let params = super::elaborate::ParamEnv::Overlay {
+                    base: &map,
+                    top: &self.module.parameters,
+                };
+                self.packed_agg_layout_with(&level, &params)
+            };
+            let &(_, mo, mw) = layout.0.iter().find(|f| f.0 == *name)?;
+            off += mo;
+            w = mw;
+            let (dt, dims) = Self::struct_member_decl_ref(&level, name)?;
+            if k == last {
+                leaf_dt = Some(dt.clone());
+            } else {
+                // Only a packed aggregate below the current level stays a
+                // bit slice; anything else leaves this fast path.
+                if !dims.is_empty() {
+                    return None;
+                }
+                let inner = self.packed_struct_with_dims(dt)?;
+                if !inner.dimensions.is_empty() || Self::spreads_member_wise(&inner) {
+                    return None;
+                }
+                level = std::borrow::Cow::Owned(inner.into_owned());
+            }
+        }
+        if off as usize >= whole.width as usize {
+            return None;
+        }
+        // The whole value can be NARROWER than the declared type when the
+        // const-evaluator that folded the initial value sized a member
+        // differently (a `time` field, whose 64 bits a header-parameter fold
+        // truncates to 32). The field's low bits still sit at `off`, so clamp
+        // the slice to the value rather than giving up on the projection.
+        let hi = (off + w - 1).min(whole.width.saturating_sub(1));
+        let mut out = whole.range_select(hi as usize, off as usize);
+        let leaf_dt = leaf_dt?;
+        let resolved = Self::resolve_type_ref_borrowed(&leaf_dt, &self.module.typedef_types);
+        // §7.2 / §7.3: a `real` member holds its IEEE-754 bits, so the slice
+        // must be taken back to a real (`$bitstoreal`).
+        if matches!(
+            resolved,
+            DataType::Real { kind, .. }
+                if !matches!(kind, crate::ast::types::RealType::ShortReal)
+        ) && w == 64
+        {
+            return Some(Self::union_real_read(out));
+        }
+        // §7.2.1: slices of the parent are unsigned bit patterns — re-stamp
+        // the member's own declared signedness.
+        if super::elaborate::is_type_signed_resolved(&leaf_dt, &self.module.typedef_types) {
+            out.is_signed = true;
+        }
+        Some(out)
+    }
+
+    /// §8.25 / §10.9: `C::get_cfg().Member` — a member select off the value
+    /// returned by a class-scope, no-argument static FUNCTION whose return
+    /// type is a packed struct. The call itself already reads correctly; the
+    /// projection off its result fell through to the object-handle path, which
+    /// interprets the returned packed bits as a heap handle. None unless the
+    /// prefix resolves to a class, the name is a parameterless static method,
+    /// and its return type is a packed struct or union.
+    fn class_static_fn_struct_member(
+        &mut self,
+        prefix: &str,
+        fname: &str,
+        member: &crate::ast::Identifier,
+    ) -> Option<Value> {
+        let (base_cls, _sig) = self.resolve_class_scope_prefix(prefix)?;
+        let origin = self.class_origin(&base_cls).to_string();
+        if !self.is_static_method(&origin, fname) {
+            return None;
+        }
+        let rt = self
+            .module
+            .classes
+            .get(&origin)
+            .and_then(|cd| cd.methods.get(fname))
+            .and_then(|m| match &m.kind {
+                crate::ast::decl::ClassMethodKind::Function(f) if f.ports.is_empty() => {
+                    Some(f.return_type.clone())
+                }
+                _ => None,
+            })?;
+        let su = self.packed_struct_with_dims(&rt)?.into_owned();
+        if Self::spreads_member_wise(&su) {
+            return None;
+        }
+        let whole = self.exec_static_method(&origin, fname, &[])?;
+        self.project_class_param_struct(&whole, &su, &[member.name.as_str()], &[])
+    }
+
+    /// §8.25 / §10.9: member select off a struct/union-typed class VALUE
+    /// PARAMETER or class `localparam` read through class-scope resolution.
+    ///
+    /// The whole-value read (`C#()::Cfg`) has always been bit-exact; the
+    /// projection off it had no arm, so `Cfg.Member` fell through to the
+    /// terminal fallback of `eval_expr_member_access`, which evaluates the
+    /// base and reads its BITS as a heap handle — `0` when no object lives
+    /// at that index, an UNRELATED object's property when one does.
+    ///
+    /// Every spelling that reaches the interpreter is handled: the qualified
+    /// `C#(args)::Cfg.M` / `C::Cfg.M` / `pkg::C::Cfg.M` /
+    /// `Outer::Inner::Cfg.M` / `alias_t::Cfg.M` / `Derived::Cfg.M` (declared
+    /// in a base) forms, the class-`localparam` forms, the bare `Cfg.M`
+    /// inside a static or instance method, and `this` / `super`. A member
+    /// chain recurses through nested packed aggregates and aliases packed
+    /// union members; an unpacked element select (`Cfg[i].M`) reads the
+    /// materialized parameter-array cell first.
+    pub(super) fn class_param_struct_member(
+        &mut self,
+        expr: &Expression,
+        member: &crate::ast::Identifier,
+    ) -> Option<Value> {
+        // ---- 0. `C::get_cfg().Member`: a class-scope, no-argument STATIC
+        // FUNCTION whose return type is a packed struct. The call is the
+        // receiver; run it once and slice the member out of what it returns.
+        // Nothing under the peel can name a function as a parameter, so the
+        // shape is unambiguous.
+        if let ExprKind::Call { func, args } = &expr.kind {
+            if args.is_empty() {
+                if let ExprKind::Ident(h) = &func.kind {
+                    if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) {
+                        let n = h.path.len();
+                        let prefix = h.path[..n - 1]
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
+                        if let Some(v) = self.class_static_fn_struct_member(
+                            &prefix,
+                            h.path[n - 1].name.name.as_str(),
+                            member,
+                        ) {
+                            return Some(v);
+                        }
+                    }
+                }
+            }
+        }
+        // ---- 1. Peel the receiver into a flat name chain, remembering an
+        // unpacked element select (`Cfg[i].M`) and a `this` root.
+        let mut below: Vec<String> = Vec::new();
+        let mut sel: Option<(Expression, Expression)> = None;
+        let mut names: Vec<String> = Vec::new();
+        let mut root_this = false;
+        {
+            let mut cur: &Expression = expr;
+            let mut depth = 0;
+            loop {
+                depth += 1;
+                if depth > 32 {
+                    return None;
+                }
+                match &cur.kind {
+                    ExprKind::Paren(b) => cur = b,
+                    // The `#(...)` is recovered from the whole expression
+                    // below, exactly as the array-constant arm does.
+                    ExprKind::Specialization { base, .. } => cur = base,
+                    ExprKind::MemberAccess { expr: e, member: m } => {
+                        below.push(m.name.clone());
+                        cur = e;
+                    }
+                    ExprKind::Index { expr: e, index } if sel.is_none() => {
+                        // Keep the expression UNDER the select — that is the
+                        // one whose last segment is the parameter name, which
+                        // is what `class_param_array_element` expects.
+                        sel = Some(((**e).clone(), (**index).clone()));
+                        cur = e;
+                    }
+                    ExprKind::This => {
+                        root_this = true;
+                        break;
+                    }
+                    ExprKind::Ident(h) => {
+                        if h.path.iter().any(|s| !s.selects.is_empty()) {
+                            return None;
+                        }
+                        names = h.path.iter().map(|s| s.name.name.clone()).collect();
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        below.reverse();
+        let mut chain: Vec<String> = names;
+        chain.extend(below);
+        if chain.is_empty() && !root_this {
+            return None;
+        }
+        // `super.Cfg.M`: the scope is the base class the enclosing class
+        // extends, so spell it that way and let the qualified path resolve it.
+        if chain.first().map(|s| s.as_str()) == Some("super") {
+            let parent = self
+                .class_context_stack
+                .last()
+                .cloned()
+                .flatten()
+                .and_then(|c| {
+                    self.module
+                        .classes
+                        .get(&c)
+                        .and_then(|cd| cd.extends.clone())
+                })
+                .map(|e| e.split('#').next().unwrap_or(e.as_str()).to_string())?;
+            chain[0] = parent;
+        }
+        let mut full: Vec<&str> = chain.iter().map(String::as_str).collect();
+        full.push(member.name.as_str());
+        if full.len() < 2 {
+            return None;
+        }
+        // ---- 2. Locate the parameter: the deepest name the class-scope
+        // prefix resolution can reach, longest prefix first (so a nested
+        // `Outer::Inner::Cfg` prefers the scoped key while a package-qualified
+        // `pkg::Cls::Cfg` falls through to the bare class).
+        if Self::expr_has_specialization(expr) {
+            let saved = self.current_spec.clone();
+            if let Some((b, s)) =
+                self.resolve_call_spec_params(Self::extract_call_spec(expr), &saved)
+            {
+                // Materialize the override's statics first, so the whole-value
+                // read below sees the specialization's own cell rather than the
+                // shared elaborated default.
+                self.ensure_spec_statics(&b, &s);
+            }
+        }
+        let mut hit: Option<(usize, String, String, Option<String>)> = None;
+        'split: for p in (1..full.len()).rev() {
+            for k in 0..p {
+                let prefix = full[k..p].join("::");
+                let Some((base_cls, sig)) = self.resolve_class_scope_prefix(&prefix) else {
+                    continue;
+                };
+                // A typedef alias may name a SPECIALIZATION entry
+                // (`parameterized_class#(12)`) rather than the declared class;
+                // the parameter table lives on the origin.
+                let origin = self.class_origin(&base_cls).to_string();
+                if let Some(decl) = self.class_declares_class_param(&origin, full[p]) {
+                    hit = Some((
+                        p,
+                        decl,
+                        prefix,
+                        sig.or_else(|| {
+                            if origin != base_cls {
+                                base_cls.split_once("#()").map(|(_, s)| s.to_string())
+                            } else {
+                                None
+                            }
+                        }),
+                    ));
+                    break 'split;
+                }
+            }
+        }
+        let (p, decl_class, prefix, leaf_sig) = match hit {
+            Some(h) => h,
+            // ---- 3. Bare spelling: the enclosing class is the scope.
+            None => {
+                let leaf = full[0];
+                // §23.9: a method local or formal shadows the parameter, and
+                // so does a live object property — leave those alone.
+                if self.local_stack.last().is_some_and(|f| {
+                    f.contains_key(leaf) || f.contains_key(&format!("\u{1}array_formal:{leaf}"))
+                }) || self.dyn_name_lookup(leaf).is_some()
+                {
+                    return None;
+                }
+                let cls = match self.class_context_stack.last().cloned().flatten() {
+                    Some(c) => c,
+                    None => return None,
+                };
+                let decl = match self.class_declares_class_param(&cls, leaf) {
+                    Some(d) => d,
+                    None => return None,
+                };
+                (0usize, decl, cls, None)
+            }
+        };
+        let leaf = full[p];
+        let subchain: Vec<&str> = full[p + 1..].to_vec();
+        if subchain.is_empty() {
+            return None;
+        }
+
+        // ---- 4. The declared struct type gates the whole arm: anything not
+        // a struct/union keeps its existing behaviour untouched.
+        let decl_dt = match self.class_param_decl_type(&decl_class, leaf) {
+            Some(dt) => dt,
+            None => return None,
+        };
+        let su = match Self::resolve_type_ref(&decl_dt, &self.module.typedef_types) {
+            DataType::Struct(su) => su,
+            _ => return None,
+        };
+
+        // ---- 5. The whole value, read with the right specialization active.
+        let plain = if p > 0 {
+            self.class_scope_member_value(&prefix, leaf)
+        } else {
+            // Bare spelling inside an instance method: the parameter belongs to
+            // the INSTANCE's specialization, exactly what the unqualified read
+            // of the same name resolves to.
+            match self.this_stack.last().copied().flatten().and_then(|h| {
+                self.instance_value_params(h)
+                    .into_iter()
+                    .find(|(n, _)| n == leaf)
+                    .map(|(_, v)| v)
+            }) {
+                Some(v) => Some(v),
+                None => match self.active_spec_param_value(&prefix, leaf) {
+                    Some(v) => Some(v),
+                    None => self.class_static_get(&prefix, leaf),
+                },
+            }
+        };
+        let mut whole = match plain {
+            Some(v) => v,
+            // Declared in an ANCESTOR the prefix merely extends (`Derived::Cfg`
+            // with `Cfg` a parameter of `Base`): the subclass owns no cell, so
+            // read through the declaring class with the ANCESTOR's own
+            // specialization active — the extends arguments map the leaf's
+            // actuals onto it (§8.25), and a non-parameterized leaf takes the
+            // declaring class's default specialization.
+            None if p > 0 => {
+                let base_cls = self
+                    .resolve_class_scope_prefix(&prefix)
+                    .map(|(b, _)| self.class_origin(&b).to_string())
+                    .unwrap_or_else(|| prefix.clone());
+                if base_cls == decl_class {
+                    return None;
+                }
+                let asig = leaf_sig
+                    .as_deref()
+                    .and_then(|s| self.ancestor_spec(&base_cls, s, &decl_class))
+                    .unwrap_or_default();
+                let saved =
+                    std::mem::replace(&mut self.current_spec, Some((decl_class.clone(), asig)));
+                self.class_context_stack.push(Some(decl_class.to_string()));
+                self.this_stack.push(None);
+                let v = self.class_static_get(&decl_class, leaf);
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                self.current_spec = saved;
+                v?
+            }
+            None => return None,
+        };
+
+        // An unpacked element select reads the materialized parameter-array
+        // cell first, and the member is projected out of the ELEMENT.
+        if let Some((base_expr, index)) = &sel {
+            whole = self.class_param_array_element(base_expr, index)?;
+        }
+
+        // Inside a method, member widths may be sized by the class's own
+        // value parameters — lay the object's binding under the struct.
+        let value_params = if p == 0 && !root_this {
+            self.this_stack
+                .last()
+                .copied()
+                .flatten()
+                .map(|h| self.instance_value_params(h))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.project_class_param_struct(&whole, &su, &subchain, &value_params)
+    }
 
     /// §18.4: resolve `e` — `<agg_prop>.<member>` on a class object, in either
     /// Append a member segment to an expression: `obj.prop` -> `obj.prop.m`

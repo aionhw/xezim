@@ -348,6 +348,16 @@ impl Simulator {
         {
             return v;
         }
+        // §8.25 / §10.9: a member of a struct-typed class VALUE PARAMETER or
+        // class `localparam` read through class-scope resolution
+        // (`C#()::Cfg.Member`, `pkg::C::LP.Member`, bare `Cfg.Member` in a
+        // method, `this.Cfg.Member`). The whole-value read is already exact;
+        // without this arm the projection falls to the terminal fallback,
+        // which reads the packed value's BITS as a heap handle and returns 0
+        // — or an unrelated object's property when one lives at that index.
+        if let Some(v) = self.class_param_struct_member(expr, member) {
+            return v;
+        }
         if let ExprKind::Ident(h) = &expr.kind {
             // §26.3: the same shape with a PACKAGE base — `pkg::MEMBER`.
             // The elaborator only collapses `MemberAccess` into a
