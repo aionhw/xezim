@@ -1489,3 +1489,6 @@ mod param_class_required_17a_1713;
 #[path = "classes/param_class_extends_type_17d_1713.rs"]
 mod param_class_extends_type_17d_1713;
 
+#[path = "classes/param_class_distinct_spec_17c_1713.rs"]
+mod param_class_distinct_spec_17c_1713;
+

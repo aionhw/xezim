@@ -222,6 +222,34 @@ impl Ty {
     }
 }
 
+/// Separator between a class's base name and its `#(...)` specialization
+/// signature in a tagged `Ty::Class` (§8.25). Distinct specializations of
+/// one class are distinct handle types for assignment (§8.25 / §8.15). The
+/// separator cannot occur in an SV identifier.
+const SPEC_TAG: &str = "#<";
+
+/// Strip a `#(...)`-style specialization suffix from a class type name
+/// (`C#<1>` → `C`); bare names pass through unchanged (§8.25).
+fn class_base(n: &str) -> &str {
+    match n.find(SPEC_TAG) {
+        Some(i) => &n[..i],
+        None => n,
+    }
+}
+
+/// `n` names a DIFFERENT EXPLICIT `#(...)` specialization of the same base
+/// class (the LHS target `n` carries a specialization tag).
+fn is_tagged_class(n: &str) -> bool {
+    n.contains(SPEC_TAG)
+}
+
+/// The specialization signature text a tagged `C#<...>` carries (`C#<1>` →
+/// `Some("1")`); `None` for a bare (un-specialized) class name.
+fn class_tag_sig(n: &str) -> Option<&str> {
+    let i = n.find(SPEC_TAG)?;
+    n[i + SPEC_TAG.len()..].strip_suffix('>')
+}
+
 /// Wrap `base` in unpacked dimensions (outermost first).
 fn with_dims(base: Ty, dims: &[UnpackedDimension]) -> Ty {
     if dims.is_empty() || base == Ty::Unknown {
@@ -355,6 +383,16 @@ struct ClassParam {
     /// / §6.20.2). A parameter with no default is *required* — a bare use of
     /// the parameterized class without `#(...)` override is illegal.
     has_default: bool,
+    /// The declared default, used to resolve a bare (un-specialized) `C`
+    /// handle to its default specialization when checking §8.25 assignment
+    /// compatibility.
+    default: Option<ParamDefault>,
+}
+
+#[derive(Clone)]
+enum ParamDefault {
+    Data(Box<Expression>),
+    Type(Box<DataType>),
 }
 
 #[derive(Default)]
@@ -533,11 +571,11 @@ impl<'a> Ck<'a> {
     }
 
     fn is_class_name(&self, n: &str) -> bool {
-        self.env.class_names.get(n) == Some(&1)
+        self.env.class_names.get(class_base(n)) == Some(&1)
     }
 
     fn class(&self, n: &str) -> Option<&Rc<ClassInfo>> {
-        self.env.classes.get(n).and_then(|c| c.as_ref())
+        self.env.classes.get(class_base(n)).and_then(|c| c.as_ref())
     }
 
     // ---- types -------------------------------------------------------------
@@ -687,8 +725,16 @@ impl<'a> Ck<'a> {
                     Ty::Unknown
                 };
                 if !type_args.is_empty() {
-                    return match base {
-                        Ty::Class(_) if dimensions.is_empty() => base,
+                    // §8.25: a specialized class name is a distinct handle
+                    // type. Tag it with its `#(...)` argument signature so
+                    // assigning between distinct specializations is flagged;
+                    // `class()`/`class_base()` strip the tag for lookup.
+                    return match &base {
+                        Ty::Class(cn) if dimensions.is_empty() && !is_tagged_class(cn) => {
+                            Ty::Class(
+                                format!("{cn}{SPEC_TAG}{}>", self.spec_sig(type_args)).into(),
+                            )
+                        }
                         _ => Ty::Unknown,
                     };
                 }
@@ -1472,6 +1518,7 @@ impl<'a> Ck<'a> {
                             name: a.name.name.clone(),
                             is_type: false,
                             has_default: a.init.is_some(),
+                            default: a.init.as_ref().map(|e| ParamDefault::Data(Box::new(e.clone()))),
                         })
                         .collect::<Vec<_>>(),
                     ParameterKind::Type { assignments } => assignments
@@ -1480,6 +1527,7 @@ impl<'a> Ck<'a> {
                             name: a.name.name.clone(),
                             is_type: true,
                             has_default: a.init.is_some(),
+                            default: a.init.as_ref().map(|d| ParamDefault::Type(Box::new(d.clone()))),
                         })
                         .collect(),
                 })
@@ -1667,6 +1715,135 @@ impl<'a> Ck<'a> {
             .is_some_and(|ci| ci.params.iter().any(|p| p.name == n))
     }
 
+    /// §8.25: canonical text signature of a `#(...)` specialization's
+    /// arguments, used to tag a `Ty::Class` so distinct specializations of
+    /// one class are distinct handle types. Same concrete specs must render
+    /// identically (so `C#(1)` at every use site tags as `C#<1>`); the
+    /// renderer is value/text based, never span based.
+    fn spec_sig(&self, args: &[Expression]) -> String {
+        args.iter()
+            .map(|a| self.expr_sig(a))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn expr_sig(&self, e: &Expression) -> String {
+        match &e.kind {
+            ExprKind::Number(n) => self.num_sig(n),
+            ExprKind::StringLiteral(s) => format!("\"{s}\""),
+            ExprKind::Ident(h) => {
+                let mut s = String::new();
+                for seg in &h.path {
+                    s.push_str(&seg.name.name);
+                }
+                s
+            }
+            ExprKind::TypeLiteral(dt) => self.datatype_sig(dt),
+            ExprKind::NamedArg { name, expr: Some(v) } => {
+                format!(".{}({})", name.name, self.expr_sig(v))
+            }
+            ExprKind::NamedArg { .. } => "?".into(),
+            ExprKind::Unary { op, operand } => {
+                format!("{op:?}{}", self.expr_sig(operand))
+            }
+            ExprKind::Binary { op, left, right } => format!(
+                "{} {op:?} {}",
+                self.expr_sig(left),
+                self.expr_sig(right)
+            ),
+            ExprKind::Paren(i) => format!("({})", self.expr_sig(i)),
+            _ => "?".into(),
+        }
+    }
+
+    fn num_sig(&self, n: &NumberLiteral) -> String {
+        match n {
+            NumberLiteral::Integer { value, size, .. } => match size {
+                Some(sz) => format!("{sz}'{value}"),
+                None => value.clone(),
+            },
+            NumberLiteral::Real(v) | NumberLiteral::Time(v) => format!("{v}"),
+            NumberLiteral::UnbasedUnsized(c) => c.to_string(),
+        }
+    }
+
+    fn datatype_sig(&self, dt: &DataType) -> String {
+        match dt {
+            DataType::IntegerVector {
+                kind,
+                signing,
+                dimensions,
+                ..
+            } => {
+                let mut s = format!("{kind:?}").to_lowercase();
+                if let Some(sg) = signing {
+                    s.push_str(&format!("{sg:?}").to_lowercase());
+                }
+                let _ = dimensions;
+                s
+            }
+            DataType::IntegerAtom { kind, signing, .. } => {
+                let mut s = format!("{kind:?}").to_lowercase();
+                if let Some(sg) = signing {
+                    s.push_str(&format!("{sg:?}").to_lowercase());
+                }
+                s
+            }
+            DataType::Real { kind, .. } => format!("{kind:?}").to_lowercase(),
+            DataType::Simple { kind, .. } => format!("{kind:?}").to_lowercase(),
+            DataType::TypeReference {
+                name, type_args, ..
+            } => {
+                let mut s = String::new();
+                for sc in &name.scopes {
+                    s.push_str(&sc.name.name);
+                    if !sc.type_args.is_empty() {
+                        s.push_str(&format!("{SPEC_TAG}{}", self.spec_sig(&sc.type_args)));
+                    }
+                    s.push_str("::");
+                }
+                s.push_str(&name.name.name);
+                if !type_args.is_empty() {
+                    s.push_str(&format!("{SPEC_TAG}{}", self.spec_sig(type_args)));
+                }
+                s
+            }
+            DataType::Void(_) => "void".into(),
+            DataType::Struct(_) => "struct".into(),
+            DataType::Enum(_) => "enum".into(),
+            DataType::Implicit { .. } => "implicit".into(),
+            DataType::Interface {
+                name, modport, ..
+            } => {
+                let mut s = name.name.clone();
+                if let Some(m) = modport {
+                    s.push_str(&format!(".{}", m.name));
+                }
+                s
+            }
+        }
+    }
+
+    /// The `#(...)` specialization signature a BARE (un-specialized) `C`
+    /// handle defaults to (§8.25: a bare `C` is `C#(defaults)`). `None` when
+    /// any header parameter lacks a renderable default (a required parameter
+    /// — illegal as a bare type anyway, cf. item 17a — or a complex default).
+    fn default_class_sig(&self, base: &str) -> Option<String> {
+        let ci = self.class(base)?;
+        let mut parts = Vec::new();
+        for p in &ci.params {
+            if !p.has_default {
+                return None;
+            }
+            match &p.default {
+                Some(ParamDefault::Data(e)) => parts.push(self.expr_sig(e)),
+                Some(ParamDefault::Type(dt)) => parts.push(self.datatype_sig(dt)),
+                None => return None,
+            }
+        }
+        Some(parts.join(","))
+    }
+
     /// The base identifier a `#(...)` type argument names (`int`, `Parent`,
     /// or `Parent#(8)` → `Parent`). Returns `None` for a non-ident argument.
     fn type_arg_leaf(&self, arg: &Expression) -> Option<String> {
@@ -1808,10 +1985,11 @@ impl<'a> Ck<'a> {
             return None;
         }
         let chain = self.class_chain_any(sub)?;
-        let sup_short = sup.rsplit("::").next();
+        let sup_short = class_base(sup).rsplit("::").next();
         for (c, _) in &chain {
-            if c == sup
-                || (sup_short.is_some_and(|s| c.rsplit("::").next() == Some(s))
+            let cb = class_base(c);
+            if cb == class_base(sup)
+                || (sup_short.is_some_and(|s| cb.rsplit("::").next() == Some(s))
                     && self.is_class_name(sup_short.unwrap()))
             {
                 return Some(true);
@@ -2580,10 +2758,45 @@ impl<'a> Ck<'a> {
                 _ => None,
             },
             Ty::Class(a) => match rt {
-                Ty::Class(b) if self.derives(b, a) == Some(false) => Some(format!(
-                    "class {b} is not {a} or a class derived from it; a base-class handle \
-                     needs $cast (IEEE 1800-2017 §8.15)"
-                )),
+                Ty::Class(b) => {
+                    if a == b {
+                        // Identical base and specialization tag (or both bare).
+                        None
+                    } else if class_base(a) == class_base(b) {
+                        // Same base class, different effective specialization.
+                        // §8.25: a bare `C` handle is the DEFAULT specialization
+                        // (`C#(1)` when `C #(int W = 1)`), so a bare `C` and a
+                        // `C#(2)` handle have DIFFERENT types. Assigning between
+                        // them needs $cast. An unrenderable default (complex type
+                        // or a required parameter) fails open (accepts).
+                        let sa = class_tag_sig(a)
+                            .map(|s| s.to_string())
+                            .or_else(|| self.default_class_sig(class_base(a)));
+                        let sb = class_tag_sig(b)
+                            .map(|s| s.to_string())
+                            .or_else(|| self.default_class_sig(class_base(b)));
+                        match (sa, sb) {
+                            (Some(x), Some(y)) if x != y => {
+                                let ba = class_base(a);
+                                Some(format!(
+                                    "class {ba}#({x}) cannot be assigned from class \
+                                     {ba}#({y}); distinct specializations of a parameterized \
+                                     class need $cast (IEEE 1800-2017 §8.15)"
+                                ))
+                            }
+                            _ => None,
+                        }
+                    } else if self.derives(b, a) == Some(false) {
+                        Some(format!(
+                            "class {} is not {} or a class derived from it; a base-class handle \
+                             needs $cast (IEEE 1800-2017 §8.15)",
+                            class_base(b),
+                            class_base(a)
+                        ))
+                    } else {
+                        None
+                    }
+                }
                 _ => None,
             },
             Ty::Unpacked { dims: ld, elem: le } => match rt {
