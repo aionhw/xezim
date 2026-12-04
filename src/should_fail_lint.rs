@@ -6838,7 +6838,12 @@ struct UndeclaredTypeFinder<'a> {
     class_own_types: HashMap<String, HashSet<String>>,
     /// Per-class base class short name (last `::` segment of `extends`).
     extends_map: HashMap<String, Option<String>>,
-    /// typedef names visible unqualified per class = own + `extends` closure.
+    /// Per-class immediate *enclosing* (lexically containing) class name.
+    /// A nested class sees its enclosing classes' typedefs unqualified
+    /// (§8.13 class scoping), so `visible_types` must also follow these edges.
+    enclosing_map: HashMap<String, Option<String>>,
+    /// typedef names visible unqualified per class = own + `extends` closure
+    /// + enclosing classes' own/`extends` typedefs (recursively).
     visible_types: HashMap<String, HashSet<String>>,
     /// The class body currently being walked (unqualified reference scope).
     cur_class: Option<String>,
@@ -6875,8 +6880,11 @@ impl<'a> UndeclaredTypeFinder<'a> {
             || self.elab.forward_typedef_names.contains(n)
     }
 
-    /// After collecting all classes' own typedefs and `extends` edges, compute
-    /// the transitive closure of typedefs visible unqualified in each class.
+    /// After collecting all classes' own typedefs, `extends` edges and
+    /// enclosing-class edges, compute the transitive closure of typedefs
+    /// visible unqualified in each class: its own typedefs, its `extends`
+    /// ancestors' typedefs, and — for a nested class — the typedefs visible
+    /// in each enclosing class (own + `extends` closure, recursively).
     fn compute_visible_types(&mut self) {
         use std::collections::HashSet;
         // Include classes that declare no typedefs of their own but can be
@@ -6886,11 +6894,14 @@ impl<'a> UndeclaredTypeFinder<'a> {
             .extends_map
             .keys()
             .chain(self.class_own_types.keys())
+            .chain(self.enclosing_map.keys())
             .cloned()
             .collect();
         for c in &all {
             let mut acc = HashSet::new();
             let mut seen = HashSet::new();
+            // Walk the enclosing-class chain; at each level, also walk that
+            // class's `extends` ancestor chain.
             let mut cur = Some(c.clone());
             while let Some(k) = cur {
                 if !seen.insert(k.clone()) {
@@ -6899,7 +6910,17 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 if let Some(own) = self.class_own_types.get(&k) {
                     acc.extend(own.iter().cloned());
                 }
-                cur = self.extends_map.get(&k).and_then(|b| b.clone());
+                let mut ex = self.extends_map.get(&k).and_then(|b| b.clone());
+                while let Some(e) = ex {
+                    if let Some(own) = self.class_own_types.get(&e) {
+                        acc.extend(own.iter().cloned());
+                    }
+                    if !seen.insert(e.clone()) {
+                        break;
+                    }
+                    ex = self.extends_map.get(&e).and_then(|b| b.clone());
+                }
+                cur = self.enclosing_map.get(&k).and_then(|p| p.clone());
             }
             self.visible_types.insert(c.clone(), acc);
         }
@@ -7087,7 +7108,13 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         self.data_type(&td.data_type, &td.name.name);
                     }
                 }
-                ClassItem::Class(inner) => self.class(inner),
+                ClassItem::Class(inner) => {
+                    if self.collecting {
+                        self.enclosing_map
+                            .insert(inner.name.name.clone(), self.cur_class.clone());
+                    }
+                    self.class(inner);
+                }
                 ClassItem::Covergroup(cg) => self.covergroup(cg),
                 _ => {}
             }
@@ -7196,6 +7223,7 @@ fn check_undeclared_type_names(
         class_member_types: HashSet::new(),
         class_own_types: HashMap::new(),
         extends_map: HashMap::new(),
+        enclosing_map: HashMap::new(),
         visible_types: HashMap::new(),
         cur_class: None,
     };
