@@ -1516,3 +1516,5 @@ mod issue_1763_reproducers;
 mod issue_1766_reproducers;
 #[path = "classes/issue_1769_reproducers.rs"]
 mod issue_1769_reproducers;
+#[path = "classes/issue_1772_reproducers.rs"]
+mod issue_1772_reproducers;
