@@ -1508,3 +1508,7 @@ mod compiled_method_string_output_writeback;
 mod class_static_struct_array_element_push;
 #[path = "classes/class_nested_struct_member_pattern_call.rs"]
 mod class_nested_struct_member_pattern_call;
+#[path = "classes/reproducer_paths.rs"]
+mod reproducer_paths;
+#[path = "classes/issue_1763_reproducers.rs"]
+mod issue_1763_reproducers;
