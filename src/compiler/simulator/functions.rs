@@ -200,58 +200,6 @@ impl Simulator {
             self.meta_note(&port.name.name);
         }
         self.meta_note(&fd.name.name.name);
-        // §7.4.1: packed-of-packed FORMALS (and the return variable) need
-        // their element width registered under the bare formal name, or the
-        // body's `x[i]` reads collapse to single-bit selects (same defect as
-        // the VarDecl path; see the local-declaration twin).
-        for port in fd.ports.iter() {
-            if !port.dimensions.is_empty() {
-                continue;
-            }
-            let w = super::elaborate::resolve_type_width(
-                &port.data_type,
-                Some(&self.module.parameters),
-                Some(&self.module.typedefs),
-            );
-            if let Some(ew) = self.ast_decl_elem_width(&port.data_type) {
-                if ew > 0 && w > ew && w % ew == 0 {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        insert(port.name.name.clone(), ew)
-                    );
-                } else {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        remove(&port.name.name)
-                    );
-                }
-            } else {
-                class_metadata!(
-                    self.module.packed_signal_elem_widths,
-                    remove(&port.name.name)
-                );
-            }
-        }
-        {
-            let rw = super::elaborate::resolve_type_width(
-                &fd.return_type,
-                Some(&self.module.parameters),
-                Some(&self.module.typedefs),
-            );
-            let rname = &fd.name.name.name;
-            if let Some(ew) = self.ast_decl_elem_width(&fd.return_type) {
-                if ew > 0 && rw > ew && rw % ew == 0 {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        insert(rname.clone(), ew)
-                    );
-                } else {
-                    class_metadata!(self.module.packed_signal_elem_widths, remove(rname));
-                }
-            } else {
-                class_metadata!(self.module.packed_signal_elem_widths, remove(rname));
-            }
-        }
         let args: &[Expression] = normalized.as_deref().unwrap_or(args);
         let arg_supplied = |i: usize| {
             i < args.len()
@@ -303,6 +251,9 @@ impl Simulator {
         let static_fn = !matches!(fd.lifetime, Some(crate::ast::types::Lifetime::Automatic))
             && self.module.functions.contains_key(&fd.name.name.name);
         let mut static_outputs = Vec::new();
+        // Install scalar formal types after supplied arguments have been
+        // evaluated. A caller's variable may have the same bare name.
+        let mut scalar_formals: Vec<usize> = Vec::new();
         for (i, port) in fd.ports.iter().enumerate() {
             let is_out = matches!(
                 port.direction,
@@ -488,8 +439,26 @@ impl Simulator {
                 self.in_subroutine_default_scope(None, None, |sim| {
                     sim.push_local_frame_typed(locals.clone(), frame_types.clone());
                     sim.push_pending_formal_dyn(&formal_dyn);
+                    // Defaults may index previously bound formals. Expose
+                    // their types for this expression, then restore the caller.
+                    let prior_types: Vec<_> = scalar_formals
+                        .iter()
+                        .map(|&j| {
+                            let p = &fd.ports[j];
+                            let saved = sim.snapshot_formal_metadata(&p.name.name);
+                            sim.register_formal_type_metadata(
+                                &p.name.name,
+                                &p.data_type,
+                                p.dimensions.is_empty(),
+                            );
+                            saved
+                        })
+                        .collect();
                     let value = sim.eval_formal_default(port, def);
                     let value = sim.vif_argument_value(port, def, value);
+                    for saved in prior_types.into_iter().rev() {
+                        sim.restore_formal_metadata(saved);
+                    }
                     sim.pop_pending_formal_dyn();
                     sim.pop_local_frame();
                     value
@@ -560,13 +529,16 @@ impl Simulator {
                     }
                 }
             }
-            // Same §13.3 metadata registration as the task path.
+            scalar_formals.push(i);
+            locals.insert(port.name.name.clone(), val);
+        }
+        for i in scalar_formals {
+            let port = &fd.ports[i];
             self.register_formal_type_metadata(
                 &port.name.name,
                 &port.data_type,
                 port.dimensions.is_empty(),
             );
-            locals.insert(port.name.name.clone(), val);
         }
         // Initialize return variable (function name). Size it to the
         // declared return type's width so a bit-select write
@@ -1614,7 +1586,8 @@ impl Simulator {
     /// selects of it resolve: a packed struct's field layout, or the
     /// dimensions of a multidimensional packed array.
     pub(super) fn formal_meta_has_selects(&self, name: &str) -> bool {
-        self.module.packed_struct_fields.contains_key(name)
+        self.module.struct_members.contains_key(name)
+            || self.module.packed_struct_fields.contains_key(name)
             || self.module.packed_signal_elem_widths.contains_key(name)
             || self
                 .module
@@ -1643,17 +1616,15 @@ impl Simulator {
         let frames = std::mem::take(&mut self.task_cleanup);
         for c in &frames {
             for (name, own) in &c.struct_formal_meta {
-                let same = self
-                    .module
-                    .packed_struct_fields
-                    .get(name)
-                    .map(|f| f.as_slice())
-                    == own.packed_fields.as_deref()
+                let same = self.module.struct_members.get(name).map(|m| m.as_slice())
+                    == own.struct_members.as_deref()
                     && self
                         .module
-                        .packed_full_dims
+                        .packed_struct_fields
                         .get(name)
-                        .map(|d| d.as_slice())
+                        .map(|f| f.as_slice())
+                        == own.packed_fields.as_deref()
+                    && self.module.packed_full_dims.get(name).map(|d| d.as_slice())
                         == own.packed_dimensions.as_deref()
                     && self.module.packed_signal_elem_widths.get(name).copied()
                         == own
@@ -1676,7 +1647,7 @@ impl Simulator {
         }
     }
 
-    /// Formal-metadata write barrier: called before any write to the six
+    /// Formal-metadata write barrier: called before any write to the
     /// tables `snapshot_formal_parts` reads, with the written key. Every open
     /// class-method save (see `MetaFrame`) that names the key's base and has
     /// no snapshot yet takes it now.
@@ -1774,6 +1745,7 @@ impl Simulator {
         };
         FormalMetaParts {
             declared_type: self.module.var_decl_types.get_shared(name).cloned(),
+            struct_members: self.module.struct_members.get(name).map(|m| m.to_vec()),
             packed_fields: self
                 .module
                 .packed_struct_fields
@@ -1790,6 +1762,7 @@ impl Simulator {
     pub(super) fn clear_formal_metadata(&mut self, name: &str) {
         self.meta_note(name);
         class_metadata!(self.module.var_decl_types, remove(name));
+        class_metadata!(self.module.struct_members, remove(name));
         class_metadata!(self.module.packed_struct_fields, remove(name));
         self.clear_formal_elem_widths(name);
         class_metadata!(self.module.packed_full_dims, remove(name));
@@ -1978,6 +1951,8 @@ impl Simulator {
             name: name.to_string(),
             parts: FormalMetaParts {
                 declared_type: class_metadata!(self.module.var_decl_types, remove(name)),
+                struct_members: class_metadata!(self.module.struct_members, remove(name))
+                    .map(|m| m.to_vec()),
                 packed_fields: class_metadata!(self.module.packed_struct_fields, remove(name))
                     .map(|f| f.to_vec()),
                 packed_element_widths,
@@ -2041,6 +2016,7 @@ impl Simulator {
             && !m.packed_full_dims.contains_key(name)
             && !m.packed_signal_elem_widths.contains_key(name)
             && !m.packed_struct_fields.contains_key(name)
+            && !m.struct_members.contains_key(name)
         {
             return;
         }
@@ -2147,6 +2123,7 @@ impl Simulator {
                 }
             };
         }
+        put_shared!(struct_members, saved.struct_members);
         put_shared!(packed_struct_fields, saved.packed_fields);
         let mut elem_widths = saved.packed_element_widths;
         if elem_widths.iter().all(|(key, _)| key == name) && !self.elem_base_has_dotted(name) {
@@ -2217,6 +2194,14 @@ impl Simulator {
     ) {
         // `clear_formal_metadata` notes `name` before any write.
         self.clear_formal_metadata(name);
+        if let Some(members) = super::elaborate::struct_member_names(dt, &self.module.typedef_types)
+            && !members.is_empty()
+        {
+            class_metadata!(
+                self.module.struct_members,
+                insert(name.to_string(), members)
+            );
+        }
         class_metadata!(
             self.module.var_decl_types,
             insert(name.to_string(), dt.clone())

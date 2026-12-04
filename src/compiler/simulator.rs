@@ -222,7 +222,8 @@ thread_local! {}
 // assignment-pattern or based-literal class specialization argument evaluates under its
 // parameter's type, and a member of a struct-typed class value parameter or class localparam
 // reads its value (#1704).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3194;
+// §7.4.1, §11.5.1 (#1749): singleton packed lanes keep their width; multi-dim packed free functions decline.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3195;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -612,8 +613,9 @@ macro_rules! write_sig {
 // §4.4, §4.7: a combinational cycle is broken after the cycles that feed it, at an entry a
 // change enters it through (#1728); §6.21: static process-block locals keep their value through
 // `LoadStaticLocal`/`StoreStaticLocal` (#1649); §9.2.3, §27.6: final procedures keep their
-// generate scope (#1651).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB092";
+// generate scope (#1651); §7.4.1, §11.5.1 (#1749): singleton packed lanes keep their width and
+// lane indices are bounds-checked before scaling.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB093";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1223,6 +1225,9 @@ pub struct Simulator {
     pub output: Vec<SimOutput>,
     capture_output: bool,
     pub finished: bool,
+    /// §20.2: `$stop` (or `vpi_control(vpiStop)`) ended the batch run rather
+    /// than `$finish`.
+    pub saw_stop: bool,
     /// §20.10: a `$fatal` executed, or the run ended on a run-time error
     /// (`abort_run`) — the run must not exit 0.
     pub saw_fatal: bool,

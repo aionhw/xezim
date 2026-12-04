@@ -2308,6 +2308,12 @@ impl Simulator {
             }};
         }
 
+        // §9.2.2.2 (#1736): reusable pre-evaluation output snapshot for
+        // `always_comb`/`always @*` re-passes (`_iteration > 0`). Two blocks
+        // that each write a default value and then overwrite it back to the
+        // pre-eval value would otherwise re-trigger each other forever.
+        let mut net_snap: Vec<(usize, Value)> = Vec::new();
+
         for _iteration in 0..limit {
             total_iters += 1;
             let mut evaluated_any = false;
@@ -2585,8 +2591,19 @@ impl Simulator {
                 let dirty_before = self.dirty_list.len();
 
                 n_evals += 1;
+                net_snap.clear();
                 if _iteration > 0 {
                     n_repass += 1;
+                    if matches!(
+                        entries[eidx].item,
+                        CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+                    ) {
+                        for &wid in &entries[eidx].cold.write_signal_ids {
+                            if let Some(v) = self.signal_table.get(wid) {
+                                net_snap.push((wid, v.clone()));
+                            }
+                        }
+                    }
                 }
                 if !fast_no_guard && diag_on {
                     if self.trace_comb_paths {
@@ -3314,20 +3331,64 @@ impl Simulator {
                 // two-state entry's stores come first, each record with its
                 // changed bits (`ts_direct_dirty`); every other write claims
                 // the whole signal.
+                let net_chg =
+                    |sig_id: usize, chg: u64, table: &[Value], widths: &[u32], reals: &[bool]| -> u64 {
+                        if net_snap.is_empty() {
+                            return chg;
+                        }
+                        let Some((_, old)) = net_snap.iter().find(|(id, _)| *id == sig_id) else {
+                            return chg;
+                        };
+                        let cur = &table[sig_id];
+                        if cur == old {
+                            return 0;
+                        }
+                        if widths[sig_id] <= 64
+                            && !reals[sig_id]
+                            && old.width <= 64
+                            && cur.width <= 64
+                        {
+                            let (ov, ox) = old.raw_bits();
+                            let (nv, nx) = cur.raw_bits();
+                            let net_mask = (ov ^ nv) | (ox ^ nx);
+                            if net_mask != 0 {
+                                return chg & net_mask;
+                            }
+                        }
+                        chg
+                    };
                 let n_recs = self.ts_rec_n;
                 if n_recs != 0 {
                     let (sig_id, chg) = self.ts_rec0;
-                    if capture_churn {
-                        churn.push((sig_id, eidx));
+                    let eff = net_chg(
+                        sig_id,
+                        chg,
+                        &self.signal_table,
+                        &self.signal_widths,
+                        &self.signal_real,
+                    );
+                    if eff != 0 {
+                        if capture_churn {
+                            churn.push((sig_id, eidx));
+                        }
+                        trigger_deps!(sig_id, eidx, eff);
                     }
-                    trigger_deps!(sig_id, eidx, chg);
                     if n_recs > 1 {
                         for ri in 0..self.ts_recs.len() {
                             let (sig_id, chg) = self.ts_recs[ri];
-                            if capture_churn {
-                                churn.push((sig_id, eidx));
+                            let eff = net_chg(
+                                sig_id,
+                                chg,
+                                &self.signal_table,
+                                &self.signal_widths,
+                                &self.signal_real,
+                            );
+                            if eff != 0 {
+                                if capture_churn {
+                                    churn.push((sig_id, eidx));
+                                }
+                                trigger_deps!(sig_id, eidx, eff);
                             }
-                            trigger_deps!(sig_id, eidx, chg);
                         }
                         self.ts_recs.clear();
                     }
@@ -3335,11 +3396,6 @@ impl Simulator {
                 }
                 let dirty_after = self.dirty_list.len();
                 if dirty_after > dirty_before {
-                    if capture_churn {
-                        for di in dirty_before..dirty_after {
-                            churn.push((self.dirty_list[di], eidx));
-                        }
-                    }
                     for di in dirty_before..dirty_after {
                         let sig_id = self.dirty_list[di];
                         // Consume the dirty flag — we're propagating it now.
@@ -3350,7 +3406,19 @@ impl Simulator {
                         if !ts_fast {
                             self.dirty_signals[sig_id] = false;
                         }
-                        trigger_deps!(sig_id, eidx, u64::MAX);
+                        let eff = net_chg(
+                            sig_id,
+                            u64::MAX,
+                            &self.signal_table,
+                            &self.signal_widths,
+                            &self.signal_real,
+                        );
+                        if eff != 0 {
+                            if capture_churn {
+                                churn.push((sig_id, eidx));
+                            }
+                            trigger_deps!(sig_id, eidx, eff);
+                        }
                     }
                 }
                 if !defer_mode && !self.dirty_packed_segs.is_empty() {

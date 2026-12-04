@@ -282,6 +282,93 @@ impl Simulator {
         })
     }
 
+    /// Follow a class-local typedef alias chain (`typedef bit [W-1:0] vec_t;
+    /// typedef vec_t word_t;`, §6.18) starting in `start`, returning the
+    /// declaring class and the resolved target `DataType`.
+    pub(super) fn class_typedef_target_chain<'a>(
+        &'a self,
+        start: &'a str,
+        name: &str,
+    ) -> Option<(&'a str, &'a DataType)> {
+        let (mut owner, mut target) = self.class_local_typedef_decl(start, name)?;
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name, dimensions, ..
+            } = target
+            else {
+                break;
+            };
+            if !dimensions.is_empty() || name.has_scope() {
+                break;
+            }
+            match self.class_local_typedef_decl(owner, &name.name.name) {
+                Some((next_owner, next)) => {
+                    owner = next_owner;
+                    target = next;
+                }
+                None => break,
+            }
+        }
+        Some((owner, target))
+    }
+
+    /// Active class value-parameter overlay for `declaring_class` (§8.25):
+    /// the active specialization's values (remapped through `extends` when
+    /// `declaring_class` is an ancestor), filled in with defaults and class
+    /// localparams walking up `declaring_class`'s hierarchy.
+    pub(super) fn class_param_overlay(&mut self, declaring_class: &str) -> HashMap<String, Value> {
+        let Some(ctx) = self.class_context_stack.last().cloned().flatten() else {
+            return HashMap::default();
+        };
+        let mut spec = match &self.current_spec {
+            Some((b, _)) if *b == ctx || self.class_extends(&ctx, b) => self.current_spec.clone(),
+            _ => self.inherited_param_spec(&ctx),
+        };
+        // §6.18/§8.25: an inherited typedef's dimensions use the
+        // declaring specialization, including an expression in extends.
+        if let Some((base, signature)) = &spec
+            && base != declaring_class
+            && let Some(sig) = self.ancestor_spec(base, signature, declaring_class)
+        {
+            spec = Some((declaring_class.to_string(), sig));
+        }
+        let saved = std::mem::replace(&mut self.current_spec, spec);
+        let from_spec = self.class_spec_value_params();
+        self.current_spec = saved;
+        // The class's own values, stacked on the design parameters rather
+        // than copied over them: this runs on every call of a method with
+        // such a formal.
+        let mut top = from_spec.unwrap_or_default();
+        let mut cur = Some(declaring_class.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            for (pname, pdefault) in &cd.param_defaults {
+                if top.contains_key(pname) || self.module.parameters.contains_key(pname) {
+                    continue;
+                }
+                let env = super::elaborate::ParamEnv::Overlay {
+                    base: &self.module.parameters,
+                    top: &top,
+                };
+                if let Some(v) = pdefault
+                    .as_ref()
+                    .and_then(|e| crate::elaborate::const_eval_i64_with_params_env(e, Some(&env)))
+                {
+                    top.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        top
+    }
+
     /// Width of `dt` — a packed range sized by a class VALUE parameter
     /// (`function bit [W-1:0] f();`) — inside a method of the executing
     /// class with no object, i.e. a static method (§8.25): the active
@@ -303,28 +390,11 @@ impl Simulator {
             DataType::TypeReference {
                 name, dimensions, ..
             } if dimensions.is_empty() && !name.has_scope() => {
-                let (mut owner, mut target) =
-                    self.class_local_typedef_decl(&declaring_class, &name.name.name)?;
-                for _ in 0..16 {
-                    let DataType::TypeReference {
-                        name, dimensions, ..
-                    } = target
-                    else {
-                        break;
-                    };
-                    if !dimensions.is_empty() || name.has_scope() {
-                        break;
-                    }
-                    match self.class_local_typedef_decl(owner, &name.name.name) {
-                        Some((next_owner, next)) => {
-                            owner = next_owner;
-                            target = next;
-                        }
-                        None => break,
-                    }
-                }
-                declaring_class = owner.to_string();
+                let (owner, target) =
+                    self.class_typedef_target_chain(&declaring_class, &name.name.name)?;
+                let next_class = owner.to_string();
                 local = target.clone();
+                declaring_class = next_class;
                 &local
             }
             _ => dt,
@@ -354,53 +424,7 @@ impl Simulator {
         {
             return is_class_typedef.then(|| resolve_type_width(dt, None, None));
         }
-        let ctx = self.class_context_stack.last().cloned().flatten()?;
-        let mut spec = match &self.current_spec {
-            Some((b, _)) if *b == ctx || self.class_extends(&ctx, b) => self.current_spec.clone(),
-            _ => self.inherited_param_spec(&ctx),
-        };
-        // §6.18/§8.25: an inherited typedef's dimensions use the
-        // declaring specialization, including an expression in extends.
-        if let Some((base, signature)) = &spec
-            && *base != declaring_class
-            && let Some(sig) = self.ancestor_spec(base, signature, &declaring_class)
-        {
-            spec = Some((declaring_class.clone(), sig));
-        }
-        let saved = std::mem::replace(&mut self.current_spec, spec);
-        let from_spec = self.class_spec_value_params();
-        self.current_spec = saved;
-        // The class's own values, stacked on the design parameters rather
-        // than copied over them: this runs on every call of a method with
-        // such a formal.
-        let mut top = from_spec.unwrap_or_default();
-        let mut cur = Some(declaring_class);
-        let mut guard = 0;
-        while let Some(cn) = cur {
-            guard += 1;
-            if guard > 64 {
-                break;
-            }
-            let Some(cd) = self.module.classes.get(&cn) else {
-                break;
-            };
-            for (pname, pdefault) in &cd.param_defaults {
-                if top.contains_key(pname) || self.module.parameters.contains_key(pname) {
-                    continue;
-                }
-                let env = super::elaborate::ParamEnv::Overlay {
-                    base: &self.module.parameters,
-                    top: &top,
-                };
-                if let Some(v) = pdefault
-                    .as_ref()
-                    .and_then(|e| crate::elaborate::const_eval_i64_with_params_env(e, Some(&env)))
-                {
-                    top.insert(pname.clone(), Value::from_u64(v as u64, 32));
-                }
-            }
-            cur = cd.extends.clone();
-        }
+        let top = self.class_param_overlay(&declaring_class);
         let env = super::elaborate::ParamEnv::Overlay {
             base: &self.module.parameters,
             top: &top,

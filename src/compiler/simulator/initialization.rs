@@ -4602,6 +4602,7 @@ impl Simulator {
             output: Vec::new(),
             capture_output: true,
             finished: false,
+            saw_stop: false,
             saw_fatal: false,
             fatal_finish_number: None,
             error_count: 0,

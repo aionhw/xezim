@@ -1707,6 +1707,67 @@ impl Simulator {
         !decls.is_empty()
     }
 
+    /// Does `e` reference `process::self()` or `std::process::self()`, which
+    /// requires a running process handle (§9.7)?
+    fn expr_uses_process_self(e: &Expression) -> bool {
+        fn ends_with_process(expr: &Expression) -> bool {
+            match &expr.kind {
+                ExprKind::Ident(h) => h.path.last().is_some_and(|s| s.name.name == "process"),
+                ExprKind::MemberAccess { member, .. } => member.name == "process",
+                _ => false,
+            }
+        }
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                h.path
+                    .windows(2)
+                    .any(|w| w[0].name.name == "process" && w[1].name.name == "self")
+                    || h.path
+                        .iter()
+                        .any(|seg| seg.selects.iter().any(Self::expr_uses_process_self))
+            }
+            ExprKind::MemberAccess { expr, member } => {
+                (member.name == "self" && ends_with_process(expr))
+                    || Self::expr_uses_process_self(expr)
+            }
+            ExprKind::Call { func, args } => {
+                Self::expr_uses_process_self(func)
+                    || args.iter().any(Self::expr_uses_process_self)
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                Self::expr_uses_process_self(x)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::expr_uses_process_self(left) || Self::expr_uses_process_self(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::expr_uses_process_self(condition)
+                    || Self::expr_uses_process_self(then_expr)
+                    || Self::expr_uses_process_self(else_expr)
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(Self::expr_uses_process_self),
+            ExprKind::Replication { count, exprs } => {
+                Self::expr_uses_process_self(count)
+                    || exprs.iter().any(Self::expr_uses_process_self)
+            }
+            ExprKind::Index { expr, index } => {
+                Self::expr_uses_process_self(expr) || Self::expr_uses_process_self(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::expr_uses_process_self(expr)
+                    || Self::expr_uses_process_self(left)
+                    || Self::expr_uses_process_self(right)
+            }
+            _ => false,
+        }
+    }
+
     /// Is `e` built from literals and variable reads alone (no call)?
     pub(super) fn init_is_plain(e: &Expression) -> bool {
         match &e.kind {
@@ -1779,13 +1840,15 @@ impl Simulator {
                 // `static`.
                 let explicit = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
                 if !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
-                    // An initializer that calls something (`process::self()`,
-                    // `new`) runs where the block first reaches it.
+                    // §6.21 (#1760): hoist explicit static initializers
+                    // (including function calls and `new`) to run before any
+                    // `initial` or `always` procedure starts; only
+                    // `process::self()` requires an active process handle.
                     let ds: Vec<VarDeclarator> = declarators
                         .iter()
                         .filter(|d| match &d.init {
                             None => true,
-                            Some(e) => explicit && Self::init_is_plain(e),
+                            Some(e) => explicit && !Self::expr_uses_process_self(e),
                         })
                         .cloned()
                         .collect();

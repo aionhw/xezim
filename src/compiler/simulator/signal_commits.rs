@@ -480,6 +480,16 @@ impl Simulator {
             return;
         }
         for (id, name) in self.id_to_name.iter() {
+            // Dynamic arrays and queues keep their first backing cells in
+            // `signal_table` and elements past those in `self.signals`'s
+            // element run. Mirroring the backing cells into `self.signals`
+            // shifts the run's start down to 0 and disables `queue_shift_fast`
+            // (#1647).
+            if let Some((base, _)) = split_elem_key(name)
+                && self.module.dynamic_arrays.contains(base)
+            {
+                continue;
+            }
             if let Some(v) = self.signal_table.get(id) {
                 self.signals.insert(name.to_string(), v.clone());
             }
@@ -488,6 +498,9 @@ impl Simulator {
         // names too; mirror them the same way.
         let mut elems: Vec<(String, usize)> = Vec::new();
         for (base, first, lo, hi) in self.signal_name_to_id.virtual_arrays() {
+            if self.module.dynamic_arrays.contains(base.as_ref()) {
+                continue;
+            }
             for idx in lo..=hi {
                 elems.push((format!("{}[{}]", base, idx), first + (idx - lo) as usize));
             }

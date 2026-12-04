@@ -57,7 +57,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::mixed_local_two_state, ::tagged_union_strings, ::packed_seg_deps / ::packed_seg_dirty /
 // ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
 // §38.34: Simulator::vpi_puts and ::vpi_put_seq, the pending delayed VPI puts.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2a";
+// §23.6 (#1745): FormalMetaParts::struct_members saves a procedure's ordered struct-member names.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2b";
 
 #[derive(Default)]
 struct Session {
@@ -1657,6 +1658,7 @@ checkpoint_state!(
     sampled_watch_site,
     sampled_watches,
     saw_fatal,
+    saw_stop,
     sdf_delays,
     select_store_copies,
     semaphore_get_waiters,
