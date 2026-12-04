@@ -434,7 +434,12 @@ impl<'a> BytecodeCompiler<'a> {
                             // arrays (also as `g[i][j]` element selects —
                             // those reach HERE, selects non-empty, and used
                             // to fall through to a bogus module-signal read).
+                            // §8.25, §23.9: a value parameter of a
+                            // parameterized class is one of them; reading a
+                            // same-named module or compilation-unit variable
+                            // instead returned that variable's value.
                             self.bail("method_class_shadow");
+                            return None;
                         }
                         // Step 9g: a bare `new` Ident that reached here is
                         // a §8.8 handle construct outside the assign-site
