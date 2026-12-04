@@ -2258,6 +2258,16 @@ impl<'a> Ck<'a> {
             Some(_) => return,
             // §7.6: `(x + 1)` is as scalar as `x + 1` to an unpacked array.
             None if matches!(lt, Ty::Unpacked { .. }) => self.ty_of(peel_parens(rhs)),
+            // §11.4.12, §6.19.3: a concatenation is an unsigned integral
+            // value, never of an enum type, whatever its operands are.
+            None if matches!(lt, Ty::Enum { .. })
+                && matches!(
+                    peel_parens(rhs).kind,
+                    ExprKind::Concatenation(_) | ExprKind::Replication { .. }
+                ) =>
+            {
+                Ty::int(None, false, true)
+            }
             None => self.ty_of(rhs),
         };
         if let Some(why) = self.incompatible(lt, &rt) {
