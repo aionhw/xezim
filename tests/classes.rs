@@ -1474,4 +1474,6 @@ mod interface_class_method_default_1713;
 mod interface_class_multi_extends_1713;
 #[path = "classes/interface_class_typedef_1713.rs"]
 mod interface_class_typedef_1713;
+#[path = "classes/extern_method_validation_1713.rs"]
+mod extern_method_validation_1713;
 
