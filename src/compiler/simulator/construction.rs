@@ -1098,6 +1098,12 @@ impl Simulator {
         if let Some(pos) = s.find('\'') {
             let size_part = &s[..pos];
             let rest = &s[pos + 1..];
+            // `[size]'s[base]<digits>` — the signed marker (`4'sb1011`) is
+            // rendered by `expr_to_spec_fragment` and must read back.
+            let (signed, rest) = match rest.chars().next() {
+                Some(c) if c == 's' || c == 'S' => (true, &rest[1..]),
+                _ => (false, rest),
+            };
             let (base, val_str) = match rest.chars().next() {
                 Some('b') => (NumberBase::Binary, &rest[1..]),
                 Some('d') => (NumberBase::Decimal, &rest[1..]),
@@ -1108,11 +1114,11 @@ impl Simulator {
             let size = if size_part.is_empty() {
                 None
             } else {
-                size_part.parse::<u32>().ok()
+                size_part.trim().parse::<u32>().ok()
             };
             return Some(NumberLiteral::Integer {
                 size,
-                signed: false,
+                signed,
                 base,
                 value: val_str.trim().to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
