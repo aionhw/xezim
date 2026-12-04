@@ -1458,6 +1458,8 @@ mod class_scope_typedef_alias;
 mod class_scope_arg_use_site;
 #[path = "classes/class_scope_typedef_property.rs"]
 mod class_scope_typedef_property;
+#[path = "classes/class_scope_member_layout.rs"]
+mod class_scope_member_layout;
 #[path = "classes/class_struct_element_push_conditional.rs"]
 mod class_struct_element_push_conditional;
 #[path = "classes/class_struct_prop_string_member_text.rs"]
