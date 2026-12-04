@@ -597,3 +597,9 @@ mod identity_net_time0_update_1532;
 mod struct_array_variable_ports;
 #[path = "hierarchy/typedef_instance_scope.rs"]
 mod typedef_instance_scope;
+#[path = "hierarchy/modport_omitted_signal_1759.rs"]
+mod modport_omitted_signal_1759;
+#[path = "hierarchy/non_ansi_shared_inout_net_316.rs"]
+mod non_ansi_shared_inout_net_316;
+#[path = "hierarchy/sibling_wildcard_import_enum_318.rs"]
+mod sibling_wildcard_import_enum_318;

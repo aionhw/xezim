@@ -1466,3 +1466,9 @@ mod class_struct_prop_string_member_text;
 mod compiled_method_struct_property_copy;
 #[path = "classes/compiled_method_string_local_shadowed_name.rs"]
 mod compiled_method_string_local_shadowed_name;
+#[path = "classes/class_typedef_struct_member_width.rs"]
+mod class_typedef_struct_member_width;
+#[path = "classes/class_own_scope_spec_args.rs"]
+mod class_own_scope_spec_args;
+#[path = "classes/class_local_collection_struct_member.rs"]
+mod class_local_collection_struct_member;

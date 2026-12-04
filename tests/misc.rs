@@ -711,9 +711,11 @@ mod ferror_status;
 
 #[path = "misc/power_negative_exp.rs"]
 mod power_negative_exp;
-
 #[path = "misc/string_line_cont.rs"]
 mod string_line_cont;
 
 #[path = "misc/string_line_cont_macros.rs"]
 mod string_line_cont_macros;
+
+#[path = "misc/ifdef_boolean_expr_1758.rs"]
+mod ifdef_boolean_expr_1758;
