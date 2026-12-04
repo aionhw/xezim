@@ -129,6 +129,8 @@ mod duplicate_typedef;
 mod enum_base_and_packed_members;
 #[path = "types/enum_cross_cast_assignment.rs"]
 mod enum_cross_cast_assignment;
+#[path = "types/packed_enum_array_element_type.rs"]
+mod packed_enum_array_element_type;
 #[path = "types/enum_member_per_instance.rs"]
 mod enum_member_per_instance;
 #[path = "types/enum_name_cross_method_local.rs"]
