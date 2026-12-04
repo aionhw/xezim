@@ -1512,3 +1512,5 @@ mod class_nested_struct_member_pattern_call;
 mod reproducer_paths;
 #[path = "classes/issue_1763_reproducers.rs"]
 mod issue_1763_reproducers;
+#[path = "classes/issue_1766_reproducers.rs"]
+mod issue_1766_reproducers;
