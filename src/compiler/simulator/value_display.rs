@@ -344,7 +344,7 @@ impl Simulator {
         (out, changed)
     }
 
-    fn fold_member_dt_env(
+    pub(super) fn fold_member_dt_env(
         &self,
         dt: &DataType,
         env: &super::elaborate::ParamEnv,

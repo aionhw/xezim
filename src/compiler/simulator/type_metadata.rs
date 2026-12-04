@@ -1833,9 +1833,32 @@ impl Simulator {
             })
     }
 
+    /// Count of struct members copied by the owning declared-type lookups of
+    /// the assignment and typing paths (a struct adds `members.len()`, any
+    /// other type adds 1). Used to pin #1765 deterministically.
+    pub fn type_clone_rows(&self) -> u64 {
+        self.type_clone_rows_count.get()
+    }
+
+    pub(super) fn record_type_clone(&self, dt: &DataType) {
+        let rows = match dt {
+            DataType::Struct(su) => su.members.len() as u64,
+            _ => 1,
+        };
+        self.type_clone_rows_count
+            .set(self.type_clone_rows_count.get().saturating_add(rows));
+    }
+
+    pub(super) fn record_struct_clone(&self, su: &crate::ast::types::StructUnionType) {
+        self.type_clone_rows_count
+            .set(self.type_clone_rows_count.get().saturating_add(su.members.len() as u64));
+    }
+
     /// Follow a typedef chain to the underlying type.
     pub(super) fn resolve_dt(&self, dt: &DataType) -> DataType {
-        self.resolve_dt_ref(dt).clone()
+        let resolved = self.resolve_dt_ref(dt);
+        self.record_type_clone(resolved);
+        resolved.clone()
     }
 
     /// `resolve_dt` as a borrow: the result is either `dt` itself or an entry
@@ -2028,16 +2051,13 @@ impl Simulator {
         concrete.to_string()
     }
 
-    /// Constant indices of ONE fixed unpacked dimension in DECLARED order,
-    /// left bound first: `[1:0]` gives `[1, 0]`, `[0:1]` and `[2]` give
-    /// `[0, 1]`. That is an unpacked array's element order (IEEE 1800-2017
-    /// §7.4.2): an assignment pattern fills the left bound first (§10.10)
-    /// and `%p` prints it first (§21.2.1.7). `None` for a dynamic, queue or
-    /// associative dimension, or one whose bounds do not resolve.
-    pub(super) fn fixed_dim_indices(
+    /// Declared `(first, last)` index span of ONE fixed unpacked dimension,
+    /// enforcing the same 4096-element cap as [`Self::fixed_dim_indices`]
+    /// without allocating an index vector.
+    pub(super) fn fixed_dim_span(
         &self,
         dim: &crate::ast::types::UnpackedDimension,
-    ) -> Option<Vec<i64>> {
+    ) -> Option<(i64, i64)> {
         use crate::ast::types::UnpackedDimension as UD;
         // `m[N]` (N a parameter) parses as an associative dim keyed by "type" N.
         let dims = super::elaborate::normalize_unpacked_dims(
@@ -2049,7 +2069,7 @@ impl Simulator {
         match dims.first()? {
             UD::Expression { expr, .. } => {
                 match super::elaborate::const_eval_i64_with_params(expr, p) {
-                    Some(n) if n > 0 && n <= 4096 => Some((0..n).collect()),
+                    Some(n) if n > 0 && n <= 4096 => Some((0, n - 1)),
                     _ => None,
                 }
             }
@@ -2058,14 +2078,52 @@ impl Simulator {
                 let r = super::elaborate::const_eval_i64_with_params(right, p)?;
                 if (l - r).abs() >= 4096 {
                     None
-                } else if l <= r {
-                    Some((l..=r).collect())
                 } else {
-                    Some((r..=l).rev().collect())
+                    Some((l, r))
                 }
             }
             _ => None,
         }
+    }
+
+    /// Constant indices of ONE fixed unpacked dimension in DECLARED order,
+    /// left bound first: `[1:0]` gives `[1, 0]`, `[0:1]` and `[2]` give
+    /// `[0, 1]`. That is an unpacked array's element order (IEEE 1800-2017
+    /// §7.4.2): an assignment pattern fills the left bound first (§10.10)
+    /// and `%p` prints it first (§21.2.1.7). `None` for a dynamic, queue or
+    /// associative dimension, or one whose bounds do not resolve.
+    pub(super) fn fixed_dim_indices(
+        &self,
+        dim: &crate::ast::types::UnpackedDimension,
+    ) -> Option<Vec<i64>> {
+        let (l, r) = self.fixed_dim_span(dim)?;
+        if l <= r {
+            Some((l..=r).collect())
+        } else {
+            Some((r..=l).rev().collect())
+        }
+    }
+
+    /// Number of fixed unpacked dimensions of a struct member, enforcing the
+    /// same acceptance rules as [`Self::member_dim_indices`] without
+    /// allocating any index vectors.
+    pub(super) fn member_dim_count(
+        &self,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> Option<usize> {
+        if dims.is_empty() {
+            return None;
+        }
+        let mut total: u64 = 1;
+        for d in dims {
+            let (l, r) = self.fixed_dim_span(d)?;
+            let len = l.abs_diff(r) + 1;
+            total = total.saturating_mul(len);
+        }
+        if total == 0 || total > (1 << 20) {
+            return None;
+        }
+        Some(dims.len())
     }
 
     /// IEEE 1800-2017 §7.4.2: the SHAPE of a struct member's unpacked
@@ -2316,7 +2374,7 @@ impl Simulator {
                 return self.class_property_decl_type(base, seg);
             }
         }
-        let DataType::Struct(su) = self.resolve_dt(dt) else {
+        let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
             return None;
         };
         let (mdt, dims) = su.members.iter().find_map(|m| {

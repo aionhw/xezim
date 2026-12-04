@@ -3053,6 +3053,17 @@ pub struct Simulator {
     enum_recv_cache: HashMap<String, Option<std::rc::Rc<enum_receivers::EnumRecvType>>>,
     #[serde(skip)]
     enum_recv_cache_gen: u64,
+    /// §7.2.1, §7.4, §8.25 (#1756): memo of specialized declared types for
+    /// class-local typedefs used in collection-element selects, valid for
+    /// `type_tables_gen == decl_type_memo_gen`.
+    #[serde(skip)]
+    decl_type_memo: HashMap<String, HashMap<String, Vec<class_state::DeclTypeMemoEntry>>>,
+    #[serde(skip)]
+    decl_type_memo_gen: u64,
+    /// §7.2, §7.4.5, §11.4.11 (#1765): count of struct members copied by the
+    /// owning declared-type lookups of the assignment and typing paths.
+    #[serde(skip)]
+    type_clone_rows_count: std::cell::Cell<u64>,
     /// §13.5: the slice actuals of the `output`, `inout` and `ref` array
     /// formals of the calls running now, by caller key (`bind_slice_array_arg`):
     /// each formal index and the slice element it copies back to.

@@ -1071,6 +1071,9 @@ impl Simulator {
         self.class_prop_struct_cache.borrow_mut().clear();
         self.class_packed_layout_cache.borrow_mut().clear();
         self.class_value_param_names.borrow_mut().clear();
+        self.decl_type_memo.clear();
+        self.decl_type_memo_gen = self.type_tables_gen;
+        self.type_clone_rows_count.set(0);
         self.aggregate_type_generation.set(self.type_tables_gen);
         for count in &self.aggregate_type_work {
             count.set(0);

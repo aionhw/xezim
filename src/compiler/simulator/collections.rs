@@ -729,7 +729,7 @@ impl Simulator {
     /// dynamic member's.
     pub(super) fn coll_elem_decl_type(&self, arr: &str) -> Option<DataType> {
         if let Some(dt) = self.p_elem_type_ref(arr) {
-            Some(dt.into_owned())
+            Some(dt.clone())
         } else if let Some((h, prop)) = arr.split_once('#')
             && let Ok(handle) = h.parse::<usize>()
         {

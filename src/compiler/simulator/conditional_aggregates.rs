@@ -301,15 +301,10 @@ impl Simulator {
             return true;
         }
         if let Some(name) = self.flat_member_name(e) {
-            if self.foreach_dims(&name).is_some()
-                || self
-                    .flat_path_type(&name)
-                    .is_some_and(|(_, dims)| dims.is_some())
-            {
+            if self.foreach_dims(&name).is_some() || self.flat_path_has_unpacked_dims(&name) {
                 return true;
             }
-            let (_, su) = self.struct_copy_target(name);
-            if su.is_some_and(|s| Self::spreads_member_wise(&s)) {
+            if self.struct_copy_target_ref(&name).1.is_some() {
                 return true;
             }
         }
@@ -758,9 +753,7 @@ impl Simulator {
                 let name = self.flat_member_name(&probe)?;
                 if self.foreach_dims(&name).is_some()
                     || self.module.dynamic_arrays.contains(&name)
-                    || self
-                        .flat_path_type(&name)
-                        .is_some_and(|(_, dims)| dims.is_some())
+                    || self.flat_path_has_unpacked_dims(&name)
                 {
                     return None;
                 }

@@ -88,7 +88,9 @@ impl Simulator {
         // members bound: `w.inner` had no width in its layout.
         let bound_typedef = match tp_concrete.as_deref() {
             Some(c) => self.bound_typedef_dt(c),
-            None => self.struct_with_bound_members(data_type),
+            None => self
+                .struct_with_bound_members(data_type)
+                .or_else(|| self.scope_args_bound_in_ctx(data_type)),
         };
         let resolved_dt: std::borrow::Cow<'a, DataType> = match bound_typedef {
             Some(dt) => std::borrow::Cow::Owned(dt),

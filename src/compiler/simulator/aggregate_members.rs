@@ -4961,40 +4961,45 @@ impl Simulator {
     }
 
     /// The class value parameters bound on object `handle`, leaf class first
+    fn instance_value_param_names(&self, class_name: &str) -> Rc<Vec<String>> {
+        if let Some(cached) = self
+            .class_value_param_names
+            .borrow()
+            .get(class_name)
+            .cloned()
+        {
+            return cached;
+        }
+        let mut names = Vec::new();
+        let mut cur = Some(class_name);
+        let mut seen: HashSet<&str> = HashSet::default();
+        while let Some(cn) = cur {
+            if !seen.insert(cn) {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            for (name, _) in &cd.param_defaults {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            cur = cd.extends.as_deref();
+        }
+        let names = Rc::new(names);
+        self.class_value_param_names
+            .borrow_mut()
+            .insert(class_name.to_string(), Rc::clone(&names));
+        names
+    }
+
     /// (§8.25): each specialization's own values, as its methods see them.
     pub(super) fn instance_value_params(&self, handle: usize) -> Vec<(String, Value)> {
         let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
             return Vec::new();
         };
-        let cached = self
-            .class_value_param_names
-            .borrow()
-            .get(&inst.class_name)
-            .cloned();
-        let names = cached.unwrap_or_else(|| {
-            let mut names = Vec::new();
-            let mut cur = Some(inst.class_name.as_str());
-            let mut seen: HashSet<&str> = HashSet::default();
-            while let Some(cn) = cur {
-                if !seen.insert(cn) {
-                    break;
-                }
-                let Some(cd) = self.module.classes.get(cn) else {
-                    break;
-                };
-                for (name, _) in &cd.param_defaults {
-                    if !names.contains(name) {
-                        names.push(name.clone());
-                    }
-                }
-                cur = cd.extends.as_deref();
-            }
-            let names = Rc::new(names);
-            self.class_value_param_names
-                .borrow_mut()
-                .insert(inst.class_name.clone(), Rc::clone(&names));
-            names
-        });
+        let names = self.instance_value_param_names(&inst.class_name);
         // Read values every time: only declarations are shared, not object
         // state. Missing parameters retain the previous lookup behavior.
         names
@@ -5005,6 +5010,34 @@ impl Simulator {
                     .map(|value| (name.clone(), value.clone()))
             })
             .collect()
+    }
+
+    /// Allocation-free equality check against `instance_value_params(handle)`.
+    pub(super) fn instance_value_params_are(
+        &self,
+        handle: Option<usize>,
+        expected: &[(String, Value)],
+    ) -> bool {
+        let Some(h) = handle else {
+            return expected.is_empty();
+        };
+        let Some(inst) = self.heap.get(h).and_then(|o| o.as_ref()) else {
+            return expected.is_empty();
+        };
+        let names = self.instance_value_param_names(&inst.class_name);
+        let mut idx = 0usize;
+        for name in names.iter() {
+            if let Some(val) = inst.properties.get(name) {
+                let Some((en, ev)) = expected.get(idx) else {
+                    return false;
+                };
+                if en != name || ev != val {
+                    return false;
+                }
+                idx += 1;
+            }
+        }
+        idx == expected.len()
     }
 
     /// `(handle, prop, elem_struct)` when `lvalue` — with any trailing element

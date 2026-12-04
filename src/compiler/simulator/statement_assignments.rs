@@ -1058,7 +1058,8 @@ impl Simulator {
         // copy path diverts the write and `s` silently stays 0.
         // Checked only once a struct target was found, the one answer it
         // can change.
-        (!struct_decl && self.struct_copy_target(dst).1.is_none()) || self.this_integral_prop(n)
+        (!struct_decl && self.struct_copy_target_ref(&dst).1.is_none())
+            || self.this_integral_prop(n)
     }
 
     /// Does `flat_member_name(e)` evaluate nothing but plain reads? Its only
@@ -1280,36 +1281,33 @@ impl Simulator {
         None
     }
 
-    /// The member-wise struct type of whole-value copy target `dst`, with the
-    /// name it was found under: `dst` itself or, when `dst` has no declared
-    /// type, `dst` under the resolution hint.
-    pub(super) fn struct_copy_target(
-        &self,
-        dst: String,
-    ) -> (String, Option<crate::ast::types::StructUnionType>) {
+    /// Borrowed view of [`Self::struct_copy_target`] for predicate callers
+    /// that only need to inspect whether `dst` spreads member by member
+    /// without cloning the struct type (§7.2, §11.4.11, #1765).
+    pub(super) fn struct_copy_target_ref<'a>(
+        &'a self,
+        dst: &str,
+    ) -> (Option<String>, Option<&'a crate::ast::types::StructUnionType>) {
         // A whole dynamic/fixed/associative ARRAY of structs is not itself a
         // struct target: `b = a` copies elements (the collection copy), and
         // spreading it member-wise would drop every element's leaves.
-        if self.module.dynamic_arrays.contains(&dst)
-            || self.module.arrays.contains_key(&dst)
-            || self.module.associative_arrays.contains_key(&dst)
+        if self.module.dynamic_arrays.contains(dst)
+            || self.module.arrays.contains_key(dst)
+            || self.module.associative_arrays.contains_key(dst)
         {
-            return (dst, None);
+            return (None, None);
         }
-        // Only a member-wise struct target needs its type owned; every
-        // other assignment answers the predicate by borrow. `None`: the name
-        // has no declared type at all.
-        let spread_of = |sim: &Self, name: &str| {
-            sim.p_elem_type_ref(name)
-                .map(|dt| match sim.resolve_dt_ref(&dt) {
-                    DataType::Struct(su) if Self::spreads_member_wise(su) => Some(su.clone()),
+        let spread_of = |name: &str| {
+            self.p_elem_type_ref(name)
+                .map(|dt| match self.resolve_dt_ref(dt) {
+                    DataType::Struct(su) if Self::spreads_member_wise(su) => Some(su),
                     _ => None,
                 })
         };
-        let (scoped, su) = match spread_of(self, &dst) {
+        let (scoped, su) = match spread_of(dst) {
             Some(su) => (None, su),
-            None => match self.hint_scoped(&dst) {
-                Some(scoped) => match spread_of(self, &scoped) {
+            None => match self.hint_scoped(dst) {
+                Some(scoped) => match spread_of(&scoped) {
                     Some(su) => (Some(scoped), su),
                     None => (None, None),
                 },
@@ -1322,11 +1320,26 @@ impl Simulator {
         // is keyed by the bare name and shared by every process (#258).
         // Checked only once a struct was found, the one answer it can change.
         if su.is_some()
-            && (self.frame_class_handle(&dst).is_some() || self.this_class_handle_prop(&dst))
+            && (self.frame_class_handle(dst).is_some() || self.this_class_handle_prop(dst))
         {
-            return (dst, None);
+            return (None, None);
         }
-        (scoped.unwrap_or(dst), su)
+        (scoped, su)
+    }
+
+    /// The member-wise struct type of whole-value copy target `dst`, with the
+    /// name it was found under: `dst` itself or, when `dst` has no declared
+    /// type, `dst` under the resolution hint.
+    pub(super) fn struct_copy_target(
+        &self,
+        dst: String,
+    ) -> (String, Option<crate::ast::types::StructUnionType>) {
+        let (scoped, su) = self.struct_copy_target_ref(&dst);
+        let owned = su.map(|s| {
+            self.record_struct_clone(s);
+            s.clone()
+        });
+        (scoped.unwrap_or(dst), owned)
     }
 
     /// `name = <literal | unary | binary | name>` on a select-free
@@ -1408,7 +1421,7 @@ impl Simulator {
             // §8.10: an integral property of `this` is a scalar target even
             // when a same-named struct exists elsewhere (see
             // `simple_ident_copy_ok`).
-            if self.struct_copy_target(dst).1.is_some() && !self.this_integral_prop(n) {
+            if self.struct_copy_target_ref(&dst).1.is_some() && !self.this_integral_prop(n) {
                 return false;
             }
         }
@@ -1576,7 +1589,8 @@ impl Simulator {
             {
                 return false;
             }
-            if self.name_resolve_hint.borrow().is_some() && self.struct_copy_target(dst).1.is_some()
+            if self.name_resolve_hint.borrow().is_some()
+                && self.struct_copy_target_ref(&dst).1.is_some()
             {
                 return false;
             }

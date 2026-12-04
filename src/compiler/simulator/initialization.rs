@@ -102,6 +102,198 @@ impl Simulator {
     ///
     /// Republish each class-local typedef under its bare name. `or_insert`
     /// semantics: a module/package type of the same name always wins.
+    /// IEEE 1800-2023 §6.18, §7.2.1, §8.25 (#1753): inline class-local typedef
+    /// member types inside each class's packed struct/union typedefs.
+    ///
+    /// `resolve_type_width` and `flatten_struct_fields` resolve a named member
+    /// type from the design-wide typedef tables, which were populated once per
+    /// bare typedef name before any class specialization or class constant was
+    /// bound (`logic [W-1:0]` is 1 bit wide there). Replacing a packed
+    /// struct/union member that names another typedef of the class (or of an
+    /// ancestor via `extends`, following typedef aliases) with that typedef's
+    /// packed struct/union or packed vector definition—with any packed
+    /// dimensions written on the member kept outermost—lets sizing and layout
+    /// walk the member ranges under the executing specialization's parameters.
+    /// Enums, class handles, type parameters, scoped references and unpacked
+    /// structs keep their names. Only `class.typedef_targets` is rewritten;
+    /// `module.typedef_types` is left intact.
+    pub(super) fn inline_class_member_typedefs(module: &mut ElaboratedModule) {
+        fn lookup_class_typedef<'a>(
+            classes: &'a HashMap<String, std::sync::Arc<crate::elaborate::ElaboratedClass>>,
+            start_class: &'a str,
+            name: &str,
+        ) -> Option<(&'a str, &'a DataType)> {
+            let mut cur = Some(start_class);
+            let mut depth = 0usize;
+            while let Some(cn) = cur {
+                if depth >= 64 {
+                    break;
+                }
+                depth += 1;
+                let cd = classes.get(cn)?;
+                if cd.type_param_names.iter().any(|tp| tp == name) {
+                    return None;
+                }
+                if let Some(dt) = cd.typedef_targets.get(name) {
+                    return Some((cn, dt));
+                }
+                cur = cd.extends.as_deref();
+            }
+            None
+        }
+
+        fn inline_packed_struct(
+            classes: &HashMap<String, std::sync::Arc<crate::elaborate::ElaboratedClass>>,
+            owner: &str,
+            su: &crate::ast::types::StructUnionType,
+            depth: u32,
+        ) -> (crate::ast::types::StructUnionType, bool) {
+            let mut changed = false;
+            let mut out = su.clone();
+            for member in &mut out.members {
+                if let Some(repl) = inline_member_dt(classes, owner, &member.data_type, depth) {
+                    member.data_type = repl;
+                    changed = true;
+                }
+            }
+            (out, changed)
+        }
+
+        fn resolve_class_typedef_inlined(
+            classes: &HashMap<String, std::sync::Arc<crate::elaborate::ElaboratedClass>>,
+            start_class: &str,
+            name: &str,
+            outer_dims: &[crate::ast::types::PackedDimension],
+            depth: u32,
+        ) -> Option<DataType> {
+            if depth >= 16 {
+                return None;
+            }
+            let (mut owner, mut target) = lookup_class_typedef(classes, start_class, name)?;
+            let mut dims: Vec<crate::ast::types::PackedDimension> = outer_dims.to_vec();
+            for _ in 0..16 {
+                let DataType::TypeReference {
+                    name: next_name,
+                    dimensions: next_dims,
+                    type_args,
+                    ..
+                } = target
+                else {
+                    break;
+                };
+                if !type_args.is_empty() || next_name.has_scope() {
+                    break;
+                }
+                match lookup_class_typedef(classes, owner, &next_name.name.name) {
+                    Some((next_owner, next_dt)) => {
+                        dims.extend(next_dims.iter().cloned());
+                        owner = next_owner;
+                        target = next_dt;
+                    }
+                    None => break,
+                }
+            }
+            match target {
+                DataType::Struct(su) if su.packed => {
+                    let (mut inlined, _) = inline_packed_struct(classes, owner, su, depth + 1);
+                    if !dims.is_empty() {
+                        dims.extend(inlined.dimensions);
+                        inlined.dimensions = dims;
+                    }
+                    Some(DataType::Struct(inlined))
+                }
+                DataType::IntegerVector {
+                    kind,
+                    signing,
+                    dimensions,
+                    span,
+                } => {
+                    let mut merged = dims;
+                    merged.extend(dimensions.iter().cloned());
+                    Some(DataType::IntegerVector {
+                        kind: *kind,
+                        signing: *signing,
+                        dimensions: merged,
+                        span: *span,
+                    })
+                }
+                DataType::Implicit {
+                    signing,
+                    dimensions,
+                    span,
+                } => {
+                    let mut merged = dims;
+                    merged.extend(dimensions.iter().cloned());
+                    Some(DataType::Implicit {
+                        signing: *signing,
+                        dimensions: merged,
+                        span: *span,
+                    })
+                }
+                _ => None,
+            }
+        }
+
+        fn inline_member_dt(
+            classes: &HashMap<String, std::sync::Arc<crate::elaborate::ElaboratedClass>>,
+            owner: &str,
+            dt: &DataType,
+            depth: u32,
+        ) -> Option<DataType> {
+            if depth >= 16 {
+                return None;
+            }
+            match dt {
+                DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } if !name.has_scope() && type_args.is_empty() => {
+                    resolve_class_typedef_inlined(classes, owner, &name.name.name, dimensions, depth)
+                }
+                DataType::Struct(su) if su.packed => {
+                    let (out, changed) = inline_packed_struct(classes, owner, su, depth + 1);
+                    changed.then_some(DataType::Struct(out))
+                }
+                _ => None,
+            }
+        }
+
+        let mut classes: Vec<String> = module.classes.keys().cloned().collect();
+        classes.sort();
+        let mut updates: Vec<(String, Vec<(String, DataType)>)> = Vec::new();
+        for cn in &classes {
+            let Some(cd) = module.classes.get(cn) else {
+                continue;
+            };
+            let mut per_class: Vec<(String, DataType)> = Vec::new();
+            let mut tnames: Vec<&String> = cd.typedef_targets.keys().collect();
+            tnames.sort();
+            for tn in tnames {
+                if let Some(DataType::Struct(su)) = cd.typedef_targets.get(tn)
+                    && su.packed
+                {
+                    let (inlined, changed) = inline_packed_struct(&module.classes, cn, su, 0);
+                    if changed {
+                        per_class.push((tn.clone(), DataType::Struct(inlined)));
+                    }
+                }
+            }
+            if !per_class.is_empty() {
+                updates.push((cn.clone(), per_class));
+            }
+        }
+        for (cn, per_class) in updates {
+            if let Some(cd) = module.classes.get_mut(&cn) {
+                let cd_mut = std::sync::Arc::make_mut(cd);
+                for (tn, dt) in per_class {
+                    cd_mut.typedef_targets.insert(tn, dt);
+                }
+            }
+        }
+    }
+
     pub(super) fn hoist_class_local_typedefs(module: &mut ElaboratedModule) {
         // Class iteration order is not source order, so collect first and apply
         // deterministically (by class name) — two classes may declare a
@@ -2167,6 +2359,7 @@ impl Simulator {
                 (!generic_local).then(|| dt.clone())
             })
             .collect();
+        Self::inline_class_member_typedefs(&mut module);
         Self::hoist_class_local_typedefs(&mut module);
         // §6.18/§7.2.1: struct members typed by a collection typedef take
         // the direct `elem m[$]` form every struct-collection path reads.
@@ -5141,6 +5334,9 @@ impl Simulator {
             typed_pattern_seq: 0,
             enum_recv_cache: HashMap::default(),
             enum_recv_cache_gen: 0,
+            decl_type_memo: HashMap::default(),
+            decl_type_memo_gen: 0,
+            type_clone_rows_count: std::cell::Cell::new(0),
             slice_arg_targets: HashMap::default(),
             slice_arg_seq: 0,
             t0_delay_deferred: HashSet::default(),

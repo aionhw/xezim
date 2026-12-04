@@ -342,11 +342,11 @@ impl Simulator {
                 || self.is_string_collection(&key)
                 || self
                     .p_elem_type_ref(&row)
-                    .is_some_and(|dt| Self::is_string_data_type(&dt));
+                    .is_some_and(Self::is_string_data_type);
             let prev = self.signals.get(&key);
             let elem_dt = || {
                 self.p_elem_type_ref(&row)
-                    .or_else(|| self.class_member_coll_type(&row).map(std::borrow::Cow::Borrowed))
+                    .or_else(|| self.class_member_coll_type(&row))
             };
             let declared_slot = || -> Option<Value> {
                 let w = self
@@ -357,9 +357,9 @@ impl Simulator {
                     .or_else(|| self.assoc_store_ctx_width(&row))?;
                 let signed = self
                     .p_elem_type_ref(&row)
-                    .or_else(|| self.class_member_coll_type(&row).map(std::borrow::Cow::Borrowed))
+                    .or_else(|| self.class_member_coll_type(&row))
                     .is_some_and(|dt| {
-                        super::elaborate::is_type_signed_resolved(&dt, &self.module.typedef_types)
+                        super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                     });
                 let mut p = Value::zero(w.max(1));
                 p.is_signed = signed;

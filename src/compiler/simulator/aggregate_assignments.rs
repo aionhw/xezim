@@ -2,6 +2,16 @@
 
 use super::*;
 
+enum FlatPathDims<'a> {
+    None,
+    BaseArray(i64, i64),
+    Member {
+        dt: &'a DataType,
+        decl_dims: &'a [crate::ast::types::UnpackedDimension],
+        nidx: usize,
+    },
+}
+
 impl Simulator {
     /// Spread a whole-value pattern over a fixed unpacked array property.
     /// Per-instance array elements live under an instance-scoped storage name,
@@ -7143,7 +7153,10 @@ impl Simulator {
         None
     }
 
-    pub(super) fn flat_path_type(&self, flat: &str) -> Option<(DataType, Option<Vec<Vec<i64>>>)> {
+    /// Walk a dotted/indexed flat path by borrowing declared types from the
+    /// design's tables instead of cloning the enclosing struct at every step
+    /// (§7.2, §7.4.5, #1765).
+    fn flat_path_walk<'a>(&'a self, flat: &str) -> Option<(&'a DataType, FlatPathDims<'a>)> {
         // Without a select the first segment is the text before the first
         // `.`; a base with no declared type answers None before any split.
         if !flat.as_bytes().contains(&b'[') {
@@ -7156,39 +7169,93 @@ impl Simulator {
         if !self.module.var_decl_types.contains_key(&segs.first()?.0) {
             segs = self.flat_path_scoped_segs(flat)?;
         }
-        let (base, base_idx) = segs.first()?.clone();
+        let (base, base_idx) = segs.first()?;
         // For an array (or associative array) this is already the ELEMENT type.
-        let mut dt = self.module.var_decl_types.get(&base)?.clone();
-        let mut arr: Option<Vec<Vec<i64>>> =
-            if base_idx > 0 || self.module.associative_arrays.contains_key(&base) {
-                None
+        let mut dt: &'a DataType = self.module.var_decl_types.get(base)?;
+        let mut dims: FlatPathDims<'a> =
+            if *base_idx > 0 || self.module.associative_arrays.contains_key(base) {
+                FlatPathDims::None
+            } else if let Some(&(lo, hi, _)) = self.module.arrays.get(base) {
+                FlatPathDims::BaseArray(lo, hi)
             } else {
-                self.module.arrays.get(&base).and_then(|&(lo, hi, _)| {
-                    if hi >= lo && hi - lo < 4096 {
-                        Some(vec![(lo..=hi).collect()])
-                    } else {
-                        None
-                    }
-                })
+                FlatPathDims::None
             };
 
         for (seg, nidx) in segs.iter().skip(1) {
-            let DataType::Struct(su) = self.resolve_dt(&dt) else {
+            let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
                 return None;
             };
-            let (mdt, dims) = su.members.iter().find_map(|m| {
+            let (mdt, decl_dims) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .find(|md| md.name.name == *seg)
-                    .map(|md| (m.data_type.clone(), self.member_dims(&m.data_type, &md.dimensions)))
+                    .map(|md| (&m.data_type, md.dimensions.as_slice()))
             })?;
             dt = mdt;
-            arr = self
-                .member_dim_indices(&dims)
-                .filter(|lists| *nidx < lists.len())
-                .map(|lists| lists[*nidx..].to_vec());
+            dims = FlatPathDims::Member {
+                dt: mdt,
+                decl_dims,
+                nidx: *nidx,
+            };
         }
-        Some((dt, arr))
+        Some((dt, dims))
+    }
+
+    /// Borrowed view of [`Self::flat_path_type`] returning only the resolved
+    /// leaf type, without cloning any struct or building index lists (#1765).
+    pub(super) fn flat_path_type_ref(&self, flat: &str) -> Option<&DataType> {
+        self.flat_path_walk(flat).map(|(dt, _)| dt)
+    }
+
+    /// Predicate view of [`Self::flat_path_type`] answering whether `flat` has
+    /// remaining fixed unpacked dimensions, without cloning any type or
+    /// materializing index vectors (#1765).
+    pub(super) fn flat_path_has_unpacked_dims(&self, flat: &str) -> bool {
+        let Some((_, dims)) = self.flat_path_walk(flat) else {
+            return false;
+        };
+        match dims {
+            FlatPathDims::None => false,
+            FlatPathDims::BaseArray(lo, hi) => hi >= lo && hi - lo < 4096,
+            FlatPathDims::Member {
+                dt,
+                decl_dims,
+                nidx,
+            } => {
+                if decl_dims.is_empty() && !matches!(dt, DataType::TypeReference { .. }) {
+                    return false;
+                }
+                let combined = self.member_dims(dt, decl_dims);
+                self.member_dim_count(&combined)
+                    .is_some_and(|len| nidx < len)
+            }
+        }
+    }
+
+    pub(super) fn flat_path_type(&self, flat: &str) -> Option<(DataType, Option<Vec<Vec<i64>>>)> {
+        let (dt, dims) = self.flat_path_walk(flat)?;
+        let arr = match dims {
+            FlatPathDims::None => None,
+            FlatPathDims::BaseArray(lo, hi) => {
+                if hi >= lo && hi - lo < 4096 {
+                    Some(vec![(lo..=hi).collect()])
+                } else {
+                    None
+                }
+            }
+            FlatPathDims::Member {
+                dt: mdt,
+                decl_dims,
+                nidx,
+            } => {
+                let combined = self.member_dims(mdt, decl_dims);
+                self.member_dim_indices(&combined)
+                    .filter(|lists| nidx < lists.len())
+                    .map(|lists| lists[nidx..].to_vec())
+            }
+        };
+        self.record_type_clone(dt);
+        Some((dt.clone(), arr))
     }
 
     /// `O(dims.len())` twin of [`flat_path_type`] returning declared `(left, right)`
@@ -7207,37 +7274,39 @@ impl Simulator {
         if !self.module.var_decl_types.contains_key(&segs.first()?.0) {
             segs = self.flat_path_scoped_segs(flat)?;
         }
-        let (base, base_idx) = segs.first()?.clone();
-        let mut dt = self.module.var_decl_types.get(&base)?.clone();
+        let (base, base_idx) = segs.first()?;
+        let mut dt = self.module.var_decl_types.get(base)?;
         let mut bounds: Option<Vec<(i64, i64)>> =
-            if base_idx > 0 || self.module.associative_arrays.contains_key(&base) {
+            if *base_idx > 0 || self.module.associative_arrays.contains_key(base) {
                 None
-            } else if let Some(dd) = self.module.unpacked_decl_dims.get(&base) {
+            } else if let Some(dd) = self.module.unpacked_decl_dims.get(base) {
                 Some(dd.to_vec())
             } else {
                 self.module
                     .arrays
-                    .get(&base)
+                    .get(base)
                     .map(|&(lo, hi, _)| vec![(lo, hi)])
             };
 
         for (seg, nidx) in segs.iter().skip(1) {
-            let DataType::Struct(su) = self.resolve_dt(&dt) else {
+            let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
                 return None;
             };
-            let (mdt, dims) = su.members.iter().find_map(|m| {
+            let (mdt, decl_dims) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .find(|md| md.name.name == *seg)
-                    .map(|md| (m.data_type.clone(), self.member_dims(&m.data_type, &md.dimensions)))
+                    .map(|md| (&m.data_type, md.dimensions.as_slice()))
             })?;
             dt = mdt;
+            let dims = self.member_dims(mdt, decl_dims);
             bounds = self
                 .member_dim_bounds(&dims)
                 .filter(|b| *nidx < b.len())
                 .map(|b| b[*nidx..].to_vec());
         }
-        Some((dt, bounds))
+        self.record_type_clone(dt);
+        Some((dt.clone(), bounds))
     }
 
     /// Remaining dimensions of a partially indexed multi-dimensional array
@@ -7261,18 +7330,17 @@ impl Simulator {
     /// Element type recorded for `name`, or derived from its base when `name`
     /// is a flattened sub-path (`q[i]`, which has no declaration of its own).
     pub(super) fn p_elem_type(&self, name: &str) -> Option<DataType> {
-        self.p_elem_type_ref(name).map(std::borrow::Cow::into_owned)
+        let dt = self.p_elem_type_ref(name)?;
+        self.record_type_clone(dt);
+        Some(dt.clone())
     }
 
-    /// `p_elem_type` without the clone: the declared type is borrowed from the
-    /// design's type tables whenever it lives there (the common case), and
-    /// only the flat-path fallback materialises an owned value. The blocking
-    /// assignment path consults this on every write purely as a predicate,
-    /// which used to clone a `DataType` (and drop it) per assignment.
-    pub(super) fn p_elem_type_ref(&self, name: &str) -> Option<std::borrow::Cow<'_, DataType>> {
-        use std::borrow::Cow;
+    /// `p_elem_type` without cloning: borrows the declared type directly from
+    /// the design's tables (including dotted/indexed struct member paths via
+    /// [`Self::flat_path_type_ref`], #1765).
+    pub(super) fn p_elem_type_ref(&self, name: &str) -> Option<&DataType> {
         if let Some(dt) = self.module.var_decl_types.get(name) {
-            return Some(Cow::Borrowed(dt));
+            return Some(dt);
         }
         // A collection formal's per-call key `@name#N` (see
         // `formal_dyn_key`): the formal's own declared type.
@@ -7288,12 +7356,10 @@ impl Simulator {
                     .rfind(']')
                     .is_some_and(|p| sel[p + 1..].starts_with('.'))
             {
-                return self
-                    .flat_path_type(&format!("{bare}{sel}"))
-                    .map(|(d, _)| Cow::Owned(d));
+                return self.flat_path_type_ref(&format!("{bare}{sel}"));
             }
             if let Some(dt) = self.module.var_decl_types.get(bare) {
-                return Some(Cow::Borrowed(dt));
+                return Some(dt);
             }
         }
         // A plain identifier without `[` or `.` already missed `var_decl_types`
@@ -7305,8 +7371,8 @@ impl Simulator {
         match Self::flat_single_base(name) {
             // `flat_path_type` of a one-segment path is its base's
             // declared type: borrow it.
-            Some(base) => self.module.var_decl_types.get(base).map(Cow::Borrowed),
-            None => self.flat_path_type(name).map(|(d, _)| Cow::Owned(d)),
+            Some(base) => self.module.var_decl_types.get(base),
+            None => self.flat_path_type_ref(name),
         }
         .or_else(|| {
             // An ELEMENT (`arr[2]`) carries no type of its own, but
@@ -7332,7 +7398,7 @@ impl Simulator {
             if base.is_empty() {
                 return None;
             }
-            self.module.var_decl_types.get(base).map(Cow::Borrowed)
+            self.module.var_decl_types.get(base)
         })
     }
 

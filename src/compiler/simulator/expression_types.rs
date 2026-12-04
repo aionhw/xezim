@@ -499,9 +499,8 @@ impl Simulator {
                             return Some(t);
                         }
                     }
-                    let dt_opt = self.module.typedef_types.get(&base_type).cloned();
-                    if let Some(dt) = dt_opt {
-                        let resolved = Self::resolve_type_ref(&dt, &self.module.typedef_types);
+                    if let Some(dt) = self.module.typedef_types.get(&base_type) {
+                        let resolved = Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types);
                         if let DataType::Struct(su) = resolved {
                             for m in &su.members {
                                 for d in &m.declarators {
@@ -510,7 +509,7 @@ impl Simulator {
                                             return Some(name.name.name.clone());
                                         }
                                         if let DataType::TypeReference { name, .. } =
-                                            self.resolve_dt(&m.data_type)
+                                            self.resolve_dt_ref(&m.data_type)
                                         {
                                             return Some(name.name.name.clone());
                                         }

@@ -460,9 +460,8 @@ impl Simulator {
                         .is_some()))
     }
 
-    fn concat_row_elem_type(&self, root: &str) -> Option<std::borrow::Cow<'_, DataType>> {
+    fn concat_row_elem_type(&self, root: &str) -> Option<&DataType> {
         self.class_member_coll_type(root)
-            .map(std::borrow::Cow::Borrowed)
             .or_else(|| self.p_elem_type_ref(root))
     }
 
