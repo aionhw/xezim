@@ -351,6 +351,10 @@ struct ClassInfo {
 struct ClassParam {
     name: String,
     is_type: bool,
+    /// Whether the header `#(...)` parameter declares a default value (§8.25
+    /// / §6.20.2). A parameter with no default is *required* — a bare use of
+    /// the parameterized class without `#(...)` override is illegal.
+    has_default: bool,
 }
 
 #[derive(Default)]
@@ -1467,6 +1471,7 @@ impl<'a> Ck<'a> {
                         .map(|a| ClassParam {
                             name: a.name.name.clone(),
                             is_type: false,
+                            has_default: a.init.is_some(),
                         })
                         .collect::<Vec<_>>(),
                     ParameterKind::Type { assignments } => assignments
@@ -1474,6 +1479,7 @@ impl<'a> Ck<'a> {
                         .map(|a| ClassParam {
                             name: a.name.name.clone(),
                             is_type: true,
+                            has_default: a.init.is_some(),
                         })
                         .collect(),
                 })
@@ -1486,6 +1492,34 @@ impl<'a> Ck<'a> {
     /// localparams) cannot be overridden with `#(...)`.
     fn check_class_type_args(&mut self, name: &str, args: &[Expression], reject_nonparam: bool) {
         if args.is_empty() {
+            // §8.25: a bare `D` with a REQUIRED header parameter (no default,
+            // §6.20.2) must be specialized — `D obj;` is illegal until every
+            // such parameter is given a value. The reference simulator rejects
+            // it at elaboration (vsim-7039 "parameter 'p' has not been given a
+            // value"). Skip self-references (`D selfref;` inside `class D` is
+            // legal) and names that are themselves currently being bound.
+            if !reject_nonparam {
+                return;
+            }
+            let required = self
+                .class(name)
+                .into_iter()
+                .flat_map(|c| c.params.iter())
+                .find(|p| !p.has_default)
+                .map(|p| p.name.clone());
+            let Some(fp) = required else {
+                return;
+            };
+            if self.cur_class.as_deref() == Some(name) {
+                return;
+            }
+            self.report(
+                Span::new(0, 0),
+                format!(
+                    "parameterized class '{name}' has a required parameter '{fp}' with no \
+                     default; use '{name}#(...)' to supply it (IEEE 1800-2023 §8.25)"
+                ),
+            );
             return;
         }
         let Some(params) = self.class(name).map(|c| c.params.clone()) else {
