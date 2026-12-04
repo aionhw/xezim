@@ -5,6 +5,8 @@
 //! (`XEZIM_COMPILE_METHODS=0`) and with every method compiled on its first
 //! call (`XEZIM_METHOD_TIER=0`); the default tier compiles a method only after
 //! a thousand calls, so a reproducer's methods otherwise stay interpreted.
+//! Elaboration shapes run fresh, on a design-cache miss and hit, and from a
+//! `--compile -o` artifact.
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,4 +76,28 @@ pub fn check_method_paths(source: &str, top: &str, expected: &[&str]) {
         let args = ["--simulate", "-s", top, "--no-cache", "design.sv"];
         assert_eq!(fx.run(&args, env, what), expected, "{what}");
     }
+}
+
+/// Runs `source` with top module `top` fresh, on a design-cache miss and hit,
+/// and from a compiled artifact.
+pub fn check_design_paths(source: &str, top: &str, expected: &[&str]) {
+    let fx = Fixture::new(source);
+    let fresh = ["--simulate", "-s", top, "--no-cache", "design.sv"];
+    assert_eq!(fx.run(&fresh, &[], "fresh"), expected, "fresh run");
+    let cached = ["--simulate", "-s", top, "--cache-dir", "cache", "design.sv"];
+    assert_eq!(fx.run(&cached, &[], "miss"), expected, "design-cache miss");
+    assert_eq!(fx.run(&cached, &[], "hit"), expected, "design-cache hit");
+    let compile = [
+        "--compile",
+        "-s",
+        top,
+        "--no-cache",
+        "-o",
+        "design.xez",
+        "design.sv",
+    ];
+    fx.run(&compile, &[], "compile");
+    assert!(fx.0.join("design.xez").is_file());
+    let artifact = ["--simulate", "design.xez"];
+    assert_eq!(fx.run(&artifact, &[], "artifact"), expected, "artifact run");
 }
