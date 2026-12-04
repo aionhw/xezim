@@ -1464,6 +1464,8 @@ mod class_scope_member_layout;
 mod class_scope_decl_dims;
 #[path = "classes/class_scope_const_bits.rs"]
 mod class_scope_const_bits;
+#[path = "classes/class_scope_port_pkg_var.rs"]
+mod class_scope_port_pkg_var;
 #[path = "classes/class_struct_element_push_conditional.rs"]
 mod class_struct_element_push_conditional;
 #[path = "classes/class_struct_prop_string_member_text.rs"]
