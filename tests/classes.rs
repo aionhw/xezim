@@ -1504,3 +1504,5 @@ mod typed_value_param_declared_type;
 mod struct_class_param_member_1704;
 #[path = "classes/compiled_method_string_output_writeback.rs"]
 mod compiled_method_string_output_writeback;
+#[path = "classes/class_static_struct_array_element_push.rs"]
+mod class_static_struct_array_element_push;
