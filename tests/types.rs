@@ -992,3 +992,10 @@ mod ch07_array_query_legality;
 
 #[path = "types/ch07_packed_mem_2d.rs"]
 mod ch07_packed_mem_2d;
+
+// The design-path half of the shared helper is used by the classes target only.
+#[allow(dead_code)]
+#[path = "classes/reproducer_paths.rs"]
+mod reproducer_paths;
+#[path = "types/issue_1775_reproducers.rs"]
+mod issue_1775_reproducers;
