@@ -1448,3 +1448,5 @@ mod class_scope_arg_design_params;
 mod class_scope_typedef_alias;
 #[path = "classes/class_scope_arg_use_site.rs"]
 mod class_scope_arg_use_site;
+#[path = "classes/class_scope_typedef_property.rs"]
+mod class_scope_typedef_property;
