@@ -568,6 +568,8 @@ mod struct_with_class_handle;
 mod subroutine_local_unpacked_structs;
 #[path = "classes/super_property_access.rs"]
 mod super_property_access;
+#[path = "classes/class_qualified_property_access.rs"]
+mod class_qualified_property_access;
 #[path = "classes/this_chain_edge_sensitivity.rs"]
 mod this_chain_edge_sensitivity;
 #[path = "classes/type_param_struct_formal.rs"]
