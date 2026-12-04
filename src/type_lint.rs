@@ -4674,9 +4674,23 @@ pub(crate) fn check_with_selection(
         };
         let mut ck = Ck::new(env, elab, "");
         ck.push();
-        for d in defs {
-            if let SourceDefinition::Typedef(td) = d {
+        // The definitions come in no particular order, so a typedef can
+        // precede one it is built from (`typedef struct packed { e_t m; }
+        // s_t;` before `e_t`): declare them again until nothing changes.
+        let typedefs: Vec<&TypedefDeclaration> = defs
+            .iter()
+            .filter_map(|d| match d {
+                SourceDefinition::Typedef(td) => Some(&**td),
+                _ => None,
+            })
+            .collect();
+        for _ in 0..=typedefs.len() {
+            let before = ck.top().types.clone();
+            for td in &typedefs {
                 ck.declare_typedef(td);
+            }
+            if ck.top().types == before {
+                break;
             }
         }
         ck.pop()
