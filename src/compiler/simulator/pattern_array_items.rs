@@ -255,7 +255,7 @@ impl Simulator {
             && self.dyn_name_lookup(&h.path[0].name.name).is_none()
         {
             let name = self.resolve_hier_name(h);
-            let rank = if self.module.arrays.contains_key(&*name) {
+            let rank = if self.has_array_entry(&*name) {
                 1
             } else if self.module.arrays_2d.contains_key(&*name) {
                 2

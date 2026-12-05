@@ -104,5 +104,7 @@ mod scoped_package_calls;
 mod queue_capture_loop;
 #[path = "perf/sva_idle_sites.rs"]
 mod sva_idle_sites;
+#[path = "perf/class_spec_caching.rs"]
+mod class_spec_caching;
 #[path = "perf/struct_operand_type_probe.rs"]
 mod struct_operand_type_probe;

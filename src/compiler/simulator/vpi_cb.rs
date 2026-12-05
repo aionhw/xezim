@@ -1508,11 +1508,7 @@ fn vpi_watch_target(sim: &Simulator, h: &VpiHandle) -> Result<CbTarget, String> 
         VpiKind::Memory => {
             // §38.36.1: a change of any word; `index` names the word.
             let rel = vpi_strip_top(sim, &h.full_name).to_string();
-            let (lo, hi, _) = sim
-                .module
-                .arrays
-                .get(rel.as_str())
-                .copied()
+            let (lo, hi, _) = sim.array_bounds_opt(rel.as_str())
                 .ok_or("memory not found")?;
             let mut sigs = Vec::new();
             let mut last = Vec::new();

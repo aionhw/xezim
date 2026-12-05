@@ -1079,7 +1079,8 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     None
                 };
-                let via_new = new_cls.is_some();
+                let via_new =
+                    new_cls.is_some() || matches!(rvalue.kind, ExprKind::ShallowCopy { .. });
                 let compiled = if let Some(cls) = new_cls {
                     self.compile_new_construct(rvalue, &cls)
                 } else {

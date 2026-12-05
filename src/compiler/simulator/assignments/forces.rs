@@ -328,7 +328,7 @@ impl Simulator {
         }
         let name = self.resolve_hier_name(h).to_string();
         if !self.module.nets.contains(&name)
-            || self.module.arrays.contains_key(&name)
+            || self.has_array_entry(&name)
             || self
                 .module
                 .packed_signal_elem_widths
@@ -570,7 +570,7 @@ impl Simulator {
             if let Some(id) = resolve_nd_array_elem_id(&name, &self.array_nd_first_id) {
                 return Some((name, Some(id)));
             }
-            if self.signals.contains_key(&name) {
+            if self.sig_contains_key(&name) {
                 return Some((name, None));
             }
             // Instance-scoped force issued from inside a scope: retry under
@@ -584,7 +584,7 @@ impl Simulator {
                 if let Some(&id) = self.signal_name_to_id.get(hn.as_str()) {
                     return Some((hn, Some(id)));
                 }
-                if self.signals.contains_key(&hn) {
+                if self.sig_contains_key(&hn) {
                     return Some((hn, None));
                 }
             }
@@ -598,10 +598,10 @@ impl Simulator {
             if let ExprKind::Ident(bh) = &base.kind {
                 if bh.path.iter().all(|s| s.selects.is_empty()) {
                     let bname = self.resolve_hier_name(bh);
-                    if self.module.arrays.contains_key(&*bname)
-                        && !self.module.dynamic_arrays.contains(&*bname)
-                        && !self.module.queue_vars.contains(&*bname)
-                        && !self.module.associative_arrays.contains_key(&*bname)
+                    if self.has_array_entry(&*bname)
+                        && !self.has_dynamic_array(&*bname)
+                        && !self.has_queue_var(&*bname)
+                        && !self.has_assoc_entry(&*bname)
                     {
                         let idx = self.eval_expr(index).to_i64()?;
                         if let Some(id) = self.get_array_elem_id(&bname, idx) {

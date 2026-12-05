@@ -624,11 +624,11 @@ impl Simulator {
                 .unwrap_or(val.width);
             let mut resized = val.resize(width);
             resized.is_signed = self.signed_signals.contains(name);
-            let changed = self.signals.get(name).is_none_or(|p| *p != resized);
+            let changed = self.sig_get(name).is_none_or(|p| *p != resized);
             if changed {
                 self.mark_dirty(name);
             }
-            self.signals.insert(name.to_string(), resized);
+            self.sig_insert(name.to_string(), resized);
             changed
         }
     }
@@ -644,7 +644,7 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(self.signal_table[id].clone());
         }
-        self.signals.get(name).cloned()
+        self.sig_get(name).cloned()
     }
 
     /// Look up declared width by signal name.
@@ -653,7 +653,7 @@ impl Simulator {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(self.signal_widths[id]);
         }
-        self.widths.get(name).copied()
+        self.width_get(name)
     }
 
     /// Whether the named signal is signed.
@@ -1179,7 +1179,7 @@ impl Simulator {
             let live_cls = self
                 .heap
                 .get(self.this_stack.last().copied().flatten().unwrap_or(0))
-                .and_then(|o| o.as_ref().map(|i| i.class_name.clone()))
+                .and_then(|o| o.as_ref().map(|i| i.class_name.to_string()))
                 .or_else(|| self.class_context_stack.last().and_then(|c| c.clone()));
             // The vif property is the RECEIVER (`vif` in `vif.data`), not the
             // member being read.
@@ -1234,7 +1234,7 @@ impl Simulator {
         };
         fn this_cls(sim: &mut Simulator) -> Option<(usize, String)> {
             let h = sim.this_stack.last().copied().flatten()?;
-            let cls = sim.heap.get(h)?.as_ref()?.class_name.clone();
+            let cls = sim.heap.get(h)?.as_ref()?.class_name.to_string();
             Some((h, cls))
         }
         let (handle, cls) = match base {
@@ -1263,7 +1263,7 @@ impl Simulator {
                         if h == 0 {
                             return None;
                         }
-                        (Some(h), self.heap.get(h)?.as_ref()?.class_name.clone())
+                        (Some(h), self.heap.get(h)?.as_ref()?.class_name.to_string())
                     }
                 }
                 _ => return None,
@@ -1372,7 +1372,7 @@ impl Simulator {
         }
         let n = self.resolve_hier_name(h);
         let n = n.as_ref();
-        if let Some(t) = self.module.arrays.get(n) {
+        if let Some(t) = self.array_bounds_opt(n) {
             return bits.is_none().then_some(t.2);
         }
         let id = *self.signal_name_to_id.get(n)?;
@@ -1381,8 +1381,8 @@ impl Simulator {
             && !self.module.packed_full_dims.contains_key(n)
             && !self.module.arrays_2d.contains_key(n)
             && !self.module.arrays_nd.contains_key(n)
-            && !self.module.dynamic_arrays.contains(n)
-            && !self.module.associative_arrays.contains_key(n)
+            && !self.has_dynamic_array(n)
+            && !self.has_assoc_entry(n)
             && !self.string_signals.contains(n);
         if !vector {
             return None;

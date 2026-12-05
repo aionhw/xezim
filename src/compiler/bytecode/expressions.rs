@@ -263,6 +263,12 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::LoadConst(r, Box::new(Value::zero(32))));
                 Some(r)
             }
+            ExprKind::ShallowCopy { source } => {
+                let src_reg = self.compile_expr(source, 0)?;
+                let dest = self.alloc_reg();
+                self.emit(Insn::ShallowCopy(dest, src_reg));
+                Some(dest)
+            }
             ExprKind::This => {
                 // Step 6 (method mode): `this` evaluates to the receiving
                 // object's heap handle — a register Move from the method's
@@ -395,10 +401,11 @@ impl<'a> BytecodeCompiler<'a> {
                         {
                             // Resolve `return parent;` to `this.parent`.
                             let dest = self.alloc_reg();
+                            let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                             self.emit(Insn::LoadClassMember(
                                 dest,
                                 self.method_this_reg.expect("this in method_mode"),
-                                bare.to_string().into_boxed_str(),
+                                Box::new(ClassMemberRef::new(bare, hint)),
                             ));
                             return Some(dest);
                         }
@@ -429,15 +436,43 @@ impl<'a> BytecodeCompiler<'a> {
                             return Some(dest);
                         }
                         if self.class_shadow_names.contains(bare) {
+                            // A shadowed member of the method's lexical
+                            // class that is a plain loadable instance
+                            // property (`member_safe_names`, the simulator's
+                            // loadable chain-instance set) lowers to a
+                            // runtime-resolved LoadClassMember: the executor
+                            // applies `shadowed_prop_key_in(lexical_class,
+                            // this, bare)` so a base method reads the copy the
+                            // base declares even when the receiver is a
+                            // subclass that re-declares it (§8.14). This
+                            // replaces the per-statement AST fallback for the
+                            // dominant hot case D.5 measured.
+                            if self.member_safe_names.contains(bare) {
+                                let dest = self.alloc_reg();
+                                let hint =
+                                    self.member_slot_hint(self.method_class.as_deref(), bare);
+                                let mref = ClassMemberRef::lexical(
+                                    bare,
+                                    hint,
+                                    self.method_class
+                                        .clone()
+                                        .expect("method_class in method_mode"),
+                                );
+                                self.emit(Insn::LoadClassMember(
+                                    dest,
+                                    self.method_this_reg.expect("this in method_mode"),
+                                    Box::new(mref),
+                                ));
+                                return Some(dest);
+                            }
                             // A class-scope name the compiled path cannot
-                            // model: shadowed members, statics/localparams,
-                            // arrays (also as `g[i][j]` element selects —
-                            // those reach HERE, selects non-empty, and used
-                            // to fall through to a bogus module-signal read).
-                            // §8.25, §23.9: a value parameter of a
-                            // parameterized class is one of them; reading a
-                            // same-named module or compilation-unit variable
-                            // instead returned that variable's value.
+                            // model: non-loadable shadowed members (arrays,
+                            // queues, assoc, structs, reals), statics/localparams,
+                            // enclosing-class members, and value parameters of a
+                            // parameterized class (§8.25, §23.9). Including arrays as
+                            // `g[i][j]` element selects — those reach HERE,
+                            // selects non-empty, and used to fall through to a
+                            // bogus module-signal read.
                             self.bail("method_class_shadow");
                             return None;
                         }
@@ -2898,10 +2933,12 @@ impl<'a> BytecodeCompiler<'a> {
                             return None;
                         }
                         let dest = self.alloc_reg();
+                        let recv_cls = self.method_handle_chain_class(base);
+                        let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
                         self.emit(Insn::LoadClassMember(
                             dest,
                             handle_reg,
-                            member.name.clone().into_boxed_str(),
+                            Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
                         ));
                         return Some(dest);
                     }
@@ -3374,10 +3411,18 @@ impl<'a> BytecodeCompiler<'a> {
                                 Some((target.as_str(), member.name.as_str())),
                             )?;
                         } else {
+                            let static_class = rc_decl.as_deref().map(|rc| {
+                                rc.split('#').next().unwrap_or(rc).to_owned().into_boxed_str()
+                            });
                             self.emit(Insn::CallMethod(
                                 dest,
                                 handle_reg,
-                                Box::new(Name(member.name.clone().into_boxed_str())),
+                                Box::new(super::instructions::MethodCallTarget {
+                                    method: member.name.clone().into_boxed_str(),
+                                    static_class,
+                                    vslot_plus1: std::cell::Cell::new(0),
+                                    static_const_defaults: std::cell::RefCell::new(None),
+                                }),
                                 arg_start,
                                 n,
                             ));
@@ -3555,7 +3600,14 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::CallMethod(
                             dest,
                             this_reg,
-                            Box::new(Name(h.path[0].name.name.clone().into_boxed_str())),
+                            Box::new(super::instructions::MethodCallTarget {
+                                method: h.path[0].name.name.clone().into_boxed_str(),
+                                static_class: this_cls.as_deref().map(|c| {
+                                    c.split('#').next().unwrap_or(c).to_owned().into_boxed_str()
+                                }),
+                                vslot_plus1: std::cell::Cell::new(0),
+                                static_const_defaults: std::cell::RefCell::new(None),
+                            }),
                             arg_start,
                             n,
                         ));

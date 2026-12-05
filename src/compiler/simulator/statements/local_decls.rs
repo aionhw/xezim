@@ -330,7 +330,7 @@ impl Simulator {
             // and the local stayed null.
             if produced.is_none() && !self.module.classes.contains_key(cn) {
                 if let (Some(kind), Some(call_args)) =
-                    (Self::container_base(cn), is_new.as_ref())
+                    (self.builtin_container_kind(cn), is_new.as_ref())
                 {
                     let handle = self.alloc_builtin_container(kind, call_args);
                     produced = Some(Value::from_u64(handle as u64, 32));
@@ -538,7 +538,7 @@ impl Simulator {
                 }
             }
         } else {
-            self.signals.insert(d.name.name.clone(), v);
+            self.sig_insert(d.name.name.clone(), v);
             // §7.2: an unpacked-struct local of an `initial`/`always`
             // block (no call frame) gets its member leaves as
             // signals, as module-scope structs do; a member write
@@ -559,7 +559,7 @@ impl Simulator {
                             if dv.is_signed {
                                 class_metadata!(self.signed_signals, insert(k.clone()));
                             }
-                            self.signals.insert(k, dv);
+                            self.sig_insert(k, dv);
                         }
                         self.register_local_struct_member_arrays(&d.name.name, &su, 0);
                         if self.struct_colls_possible() {
@@ -1070,7 +1070,7 @@ impl Simulator {
                                         self.heap
                                             .get(h)
                                             .and_then(|x| x.as_ref())
-                                            .map(|i| i.class_name.clone())
+                                            .map(|i| i.class_name.to_string())
                                     })
                                 })?;
                             Self::typedef_dims_via_tables(&self.module, &start, &concrete)
@@ -1214,7 +1214,7 @@ impl Simulator {
                         } else {
                             default_v.clone()
                         };
-                        self.signals.insert(elem.clone(), seed);
+                        self.sig_insert(elem.clone(), seed);
                         self.widths.insert(elem, w);
                     }
                     self.widths.insert(name.clone(), w);
@@ -1698,7 +1698,7 @@ impl Simulator {
                             if dv.is_signed {
                                 class_metadata!(self.signed_signals, insert(k.clone()));
                             }
-                            self.signals.insert(k, dv);
+                            self.sig_insert(k, dv);
                         }
                         continue;
                     }
@@ -1707,7 +1707,7 @@ impl Simulator {
                     } else {
                         default_v.clone()
                     };
-                    self.signals.insert(elem.clone(), seed);
+                    self.sig_insert(elem.clone(), seed);
                     self.widths.insert(elem, w);
                 }
                 self.widths.insert(name.clone(), w);
@@ -2088,9 +2088,9 @@ impl Simulator {
                 }
                 // Skip aggregates: arrays/queues/assoc are not persisted.
                 if !d.dimensions.is_empty()
-                    || self.module.arrays.contains_key(nm)
-                    || self.module.dynamic_arrays.contains(nm)
-                    || self.module.associative_arrays.contains_key(nm)
+                    || self.has_array_entry(nm)
+                    || self.has_dynamic_array(nm)
+                    || self.has_assoc_entry(nm)
                 {
                     continue;
                 }
@@ -2119,7 +2119,7 @@ impl Simulator {
                 // their existing per-call storage semantics and must
                 // not be intercepted.
                 if !self.string_signals.contains(nm.as_str())
-                    && !self.module.arrays.contains_key(nm.as_str())
+                    && !self.has_array_entry(nm.as_str())
                 {
                     if let Some(&b0) = nm.as_bytes().first() {
                         self.static_local_first[b0 as usize] = true;
@@ -2199,7 +2199,7 @@ impl Simulator {
                 if let Some(frame) = self.local_stack.last_mut() {
                     frame.insert(d.name.name.clone(), v);
                 } else {
-                    self.signals.insert(d.name.name.clone(), v);
+                    self.sig_insert(d.name.name.clone(), v);
                 }
             }
         } else {
@@ -2328,8 +2328,8 @@ impl Simulator {
             elems.push(en.clone());
             // A fresh declaration: drop what a prior frame's same-named
             // local left behind.
-            for key in self.signals.keys_with_elem_prefix(&format!("{}[", en)) {
-                self.signals.remove(&key);
+            for key in self.sig_keys_with_elem_prefix(&format!("{}[", en)) {
+                self.sig_remove(&key);
             }
             match assoc_key {
                 Some(is_str) => {

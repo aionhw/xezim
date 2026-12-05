@@ -1344,3 +1344,100 @@ fn method_body_with_unresolved_class_scope_name_bails() {
         "an unresolved class-scope name must leave the method on the interpreter"
     );
 }
+
+#[test]
+fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
+    // function int clone_val(C src, C p2); p2 = new src; return p2.x; endfunction
+    fn span() -> crate::ast::Span {
+        crate::ast::Span::dummy()
+    }
+    let stmt_assign = Statement::new(
+        StatementKind::BlockingAssign {
+            lvalue: ident_expr("p2"),
+            rvalue: Expression::new(
+                ExprKind::ShallowCopy {
+                    source: Box::new(ident_expr("src")),
+                },
+                span(),
+            ),
+        },
+        span(),
+    );
+    let stmt_ret = Statement::new(
+        StatementKind::Return(Some(Expression::new(
+            ExprKind::MemberAccess {
+                expr: Box::new(ident_expr("p2")),
+                member: crate::ast::Identifier {
+                    name: "x".to_string(),
+                    span: span(),
+                },
+            },
+            span(),
+        ))),
+        span(),
+    );
+    let body: Vec<&Statement> = vec![&stmt_assign, &stmt_ret];
+
+    let sigmap: NameMap = Default::default();
+    let sig_signed: Vec<bool> = Vec::new();
+    let sig_w: Vec<u32> = Vec::new();
+    let arrays: HashMap<String, (i64, i64, u32)> = Default::default();
+    let widths: HashMap<String, u32> = Default::default();
+
+    let mut compiler = BytecodeCompiler::new(&sigmap, &sig_signed, &sig_w, &arrays, &widths);
+    let mut admission = MethodAdmission::default();
+    admission
+        .instance_fields
+        .insert("C".to_string(), ["x".to_string()].into_iter().collect());
+    compiler.method_admission = Some(std::rc::Rc::new(admission));
+    let empty_fns: HashMap<String, FunctionDeclaration> = HashMap::default();
+    let class_formals: HashSet<String> = ["src".to_string(), "p2".to_string()].into_iter().collect();
+    let handle_local_types: HashMap<String, String> =
+        [("src".to_string(), "C".to_string()), ("p2".to_string(), "C".to_string())]
+            .into_iter()
+            .collect();
+    let mut handle_member_types: HashMap<String, HashMap<String, String>> = HashMap::default();
+    handle_member_types.insert("C".to_string(), HashMap::default());
+    let out = compiler.compile_class_method(
+        &[("src".to_string(), 32), ("p2".to_string(), 32)],
+        &class_formals,
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &None,
+        &HashMap::default(),
+        &HashMap::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashMap::default(),
+        &HashSet::default(),
+        &handle_local_types,
+        &HashSet::default(),
+        &empty_fns,
+        &HashMap::default(),
+        "C",
+        &handle_member_types,
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        &[],
+        Some(("clone_val", 32, true, false)),
+        false,
+        &body,
+    );
+    let compiled = out.expect("method body with `p2 = new src;` should compile to bytecode");
+    let shallow_ops = compiled
+        .0
+        .instructions
+        .iter()
+        .filter(|i| matches!(i, Insn::ShallowCopy(..)))
+        .count();
+    assert_eq!(shallow_ops, 1, "expected one Insn::ShallowCopy");
+    assert!(!compiled.0.has_fallback, "expected no AST fallback");
+}

@@ -239,7 +239,9 @@ thread_local! {}
 // decline to the interpreter; type-parameter locals/formals bound to string/real keep their bound
 // type; character selects on string class properties emit GetC at 8 bits and string-collection
 // elements decline to the interpreter.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3199;
+// §7.12, §8.3-§8.30 (PR #1724, #1776): array manip bytecode/JIT coverage, slot-indexed ClassObject,
+// VTables, shadowed bare member admission, `this` reg reservation, and std::weak_reference.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319a;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -914,6 +916,12 @@ pub struct Simulator {
     class_packed_layout_cache: std::cell::RefCell<HashMap<usize, ClassPackedLayouts>>,
     #[serde(skip)]
     aggregate_type_work: [std::cell::Cell<u64>; 2],
+    /// Deterministic specialization caching work counters:
+    /// `[0]` = runtime Lexer+Parser calls in `fold_const_spec_text`,
+    /// `[1]` = uncached `canonicalize_spec_sig` evaluations,
+    /// `[2]` = design-wide `handle_member_types` map clones.
+    #[serde(skip)]
+    spec_opt_work: [std::cell::Cell<u64>; 3],
     /// Parameter-table rows `decl_param_scope` and its lookups have read or
     /// copied (`Simulator::decl_param_rows`).
     #[serde(skip)]
@@ -1763,6 +1771,9 @@ pub struct Simulator {
     class_gc_scan_from: usize,
     class_gc_live: usize,
     class_gc_live_signals: usize,
+    /// Materialized per-object collection elements allocated since the last GC
+    /// cycle, counted alongside `signals.len()` for payload-driven collection.
+    class_gc_coll_elems: usize,
     class_gc_released: usize,
     class_gc_runs: usize,
     #[serde(skip)]
@@ -2143,6 +2154,14 @@ pub struct Simulator {
     dist_decks: heap_gc::ClassSlotMap<Vec<(u64, Vec<usize>, usize)>>,
     /// Built-in semaphores (handle -> current count)
     semaphores: HashMap<usize, i64>,
+    /// §8.30: Built-in `std::weak_reference#(T)` instances (wr_handle -> referent_handle; 0 = cleared/null).
+    weak_references: HashMap<usize, usize>,
+    /// §8.30: Reverse index from referent_handle -> weak_reference instance handles.
+    weak_ref_by_referent: HashMap<usize, Vec<usize>>,
+    /// §8.30.5: Per-referent deterministic unique nonzero `longint` id (referent_handle -> id).
+    weak_ref_ids: HashMap<usize, i64>,
+    /// §8.30.5: Monotonic counter for `weak_ref_ids` (starts at 1).
+    next_weak_ref_id: i64,
     /// Covergroup instance heap (index 0 is null).
     cg_heap: Vec<Option<CovergroupInstance>>,
     /// Running tallies for every distinct `assert`/`assume`/`cover` source
@@ -2299,6 +2318,9 @@ pub struct Simulator {
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
     pending_ret_collection: Option<String>,
+    /// Static receiver class of an in-flight virtual method call so omitted
+    /// default arguments evaluate using the static handle type (§8.20).
+    pending_call_static_class: Option<String>,
     /// The collection the last compiled call instruction got back through
     /// `pending_ret_collection` (None for a plain value return). Only the
     /// `AssignPendingColl` that may follow the call reads it.
@@ -2671,6 +2693,8 @@ pub struct Simulator {
     inst_key_scratch: String,
     /// Instantiation templates by leaf class name (see `InstTemplate`).
     inst_templates: std::cell::RefCell<HashMap<String, std::rc::Rc<InstTemplate>>>,
+    /// Monotonic dense class-layout id counter (`ClassId`).
+    next_class_id: std::cell::Cell<u32>,
     /// §18.11: when `obj.randomize(a, b)` names a MEMBER SUBSET, only those
     /// properties are solved; every other rand member keeps its current value
     /// and acts as state. Empty/None means the ordinary whole-object form.
@@ -2906,8 +2930,18 @@ pub struct Simulator {
     /// Flat copy of each compiled edge block's instruction count so the hot
     /// dispatch loop doesn't chase the `Option<CompiledBlock>` header.
     edge_block_insn_len: Vec<u32>,
-    /// VM register file (reusable across executions to avoid allocation).
-    vm_regs: Vec<Value>,
+    /// VM register file (contiguous reusable stack across compiled calls).
+    vm_regs: class_state::VmRegStack,
+    /// Active defining class name when the current direct VM frame omitted
+    /// auxiliary interpreter frames (`is_light_vm`), materialized lazily on AST fallback.
+    #[serde(skip)]
+    vm_light_class: Option<std::rc::Rc<String>>,
+    /// Staged positional register values passed directly from VM to AST methods.
+    #[serde(skip)]
+    pending_vm_value_args: Option<Vec<Value>>,
+    /// Recycled buffers for `pending_vm_value_args`.
+    #[serde(skip)]
+    vm_val_args_pool: Vec<Vec<Value>>,
     /// class-perf Step 9d: foreach key arenas for compiled methods — slot
     /// i holds the materialized key `Value`s plus the per-slot position
     /// cursor of the i-th (compile-time numbered) `foreach` in the
@@ -3214,6 +3248,11 @@ pub struct Simulator {
     /// (`2 + 2` -> `4`, `'h4` -> `4`), or None when the text is not a
     /// constant integer expression (see `fold_const_spec_frag`).
     spec_frag_fold_cache: RefCell<HashMap<String, Option<String>>>,
+    /// Memoized parsed ASTs for `fold_const_spec_text`, keyed by expression
+    /// text so repeated evaluations across scopes/specializations never
+    /// re-parse the same expression string.
+    #[serde(skip)]
+    spec_expr_parse_cache: RefCell<HashMap<String, Option<crate::ast::expr::Expression>>>,
     /// The leaf name of every design parameter key (`LP` of `tb.LP`), built
     /// on first use: the gate before a scoped parameter lookup.
     #[serde(skip)]
@@ -3304,10 +3343,15 @@ pub struct Simulator {
     nonvirtual_target_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,
     /// `class_is_a` answer cache: (derived, base) -> bool.
     class_is_a_cache: std::cell::RefCell<HashMap<(String, String), bool>>,
+    /// O(1) Cohen's display + sorted interface ID table for `$cast` / `class_is_a`.
+    #[serde(skip)]
+    class_meta: std::cell::RefCell<class_meta::ClassMetaTable>,
     /// `resolve_interface_port` answer cache: raw name -> bound string.
     interface_resolve_cache: std::cell::RefCell<HashMap<String, Option<String>>>,
-    /// `canonicalize_spec_sig` cache: (class_name, sig) -> canonical signature.
-    spec_sig_cache: std::cell::RefCell<HashMap<(String, String), String>>,
+    /// `canonicalize_spec_sig` cache: memoized both outside class context and
+    /// inside class methods keyed by active lexical specialization context.
+    #[serde(skip)]
+    spec_sig_cache: std::cell::RefCell<class_specialization::SpecSigCache>,
     /// Whether any class definition in the design has an N-D array property.
     has_any_array_nd_properties: std::cell::Cell<Option<bool>>,
     /// `class_has_method` answers by class then method (see there).
@@ -3318,6 +3362,12 @@ pub struct Simulator {
     /// See `method_defining_class`.
     #[allow(clippy::type_complexity)]
     method_def_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<MethodDef>>>>,
+    /// Dense method-name slot ids for VTable dispatch (`u16::MAX` slots max).
+    #[serde(skip)]
+    method_slot_ids: std::cell::RefCell<HashMap<String, u16>>,
+    /// Per-`(ClassId, SpecId, vslot)` virtual method table (compact flat entries).
+    #[serde(skip)]
+    class_vtables: HashMap<(u32, u32, u16), VTableSlot>,
     /// Every covergroup key and its leaf after the last `::` or `.` (see
     /// `covergroup_def_for`).
     #[serde(skip)]
@@ -5140,6 +5190,7 @@ mod object_heap;
 
 mod builtins;
 mod call_frames;
+mod class_meta;
 mod class_state;
 mod comb_network;
 mod coverage_state;

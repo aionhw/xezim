@@ -283,7 +283,7 @@ impl Simulator {
         if self.signal_name_to_id.contains_key(net) {
             return None;
         }
-        let &(lo, hi, _) = self.module.arrays.get(net)?;
+        let (lo, hi, _) = self.array_bounds_opt(net)?;
         Some((lo..=hi).map(|i| (i, format!("{}[{}]", net, i))).collect())
     }
 
@@ -1418,7 +1418,7 @@ impl Simulator {
         if let [only] = paths[..] {
             return Some(only.to_string());
         }
-        let birth = self.heap.get(handle)?.as_ref()?.creation_scope.as_str();
+        let birth = self.heap.get(handle)?.as_ref()?.creation_scope();
         let birth = self.instance_relative_scope(birth);
         paths
             .into_iter()
@@ -1505,7 +1505,7 @@ impl Simulator {
                 .heap
                 .get(th)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(name))
+                .is_some_and(|i| i.contains_prop(name))
         {
             return None;
         }
@@ -1513,7 +1513,7 @@ impl Simulator {
         (self.module.struct_members.contains_key(&q)
             || self.module.var_decl_types.contains_key(&q)
             || self.signal_name_to_id.contains_key(q.as_str())
-            || self.signals.contains_key(&q))
+            || self.sig_contains_key(&q))
         .then_some(q)
     }
 
@@ -1603,7 +1603,7 @@ impl Simulator {
         let own = self.heap.get(handle).and_then(|o| o.as_ref());
         let entries: Vec<(String, String)> = names
             .iter()
-            .filter(|n| !props.contains(*n) && !own.is_some_and(|i| i.properties.contains_key(*n)))
+            .filter(|n| !props.contains(*n) && !own.is_some_and(|i| i.contains_prop(*n)))
             .map(|n| (n.clone(), format!("{}.{}", inst, n)))
             .collect();
         if let Some(frame) = self.local_dyn.last_mut() {

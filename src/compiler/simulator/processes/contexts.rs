@@ -303,7 +303,7 @@ impl Simulator {
         if !self.auto_loop_vars.is_empty() {
             let mut caps: HashMap<String, Value> = HashMap::default();
             for nm in &self.auto_loop_vars {
-                if let Some(v) = self.signals.get(nm) {
+                if let Some(v) = self.sig_get(nm) {
                     caps.insert(nm.clone(), v.clone());
                     signal_caps.push(nm.clone());
                 }

@@ -114,7 +114,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(p))
+                .and_then(|i| i.read_prop(p))
                 .and_then(|v| v.to_u64())
                 .map(|v| v as usize)
                 .filter(|&v| v != 0 && self.heap.get(v).is_some_and(|o| o.is_some()))
@@ -182,7 +182,7 @@ impl Simulator {
         };
         let mut pins = Vec::new();
         for key in keys {
-            if !self.signals.contains_key(&format!("{handle}#{key}")) {
+            if !self.sig_contains_key(&format!("{handle}#{key}")) {
                 continue;
             }
             let (name, rest) = key.split_at(key.find('[').unwrap());
@@ -293,7 +293,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(name) = cn {
             let cd = self.module.classes.get(&name)?;
             if cd.queue_properties.contains_key(prop) {
@@ -526,7 +526,7 @@ impl Simulator {
                 .heap
                 .get(child)
                 .and_then(|o| o.as_ref())
-                .map(|o| o.class_name.clone());
+                .map(|o| o.class_name.to_string());
             let constraints = self.active_constraints(child);
             self.class_context_stack.push(class);
             let chain = self.rand_solve_chain.len();
@@ -607,7 +607,7 @@ impl Simulator {
                 return Some((lo..=hi).map(|i| format!("{}[{}]", scoped, i)).collect());
             }
             if cd.array_nd_properties.contains_key(prop) {
-                let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                 keys.retain(|k| k.ends_with(']'));
                 keys.sort();
                 return Some(keys);
@@ -656,7 +656,7 @@ impl Simulator {
                         .heap
                         .get(owner)
                         .and_then(|o| o.as_ref())
-                        .and_then(|o| o.properties.get(&prop))
+                        .and_then(|o| o.read_prop(&prop))
                         .cloned()
                         .into_iter()
                         .collect(),
@@ -685,11 +685,11 @@ impl Simulator {
                 for prop in self.active_child_rand_members(handle) {
                     if self.rand_child_collection_keys(handle, &prop).is_some() {
                         let scoped = format!("{}#{}", handle, prop);
-                        let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                        let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                         keys.push(format!("{}.size", scoped));
                         let saved = keys
                             .into_iter()
-                            .filter_map(|key| self.signals.get(&key).cloned().map(|v| (key, v)))
+                            .filter_map(|key| self.sig_get(&key).cloned().map(|v| (key, v)))
                             .collect();
                         collections.push((scoped, saved));
                     } else {
@@ -718,7 +718,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|o| o.properties.get(&key))
+                                .and_then(|o| o.read_prop(&key))
                                 .cloned();
                             properties.push((key, value));
                         }
@@ -739,19 +739,19 @@ impl Simulator {
                 for (prop, value) in snap.properties {
                     match value {
                         Some(v) => {
-                            obj.properties.insert(prop, v);
+                            obj.write_prop(&prop, v);
                         }
                         None => {
-                            obj.properties.remove(&prop);
+                            obj.remove_prop(&prop);
                         }
                     }
                 }
             }
             for (scoped, values) in snap.collections {
-                for key in self.signals.keys_with_elem_prefix(&format!("{}[", scoped)) {
-                    self.signals.remove(&key);
+                for key in self.sig_keys_with_elem_prefix(&format!("{}[", scoped)) {
+                    self.sig_remove(&key);
                 }
-                self.signals.remove(&format!("{}.size", scoped));
+                self.sig_remove(&format!("{}.size", scoped));
                 for (key, value) in values {
                     self.write_coll_elem(&key, value);
                 }
@@ -815,7 +815,7 @@ impl Simulator {
                     .heap
                     .get(owner)
                     .and_then(|o| o.as_ref())
-                    .and_then(|o| o.properties.get(&key))
+                    .and_then(|o| o.read_prop(&key))
                     .cloned();
                 if old != new {
                     properties.push((key, new));
@@ -823,7 +823,7 @@ impl Simulator {
             }
             let mut collections = Vec::new();
             for (scoped, old) in prior.collections {
-                let mut keys = self.signals.keys_with_elem_prefix(&format!("{}[", scoped));
+                let mut keys = self.sig_keys_with_elem_prefix(&format!("{}[", scoped));
                 keys.push(format!("{}.size", scoped));
                 keys.extend(old.iter().map(|(key, _)| key.clone()));
                 keys.sort();
@@ -831,7 +831,7 @@ impl Simulator {
                 let mut changed = Vec::new();
                 for key in keys {
                     let before = old.iter().find(|(k, _)| k == &key).map(|(_, v)| v);
-                    let after = self.signals.get(&key);
+                    let after = self.sig_get(&key);
                     if before != after {
                         changed.push((key, after.cloned()));
                     }
@@ -904,13 +904,13 @@ impl Simulator {
         receiver: Option<String>,
         items: &[ConstraintItem],
     ) -> Option<Vec<ConstraintItem>> {
-        let obj_class = self.heap.get(handle)?.as_ref()?.class_name.clone();
+        let obj_class = self.heap.get(handle)?.as_ref()?.class_name.to_string();
         let caller_class = match self.this_stack.last().copied().flatten() {
             Some(h) => self
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone()),
+                .map(|i| i.class_name.to_string()),
             None => self.class_context_stack.last().cloned().flatten(),
         };
         let cx = CallerScope {
@@ -2545,7 +2545,7 @@ impl Simulator {
         handle: usize,
         items: &[ConstraintItem],
     ) -> Option<Vec<ConstraintItem>> {
-        let class = self.heap.get(handle)?.as_ref()?.class_name.clone();
+        let class = self.heap.get(handle)?.as_ref()?.class_name.to_string();
         let hides = |name: &str| -> Option<String> {
             let (_, leaf) = name.rsplit_once('.')?;
             self.class_chain_declares(Some(&class), leaf)
@@ -2804,7 +2804,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(prop))
+            .and_then(|i| i.read_prop(prop))
             .and_then(|v| v.to_u64())
             .unwrap_or(0) as usize;
         (h != 0 && self.heap.get(h).and_then(|o| o.as_ref()).is_some()).then_some(h)
@@ -2815,7 +2815,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -2842,7 +2842,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(c) = cn {
             let Some(cd) = self.module.classes.get(&c) else {
                 break;
@@ -2997,7 +2997,7 @@ impl Simulator {
                 .heap
                 .get(sub)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             let constraints = self.active_constraints(sub);
             self.this_stack.push(Some(sub));
             self.class_context_stack.push(class);

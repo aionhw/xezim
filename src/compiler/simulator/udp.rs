@@ -1049,7 +1049,7 @@ impl Simulator {
                     return false;
                 };
                 let name = self.resolve_hier_name(hier);
-                !self.module.arrays.contains_key(&*name)
+                !self.has_array_entry(&*name)
                     && !self.module.arrays_2d.contains_key(&*name)
                     && !self.module.arrays_nd.contains_key(&*name)
                     && !self.signal_name_to_id.contains_key(name.as_ref())
@@ -1068,7 +1068,7 @@ impl Simulator {
                 // A multi-D PACKED vector root (`logic [1:0][3:0][7:0] foo`)
                 // is a real write target for `foo[i][j]` — only drop the
                 // assign when the root resolves to nothing at all.
-                !self.module.arrays.contains_key(&*name)
+                !self.has_array_entry(&*name)
                     && !self.module.arrays_2d.contains_key(&*name)
                     && !self.module.arrays_nd.contains_key(&*name)
                     && !self.signal_name_to_id.contains_key(name.as_ref())

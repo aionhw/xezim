@@ -64,7 +64,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())
+            .map(|i| i.class_name.to_string())
         else {
             return false;
         };
@@ -595,9 +595,9 @@ impl Simulator {
                             };
                         }
                     }
-                    if (self.module.dynamic_arrays.contains(&recv_name)
-                        || self.module.associative_arrays.contains_key(&recv_name)
-                        || self.module.arrays.contains_key(&recv_name))
+                    if (self.has_dynamic_array(&recv_name)
+                        || self.has_assoc_entry(&recv_name)
+                        || self.has_array_entry(&recv_name))
                         // §8.4/§23.9: in a method, a property of `this`
                         // (`s.q` of a struct property `s`) hides a
                         // same-named module variable; so does a scalar
@@ -887,7 +887,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone());
+                            .map(|i| i.class_name.to_string());
                         if let Some(cn) = cn {
                             if self.class_has_method(&cn, mname) {
                                 return self.exec_method_call(h, mname, args);
@@ -932,7 +932,7 @@ impl Simulator {
                             .heap
                             .get(h)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone());
+                            .map(|i| i.class_name.to_string());
                         if let Some(cn) = cn {
                             if self.class_has_method(&cn, mname) {
                                 return self.exec_method_call(h, mname, args);
@@ -968,8 +968,8 @@ impl Simulator {
                     ))
             {
                 if let Some(qn) = self.flat_member_name(expr) {
-                    if self.module.dynamic_arrays.contains(&qn)
-                        || self.module.associative_arrays.contains_key(&qn)
+                    if self.has_dynamic_array(&qn)
+                        || self.has_assoc_entry(&qn)
                     {
                         if let Some(res) = self.eval_builtin_method(&qn, mname, args) {
                             return res;
@@ -983,8 +983,8 @@ impl Simulator {
                 if let Some(row) = self.coll_elem_expr_key(expr) {
                     // A queue/dyn row, or an associative element of an
                     // array-of-collections class property (`aa[0].exists(k)`).
-                    if self.module.dynamic_arrays.contains(&row)
-                        || self.module.associative_arrays.contains_key(&row)
+                    if self.has_dynamic_array(&row)
+                        || self.has_assoc_entry(&row)
                     {
                         if let Some(res) = self.eval_builtin_method(&row, mname, args) {
                             return res;
@@ -1077,8 +1077,8 @@ impl Simulator {
                 };
                 if let Some(arr) = pkg_arr {
                     {
-                        if self.module.arrays.contains_key(&arr)
-                            || self.module.dynamic_arrays.contains(&arr)
+                        if self.has_array_entry(&arr)
+                            || self.has_dynamic_array(&arr)
                             || self.is_associative_array(&arr)
                         {
                             if let Some(res) = self.eval_builtin_method(&arr, mname, args) {
@@ -1371,7 +1371,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     if let Some(cn) = cn {
                         if self.class_has_method(&cn, mname) {
                             return self.exec_method_call(h, mname, args);
@@ -1430,8 +1430,8 @@ impl Simulator {
                 if let ExprKind::MemberAccess { .. } = &expr.kind {
                     if let Some(cn) = self.flat_member_name(expr) {
                         if cn.contains('[')
-                            && (self.module.dynamic_arrays.contains(&cn)
-                                || self.signals.contains_key(&format!("{}.size", cn)))
+                            && (self.has_dynamic_array(&cn)
+                                || self.sig_contains_key(&format!("{}.size", cn)))
                         {
                             class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1530,6 +1530,17 @@ impl Simulator {
                     let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                     return Value::from_u64(h, 64);
                 }
+                // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)` /
+                // `std::weak_reference#(T)::get_id(obj)` / `wr_t::get_id(obj)`.
+                let is_weak_ref_get_id = mname == "get_id"
+                    && (name == "weak_reference"
+                        || (hier.path.len() == 2
+                            && hier.path[0].name.name == "std"
+                            && hier.path[1].name.name == "weak_reference")
+                        || self.builtin_container_kind(name.as_ref()) == Some("weak_reference"));
+                if is_weak_ref_get_id {
+                    return self.weak_ref_get_id(args.first());
+                }
                 // Static method call: `ClassName::method(args)`. The LHS
                 // names a class and is not a variable holding a handle.
                 if hier.path.len() == 1
@@ -1538,11 +1549,26 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(&*name))
                     && !self.signal_name_to_id.contains_key(name.as_ref())
-                    && !self.signals.contains_key(&*name)
+                    && !self.sig_contains_key(&*name)
                 {
                     if let Some(v) = self.exec_class_scope_static_call(name.as_ref(), mname, args) {
                         return v;
                     }
+                }
+            }
+
+            // IEEE 1800-2023 §8.30.5: `std::weak_reference::get_id(obj)` via
+            // nested MemberAccess `{ expr: MemberAccess { Ident("std"), "weak_reference" }, member: "get_id" }`,
+            // or `wr.get_id(obj)` on a `weak_reference`-typed variable (even if null).
+            if mname == "get_id" {
+                let is_std_wr = matches!(
+                    &expr.kind,
+                    ExprKind::MemberAccess { expr: pkg, member: cls }
+                        if cls.name == "weak_reference"
+                            && matches!(&pkg.kind, ExprKind::Ident(ph) if ph.path.len() == 1 && ph.path[0].name.name == "std")
+                );
+                if is_std_wr || self.is_declared_weak_reference(expr) {
+                    return self.weak_ref_get_id(args.first());
                 }
             }
 
@@ -1652,6 +1678,8 @@ impl Simulator {
                         // BLOCKING: simplified
                         return Value::zero(32);
                     }
+                } else if self.weak_references.contains_key(&handle) {
+                    return self.weak_ref_get(handle);
                 }
                 // Not a mailbox/semaphore: if the receiver is a class instance
                 // whose class defines a user `get` method (e.g. `queue#(T)::
@@ -1727,7 +1755,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone())
+                        .map(|i| i.class_name.to_string())
                     {
                         if self.class_has_method(&cn, mname) {
                             return self.exec_method_call(h, mname, args);
@@ -1826,8 +1854,7 @@ impl Simulator {
                         if let Some(Some(inst)) =
                             self.heap.get_mut(handle.to_u64().unwrap_or(0) as usize)
                         {
-                            inst.properties
-                                .insert("data".to_string(), Value::from_u64(42, 32));
+                            inst.write_prop("data", Value::from_u64(42, 32));
                         }
                         let w = self.infer_lhs_width(arg);
                         self.assign_value(arg, &handle.resize(w));
@@ -2110,34 +2137,23 @@ impl Simulator {
                 // chain with a real body, and NO definition in the chain is
                 // virtual (an override of a virtual method is virtual even
                 // without the keyword, §8.20).
+                let mut static_cls: Option<String> = None;
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 && h.path[0].selects.is_empty() {
                         if let Some(decl_cls) = self.class_of_var(&h.path[0].name.name) {
                             let decl_base =
                                 decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                            let runtime = self
+                                .heap
+                                .get(handle)
+                                .and_then(|o| o.as_ref())
+                                .map(|i| i.class_name.to_string());
+                            let on_chain = runtime
+                                .as_deref()
+                                .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
                             if let Some(target) =
                                 self.nonvirtual_target_class(&decl_base, &member.name)
                             {
-                                let runtime = self
-                                    .heap
-                                    .get(handle)
-                                    .and_then(|o| o.as_ref())
-                                    .map(|i| i.class_name.clone());
-                                // §8.9: a STATIC-member receiver (`m_modified`
-                                // of `uvm_report_catcher`) makes `class_of_var`
-                                // resolve the DECLARING class of the static,
-                                // not the member's own VALUE type. Binding a
-                                // NON-virtual method to that declaring class
-                                // (e.g. `uvm_report_catcher::get_severity` — a
-                                // real, non-virtual method that collides with
-                                // `uvm_report_message::get_severity`) dispatches
-                                // the wrong method onto a live object of an
-                                // unrelated type, reading zeroed fields. Only
-                                // honor the declared target when it is the
-                                // runtime object's class or an ANCESTOR of it;
-                                // otherwise the static-type info is bogus and
-                                // the runtime (virtual) dispatch through the
-                                // live handle's class is correct.
                                 let target_on_chain = runtime
                                     .as_deref()
                                     .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
@@ -2149,11 +2165,24 @@ impl Simulator {
                                         args,
                                     );
                                 }
+                            } else if on_chain {
+                                static_cls = Some(decl_base);
                             }
                         }
                     }
                 }
-                return self.exec_method_call(handle, &member.name, args);
+                if static_cls.is_none()
+                    && let Some(decl) = self.receiver_static_class(expr, 0)
+                {
+                    let decl_base = decl.split('#').next().unwrap_or(&decl).to_string();
+                    static_cls = Some(decl_base);
+                }
+                return self.exec_method_call_with_static(
+                    handle,
+                    &member.name,
+                    args,
+                    static_cls.as_deref(),
+                );
             }
             // §8.4: a non-virtual method through a null receiver runs on the
             // declared class (see `call_on_null_receiver`); it returned a
@@ -2198,9 +2227,9 @@ impl Simulator {
                 // declared with a class type.
                 && (len > 2 || {
                     let root = path[0].name.name.as_str();
-                    !self.module.queue_vars.contains(root)
-                        && !self.module.dynamic_arrays.contains(root)
-                        && !self.module.associative_arrays.contains_key(root)
+                    !self.has_queue_var(root)
+                        && !self.has_dynamic_array(root)
+                        && !self.has_assoc_entry(root)
                         && self.class_of_var(root).is_some()
                 })
             {
@@ -2280,6 +2309,27 @@ impl Simulator {
                 return Value::from_u64(h, 64);
             }
 
+            // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)`,
+            // `std::weak_reference#(T)::get_id(obj)`, `wr_t::get_id(obj)`, or
+            // `wr.get_id(obj)` (even when `wr == null`).
+            if len >= 2 && path[len - 1].name.name == "get_id" {
+                let is_static_wr = (len == 2
+                    && (path[0].name.name == "weak_reference"
+                        || self.builtin_container_kind(&path[0].name.name)
+                            == Some("weak_reference")))
+                    || (len == 3
+                        && path[0].name.name == "std"
+                        && path[1].name.name == "weak_reference");
+                if is_static_wr {
+                    return self.weak_ref_get_id(args.first());
+                }
+                let head = hier_prefix(hier);
+                let recv = Expression::new(ExprKind::Ident(head), func.span);
+                if self.is_declared_weak_reference(&recv) {
+                    return self.weak_ref_get_id(args.first());
+                }
+            }
+
             // `std::randomize(vars)` where the scope qualifier flattened into
             // the ident path (`Call{ Ident([std, randomize]) }`) — the
             // MemberAccess form is handled above; the parser produces this
@@ -2348,8 +2398,8 @@ impl Simulator {
                     if let ExprKind::Ident(bh) = &base_expr.kind {
                         let bn = self.resolve_hier_name(bh);
                         if self.is_associative_array(&bn)
-                            || self.module.arrays.contains_key(&*bn)
-                            || self.module.dynamic_arrays.contains(&*bn)
+                            || self.has_array_entry(&*bn)
+                            || self.has_dynamic_array(&*bn)
                         {
                             if let Some(res) = self.eval_builtin_method(&bn, &m, args) {
                                 return res;
@@ -2794,7 +2844,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|i| i.properties.get(&seg.name.name))
+                                .and_then(|i| i.read_prop(&seg.name.name))
                                 .and_then(|v| v.to_u64())
                                 .unwrap_or(0) as usize;
                         }
@@ -2819,8 +2869,8 @@ impl Simulator {
                             .map(|s| s.name.name.as_str())
                             .collect::<Vec<_>>()
                             .join(".");
-                        if self.module.arrays.contains_key(&full)
-                            || self.module.dynamic_arrays.contains(&full)
+                        if self.has_array_entry(&full)
+                            || self.has_dynamic_array(&full)
                             || self.is_associative_array(&full)
                         {
                             if let Some(res) = self.eval_builtin_method(&full, m, args) {
@@ -2828,8 +2878,8 @@ impl Simulator {
                             }
                         }
                     }
-                    if self.module.arrays.contains_key(&arr)
-                        || self.module.dynamic_arrays.contains(&arr)
+                    if self.has_array_entry(&arr)
+                        || self.has_dynamic_array(&arr)
                         || self.is_associative_array(&arr)
                     {
                         if let Some(res) = self.eval_builtin_method(&arr, m, args) {
@@ -2950,7 +3000,7 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(obj_name))
                     && !self.signal_name_to_id.contains_key(obj_name.as_str())
-                    && !self.signals.contains_key(obj_name)
+                    && !self.sig_contains_key(obj_name)
                 {
                     // Type-parameter used as a class name: `Tregistry::get()`.
                     // Resolve the type param to a concrete class/specialization
@@ -3066,7 +3116,15 @@ impl Simulator {
                 if hier.path.len() >= 3
                     && matches!(
                         method_name.as_str(),
-                        "num" | "put" | "get" | "peek" | "try_put" | "try_get" | "try_peek"
+                        "num"
+                            | "put"
+                            | "get"
+                            | "peek"
+                            | "try_put"
+                            | "try_get"
+                            | "try_peek"
+                            | "clear"
+                            | "get_id"
                     )
                 {
                     let head = hier_prefix(hier);
@@ -3074,7 +3132,8 @@ impl Simulator {
                     let handle = self.eval_expr(&recv).to_u64().unwrap_or(0) as usize;
                     if handle != 0
                         && (self.mailboxes.contains_key(&handle)
-                            || self.semaphores.contains_key(&handle))
+                            || self.semaphores.contains_key(&handle)
+                            || self.weak_references.contains_key(&handle))
                     {
                         return self.exec_method_call(handle, method_name, args);
                     }
@@ -3281,7 +3340,7 @@ impl Simulator {
                             .heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.properties.get(&seg.name.name))
+                            .and_then(|i| i.read_prop(&seg.name.name))
                             .and_then(|v| v.to_u64())
                             .unwrap_or(0) as usize;
                     }
@@ -3363,14 +3422,14 @@ impl Simulator {
                         if let Some(&id) = self.signal_name_to_id.get(obj_name.as_str()) {
                             Some(self.signal_table[id].clone())
                         } else {
-                            self.signals.get(obj_name).cloned()
+                            self.sig_get(obj_name).cloned()
                         }
                     })
                 } else {
                     if let Some(&id) = self.signal_name_to_id.get(obj_name.as_str()) {
                         Some(self.signal_table[id].clone())
                     } else {
-                        self.signals.get(obj_name).cloned()
+                        self.sig_get(obj_name).cloned()
                     }
                 };
                 // A class instance's USER method ALWAYS takes precedence over a
@@ -3427,7 +3486,7 @@ impl Simulator {
                         self.heap
                             .get(handle)
                             .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                             .or_else(|| decl_cls_opt.clone())
                     } else {
                         decl_cls_opt
@@ -3515,32 +3574,17 @@ impl Simulator {
                             if let Some(decl_cls) = self.class_of_var(obj_name) {
                                 let decl_base =
                                     decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                                let runtime = self
+                                    .heap
+                                    .get(handle)
+                                    .and_then(|o| o.as_ref())
+                                    .map(|i| i.class_name.to_string());
+                                let on_chain = runtime.as_deref().is_some_and(|rt| {
+                                    decl_base == rt || self.class_is_a(rt, &decl_base)
+                                });
                                 if let Some(target) =
                                     self.nonvirtual_target_class(&decl_base, method_name)
                                 {
-                                    let runtime = self
-                                        .heap
-                                        .get(handle)
-                                        .and_then(|o| o.as_ref())
-                                        .map(|i| i.class_name.clone());
-                                    // §8.20: a non-virtual method binds to the
-                                    // DECLARED type of the receiver. `decl_cls`
-                                    // here can be a STALE value from the flat
-                                    // `var_class_types` map when a same-named
-                                    // local in another scope (e.g. a UVM
-                                    // method's `uvm_factory f`) overwrote the
-                                    // user variable's recorded type (here
-                                    // `uvm_factory` polluted to
-                                    // `uvm_default_report_server`). Binding
-                                    // then dispatches `f.print()` to an
-                                    // unrelated class's `print` (e.g.
-                                    // `uvm_object`), not the object's real
-                                    // method. Only honor the resolved target
-                                    // when it is the runtime object's class or
-                                    // an ANCESTOR of it; otherwise the declared
-                                    // type is bogus and the runtime (virtual)
-                                    // dispatch through the live class is
-                                    // correct.
                                     let target_on_chain = runtime.as_deref().is_some_and(|rt| {
                                         target == rt.to_string() || self.class_is_a(rt, &target)
                                     });
@@ -3554,6 +3598,13 @@ impl Simulator {
                                             args,
                                         );
                                     }
+                                } else if on_chain {
+                                    return self.exec_method_call_with_static(
+                                        handle,
+                                        method_name,
+                                        args,
+                                        Some(&decl_base),
+                                    );
                                 }
                             }
                             return self.exec_method_call(handle, method_name, args);
@@ -3637,7 +3688,15 @@ impl Simulator {
                             || h as u64 >= PROCESS_HANDLE_BASE)
                     {
                         let mname = hier.path.last().unwrap().name.name.clone();
-                        return self.exec_method_call(h, &mname, args);
+                        let static_cls = self
+                            .receiver_static_class(&recv_expr, 0)
+                            .map(|d| d.split('#').next().unwrap_or(&d).to_string());
+                        return self.exec_method_call_with_static(
+                            h,
+                            &mname,
+                            args,
+                            static_cls.as_deref(),
+                        );
                     }
                     // §8.4: `c.m()` on a class variable that holds null. The
                     // remaining fallbacks (static call, constructor, DPI,
@@ -3746,7 +3805,7 @@ impl Simulator {
                                 .heap
                                 .get(this_handle)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             if runtime.as_deref() != Some(target.as_str()) {
                                 return self.exec_method_in_class_hierarchy(
                                     this_handle,
@@ -3756,7 +3815,12 @@ impl Simulator {
                                 );
                             }
                         }
-                        return self.exec_method_call(this_handle, name, args);
+                        return self.exec_method_call_with_static(
+                            this_handle,
+                            name,
+                            args,
+                            Some(&ctx),
+                        );
                     }
                     if let Some(v) = self.exec_static_method(&ctx, name, args) {
                         return v;
@@ -3777,7 +3841,7 @@ impl Simulator {
                 && !self
                     .signal_name_to_id
                     .contains_key(hier.path[0].name.name.as_str())
-                && !self.signals.contains_key(&hier.path[0].name.name)
+                && !self.sig_contains_key(&hier.path[0].name.name)
             {
                 let pkg = hier.path[0].name.name.clone();
                 let qual = format!("{}::{}", pkg, name);

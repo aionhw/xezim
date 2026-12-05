@@ -1997,7 +1997,7 @@ impl<'a> Builder<'a> {
             // An unpacked array has no whole-array signal: its storage is its
             // first element.
             let arr = if id == usize::MAX {
-                sim.module.arrays.get(flat.as_str()).copied()
+                sim.array_bounds_opt(flat.as_str())
             } else {
                 None
             };
@@ -2536,7 +2536,7 @@ impl<'a> Builder<'a> {
             return self.sig_of(flat);
         }
         let sim = self.sim;
-        if let Some(&(lo, _, _)) = sim.module.arrays.get(flat) {
+        if let Some((lo, _, _)) = sim.array_bounds_opt(flat) {
             return self.sig_of(&format!("{}[{}]", flat, lo));
         }
         // First element of each dimension.
@@ -4537,10 +4537,7 @@ fn dyn_bounds(m: &VpiModel, sim: &Simulator, o: u32) -> Option<(i64, i64)> {
     };
     match m.tdescs[v.td as usize].unpacked.first() {
         Some(UDim::Dynamic | UDim::Queue) => {
-            let n = sim
-                .signals
-                .get(&format!("{}.size", v.flat))
-                .and_then(|x| x.to_u64())
+            let n = sim.seq_size_opt(&v.flat)
                 .unwrap_or(0) as i64;
             Some((0, n - 1))
         }
@@ -5178,10 +5175,7 @@ fn element_handle(
                 }
             }
             UDim::Dynamic | UDim::Queue => {
-                let size = sim
-                    .signals
-                    .get(&format!("{}.size", fname))
-                    .and_then(|v| v.to_u64())
+                let size = sim.seq_size_opt(&fname)
                     .unwrap_or(0) as i64;
                 if *i < 0 || *i >= size {
                     return None;
@@ -5234,7 +5228,7 @@ fn element_handle(
     let id = match sim.signal_name_to_id.get(fname.as_str()) {
         Some(&id) => id,
         None if is_dyn_like
-            && (sim.signals.contains_key(&fname)
+            && (sim.sig_contains_key(&fname)
                 || sim.get_signal_value_by_name(&fname).is_some()) =>
         {
             usize::MAX
@@ -6013,10 +6007,7 @@ fn obj_iter(
                     }
                 }
                 UDim::Dynamic | UDim::Queue => {
-                    let n = sim
-                        .signals
-                        .get(&format!("{}.size", flat))
-                        .and_then(|x| x.to_u64())
+                    let n = sim.seq_size_opt(&flat)
                         .unwrap_or(0) as i64;
                     (0..n).collect()
                 }
@@ -6433,9 +6424,7 @@ fn obj_get(
                         if array {
                             match t.unpacked.first() {
                                 Some(UDim::Dynamic | UDim::Queue) => {
-                                    sim.signals
-                                        .get(&format!("{}.size", v.flat))
-                                        .and_then(|x| x.to_u64())
+                                    sim.seq_size_opt(&v.flat)
                                         .unwrap_or(0) as c_int
                                 }
                                 Some(UDim::Assoc) => sim.assoc_len(&v.flat) as c_int,

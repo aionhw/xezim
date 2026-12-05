@@ -1739,8 +1739,8 @@ impl Simulator {
         }
         let name = self.resolve_hier_name(h);
         let name = name.as_ref();
-        if self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+        if self.has_dynamic_array(name)
+            || self.has_assoc_entry(name)
         {
             return None;
         }

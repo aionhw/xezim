@@ -246,15 +246,15 @@ impl Simulator {
                     if cd.name == decl || self.class_origin(&cd.name) == decl {
                         let k = n - 1;
                         if k == 0 {
-                            if let Some(b) = inst.type_bindings.get(tn) {
+                            if let Some(b) = inst.type_bindings().get(tn) {
                                 return Some(b.clone());
                             }
                             break;
                         }
                         if let Some(b) =
-                            Self::carried_type_binding(&inst.type_bindings, chain, k, tn)
+                            Self::carried_type_binding(inst.type_bindings(), chain, k, tn)
                         {
-                            if inst.type_bindings.get(&b).is_none()
+                            if inst.type_bindings().get(&b).is_none()
                                 && chain[0].type_param_names.iter().any(|t| *t == b)
                             {
                                 return None;
@@ -610,7 +610,7 @@ impl Simulator {
                 // collection pipeline; only a PACKED scalar property (or
                 // plain state vector) takes this path.
                 let cls = match self.heap.get(handle).and_then(|o| o.as_ref()) {
-                    Some(i) => i.class_name.clone(),
+                    Some(i) => i.class_name.to_string(),
                     None => return,
                 };
                 let is_fixed_array = self
@@ -625,7 +625,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(&base))
+                    .and_then(|i| i.read_prop(&base))
                     .map(|v| v.width)
                 {
                     Some(w) if w > 1 => w,
@@ -756,14 +756,14 @@ impl Simulator {
     /// Set bit `bit` of instance property `prop` to `on`.
     pub(super) fn write_prop_bit(&mut self, handle: usize, prop: &str, bit: u32, on: bool) {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-            if let Some(cur) = inst.properties.get(prop) {
+            if let Some(cur) = inst.read_prop(prop) {
                 let mut v = cur.clone();
                 if (bit as usize) < v.width as usize {
                     v.set_bit(
                         bit as usize,
                         if on { LogicBit::One } else { LogicBit::Zero },
                     );
-                    inst.properties.insert(prop.to_string(), v);
+                    inst.write_prop(&prop, v);
                 }
             }
         }
@@ -797,7 +797,7 @@ impl Simulator {
         }
         let static_of = match self.heap.get(handle) {
             Some(Some(inst)) if self.member_is_static_prop(&inst.class_name, name) => {
-                Some((inst.class_name.clone(), inst.spec.clone()))
+                Some((inst.class_name.to_string(), inst.spec().cloned()))
             }
             _ => None,
         };
@@ -823,8 +823,8 @@ impl Simulator {
     /// `name`; true when the value changed.
     fn store_instance_prop(&mut self, handle: usize, name: &str, val: Value) -> bool {
         if let Some(Some(inst)) = self.heap.get_mut(handle) {
-            if inst.properties.get(name).is_none_or(|cur| *cur != val) {
-                inst.properties.insert(name.to_string(), val);
+            if inst.read_prop(name).is_none_or(|cur| *cur != val) {
+                inst.write_prop(&name, val);
                 return true;
             }
         }
@@ -1791,7 +1791,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         let mut guard = 0;
         while let Some(cname) = cur {
             guard += 1;
@@ -1940,7 +1940,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(&name))
+                .and_then(|i| i.read_prop(&name))
                 .cloned()
             else {
                 continue;
@@ -1957,7 +1957,7 @@ impl Simulator {
                 let mut pv = Value::from_u64(*probe, width);
                 pv.is_signed = signed;
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties.insert(name.clone(), pv);
+                    inst.write_prop(&name, pv);
                 }
                 let (Some((lv, ..)), Some((rv, ..))) =
                     (self.exact_int(left), self.exact_int(right))
@@ -1969,7 +1969,7 @@ impl Simulator {
             }
             // Restore before deciding — a probe must never leak.
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.properties.insert(name.clone(), orig.clone());
+                inst.write_prop(&name, orig.clone());
             }
             if !ok {
                 continue;
@@ -2212,7 +2212,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(name))
+                .and_then(|i| i.read_prop(name))
                 .cloned(),
             RelTarget::Member(t) => self.read_rand_member(t),
         };
@@ -2371,7 +2371,7 @@ impl Simulator {
                     self.heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.properties.get(n))
+                        .and_then(|inst| inst.read_prop(n))
                         .and_then(|v| v.to_u64()),
                     *w,
                 ),
@@ -2423,7 +2423,7 @@ impl Simulator {
             _ => return false,
         };
         let cn = match self.heap.get(handle).and_then(|o| o.as_ref()) {
-            Some(inst) => inst.class_name.clone(),
+            Some(inst) => inst.class_name.to_string(),
             None => return false,
         };
         let mut cur = Some(cn);
@@ -2495,10 +2495,7 @@ impl Simulator {
         // Any array-shaped rand property (packed, fixed, or dynamic).
         if self.class_prop_packed_dims(handle, &name).is_some()
             || self.fixed_foreach_dims(handle, &name).is_some()
-            || self
-                .module
-                .dynamic_arrays
-                .contains(&format!("{}#{}", handle, name))
+            || self.has_dynamic_array(&format!("{}#{}", handle, name))
         {
             return Some((name, suffix));
         }
@@ -3310,7 +3307,7 @@ impl Simulator {
                         self.body_inside_ranges(body, &arr_name, &mut ranges);
                         let scoped_key = format!("{}#{}{}", handle, arr_name, suffix);
                         let elem_name = format!("{}{}", arr_name, suffix);
-                        let saved = self.signals.get(&scoped_key).cloned();
+                        let saved = self.sig_get(&scoped_key).cloned();
                         let signed = self.class_prop_signed_of(handle, &arr_name);
                         let mut ok = false;
                         // 24 draws: a satisfiable body (parity, bit tests)
@@ -3335,11 +3332,11 @@ impl Simulator {
                                 Value::from_u64(v as u64, elem_w)
                             };
                             cand.is_signed = signed;
-                            self.signals.insert(scoped_key.clone(), cand.clone());
+                            self.sig_insert(scoped_key.clone(), cand.clone());
                             // The unscoped form only for a module-level array
                             // of that name (#519 B3: a bare copy minted for a
                             // class property took a later object's write).
-                            if self.module.arrays.contains_key(&arr_name)
+                            if self.has_array_entry(&arr_name)
                                 || self.signal_name_to_id.contains_key(elem_name.as_str())
                             {
                                 self.set_signal_value_by_name(&elem_name, cand);
@@ -3352,8 +3349,8 @@ impl Simulator {
                         }
                         if !ok {
                             if let Some(sv) = saved {
-                                self.signals.insert(scoped_key.clone(), sv.clone());
-                                if self.module.arrays.contains_key(&arr_name)
+                                self.sig_insert(scoped_key.clone(), sv.clone());
+                                if self.has_array_entry(&arr_name)
                                     || self.signal_name_to_id.contains_key(elem_name.as_str())
                                 {
                                     self.set_signal_value_by_name(&elem_name, sv);
@@ -3402,7 +3399,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|x| x.as_ref())
-                    .map(|i| i.class_name.clone())
+                    .map(|i| i.class_name.to_string())
                 {
                     Some(c) => c,
                     None => return false,
@@ -3437,10 +3434,9 @@ impl Simulator {
                 // Read the elements (scoped per-instance key first — where
                 // exec_randomize writes the baseline — then unscoped).
                 let read_elem = |s: &Self, sfx: &str| -> Option<Value> {
-                    s.signals
-                        .get(&format!("{}#{}{}", handle, prop, sfx))
+                    s.sig_get(&format!("{}#{}{}", handle, prop, sfx))
                         .cloned()
-                        .or_else(|| s.signals.get(&format!("{}{}", prop, sfx)).cloned())
+                        .or_else(|| s.sig_get(&format!("{}{}", prop, sfx)).cloned())
                 };
                 let enum_pool: Vec<u64> = self
                     .prop_enum_type(handle, &prop)
@@ -3481,8 +3477,7 @@ impl Simulator {
                     if let Some(p) = pick {
                         used.insert(p);
                         let v = Value::from_u64(p, w);
-                        self.signals
-                            .insert(format!("{}#{}{}", handle, prop, sfx), v.clone());
+                        self.sig_insert(format!("{}#{}{}", handle, prop, sfx), v.clone());
                         self.set_signal_value_by_name(&format!("{}{}", prop, sfx), v);
                         changed = true;
                     }
@@ -3590,7 +3585,7 @@ impl Simulator {
                         return false;
                     }
                     self.class_elem_store(handle, arr_name, idx, p.clone());
-                    if self.module.arrays.contains_key(arr_name)
+                    if self.has_array_entry(arr_name)
                         || self.signal_name_to_id.contains_key(elem_name.as_str())
                     {
                         self.set_signal_value_by_name(&elem_name, p);
@@ -3647,7 +3642,7 @@ impl Simulator {
                         // bare `a[i]` that a later method's `a[i] = v` of
                         // another object then wrote instead of its own
                         // element (#519 B3).
-                        if self.module.arrays.contains_key(arr_name)
+                        if self.has_array_entry(arr_name)
                             || self.signal_name_to_id.contains_key(elem_name.as_str())
                         {
                             self.set_signal_value_by_name(&elem_name, picked);
@@ -3724,7 +3719,7 @@ impl Simulator {
                     let w = cur.as_ref().map(|v| v.width).unwrap_or(32).max(1);
                     let write_elem = |s: &mut Self, v: Value| {
                         s.class_elem_store(handle, arr_name, idx, v.clone());
-                        if s.module.arrays.contains_key(arr_name)
+                        if s.has_array_entry(arr_name)
                             || s.signal_name_to_id.contains_key(elem_name.as_str())
                         {
                             s.set_signal_value_by_name(&elem_name, v);
@@ -4343,7 +4338,7 @@ impl Simulator {
         // mismatch (same save/restore discipline as generate-and-test).
         let saved = cur;
         self.class_elem_store(handle, arr_name, idx, v.clone());
-        if self.module.arrays.contains_key(arr_name)
+        if self.has_array_entry(arr_name)
             || self.signal_name_to_id.contains_key(elem_name.as_str())
         {
             self.set_signal_value_by_name(&elem_name, v.clone());
@@ -4354,7 +4349,7 @@ impl Simulator {
         // The model and the evaluator disagree for this element: put
         // the saved value back and step aside entirely.
         self.class_elem_store(handle, arr_name, idx, saved.clone());
-        if self.module.arrays.contains_key(arr_name)
+        if self.has_array_entry(arr_name)
             || self.signal_name_to_id.contains_key(elem_name.as_str())
         {
             self.set_signal_value_by_name(&elem_name, saved);
@@ -4721,7 +4716,7 @@ impl Simulator {
         // walk misses on every one of those and only reaches the `signals`
         // HashMap at the end. Read the map directly.
         let scoped_key = format!("{}#{}{}", handle, arr_name, idx);
-        if let Some(v) = self.signals.get(&scoped_key).cloned() {
+        if let Some(v) = self.sig_get(&scoped_key).cloned() {
             if *XZ_VERIFY {
                 let slow = self.get_signal_value_by_name(&scoped_key);
                 // A real check: the switch is meant for release builds too.
@@ -4755,13 +4750,12 @@ impl Simulator {
                 nv.set_bit(lsb as usize + i, piece.get_bit(i));
             }
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                inst.properties.insert(arr_name.to_string(), nv);
+                inst.write_prop(&arr_name, nv);
             }
             return;
         }
         v.is_signed = self.class_prop_signed_of(handle, arr_name);
-        self.signals
-            .insert(format!("{}#{}{}", handle, arr_name, idx), v);
+        self.sig_insert(format!("{}#{}{}", handle, arr_name, idx), v);
     }
 
     /// §18.5.8 over a MEMBER of a struct property (`foreach (u.arr[i])`):
@@ -4854,7 +4848,7 @@ impl Simulator {
         // Dynamic arrays and queues of a referenced configuration object
         // have runtime bounds; they are not fixed or packed properties.
         if let [last] = rest {
-            let mut cn = self.heap.get(h)?.as_ref()?.class_name.clone();
+            let mut cn = self.heap.get(h)?.as_ref()?.class_name.to_string();
             loop {
                 let cd = self.module.classes.get(&cn)?;
                 if cd.queue_properties.contains_key(last) {
@@ -5026,7 +5020,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         loop {
             let cd = self.module.classes.get(&cn)?;
             if let Some(&(lo, hi, w)) = cd.array_properties.get(arr_name) {
@@ -5171,7 +5165,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if cd.assoc_properties.contains_key(name)

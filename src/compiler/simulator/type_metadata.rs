@@ -366,7 +366,7 @@ impl Simulator {
                 members,
                 known.map(|k| &k.full_dims[..]),
             ),
-            width: self.widths.get(name).copied(),
+            width: self.width_get(name),
             signed: self.signed_signals.contains(name),
             real: self.real_signals.contains(name),
             string: self.string_signals.contains(name),
@@ -674,7 +674,7 @@ impl Simulator {
             f.insert(l.name.to_string(), v);
             let name = l.name.as_ref();
             let cur = (
-                self.widths.get(name).copied(),
+                self.width_get(name),
                 self.signed_signals.contains(name),
                 self.real_signals.contains(name),
                 self.string_signals.contains(name),
@@ -1348,10 +1348,10 @@ impl Simulator {
             {
                 let inst = self.heap.get(h).and_then(|o| o.as_ref());
                 if let Some(inst) = inst {
-                    if let Some(bound) = inst.type_bindings.get(&concrete) {
+                    if let Some(bound) = inst.type_bindings().get(&concrete) {
                         concrete = bound.clone();
                     } else if let Some(bound) =
-                        self.carried_ancestor_param(&ctx, &inst.type_bindings, &concrete)
+                        self.carried_ancestor_param(&ctx, inst.type_bindings(), &concrete)
                     {
                         concrete = bound;
                     }
@@ -1970,7 +1970,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone())?;
+                    .map(|i| i.class_name.to_string())?;
                 let prop = hier.path[1].name.name.as_str();
                 let mut cur = Some(cn);
                 let mut found = None;

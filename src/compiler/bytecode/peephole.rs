@@ -81,6 +81,7 @@ impl<'a> BytecodeCompiler<'a> {
                     f(x as RegId);
                 }
             }
+            Insn::ShallowCopy(_, s) => f(*s),
             // Step 9h: a class-scope static call reads its arg range only.
             Insn::CallStaticScoped(_, _, a, n) => {
                 for x in *a as usize..*a as usize + *n as usize {
@@ -632,6 +633,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
                 | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..)
                 | Insn::ForeachNext(..)
                 | Insn::Cast(..)
         )
@@ -702,7 +704,8 @@ impl<'a> BytecodeCompiler<'a> {
             | Insn::NbaAssignRange(_, _, _, a)
             | Insn::BlockingAssignRange(_, _, _, a)
             | Insn::BlockingAssignString(_, a)
-            | Insn::WaitDelayReg(a) => sub(a),
+            | Insn::WaitDelayReg(a)
+            | Insn::ShallowCopy(_, a) => sub(a),
             Insn::RangeSelect(_, b, l, r) => {
                 sub(b);
                 sub(l);
@@ -1972,6 +1975,7 @@ impl<'a> BytecodeCompiler<'a> {
                         store(&mut rw, x, None);
                     }
                 }
+                Insn::ShallowCopy(d, ..) => store(&mut rw, *d, None),
                 Insn::LoadClassStatic(d, ..) => store(&mut rw, *d, None),
                 Insn::LoadStaticLocal(d, ..) => store(&mut rw, *d, None),
                 Insn::StoreStaticLocal(..) => {}

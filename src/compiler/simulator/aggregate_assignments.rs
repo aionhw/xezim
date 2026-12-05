@@ -44,7 +44,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|entry| entry.as_ref())
-            .map(|instance| instance.class_name.clone())
+            .map(|instance| instance.class_name.to_string())
         else {
             return false;
         };
@@ -221,7 +221,7 @@ impl Simulator {
                     .collect()
             }
         };
-        let dynamic = self.module.dynamic_arrays.contains(&name);
+        let dynamic = self.has_dynamic_array(&name);
         let hi = if dynamic {
             self.get_queue_size(&name) as i64 - 1
         } else {
@@ -352,7 +352,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())
+            .map(|i| i.class_name.to_string())
         else {
             return false;
         };
@@ -518,9 +518,7 @@ impl Simulator {
                         );
                     }
                     class_metadata!(self.class_assoc_defaults, insert(scoped.to_string(), v.clone()));
-                    class_metadata!(self.assoc_tables, entry(scoped.to_string()))
-                        .or_default()
-                        .evaluated_default = Some(v);
+                    self.assoc_table_or_default(scoped).evaluated_default = Some(v);
                 }
                 continue;
             }
@@ -593,8 +591,8 @@ impl Simulator {
                         return;
                     }
                 }
-                if (self.module.dynamic_arrays.contains(target)
-                    || self.module.arrays.contains_key(target)
+                if (self.has_dynamic_array(target)
+                    || self.has_array_entry(target)
                     || self.module.arrays_2d.contains_key(target)
                     || self.module.arrays_nd.contains_key(target))
                     && self.assign_pattern_aggregate(target, sub)
@@ -794,10 +792,7 @@ impl Simulator {
         let is_assoc = self.is_associative_array(name);
         // Without a declared element type (a class struct property's member),
         // items take the registered element width.
-        let elem_w = self
-            .module
-            .arrays
-            .get(name)
+        let elem_w = self.array_bounds_opt(name)
             .map(|t| t.2)
             .or_else(|| self.assoc_elem_width(name))
             .unwrap_or(32);
@@ -819,9 +814,7 @@ impl Simulator {
                                 self.eval_expr(d)
                             };
                             let fitted = self.fit_assoc_elem_val(name, v);
-                            class_metadata!(self.assoc_tables, entry(name.to_string()))
-                                .or_default()
-                                .evaluated_default = Some(fitted);
+                            self.assoc_table_or_default(name).evaluated_default = Some(fitted);
                             continue;
                         }
                         let Some(k) = self.array_pattern_key(item) else {
@@ -932,7 +925,7 @@ impl Simulator {
                 if is_assoc && self.is_associative_array(&src) {
                     self.copy_assoc_entries(name, &src);
                     true
-                } else if !is_assoc && self.module.dynamic_arrays.contains(&src) {
+                } else if !is_assoc && self.has_dynamic_array(&src) {
                     self.copy_whole_queue(name, &src);
                     true
                 } else {
@@ -1004,7 +997,7 @@ impl Simulator {
                 qn,
                 if m == "pop_front" { 0 } else { sz.max(1) - 1 }
             );
-            if sz > 0 && self.module.associative_arrays.contains_key(&elem) {
+            if sz > 0 && self.has_assoc_entry(&elem) {
                 self.copy_assoc_entries(&dst, &elem);
                 self.eval_expr(rvalue);
                 self.settle_after_proc_write();
@@ -1114,8 +1107,8 @@ impl Simulator {
     pub(super) fn copy_assoc_entries(&mut self, dst: &str, src: &str) {
         self.assoc_clear(dst, true);
         // Propagate key/element metadata onto `dst` when `dst` is a snapshot/nested element.
-        if !self.module.associative_arrays.contains_key(dst)
-            && let Some(&is_str) = self.module.associative_arrays.get(src)
+        if !self.has_assoc_entry(dst)
+            && let Some(is_str) = self.assoc_string_keyed_opt(src)
         {
             class_metadata!(
                 self.module.associative_arrays,
@@ -1167,12 +1160,10 @@ impl Simulator {
         // §7.9.9: every element, including the member leaves of an
         // unpacked-struct element (`src[k].x`), which do not end in `]`.
         let prefix = format!("{}[", src);
-        let entries: Vec<(String, Value)> = self
-            .signals
-            .keys_with_elem_prefix(&prefix)
+        let entries: Vec<(String, Value)> = self.sig_keys_with_elem_prefix(&prefix)
             .into_iter()
             .filter_map(|k| {
-                let v = self.signals.get(&k)?.clone();
+                let v = self.sig_get(&k)?.clone();
                 Some((format!("{}{}", dst, &k[src.len()..]), v))
             })
             .collect();
@@ -1187,7 +1178,7 @@ impl Simulator {
             }
         }
         for (k, v) in entries {
-            self.signals.insert(k, v);
+            self.sig_insert(k, v);
         }
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
             class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
@@ -1196,7 +1187,7 @@ impl Simulator {
             class_metadata!(self.class_assoc_defaults, insert(dst.to_string(), d));
         }
         let mut table_any = false;
-        if let Some(src_table) = self.assoc_tables.get(src).cloned() {
+        if let Some(src_table) = self.assoc_table(src).cloned() {
             let mut dst_entries = std::collections::BTreeMap::new();
             table_any = !src_table.entries.is_empty();
             for (ak, entry) in src_table.entries {
@@ -1206,33 +1197,27 @@ impl Simulator {
                     }
                     super::assoc_store::AssocEntry::Compound(_) => {
                         let dst_prefix = format!("{dst}[{}]", ak.to_canon_string());
-                        if !self.signals.contains_key(&dst_prefix) {
-                            self.signals.insert(dst_prefix.clone(), Value::zero(1));
+                        if !self.sig_contains_key(&dst_prefix) {
+                            self.sig_insert(dst_prefix.clone(), Value::zero(1));
                         }
                         dst_entries.insert(ak, super::assoc_store::AssocEntry::Compound(dst_prefix));
                     }
                 }
             }
-            class_metadata!(
-                self.assoc_tables,
-                insert(
-                    dst.to_string(),
-                    super::assoc_store::AssocTable {
-                        entries: dst_entries,
-                        evaluated_default: src_table.evaluated_default,
-                    },
-                )
+            self.assoc_table_insert(
+                dst.to_string(),
+                super::assoc_store::AssocTable {
+                    entries: dst_entries,
+                    evaluated_default: src_table.evaluated_default,
+                },
             );
         } else if let Some(ev_def) = self.assoc_default_val(src) {
-            class_metadata!(
-                self.assoc_tables,
-                insert(
-                    dst.to_string(),
-                    super::assoc_store::AssocTable {
-                        entries: Default::default(),
-                        evaluated_default: Some(ev_def),
-                    },
-                )
+            self.assoc_table_insert(
+                dst.to_string(),
+                super::assoc_store::AssocTable {
+                    entries: Default::default(),
+                    evaluated_default: Some(ev_def),
+                },
             );
         }
         let nested_prefix = format!("{src}[");
@@ -1418,7 +1403,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -2188,7 +2173,7 @@ impl Simulator {
             // var_decl_types drops unpacked dims — a queue/array/assoc OF
             // structs resolves to the element struct here. Seeding member
             // leaves on the CONTAINER name would corrupt its storage.
-            if self.module.dynamic_arrays.contains(&vname) || self.is_associative_array(&vname) {
+            if self.has_dynamic_array(&vname) || self.is_associative_array(&vname) {
                 continue;
             }
             // A FIXED array of unpacked structs: every element's 2-state
@@ -2197,7 +2182,7 @@ impl Simulator {
             if self.packed_type_is_mixed(&dt) {
                 class_metadata!(self.mixed_packed_vars, insert(vname.clone()));
             }
-            let fixed_1d = self.module.arrays.get(&vname).copied();
+            let fixed_1d = self.array_bounds_opt(&vname);
             let fixed_2d = self.module.arrays_2d.get(&vname).copied();
             let fixed_nd = self.module.arrays_nd.get(&vname).cloned();
             if fixed_1d.is_some() || fixed_2d.is_some() || fixed_nd.is_some() {
@@ -2689,7 +2674,7 @@ impl Simulator {
                             signed,
                         );
                         if !self.signal_name_to_id.contains_key(leaf.as_str()) {
-                            if !self.widths.contains_key(leaf.as_str()) {
+                            if !self.width_contains_key(leaf.as_str()) {
                                 self.widths.insert(leaf.clone(), v.width);
                             }
                             if signed && !is_real {
@@ -2819,7 +2804,7 @@ impl Simulator {
                     }
                 }
                 self.signal_name_to_id.contains_key(leaf.as_str())
-                    || self.signals.contains_key(&leaf)
+                    || self.sig_contains_key(&leaf)
                     // a subroutine-local struct / member-wise-bound FORMAL
                     // keeps its leaves in the call frame (§13.4.2) — without
                     // this check a whole-struct copy from a formal declined
@@ -2830,8 +2815,8 @@ impl Simulator {
                         .is_some_and(|f| f.contains_key(&leaf))
                     // a member that is itself a dynamic collection has no
                     // scalar leaf — its registration is the storage
-                    || self.module.dynamic_arrays.contains(&leaf)
-                    || self.signals.contains_key(&format!("{}.size", leaf))
+                    || self.has_dynamic_array(&leaf)
+                    || self.sig_contains_key(&format!("{}.size", leaf))
             })
         })
     }
@@ -2856,8 +2841,8 @@ impl Simulator {
         }
         let dst = self.foreach_check_operand_name(lvalue)?;
         let src = self.foreach_check_operand_name(rvalue)?;
-        if self.module.dynamic_arrays.contains(&dst)
-            || self.module.dynamic_arrays.contains(&src)
+        if self.has_dynamic_array(&dst)
+            || self.has_dynamic_array(&src)
             || self.is_associative_array(&dst)
             || self.is_associative_array(&src)
         {
@@ -2888,7 +2873,7 @@ impl Simulator {
     /// first, or None for anything else (queues, associative arrays, 1-D
     /// arrays, arrays of unpacked structs).
     fn fixed_unpacked_dims(&self, name: &str) -> Option<Vec<(i64, i64)>> {
-        if self.module.dynamic_arrays.contains(name) || self.is_associative_array(name) {
+        if self.has_dynamic_array(name) || self.is_associative_array(name) {
             return None;
         }
         if let Some(dt) = self.module.var_decl_types.get(name)
@@ -3034,7 +3019,7 @@ impl Simulator {
                 Some(s) => s,
                 None => {
                     let src = self.foreach_check_operand_name(rvalue)?;
-                    if self.module.dynamic_arrays.contains(&src) || self.is_associative_array(&src)
+                    if self.has_dynamic_array(&src) || self.is_associative_array(&src)
                     {
                         return None;
                     }
@@ -3133,9 +3118,9 @@ impl Simulator {
         let dst = self.flat_member_name(lvalue)?;
         let (dst, su) = self.struct_copy_target(dst);
         let su = su?;
-        if self.module.dynamic_arrays.contains(&dst)
-            || self.module.arrays.contains_key(&dst)
-            || self.module.associative_arrays.contains_key(&dst)
+        if self.has_dynamic_array(&dst)
+            || self.has_array_entry(&dst)
+            || self.has_assoc_entry(&dst)
         {
             return None;
         }
@@ -3504,7 +3489,7 @@ impl Simulator {
         }
         let (h, key) = flat.split_once('#')?;
         let inst = self.heap.get(h.parse::<usize>().ok()?)?.as_ref()?;
-        inst.properties.get(key).cloned()
+        inst.read_prop(key).cloned()
     }
 
     /// Store `v` into the struct leaf `flat` ([`Self::struct_leaf_value`]):
@@ -3516,15 +3501,16 @@ impl Simulator {
                 self.module.arrays_2d.contains_key(root) || self.module.arrays_nd.contains_key(root)
             })
             && let Some(Some(inst)) = self.heap.get_mut(h)
-            && let Some(old) = inst.properties.get_mut(key)
+            && let Some(old) = inst.read_prop(key)
         {
-            *old = if is_str || v.is_real || old.is_real {
+            let fitted = if is_str || v.is_real || old.is_real {
                 v
             } else {
                 let mut nv = v.resize(old.width);
                 nv.is_signed = old.is_signed;
                 nv
             };
+            inst.write_prop(key, fitted);
             return;
         }
         self.write_leaf_by_name(flat, v);
@@ -3593,7 +3579,7 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone());
+                        .map(|i| i.class_name.to_string());
                     while let Some(cn) = cur {
                         let Some(cd) = self.module.classes.get(&cn) else {
                             break;
@@ -3651,7 +3637,7 @@ impl Simulator {
             return;
         }
         // A queue of ASSOCIATIVE arrays: an element is a set of keyed entries.
-        if self.module.associative_arrays.contains_key(&src) {
+        if self.has_assoc_entry(&src) {
             self.store_assoc_elem(&dst, &src);
             return;
         }
@@ -3753,7 +3739,7 @@ impl Simulator {
                         .heap
                         .get(h)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(&k))
+                        .and_then(|i| i.read_prop(&k))
                         .cloned();
                     if let Some(v) = v {
                         self.write_leaf_by_name(&d, v);
@@ -3772,7 +3758,7 @@ impl Simulator {
                                     .heap
                                     .get(h)
                                     .and_then(|o| o.as_ref())
-                                    .and_then(|i| i.properties.get(&ke))
+                                    .and_then(|i| i.read_prop(&ke))
                                     .cloned();
                                 if let Some(v) = v {
                                     self.write_leaf_by_name(&de, v);
@@ -3843,8 +3829,8 @@ impl Simulator {
             return Err(());
         }
         let first_elem = Self::name_with_index(obj, 0);
-        if self.module.associative_arrays.contains_key(&first_elem)
-            || self.module.dynamic_arrays.contains(&first_elem)
+        if self.has_assoc_entry(&first_elem)
+            || self.has_dynamic_array(&first_elem)
         {
             return Err(());
         }
@@ -3917,6 +3903,29 @@ impl Simulator {
             // whole change.
             return true;
         }
+        if let Some((h, slot, elem_width, ..)) = self.parse_class_seq_slot(obj) {
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                let i = idx as usize;
+                if open {
+                    let seq = inst.seq_coll_or_default(slot);
+                    let z = Value::zero(elem_width.max(1));
+                    if i == 0 {
+                        seq.push_front(z);
+                    } else {
+                        seq.insert(i.min(seq.len()), z);
+                    }
+                } else if let Some(seq) = inst.seq_coll_mut(slot)
+                    && i < seq.len()
+                {
+                    if i == 0 {
+                        seq.pop_front();
+                    } else {
+                        seq.remove(i);
+                    }
+                }
+            }
+            return true;
+        }
         let Ok(cells) = self.plain_queue_cells(obj) else {
             return false;
         };
@@ -3928,8 +3937,8 @@ impl Simulator {
         // proxy of the name before the first `[` (§9.2.2.2).
         let base = &obj[..obj.find('[').unwrap_or(obj.len())];
         let touch_id = (!base.is_empty()
-            && (self.module.dynamic_arrays.contains(base)
-                || self.module.associative_arrays.contains_key(base)))
+            && (self.has_dynamic_array(base)
+                || self.has_assoc_entry(base)))
         .then(|| {
             self.signal_name_to_id
                 .get(Self::name_with_suffix(base, ".size").as_str())
@@ -4551,7 +4560,7 @@ impl Simulator {
         let n = self.get_queue_size(src);
         for i in 0..n {
             let (srow, drow) = (format!("{src}[{i}]"), format!("{dst}[{i}]"));
-            if self.module.dynamic_arrays.contains(&srow) {
+            if self.has_dynamic_array(&srow) {
                 self.register_dyn_row_like(&drow, &srow);
                 self.copy_dyn_tree(&drow, &srow);
             } else {
@@ -4565,9 +4574,9 @@ impl Simulator {
     pub(super) fn register_dyn_row_like(&mut self, row: &str, like: &str) {
         self.clear_dyn_row(row);
         class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
-        let shape = self.module.arrays.get(like).copied().unwrap_or((0, 63, 32));
+        let shape = self.array_bounds_opt(like).unwrap_or((0, 63, 32));
         class_metadata!(self.module.arrays, insert(row.to_string(), shape));
-        if self.module.queue_vars.contains(like) {
+        if self.has_queue_var(like) {
             class_metadata!(self.module.queue_vars, insert(row.to_string()));
         }
         self.set_queue_size(row, 0);
@@ -4593,7 +4602,7 @@ impl Simulator {
         init: &Expression,
         elem_type: Option<DataType>,
     ) {
-        let width = self.module.arrays.get(scoped_q).map_or(32, |a| a.2);
+        let width = self.array_bounds_opt(scoped_q).map_or(32, |a| a.2);
         let expand_rows = self.concat_has_non_array_elements(scoped_q);
         self.store_queue_literal(scoped_q, init, elem_type.as_ref(), width, expand_rows);
     }
@@ -4873,8 +4882,8 @@ impl Simulator {
             let dst = format!("{}.{}", RET_STRUCT, sfx);
             self.register_struct_member_coll_as(&dst, kind, &dt, sk);
             self.clear_coll(&dst, kind);
-            if self.module.dynamic_arrays.contains(&src)
-                || self.module.associative_arrays.contains_key(&src)
+            if self.has_dynamic_array(&src)
+                || self.has_assoc_entry(&src)
                 || self.ensure_struct_member_coll(&src)
             {
                 self.copy_coll(&dst, &src, kind);
@@ -5157,7 +5166,7 @@ impl Simulator {
             }
             _ => return None,
         };
-        if self.module.dynamic_arrays.contains(&obj) || self.module.arrays.contains_key(&obj) {
+        if self.has_dynamic_array(&obj) || self.has_array_entry(&obj) {
             Some((obj, mname))
         } else {
             None
@@ -5365,9 +5374,7 @@ impl Simulator {
             _ => return None,
         };
         let store = self.expr_assoc_name(&recv)?;
-        self.module
-            .dynamic_arrays
-            .contains(&store)
+        self.has_dynamic_array(&store)
             .then_some((store, mname))
     }
 
@@ -5407,15 +5414,13 @@ impl Simulator {
         if mname != "pop_front" && mname != "pop_back" {
             return None;
         }
-        if self.module.dynamic_arrays.contains(&obj) {
+        if self.has_dynamic_array(&obj) {
             return Some((obj, mname));
         }
         // A subroutine-local queue named in the two-segment form is stored
         // under its per-call key (`@q#3`), which the pop itself resolves to.
         let local = self.dyn_name_lookup(&obj)?;
-        self.module
-            .dynamic_arrays
-            .contains(local)
+        self.has_dynamic_array(local)
             .then(|| (local.to_string(), mname))
     }
 
@@ -5460,7 +5465,7 @@ impl Simulator {
             };
             let dst = order(self, obj_name, jlo, jhi, 1);
             if let Some(src) = self.flat_member_name(arg) {
-                if let Some(&(slo, shi, _)) = self.module.arrays.get(&src) {
+                if let Some((slo, shi, _)) = self.array_bounds_opt(&src) {
                     let from = order(self, &src, slo, shi, 0);
                     for (j, si) in dst.iter().zip(from.iter()) {
                         let v = self
@@ -5500,8 +5505,8 @@ impl Simulator {
         // evaluating the row to one scalar dropped the contents entirely
         // (`qq.push_back(tmp)` left qq[0] empty).
         if let Some(src) = self.flat_member_name(arg) {
-            if self.module.dynamic_arrays.contains(&src)
-                || self.signals.contains_key(&format!("{}.size", src))
+            if self.has_dynamic_array(&src)
+                || self.sig_contains_key(&format!("{}.size", src))
             {
                 let n = self.get_queue_size(&src);
                 for j in 0..n {
@@ -5530,11 +5535,8 @@ impl Simulator {
             }
         {
             let nested = matches!(shape.dims.get(depth + 1), Some(Dim::Dyn | Dim::Queue));
-            let width = self
-                .module
-                .arrays
-                .get(obj_name)
-                .map(|&(_, _, w)| w)
+            let width = self.array_bounds_opt(obj_name)
+                .map(|(_, _, w)| w)
                 .or_else(|| self.integral_queue_elem(obj_name).map(|(w, _, _)| w))
                 .unwrap_or(32);
             self.register_coll_name(elem, kind, width, false);
@@ -5676,7 +5678,7 @@ impl Simulator {
         if val.is_fill && !val.is_real {
             if self.coll_elem_is_real(obj_name) {
                 val = Value::from_f64(val.to_f64());
-            } else if let Some(&(_, _, w)) = self.module.arrays.get(obj_name) {
+            } else if let Some((_, _, w)) = self.array_bounds_opt(obj_name) {
                 if w > 0 {
                     val = val.resize(w);
                 }
@@ -5710,7 +5712,7 @@ impl Simulator {
             .split_once('#')
             .and_then(|(h, _)| h.parse::<usize>().ok())
             .and_then(|h| self.heap.get(h)?.as_deref());
-        let cacheable = inst.is_none_or(|i| i.type_bindings.is_empty() && i.spec.is_none());
+        let cacheable = inst.is_none_or(|i| i.type_bindings().is_empty() && i.spec().is_none());
         let class = inst.map(|i| i.class_name.as_str());
         let hit = cacheable
             .then(|| {
@@ -5793,8 +5795,8 @@ impl Simulator {
     pub(super) fn static_integral_queue_elem(&self, coll: &str) -> Option<(u32, bool, bool)> {
         // A specialization's store (`Class#spec::member`) is created on
         // first use; any other static store is registered up front.
-        let w = match self.module.arrays.get(coll) {
-            Some(&(_, _, w)) => w,
+        let w = match self.array_bounds_opt(coll) {
+            Some((_, _, w)) => w,
             None if coll.contains('#') => 0,
             None => return None,
         };
@@ -5949,7 +5951,7 @@ impl Simulator {
         else {
             return self.static_integral_queue_elem(coll);
         };
-        self.integral_queue_type(dt, self.module.arrays.get(coll)?.2)
+        self.integral_queue_type(dt, self.array_bounds_opt(coll)?.2)
     }
 
     fn integral_queue_type(&self, dt: &DataType, width: u32) -> Option<(u32, bool, bool)> {
@@ -6010,7 +6012,7 @@ impl Simulator {
     fn is_value_name_in_scope(&self, name: &str) -> bool {
         if self.frame_scalar_shadows(name)
             || self.module.parameters.contains_key(name)
-            || self.signals.contains_key(name)
+            || self.sig_contains_key(name)
             || self.signal_name_to_id.contains_key(name)
         {
             return true;
@@ -6022,7 +6024,7 @@ impl Simulator {
         loop {
             let key = format!("{scope}.{name}");
             if self.module.parameters.contains_key(&key)
-                || self.signals.contains_key(&key)
+                || self.sig_contains_key(&key)
                 || self.signal_name_to_id.contains_key(&key)
             {
                 return true;
@@ -6754,7 +6756,7 @@ impl Simulator {
             .get(base)
             .cloned()
             .or_else(|| {
-                self.module.dynamic_arrays.contains(base).then(|| {
+                self.has_dynamic_array(base).then(|| {
                     base.rsplit_once('[')
                         .and_then(|(b, _)| self.module.var_decl_types.get(b).cloned())
                 })?
@@ -6772,7 +6774,7 @@ impl Simulator {
         // fallback for any key not explicitly listed (§7.8), so record it
         // for absent-key reads (elaboration records declaration defaults via
         // `assoc_defaults`; a RUN-TIME `m = '{...}` must record it here).
-        if self.module.associative_arrays.contains_key(base) {
+        if self.has_assoc_entry(base) {
             self.assoc_clear(base, true);
             let compound = matches!(self.resolve_dt_ref(&dt), DataType::Struct(su) if Self::spreads_member_wise(su))
                 || self
@@ -6786,9 +6788,7 @@ impl Simulator {
                         _ => self.eval_expr(e),
                     };
                     let fitted = self.fit_assoc_elem_val(base, v);
-                    class_metadata!(self.assoc_tables, entry(base.to_string()))
-                        .or_default()
-                        .evaluated_default = Some(fitted);
+                    self.assoc_table_or_default(base).evaluated_default = Some(fitted);
                     wrote = true;
                 } else if let Some(k) = self.array_pattern_key(item) {
                     let Some(key) = self.eval_assoc_key(base, &k) else {
@@ -6818,7 +6818,7 @@ impl Simulator {
 
         // Queue / dynamic array: the pattern's positional items ARE the
         // elements, and they set its size. `'{3{5}}` replication expands here.
-        if self.module.dynamic_arrays.contains(base) {
+        if self.has_dynamic_array(base) {
             let exprs = self.pattern_ordered(items);
             if exprs.is_empty() {
                 return false;
@@ -6848,7 +6848,7 @@ impl Simulator {
         // instance's `u.v[2][2]`, a generate block's `g.w`) keeps its shape:
         // the dynamic-array fallback below reclassified it and handed each
         // row a bare pattern.
-        let registered_fixed = self.module.arrays.contains_key(base)
+        let registered_fixed = self.has_array_entry(base)
             || self.module.arrays_2d.contains_key(base)
             || self.module.arrays_nd.contains_key(base);
         // §10.9: a declared packed variable takes a pattern as one value.
@@ -6858,7 +6858,7 @@ impl Simulator {
         {
             return false;
         }
-        if !dt_is_unpacked_struct && !self.module.dynamic_arrays.contains(base) && !registered_fixed
+        if !dt_is_unpacked_struct && !self.has_dynamic_array(base) && !registered_fixed
         {
             // Only register SUB-PATHS (dotted, like `info.addr`) in
             // `dynamic_arrays` — a bare variable like `src` is NOT a queue
@@ -6959,7 +6959,7 @@ impl Simulator {
         }
         idx_exprs.reverse();
         let name = self.resolve_hier_name(h).into_owned();
-        if self.module.dynamic_arrays.contains(&name) || self.is_associative_array(&name) {
+        if self.has_dynamic_array(&name) || self.is_associative_array(&name) {
             return self.assign_coll_fixed_row(&name, &idx_exprs, rvalue, row_value);
         }
         if !row_value {
@@ -7388,7 +7388,7 @@ impl Simulator {
         let capture = self.pattern_nba_leaves.take();
         let iv = self.eval_expr(index);
         self.pattern_nba_leaves = capture;
-        let key = if self.module.associative_arrays.contains_key(&*bname) {
+        let key = if self.has_assoc_entry(&*bname) {
             self.assoc_key_str(&bname, &iv)
         } else {
             iv.to_i64().unwrap_or(0).to_string()
@@ -7554,9 +7554,9 @@ impl Simulator {
         // For an array (or associative array) this is already the ELEMENT type.
         let mut dt: &'a DataType = self.module.var_decl_types.get(base)?;
         let mut dims: FlatPathDims<'a> =
-            if *base_idx > 0 || self.module.associative_arrays.contains_key(base) {
+            if *base_idx > 0 || self.has_assoc_entry(base) {
                 FlatPathDims::None
-            } else if let Some(&(lo, hi, _)) = self.module.arrays.get(base) {
+            } else if let Some((lo, hi, _)) = self.array_bounds_opt(base) {
                 FlatPathDims::BaseArray(lo, hi)
             } else {
                 FlatPathDims::None
@@ -7658,15 +7658,13 @@ impl Simulator {
         let (base, base_idx) = segs.first()?;
         let mut dt = self.module.var_decl_types.get(base)?;
         let mut bounds: Option<Vec<(i64, i64)>> =
-            if *base_idx > 0 || self.module.associative_arrays.contains_key(base) {
+            if *base_idx > 0 || self.has_assoc_entry(base) {
                 None
             } else if let Some(dd) = self.module.unpacked_decl_dims.get(base) {
                 Some(dd.to_vec())
             } else {
-                self.module
-                    .arrays
-                    .get(base)
-                    .map(|&(lo, hi, _)| vec![(lo, hi)])
+                self.array_bounds_opt(base)
+                    .map(|(lo, hi, _)| vec![(lo, hi)])
             };
 
         for (seg, nidx) in segs.iter().skip(1) {
@@ -7852,9 +7850,9 @@ impl Simulator {
     /// `render_p_var`'s name-based element path; a scalar local is rendered by
     /// evaluating it directly (its value is not a module signal).
     pub(super) fn local_ident_is_collection(&self, name: &str) -> bool {
-        self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
-            || self.module.arrays.contains_key(name)
+        self.has_dynamic_array(name)
+            || self.has_assoc_entry(name)
+            || self.has_array_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
     }
@@ -8054,10 +8052,8 @@ impl Simulator {
                 // its stored rows tell.
                 None => (0..sz).any(|i| {
                     let row = format!("{}[{}]", name, i);
-                    self.module.dynamic_arrays.contains(&row)
-                        || self
-                            .signals
-                            .contains_key(&Self::name_with_suffix(&row, ".size"))
+                    self.has_dynamic_array(&row)
+                        || self.sig_contains_key(&Self::name_with_suffix(&row, ".size"))
                 }),
             };
         if inner.is_none() && !dyn_rows {
@@ -8132,7 +8128,7 @@ impl Simulator {
     /// Whether the element `elem` of an associative array is itself a
     /// collection with its own store (a queue, dynamic or associative row).
     fn p_elem_is_collection(&self, elem: &str) -> bool {
-        self.module.dynamic_arrays.contains(elem)
+        self.has_dynamic_array(elem)
             || self.is_associative_array(elem)
             || self
                 .get_signal_value_by_name(&Self::name_with_suffix(elem, ".size"))
@@ -8168,8 +8164,8 @@ impl Simulator {
             }
             Dim::Assoc(_)
                 if depth > 0
-                    && !self.module.associative_arrays.contains_key(name)
-                    && !self.assoc_tables.get(name).is_some_and(|t| !t.entries.is_empty())
+                    && !self.has_assoc_entry(name)
+                    && !self.assoc_table(name).is_some_and(|t| !t.entries.is_empty())
                     && !self.signal_name_prefix_present(&format!("{name}[")) =>
             {
                 Some("'{}".to_string())
@@ -8202,9 +8198,9 @@ impl Simulator {
             return Some(s);
         }
         // Elements of a collection are nested leaves (`p_top_level`).
-        if self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
-            || self.module.arrays.contains_key(name)
+        if self.has_dynamic_array(name)
+            || self.has_assoc_entry(name)
+            || self.has_array_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
         {
@@ -8215,11 +8211,9 @@ impl Simulator {
         // array of queues) have no declared type of their own. A static
         // queue keyed per specialization (`C#int::q`, §8.25) is known by
         // its size shadow.
-        if self.module.dynamic_arrays.contains(name)
+        if self.has_dynamic_array(name)
             || (name.contains("::")
-                && self
-                    .signals
-                    .contains_key(&Self::name_with_suffix(name, ".size")))
+                && self.sig_contains_key(&Self::name_with_suffix(name, ".size")))
         {
             let sz = self.get_queue_size(name);
             // §7.4.5/§21.2.1.7: a dynamic outer dimension over unpacked rows
@@ -8306,7 +8300,7 @@ impl Simulator {
         // Element type comes from the declared type when known, else each
         // element renders from its raw value. A declared associative row
         // (`d[0]` of `int d[][string][$]`) is one whether or not registered.
-        if self.module.associative_arrays.contains_key(name)
+        if self.has_assoc_entry(name)
             || matches!(self.declared_dim(name), Some(Dim::Assoc(_)))
         {
             // A class member (`<h>#mem`) has its element type on its class;
@@ -8368,7 +8362,7 @@ impl Simulator {
         }
         let decl = self.module.var_decl_types.get(name).cloned().or_else(|| {
             // §8.9: a static fixed-array member's store (`Cls::S`).
-            (name.contains("::") && self.module.arrays.contains_key(name))
+            (name.contains("::") && self.has_array_entry(name))
                 .then(|| self.class_member_coll_type(name).cloned())
                 .flatten()
         });
@@ -8381,7 +8375,7 @@ impl Simulator {
         };
         // Associative array -> `'{key:value, ...}` over its populated keys
         // (LRM §21.2.1.7). Elements live in `signals` as `name[key]…`.
-        if self.module.associative_arrays.contains_key(name) {
+        if self.has_assoc_entry(name) {
             let keys = self.assoc_top_level_keys_shared(name);
             let string_keyed = self.is_string_keyed_array(name);
             let parts: Vec<String> = keys
@@ -8405,7 +8399,7 @@ impl Simulator {
         }
         // Fixed unpacked array -> element list. An element may itself be a
         // collection (`int q[3][$]`), so it goes back through `render_p_var`.
-        if let Some(&(lo, hi, _)) = self.module.arrays.get(name) {
+        if let Some((lo, hi, _)) = self.array_bounds_opt(name) {
             if hi >= lo && (hi - lo) < 4096 {
                 // §21.2.1.7: elements print in declared (left to right)
                 // order — a descending `[2:0]` array starts at index 2.

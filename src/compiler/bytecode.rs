@@ -118,6 +118,9 @@ pub(crate) struct MethodAdmission {
     /// the context width of a compiled `recv.field = rhs`. Strings, reals,
     /// handles and parameter-sized fields are absent (stored self-determined).
     pub instance_field_widths: HashMap<String, HashMap<String, u32>>,
+    /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
+    /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
+    pub instance_field_slots: HashMap<String, HashMap<String, u16>>,
     /// The `instance_field_widths` fields declared signed (§11.8.1: a
     /// member operand's signedness types the expression it is in).
     pub instance_field_signed: HashMap<String, HashSet<String>>,
@@ -891,6 +894,10 @@ pub struct BytecodeCompiler<'a> {
     /// type (plan-provided), for TYPED handle-chain admission on DISPATCH
     /// receivers. See `method_handle_chain_class`.
     handle_member_types: Option<&'a HashMap<String, HashMap<String, String>>>,
+    /// Per-class override for `handle_member_types` when `handle != 0` binds
+    /// type-parameter properties for the compiled method's own class, avoiding
+    /// cloning the design-wide `handle_member_types` map.
+    handle_member_types_override: Option<(&'a str, &'a HashMap<String, String>)>,
     pub(crate) method_admission: Option<std::rc::Rc<MethodAdmission>>,
     /// Per-specialization instance field widths and signedness for `this` when
     /// the class chain has value parameters (where `MethodAdmission` cannot
@@ -1381,6 +1388,7 @@ impl<'a> BytecodeCompiler<'a> {
             scope_static_receivers: HashSet::default(),
             method_class: None,
             handle_member_types: None,
+            handle_member_types_override: None,
             method_admission: None,
             this_field_widths: HashMap::default(),
             this_field_signed: HashSet::default(),

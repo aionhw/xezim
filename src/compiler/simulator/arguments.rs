@@ -109,7 +109,7 @@ impl Simulator {
                     // so fall back to the RECEIVER object's type bindings.
                     let h = self.this_stack.last().copied().flatten()?;
                     let inst = self.heap.get(h)?.as_ref()?;
-                    inst.type_bindings.get(&n).cloned()
+                    inst.type_bindings().get(&n).cloned()
                 });
             if let Some(bound) = bound {
                 if bound == "string" {
@@ -811,7 +811,7 @@ impl Simulator {
                         self.heap
                             .get(h)
                             .and_then(|x| x.as_ref())
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                     })
                 });
             while let Some(cn) = cur {
@@ -1148,7 +1148,7 @@ impl Simulator {
                             Some(&self.module.typedefs),
                         )
                         .max(1);
-                        if !self.module.arrays.contains_key(&key) {
+                        if !self.has_array_entry(&key) {
                             self.meta_note(&key);
                             class_metadata!(self.module.arrays, insert(key, (lo, hi, w)));
                         }
@@ -1492,7 +1492,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(&cell))
+                .and_then(|i| i.read_prop(&cell))
                 .cloned()
             else {
                 continue;
@@ -1858,7 +1858,7 @@ impl Simulator {
         }
         let leaf = Self::name_with_index(&bflat, iv.to_i64()?);
         let exists = |sim: &Self, n: &str| {
-            sim.signal_name_to_id.contains_key(n) || sim.signals.contains_key(n)
+            sim.signal_name_to_id.contains_key(n) || sim.sig_contains_key(n)
         };
         if exists(self, &leaf) {
             return Some(leaf);
@@ -1952,7 +1952,7 @@ impl Simulator {
                 let v = self.get_signal_value_by_name(&leaf);
                 // The returned clone owns the bound value; recycled scratch
                 // storage must not keep class handles alive after the call.
-                self.signals.remove(&leaf);
+                self.sig_remove(&leaf);
                 match v.unwrap_or_else(|| Value::new(*w)) {
                     v if v.is_real && !real => Self::real_to_int(v.to_f64(), *w),
                     v => v,
@@ -1999,7 +1999,7 @@ impl Simulator {
                     .heap
                     .get(handle.unwrap_or(0))
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.type_bindings.get(tn).cloned())
+                    .and_then(|i| i.type_bindings().get(tn).cloned())
                     .or_else(|| self.resolve_type_param_binding(tn))
                     .unwrap_or_else(|| tn.clone());
                 self.module
@@ -2320,9 +2320,9 @@ impl Simulator {
     /// `name` is registered as unpacked-array storage (fixed, dynamic,
     /// associative or multi-dimensional).
     pub(super) fn is_unpacked_array_storage(&self, name: &str) -> bool {
-        self.module.arrays.contains_key(name)
-            || self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+        self.has_array_entry(name)
+            || self.has_dynamic_array(name)
+            || self.has_assoc_entry(name)
             || self.module.arrays_2d.contains_key(name)
             || self.module.arrays_nd.contains_key(name)
     }
@@ -2413,7 +2413,7 @@ impl Simulator {
             // evaluated `default:`), nested row tables, and unpacked-struct member leaves.
             self.copy_assoc_entries(&key, &caller);
         }
-        if let Some(&w) = self.widths.get(caller.as_str()) {
+        if let Some(w) = self.width_get(caller.as_str()) {
             self.widths.insert(key.clone(), w);
         }
         if self.string_signals.contains(caller.as_str()) {
@@ -2457,7 +2457,7 @@ impl Simulator {
         let id = self.next_dyn_id;
         self.next_dyn_id += 1;
         let tmp = format!("@wb#{}", id);
-        if let Some(table) = self.assoc_tables.get(param).cloned() {
+        if let Some(table) = self.assoc_table(param).cloned() {
             let mut moved_entries = std::collections::BTreeMap::new();
             for (ak, entry) in table.entries {
                 match entry {
@@ -2485,18 +2485,16 @@ impl Simulator {
             );
         }
         let pre = format!("{}[", param);
-        let moved: Vec<(String, Value)> = self
-            .signals
-            .keys_with_elem_prefix(&pre)
+        let moved: Vec<(String, Value)> = self.sig_keys_with_elem_prefix(&pre)
             .into_iter()
             .filter_map(|k| {
-                let v = self.signals.get(&k)?.clone();
+                let v = self.sig_get(&k)?.clone();
                 let nk = format!("{}{}", tmp, &k[param.len()..]);
                 Some((nk, v))
             })
             .collect();
         for (k, v) in moved {
-            self.signals.insert(k, v);
+            self.sig_insert(k, v);
         }
         tmp
     }
@@ -2726,7 +2724,7 @@ impl Simulator {
         // goes to the caller's array while the call runs and nothing is
         // copied back.
         if matches!(port.direction, PortDirection::Ref)
-            && (self.module.arrays.contains_key(&*caller)
+            && (self.has_array_entry(&*caller)
                 || self.module.arrays_2d.contains_key(&*caller)
                 || self.module.arrays_nd.contains_key(&*caller))
         {
@@ -2791,7 +2789,7 @@ impl Simulator {
                             let mut leaves = Vec::new();
                             self.unpacked_struct_leaf_defaults(&d, su, 0, &mut leaves);
                             for (k, dv, _) in leaves {
-                                self.signals.insert(k, dv);
+                                self.sig_insert(k, dv);
                             }
                         } else {
                             let s = format!("{}{}", caller, src);
@@ -2804,13 +2802,13 @@ impl Simulator {
                         None => self.get_signal_value_by_name(&format!("{}{}", caller, src)),
                     };
                     if let Some(v) = v {
-                        self.signals.insert(format!("{}{}", param, sfx), v);
+                        self.sig_insert(format!("{}{}", param, sfx), v);
                     }
                 }
             }
             return Some((param, caller.to_string(), lo, hi));
         }
-        if !self.module.arrays.contains_key(&*caller) {
+        if !self.has_array_entry(&*caller) {
             return None;
         }
         let param = self.array_formal_key(port);
@@ -2821,9 +2819,9 @@ impl Simulator {
             .p_elem_type(&caller)
             .or_else(|| self.p_elem_type(&param))
             .and_then(|dt| self.unpacked_struct_of(&dt));
-        let w = self.module.arrays.get(&*caller).map(|t| t.2).unwrap_or(32);
+        let w = self.array_bounds_opt(&*caller).map(|t| t.2).unwrap_or(32);
         let formal_len = (hi - lo + 1).max(0) as usize;
-        let caller_is_dyn = self.module.dynamic_arrays.contains(&*caller);
+        let caller_is_dyn = self.has_dynamic_array(&*caller);
         let caller_range = if caller_is_dyn {
             let dyn_len = self.get_queue_size(&caller) as usize;
             if dyn_len != formal_len {
@@ -2838,7 +2836,7 @@ impl Simulator {
             }
             (0i64, (dyn_len as i64) - 1, false)
         } else {
-            let (clo, chi, _) = self.module.arrays[&*caller];
+            let (clo, chi, _) = self.array_bounds_opt(&*caller).unwrap_or((0, -1, 32));
             (clo, chi, self.module.descending_arrays.contains(&*caller))
         };
         let out_default = if param == caller {
@@ -2868,7 +2866,7 @@ impl Simulator {
                     let mut leaves = Vec::new();
                     self.unpacked_struct_leaf_defaults(&d, su, 0, &mut leaves);
                     for (k, dv, _) in leaves {
-                        self.signals.insert(k, dv);
+                        self.sig_insert(k, dv);
                     }
                     continue;
                 }
@@ -2881,7 +2879,7 @@ impl Simulator {
                 None => self.get_signal_value_by_name(&format!("{}[{}]", caller, c_idx)),
             };
             if let Some(v) = v {
-                self.signals.insert(format!("{}[{}]", param, f_idx), v);
+                self.sig_insert(format!("{}[{}]", param, f_idx), v);
             }
         }
         class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, w)));
@@ -3018,7 +3016,7 @@ impl Simulator {
             .iter()
             .map(|part| {
                 self.array_actual_storage(part)
-                    .filter(|name| self.module.dynamic_arrays.contains(name))
+                    .filter(|name| self.has_dynamic_array(name))
             })
             .collect::<Option<_>>()?;
         let width = super::elaborate::resolve_type_width(
@@ -3086,8 +3084,8 @@ impl Simulator {
                 continue;
             }
             let prefix = format!("{}[", param);
-            for k in self.signals.keys_with_elem_prefix(&prefix) {
-                self.signals.remove(&k);
+            for k in self.sig_keys_with_elem_prefix(&prefix) {
+                self.sig_remove(&k);
             }
             self.purge_array_formal(param);
         }
@@ -3123,12 +3121,12 @@ impl Simulator {
         if unselected
             && !self.no_class_objects()
             && let Some(store) = self.expr_assoc_name(e)
-            && !self.module.dynamic_arrays.contains(&store)
+            && !self.has_dynamic_array(&store)
         {
             if let Some(suffixes) = self.nd_formal_suffixes(&store) {
                 return Some((store, suffixes, true));
             }
-            if let Some(&(lo, hi, _)) = self.module.arrays.get(&store) {
+            if let Some((lo, hi, _)) = self.array_bounds_opt(&store) {
                 let suffixes = self.nd_ordered_suffixes(&store, &[(lo, hi)], 0);
                 return Some((store, suffixes, false));
             }
@@ -3142,8 +3140,8 @@ impl Simulator {
                 if let Some(sfx) = self.nd_formal_suffixes(&name) {
                     return Some((name.to_string(), sfx, true));
                 }
-                if let Some(&(lo, hi, _)) = self.module.arrays.get(&*name) {
-                    if !self.module.dynamic_arrays.contains(&*name) {
+                if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
+                    if !self.has_dynamic_array(&*name) {
                         let desc = self.module.descending_arrays.contains(&*name);
                         let mut sfx: Vec<String> = (lo..=hi).map(|i| format!("[{}]", i)).collect();
                         if desc {
@@ -3208,7 +3206,7 @@ impl Simulator {
                     };
                 // §7.10.1: in the row select of a queue of fixed-size rows
                 // (`r = q[$]`), `$` is the queue's last index.
-                let queue_rows = self.module.dynamic_arrays.contains(&name);
+                let queue_rows = self.has_dynamic_array(&name);
                 if queue_rows {
                     self.dollar_bound
                         .push(self.get_queue_size(&name) as i64 - 1);
@@ -3241,7 +3239,7 @@ impl Simulator {
                 .flatten()
         })?;
         ((self.module.arrays_2d.contains_key(&store) || self.module.arrays_nd.contains_key(&store))
-            && !self.module.dynamic_arrays.contains(&store))
+            && !self.has_dynamic_array(&store))
         .then_some(store)
     }
 
@@ -3392,7 +3390,7 @@ impl Simulator {
                 .and_then(|dt| self.unpacked_struct_of(&dt));
             let formal_len = (*hi - *lo + 1).max(0) as usize;
             let p_desc = self.module.descending_arrays.contains(param);
-            let caller_is_dyn = self.module.dynamic_arrays.contains(caller.as_str());
+            let caller_is_dyn = self.has_dynamic_array(caller.as_str());
             let (clo, chi, c_desc) = if caller_is_dyn {
                 let dyn_len = self.get_queue_size(caller) as usize;
                 if dyn_len != formal_len {
@@ -3406,7 +3404,7 @@ impl Simulator {
                     continue;
                 }
                 (0i64, (dyn_len as i64) - 1, false)
-            } else if let Some(&(c_lo, c_hi, _)) = self.module.arrays.get(caller.as_str()) {
+            } else if let Some((c_lo, c_hi, _)) = self.array_bounds_opt(caller.as_str()) {
                 (c_lo, c_hi, self.module.descending_arrays.contains(caller.as_str()))
             } else {
                 (*lo, *hi, p_desc)

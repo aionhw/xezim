@@ -650,6 +650,17 @@ impl<'a> BytecodeCompiler<'a> {
             }
             _ => return None,
         };
+        let src_decl_class = match &args[1].kind {
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                self.method_handle_local_types
+                    .get(h.path[0].name.name.as_str())
+                    .filter(|c| !c.contains('#'))
+                    .map(|c| c.as_str().to_owned().into_boxed_str())
+            }
+            _ => None,
+        };
         let src_reg = self.compile_expr(&args[1], 0)?;
         let out = self.alloc_reg();
         self.emit(Insn::Cast(
@@ -658,6 +669,10 @@ impl<'a> BytecodeCompiler<'a> {
                 expr: Box::new(args[0].clone()),
                 stmt_form,
                 decl_class,
+                src_expr: Box::new(args[1].clone()),
+                src_decl_class,
+                cached_dest_meta: std::cell::Cell::new(0),
+                cached_gen: std::cell::Cell::new(0),
             }),
             src_reg,
             out,

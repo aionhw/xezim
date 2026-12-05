@@ -179,7 +179,7 @@ impl Simulator {
                             .heap
                             .get(obj)
                             .and_then(|o| o.as_ref())
-                            .and_then(|i| i.properties.get(&member.name))
+                            .and_then(|i| i.read_prop(&member.name))
                             .cloned();
                         if let Some(v) = v {
                             return v;
@@ -194,7 +194,7 @@ impl Simulator {
         if let Some(pkg) = Self::member_path_head(expr)
             && self.module.packages.contains(pkg)
             && !self.signal_name_to_id.contains_key(pkg)
-            && !self.signals.contains_key(pkg)
+            && !self.sig_contains_key(pkg)
             && !self.local_stack.last().is_some_and(|frame| frame.contains_key(pkg))
             && let Some(path) = Self::flatten_member_path(expr)
             && path.len() >= 2
@@ -417,7 +417,7 @@ impl Simulator {
                 let base = &h.path[0].name.name;
                 if self.module.packages.contains(base)
                     && !self.signal_name_to_id.contains_key(base.as_str())
-                    && !self.signals.contains_key(base)
+                    && !self.sig_contains_key(base)
                 {
                     let qual = format!("{}::{}", base, member.name);
                     if let Some(v) = self.module.parameters.get(&qual) {
@@ -537,18 +537,18 @@ impl Simulator {
                     // object's store even when a package variable of the
                     // same name is registered under the bare name.
                     let member_store = (!cont.is_empty()
-                        && (self.module.dynamic_arrays.contains(&cont)
-                            || self.module.arrays.contains_key(&cont)
-                            || self.module.associative_arrays.contains_key(&cont))
+                        && (self.has_dynamic_array(&cont)
+                            || self.has_array_entry(&cont)
+                            || self.has_assoc_entry(&cont))
                         && self.this_stack.last().copied().flatten().is_some())
                     .then(|| self.instance_assoc_member(&cont))
                     .flatten();
                     if let Some(sc) = member_store {
                         format!("{}{}", sc, &base_flat[cut..])
                     } else if !cont.is_empty()
-                        && !self.module.dynamic_arrays.contains(&cont)
-                        && !self.module.arrays.contains_key(&cont)
-                        && !self.module.associative_arrays.contains_key(&cont)
+                        && !self.has_dynamic_array(&cont)
+                        && !self.has_array_entry(&cont)
+                        && !self.has_assoc_entry(&cont)
                         && self
                             .get_signal_value_by_name(&format!("{}.{}", base_flat, member.name))
                             .is_none()
@@ -602,7 +602,7 @@ impl Simulator {
                                 scoped.push('.');
                                 scoped.push_str(&flat);
                                 if self.signal_name_to_id.contains_key(scoped.as_str())
-                                    || self.signals.contains_key(&scoped)
+                                    || self.sig_contains_key(&scoped)
                                 {
                                     found = Some(scoped);
                                     break;
@@ -698,7 +698,7 @@ impl Simulator {
             };
             if let Some(base) = base_name {
                 let dotted = format!("{}.{}", base, member.name);
-                if let Some(v) = self.signals.get(&dotted).cloned() {
+                if let Some(v) = self.sig_get(&dotted).cloned() {
                     return v;
                 }
             }
@@ -728,8 +728,8 @@ impl Simulator {
                 if let Some(scoped) = self.instance_assoc_member(&an) {
                     an = std::borrow::Cow::Owned(scoped);
                 } else if !self.is_associative_array(&an)
-                    && !self.module.dynamic_arrays.contains(&*an)
-                    && !self.module.arrays.contains_key(&*an)
+                    && !self.has_dynamic_array(&*an)
+                    && !self.has_array_entry(&*an)
                 {
                     // Through an object handle (`c.slices[0].path`).
                     an = std::borrow::Cow::Owned(self.resolve_locator_storage(&an));
@@ -741,8 +741,8 @@ impl Simulator {
                     if let Some(v) = self.get_signal_value_by_name(&target) {
                         return v;
                     }
-                } else if (self.module.dynamic_arrays.contains(&*an)
-                    || self.module.arrays.contains_key(&*an))
+                } else if (self.has_dynamic_array(&*an)
+                    || self.has_array_entry(&*an))
                     && self.queue_elem_struct(&an).is_some()
                 {
                     let an_owned = an.into_owned();
@@ -755,9 +755,9 @@ impl Simulator {
                     if let Some(v) = self.get_signal_value_by_name(&target) {
                         return v;
                     }
-                    let is_oob = if self.module.dynamic_arrays.contains(&an_owned) {
+                    let is_oob = if self.has_dynamic_array(&an_owned) {
                         i < 0 || (i as u64) >= self.get_queue_size(&an_owned)
-                    } else if let Some(&(lo, hi, _)) = self.module.arrays.get(&an_owned) {
+                    } else if let Some((lo, hi, _)) = self.array_bounds_opt(&an_owned) {
                         i < lo || i > hi
                     } else {
                         false
@@ -1082,7 +1082,7 @@ impl Simulator {
                 if self.module.classes.contains_key(cls)
                     && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
                     && !self.signal_name_to_id.contains_key(cls.as_str())
-                    && !self.signals.contains_key(cls)
+                    && !self.sig_contains_key(cls)
                 {
                     // `Class::method` with NO parens invokes a
                     // parameterless STATIC function (LRM §13.4.1) —
@@ -1115,7 +1115,7 @@ impl Simulator {
                     if self.class_member_names().scope_prefixes.contains(nm)
                         && !self.local_stack.last().is_some_and(|m| m.contains_key(nm))
                         && !self.signal_name_to_id.contains_key(nm.as_str())
-                        && !self.signals.contains_key(nm)
+                        && !self.sig_contains_key(nm)
                         && let Some(v) = self.class_scope_member_value(nm, &member.name)
                     {
                         return v;
@@ -1335,8 +1335,8 @@ impl Simulator {
                                 return v;
                             }
                         }
-                        if self.module.arrays.contains_key(&arr_name)
-                            || self.module.dynamic_arrays.contains(&arr_name)
+                        if self.has_array_entry(&arr_name)
+                            || self.has_dynamic_array(&arr_name)
                             || self.module.packed_full_dims.contains_key(&arr_name)
                             || self.get_local_or_signal(&arr_name).is_some()
                         {
@@ -1400,8 +1400,8 @@ impl Simulator {
                             return Self::int_count(count as u64);
                         }
                         // Queue / dynamic array: read `.size` signal.
-                        if self.module.dynamic_arrays.contains(&scoped)
-                            || self.signals.contains_key(&format!("{}.size", scoped))
+                        if self.has_dynamic_array(&scoped)
+                            || self.sig_contains_key(&format!("{}.size", scoped))
                         {
                             return Self::int_count(self.get_queue_size(&scoped));
                         }
@@ -1411,9 +1411,9 @@ impl Simulator {
                     // the CURRENT scope (§8.10): then the user
                     // method must dispatch, not a same-named global.
                     if !self.bare_receiver_is_class_handle(&name)
-                        && (self.module.arrays.contains_key(&*name)
-                            || self.module.dynamic_arrays.contains(&*name)
-                            || self.signals.contains_key(&format!("{}.size", name)))
+                        && (self.has_array_entry(&*name)
+                            || self.has_dynamic_array(&*name)
+                            || self.sig_contains_key(&format!("{}.size", name)))
                     {
                         return Self::int_count(self.get_queue_size(&name));
                     }
@@ -1444,7 +1444,7 @@ impl Simulator {
                     let is_vif = self
                         .heap
                         .get(this_h)
-                        .and_then(|o| o.as_ref().map(|i| i.class_name.clone()))
+                        .and_then(|o| o.as_ref().map(|i| i.class_name.to_string()))
                         .is_some_and(|cn| self.class_vif_decl(&cn, seg0).is_some());
                     if is_vif {
                         if let Some((bound, _mp)) = self
@@ -1528,7 +1528,7 @@ impl Simulator {
         let static_class: Option<String> = if member_static {
             None
         } else if handle != 0 && handle < self.heap.len() {
-            self.heap[handle].as_ref().map(|i| i.class_name.clone())
+            self.heap[handle].as_ref().map(|i| i.class_name.to_string())
         } else if let ExprKind::Ident(h) = &expr.kind {
             let n = self.resolve_hier_name(h);
             self.class_of_var(&n)
@@ -1546,6 +1546,26 @@ impl Simulator {
                     return v;
                 }
             }
+            // §8.5/§8.25: a class HEADER value parameter read through a null
+            // receiver resolves from the handle's DECLARED specialization
+            // (e.g. `vector #(3) v = null; v.WIDTH` is 3), not the default the
+            // shared cell folds. Value params are bound per instance at
+            // construction, so a null handle has no instance copy and the
+            // active spec may name an unrelated caller class; re-resolve from
+            // the declared specialization (see `null_channel_member_value`),
+            // mirroring `call_on_null_receiver_of` for method bodies.
+            if handle == 0
+                && let Some(var) = match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 => {
+                        Some(h.path[0].name.name.as_str())
+                    }
+                    ExprKind::This => Some("this"),
+                    _ => None,
+                }
+                && let Some(v) = self.null_channel_member_value(var, &member.name)
+            {
+                return v;
+            }
         }
         if handle == 0 || handle >= self.heap.len() {
             // §8.4: reading an instance property through a null handle
@@ -1556,17 +1576,23 @@ impl Simulator {
                 if self.null_deref_fatal(&n, &member.name) {
                     return Value::new(32);
                 }
+            } else if matches!(expr.kind, ExprKind::This) {
+                // `this.x` inside a method running on a null receiver: the
+                // null receiver is `this` itself, so the read dereferences it.
+                if self.null_this_property_fault(handle, &member.name) {
+                    return Value::new(32);
+                }
             }
             Value::zero(32)
         } else {
             let prop = self.heap[handle]
                 .as_ref()
-                .and_then(|i| i.properties.get(&member.name).cloned())
+                .and_then(|i| i.read_prop(&member.name).cloned())
                 .or_else(|| {
                     let prefix = format!("{}.", member.name);
                     self.heap[handle]
                         .as_ref()
-                        .and_then(|i| i.properties.get(&format!("{}m_type", prefix)).cloned())
+                        .and_then(|i| i.get_unslotted_prop(&format!("{}m_type", prefix)).cloned())
                 });
             if let Some(v) = prop {
                 return v;
@@ -1575,7 +1601,7 @@ impl Simulator {
             // no-argument function `f`. The member matched no
             // property, so dispatch to a same-named parameterless
             // function if the class declares one (e.g. `if (port.size < 1)`).
-            let cls = self.heap[handle].as_ref().map(|i| i.class_name.clone());
+            let cls = self.heap[handle].as_ref().map(|i| i.class_name.to_string());
             match cls {
                 Some(cn) if self.class_bare_method(&cn, &member.name) => {
                     let res = self.exec_method_call(handle, &member.name, &[]);

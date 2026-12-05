@@ -464,7 +464,7 @@ impl Simulator {
             return None;
         }
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if inst.properties.contains_key(name) && self.class_prop_is_event(handle, name) {
+        if inst.contains_prop(name) && self.class_prop_is_event(handle, name) {
             Some((handle, name.to_string()))
         } else {
             None
@@ -587,7 +587,7 @@ impl Simulator {
         let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
             return false;
         };
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         while let Some(cn) = cur {
             if !seen.insert(cn.clone()) {
@@ -689,7 +689,7 @@ impl Simulator {
                     .flatten()
                     .filter(|&h| !self.class_prop_is_event(h, fname))
                     .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-                    .is_some_and(|inst| inst.properties.contains_key(fname.as_str()))
+                    .is_some_and(|inst| inst.contains_prop(fname.as_str()))
             }
             ExprKind::Binary { left, right, .. } => {
                 self.expr_has_non_event_prop(left) || self.expr_has_non_event_prop(right)
@@ -1072,9 +1072,9 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .is_some_and(|inst| inst.properties.contains_key(name.as_str()))
+            .is_some_and(|inst| inst.contains_prop(name.as_str()))
             || self.class_member_names().static_or_param.contains(&name)
-            || self.signals.contains_key(name.as_str())
+            || self.sig_contains_key(name.as_str())
     }
 
     /// The operand of a select in an edge wait (`bus` of `bus[1]`, `subs[1].v`
@@ -1108,7 +1108,7 @@ impl Simulator {
             .copied()
             .flatten()
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
-            .is_some_and(|inst| inst.properties.contains_key(name))
+            .is_some_and(|inst| inst.contains_prop(name))
             || self
                 .class_context_stack
                 .last()
@@ -1414,7 +1414,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .map(|o| o.class_name.clone())?;
+                .map(|o| o.class_name.to_string())?;
             // Own or inherited (§8.13), instance or static.
             if self.class_vif_decl(&cn, segs[i]).is_some() {
                 let (bound, _) = self.vif_prop_target(&cn, handle, segs[i])?;
@@ -1432,8 +1432,7 @@ impl Simulator {
                 .heap
                 .get(handle)
                 .and_then(|o| o.as_ref())?
-                .properties
-                .get(segs[i])?
+                .read_prop(segs[i])?
                 .clone();
             let h2 = v.to_u64()? as usize;
             if h2 == 0 || self.heap.get(h2).and_then(|o| o.as_ref()).is_none() {
@@ -1466,7 +1465,7 @@ impl Simulator {
             self.eval_ident_handle(recv)?
         };
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if inst.properties.contains_key(field) {
+        if inst.contains_prop(field) {
             Some((handle, field.to_string()))
         } else {
             None
@@ -1647,7 +1646,7 @@ impl Simulator {
             }
         };
         let inst = self.heap.get(handle).and_then(|o| o.as_ref())?;
-        if !inst.properties.contains_key(&field) {
+        if !inst.contains_prop(&field) {
             return None;
         }
         Some((handle, field))
@@ -1686,10 +1685,10 @@ impl Simulator {
                         .nth(1)
                         .is_some_and(|f| f.contains_key(&bname));
                     if !caller_local
-                        && self.module.arrays.contains_key(bname.as_str())
-                        && !self.module.dynamic_arrays.contains(&bname)
-                        && !self.module.queue_vars.contains(&bname)
-                        && !self.module.associative_arrays.contains_key(&bname)
+                        && self.has_array_entry(bname.as_str())
+                        && !self.has_dynamic_array(&bname)
+                        && !self.has_queue_var(&bname)
+                        && !self.has_assoc_entry(&bname)
                     {
                         let idx = self.eval_expr(index).to_i64()?;
                         if self.get_array_elem_id(&bname, idx).is_some() {
@@ -1703,16 +1702,15 @@ impl Simulator {
                             .ref_binding_stack
                             .last()
                             .is_none_or(|m| !m.contains_key(&bname))
-                        && (self.module.dynamic_arrays.contains(&bname)
-                            || self.module.queue_vars.contains(&bname)
-                            || self.module.associative_arrays.contains_key(&bname))
+                        && (self.has_dynamic_array(&bname)
+                            || self.has_queue_var(&bname)
+                            || self.has_assoc_entry(&bname))
                     {
-                        if self.module.associative_arrays.contains_key(&bname) {
+                        if self.has_assoc_entry(&bname) {
                             let key = self.eval_assoc_key(&bname, index)?;
                             let canon = key.to_canon_string();
                             let in_table = self
-                                .assoc_tables
-                                .get(&bname)
+                                .assoc_table(&bname)
                                 .is_some_and(|t| t.entries.contains_key(&key));
                             if in_table {
                                 return Some(format!(
@@ -1723,7 +1721,7 @@ impl Simulator {
                                 ));
                             }
                             let cell = format!("{}[{}]", bname, canon);
-                            if self.signals.contains_key(&cell)
+                            if self.sig_contains_key(&cell)
                                 || self.signal_name_to_id.contains_key(cell.as_str())
                             {
                                 return Some(cell);
@@ -1774,10 +1772,10 @@ impl Simulator {
             return None; // ref-bound in the caller but not aliasable
         }
         // Aggregates keep their dedicated formal machinery.
-        if self.module.arrays.contains_key(name)
-            || self.module.dynamic_arrays.contains(name)
-            || self.module.queue_vars.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+        if self.has_array_entry(name)
+            || self.has_dynamic_array(name)
+            || self.has_queue_var(name)
+            || self.has_assoc_entry(name)
         {
             return None;
         }
@@ -1788,13 +1786,13 @@ impl Simulator {
                 .heap
                 .get(*handle)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(name))
+                .is_some_and(|i| i.contains_prop(name))
             {
                 return None;
             }
         }
         // Plain module-visible variable storage only.
-        if self.signal_name_to_id.contains_key(name) || self.signals.contains_key(name) {
+        if self.signal_name_to_id.contains_key(name) || self.sig_contains_key(name) {
             Some(name.to_string())
         } else {
             None

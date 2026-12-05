@@ -261,7 +261,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if let Some(c) = cd.constraints.get(name) {
@@ -331,7 +331,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if let Some(sig) = cd.properties.get(prop) {
@@ -343,7 +343,7 @@ impl Simulator {
                 // owning instance where possible.
                 if let Some(raw) = &tn {
                     let owner = self.heap.get(handle).and_then(|o| o.as_ref());
-                    let inst_binding = owner.and_then(|i| i.type_bindings.get(raw).cloned());
+                    let inst_binding = owner.and_then(|i| i.type_bindings().get(raw).cloned());
                     // Resolve a member type param against the instance's OWN
                     // class specialization FIRST (its concrete `extends #(...)`
                     // args), then the ambient `current_spec`. `current_spec` is
@@ -356,7 +356,7 @@ impl Simulator {
                     // The owner's own specialization (`W #(B) wb`) comes
                     // before the ambient one: inside a method of `W #(A)`,
                     // `other.h` of a `W #(B)` is a `B` (#596).
-                    let own_spec = owner.and_then(|i| i.spec.clone()).filter(|(b, _)| *b == cn);
+                    let own_spec = owner.and_then(|i| i.spec().cloned()).filter(|(b, _)| *b == cn);
                     let resolved = inst_binding
                         .clone()
                         .or_else(|| self.ancestor_type_param_binding(handle, &cn, raw))
@@ -411,7 +411,7 @@ impl Simulator {
             .heap
             .get(owner)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
             if cd.properties.contains_key(prop) {
@@ -482,12 +482,12 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut binds: HashMap<String, String> = self
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.type_bindings.clone())
+            .map(|i| i.type_bindings().clone())
             .unwrap_or_default()
             .into_iter()
             .collect();
@@ -580,7 +580,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 break;
@@ -870,7 +870,7 @@ impl Simulator {
     /// The populated keys of an associative-array member, in numeric (or
     /// lexicographic, for string keys) order — the §7.8.4 iteration order.
     pub(super) fn assoc_key_strs(&self, scoped: &str) -> Vec<String> {
-        if let Some(table) = self.assoc_tables.get(scoped)
+        if let Some(table) = self.assoc_table(scoped)
             && !table.entries.is_empty()
         {
             return table
@@ -880,9 +880,7 @@ impl Simulator {
                 .collect();
         }
         let prefix = format!("{}[", scoped);
-        let mut keys: Vec<String> = self
-            .signals
-            .keys_with_elem_prefix(&prefix)
+        let mut keys: Vec<String> = self.sig_keys_with_elem_prefix(&prefix)
             .into_iter()
             .filter(|k| k.ends_with(']'))
             .map(|k| k[prefix.len()..k.len() - 1].to_string())
@@ -1073,7 +1071,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur_cls: Option<String> = Some(cn);
         while let Some(c) = cur_cls {
             let Some(cd) = self.module.classes.get(&c) else {
@@ -1131,7 +1129,7 @@ impl Simulator {
             .heap
             .get(h)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(&cn) else {
                 return false;
@@ -1153,7 +1151,7 @@ impl Simulator {
         };
         // Row of a 2-D dynamic array: the base is itself an element key.
         if let Some(row) = self.coll_elem_expr_key(base) {
-            if self.module.dynamic_arrays.contains(&row) {
+            if self.has_dynamic_array(&row) {
                 let i = self.eval_expr(index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));
             }
@@ -1235,7 +1233,7 @@ impl Simulator {
         {
             val.is_signed = self.class_prop_signed_of(handle, prop);
         }
-        self.signals.insert(key.to_string(), val.clone());
+        self.sig_insert(key.to_string(), val.clone());
         if key.ends_with(']')
             && let Some((base, rest)) = key.rsplit_once('[')
             && self.is_associative_array(base)
@@ -1257,7 +1255,7 @@ impl Simulator {
         {
             return Some(v);
         }
-        self.signals.get(key).cloned()
+        self.sig_get(key).cloned()
     }
 
     /// §18.5 — solve the `.size()` constraints of every rand dynamic array /
@@ -1349,8 +1347,8 @@ impl Simulator {
         for i in n..old {
             let row = format!("{}[{}]", c.scoped, i);
             self.clear_dyn_row(&row);
-            self.signals.remove(&row);
-            self.signals.remove(&format!("{}.size", row));
+            self.sig_remove(&row);
+            self.sig_remove(&format!("{}.size", row));
         }
         if c.row_tail == Some(RowTail::Dyn) {
             for i in old.min(n)..n {
@@ -1369,7 +1367,7 @@ impl Simulator {
         let old = self.get_queue_size(scoped);
         if old > n {
             for i in n..old {
-                self.signals.remove(&format!("{}[{}]", scoped, i));
+                self.sig_remove(&format!("{}[{}]", scoped, i));
             }
         }
         self.set_queue_size(scoped, n);
@@ -3208,7 +3206,7 @@ impl Simulator {
             .heap
             .get(this)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(&obj))
+            .and_then(|i| i.read_prop(&obj))
             .and_then(|v| v.to_u64())
             .unwrap_or(0) as usize;
         if sub == 0 || self.heap.get(sub).and_then(|o| o.as_ref()).is_none() {
@@ -3565,7 +3563,7 @@ impl Simulator {
         }
         let idx_var = idx_names[0].as_deref()?;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let class_name = inst.class_name.clone();
+        let class_name = inst.class_name.to_string();
         let mut checks = Vec::new();
         self.try_compile_foreach_item(handle, &class_name, &c.prop, idx_var, body, &mut checks)?;
         let outer = self.coll_outer_size(c) as i64;
@@ -4586,7 +4584,7 @@ impl Simulator {
 
     /// The current value of a scalar member of a `unique` group.
     pub(super) fn unique_scalar_value(&self, handle: usize, name: &str) -> Option<u64> {
-        self.heap.get(handle)?.as_ref()?.properties.get(name)?.to_u64()
+        self.heap.get(handle)?.as_ref()?.read_prop(name)?.to_u64()
     }
 
     /// True when every element of the collections, and every value in
@@ -4697,7 +4695,7 @@ impl Simulator {
                         .heap
                         .get(root)
                         .and_then(|o| o.as_ref())
-                        .map(|o| o.class_name.clone())
+                        .map(|o| o.class_name.to_string())
                 {
                     self.class_context_stack.push(Some(root_class.clone()));
                     for constraint in self.active_constraints(root) {

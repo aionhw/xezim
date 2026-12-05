@@ -349,7 +349,7 @@ impl Simulator {
         if f.regs.len() < f.compiled.num_regs as usize {
             f.regs.resize(f.compiled.num_regs as usize, Value::zero(1));
         }
-        std::mem::swap(&mut self.vm_regs, &mut f.regs);
+        let saved_fsm_regs = self.vm_regs.push_vec_frame(&mut f.regs);
         let saved_hint = self.name_resolve_hint.borrow_mut().take();
         if !f.scope.is_empty() {
             let hint = Self::pooled_string(&mut self.hint_string_pool, &f.scope);
@@ -505,7 +505,7 @@ impl Simulator {
             }
             if !f.is_always {
                 // An `initial` body ran to completion: done for good.
-                std::mem::swap(&mut self.vm_regs, &mut f.regs);
+                self.vm_regs.pop_vec_frame(saved_fsm_regs, &mut f.regs);
                 Self::recycle_string(
                     &mut self.hint_string_pool,
                     self.name_resolve_hint.replace(saved_hint.clone()),
@@ -524,7 +524,7 @@ impl Simulator {
                 break;
             }
         }
-        std::mem::swap(&mut self.vm_regs, &mut f.regs);
+        self.vm_regs.pop_vec_frame(saved_fsm_regs, &mut f.regs);
         Self::recycle_string(
             &mut self.hint_string_pool,
             self.name_resolve_hint.replace(saved_hint),

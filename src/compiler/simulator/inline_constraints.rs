@@ -63,7 +63,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|o| o.class_name.clone());
+            .map(|o| o.class_name.to_string());
         self.class_context_stack.push(class);
         self.expand_fixed_foreach_items(&mut items, true);
         self.class_context_stack.pop();
@@ -98,14 +98,14 @@ impl Simulator {
         let ew_of = |sim: &Self, first: &str, fallback: u32| {
             sim.lookup_signal_width(first).unwrap_or(fallback).max(1)
         };
-        if self.module.dynamic_arrays.contains(name) {
+        if self.has_dynamic_array(name) {
             let n = self.get_queue_size(name) as usize;
-            let fallback = self.module.arrays.get(name).map(|t| t.2).unwrap_or(8);
+            let fallback = self.array_bounds_opt(name).map(|t| t.2).unwrap_or(8);
             let ew = ew_of(self, &format!("{}[0]", name), fallback);
             return Some(((0..n).map(|i| format!("{}[{}]", name, i)).collect(), ew));
         }
         let (dims, ew): (Vec<(i64, i64)>, u32) =
-            if let Some(&(lo, hi, ew)) = self.module.arrays.get(name) {
+            if let Some((lo, hi, ew)) = self.array_bounds_opt(name) {
                 let d = match self.module.unpacked_decl_dims.get(name) {
                     Some(d) if d.len() == 1 => d[0],
                     _ if self.module.descending_arrays.contains(name) => (hi, lo),
@@ -278,10 +278,10 @@ impl Simulator {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
         // `[3:0]` decl stores (3,0) and streams high→low, left bound first).
-        let dynamic = self.module.dynamic_arrays.contains(name);
+        let dynamic = self.has_dynamic_array(name);
         let (dl, dh, descending): (i64, i64, bool) = if dynamic {
             (0, self.get_queue_size(name) as i64 - 1, false)
-        } else if let Some(&(alo, ahi, _)) = self.module.arrays.get(name) {
+        } else if let Some((alo, ahi, _)) = self.array_bounds_opt(name) {
             let (l0, r0) = match self.module.unpacked_decl_dims.get(name) {
                 Some(d) if d.len() == 1 => d[0],
                 _ if self.module.descending_arrays.contains(name) => (ahi, alo),
@@ -306,7 +306,7 @@ impl Simulator {
         };
         let ew = self
             .lookup_signal_width(&format!("{name}[0]"))
-            .or_else(|| self.module.arrays.get(name).map(|t| t.2))
+            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
             .unwrap_or(8)
             .max(1);
         // Stream order for a descending decl runs high→low (left bound
@@ -379,8 +379,8 @@ impl Simulator {
             return false;
         }
         let nm = self.resolve_hier_name(h);
-        self.module.arrays.contains_key(&*nm)
-            || self.module.dynamic_arrays.contains(&*nm)
+        self.has_array_entry(&*nm)
+            || self.has_dynamic_array(&*nm)
             || self.module.arrays_2d.contains_key(&*nm)
             || self.module.arrays_nd.contains_key(&*nm)
     }
@@ -440,7 +440,7 @@ impl Simulator {
                     .heap
                     .get(*th)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|inst| inst.properties.contains_key(first))
+                    .is_some_and(|inst| inst.contains_prop(first))
             {
                 return true;
             }
@@ -477,7 +477,7 @@ impl Simulator {
         }
         let assoc = match self.expr_assoc_name(expr) {
             Some(name) if self.is_associative_array(&name) => Some(name),
-            _ if !self.module.associative_arrays.is_empty()
+            _ if self.has_any_assoc_arrays()
                 && matches!(expr.kind, ExprKind::Ident(_)) =>
             {
                 self.ret_assoc_operand_name(expr)
@@ -527,7 +527,7 @@ impl Simulator {
 
     pub(super) fn array_operand_name(&mut self, expr: &Expression) -> Option<String> {
         if let Some(name) = self.package_collection_storage(expr) {
-            return (self.module.arrays.contains_key(&name) || self.module.dynamic_arrays.contains(&name))
+            return (self.has_array_entry(&name) || self.has_dynamic_array(&name))
                 .then_some(name);
         }
         if let ExprKind::Ident(h) = &expr.kind
@@ -537,13 +537,13 @@ impl Simulator {
             if let Some(s) = self.instance_assoc_member(&nm) {
                 nm = std::borrow::Cow::Owned(s);
             }
-            if self.module.arrays.contains_key(&*nm) || self.module.dynamic_arrays.contains(&*nm) {
+            if self.has_array_entry(&*nm) || self.has_dynamic_array(&*nm) {
                 return Some(nm.to_string());
             }
         }
         // `obj.q` / `arr[i].q` — an instance-scoped queue/array member.
         if let Some(nm) = self.expr_assoc_name(expr) {
-            if self.module.arrays.contains_key(&nm) || self.module.dynamic_arrays.contains(&nm) {
+            if self.has_array_entry(&nm) || self.has_dynamic_array(&nm) {
                 return Some(nm);
             }
         }
@@ -592,14 +592,14 @@ impl Simulator {
     pub(super) fn foreach_check_dims(&self, name: &str, nvars: usize) -> Vec<(i64, i64)> {
         let mut dims: Vec<(i64, i64)> = match self.foreach_dims(name) {
             Some(d) => d.into_iter().map(|(l, r)| (l.min(r), l.max(r))).collect(),
-            None if self.module.dynamic_arrays.contains(name)
+            None if self.has_dynamic_array(name)
                 || self.is_associative_array(name) =>
             {
                 vec![(0, self.get_queue_size(name) as i64 - 1)]
             }
             None => Vec::new(),
         };
-        if self.module.dynamic_arrays.contains(name) && !dims.is_empty() {
+        if self.has_dynamic_array(name) && !dims.is_empty() {
             dims[0] = (0, self.get_queue_size(name) as i64 - 1);
         }
         if dims.len() < nvars {
@@ -623,17 +623,15 @@ impl Simulator {
         if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(name) {
             return Some(vec![d1, d2]);
         }
-        self.module
-            .arrays
-            .get(name)
-            .map(|&(lo, hi, _)| vec![(lo, hi)])
+        self.array_bounds_opt(name)
+            .map(|(lo, hi, _)| vec![(lo, hi)])
     }
 
     #[inline]
     pub(super) fn has_fixed_array_dims(&self, name: &str) -> bool {
         self.module.arrays_nd.contains_key(name)
             || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays.contains_key(name)
+            || self.has_array_entry(name)
     }
 
     #[inline]
@@ -642,7 +640,7 @@ impl Simulator {
             shape.len()
         } else if self.module.arrays_2d.contains_key(name) {
             2
-        } else if self.module.arrays.contains_key(name) {
+        } else if self.has_array_entry(name) {
             1
         } else {
             0
@@ -660,7 +658,7 @@ impl Simulator {
                 _ => None,
             }
         } else if idx == 0 {
-            self.module.arrays.get(name).map(|&(lo, hi, _)| (lo, hi))
+            self.array_bounds_opt(name).map(|(lo, hi, _)| (lo, hi))
         } else {
             None
         }
@@ -684,8 +682,8 @@ impl Simulator {
             return fixed;
         }
         usize::from(
-            self.module.dynamic_arrays.contains(name)
-                || self.module.associative_arrays.contains_key(name),
+            self.has_dynamic_array(name)
+                || self.has_assoc_entry(name),
         )
     }
 
@@ -728,11 +726,11 @@ impl Simulator {
         }
         let resolved = self.resolve_hier_name(hier);
         if self.signal_name_to_id.contains_key(resolved.as_ref())
-            || self.module.arrays.contains_key(&*resolved)
+            || self.has_array_entry(&*resolved)
             || self.module.arrays_2d.contains_key(&*resolved)
             || self.module.arrays_nd.contains_key(&*resolved)
-            || self.module.dynamic_arrays.contains(&*resolved)
-            || self.module.associative_arrays.contains_key(&*resolved)
+            || self.has_dynamic_array(&*resolved)
+            || self.has_assoc_entry(&*resolved)
             || self.lookup_signal_width(&resolved).is_some()
             || self.get_signal_value_by_name(&seg.name.name).is_some()
         {
@@ -887,7 +885,7 @@ impl Simulator {
             return None;
         }
         let n = self.flat_member_name(base)?;
-        if self.module.dynamic_arrays.contains(&n) {
+        if self.has_dynamic_array(&n) {
             Some(n)
         } else {
             None
@@ -901,7 +899,7 @@ impl Simulator {
             return None;
         }
         let n = self.flat_member_name(base)?;
-        if self.module.associative_arrays.contains_key(&n) {
+        if self.has_assoc_entry(&n) {
             Some(n)
         } else {
             None
@@ -920,10 +918,10 @@ impl Simulator {
             Some(_) => kv.to_i64().unwrap_or(0).to_string(),
             // No declared shape (a level past a row's size): keyed as
             // registered, else as the root it hangs from.
-            None if level != root && self.module.dynamic_arrays.contains(level) => {
+            None if level != root && self.has_dynamic_array(level) => {
                 kv.to_i64().unwrap_or(0).to_string()
             }
-            None if self.module.associative_arrays.contains_key(level) => {
+            None if self.has_assoc_entry(level) => {
                 self.assoc_key_str(level, kv)
             }
             None => self.assoc_key_str(root, kv),
@@ -1107,8 +1105,8 @@ impl Simulator {
         let k0 = self.eval_expr(rev[depth - 1]);
         let k0s = self.assoc_key_str(&base_name, &k0);
         let first_elem = format!("{}[{}]", base_name, k0s);
-        if self.module.dynamic_arrays.contains(&first_elem)
-            || self.module.arrays.contains_key(&first_elem)
+        if self.has_dynamic_array(&first_elem)
+            || self.has_array_entry(&first_elem)
         {
             return None;
         }
@@ -1143,7 +1141,7 @@ impl Simulator {
         rev: &[&Expression],
         min_outside: usize,
     ) -> Option<(String, String)> {
-        if self.module.associative_arrays.is_empty() {
+        if !self.has_any_assoc_arrays() {
             return None;
         }
         for j in (min_outside.max(1) - 1..rev.len()).rev() {
@@ -1157,7 +1155,7 @@ impl Simulator {
             let name = match &p.kind {
                 ExprKind::Index { .. } => self
                     .coll_elem_expr_key(p)
-                    .filter(|n| self.module.associative_arrays.contains_key(n))
+                    .filter(|n| self.has_assoc_entry(n))
                     .or_else(|| self.flat_member_name(p)),
                 // A struct member root (`s.m`, `a[0].m`), registered on first
                 // sight like any struct member collection.
@@ -1197,8 +1195,8 @@ impl Simulator {
                 }
                 if n == 0
                     && j > 0
-                    && (self.module.dynamic_arrays.contains(&key)
-                        || self.module.arrays.contains_key(&key))
+                    && (self.has_dynamic_array(&key)
+                        || self.has_array_entry(&key))
                 {
                     return None;
                 }
@@ -1215,7 +1213,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|x| x.as_ref())
-            .map(|i| i.class_name.clone());
+            .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             if let Some(cd) = self.module.classes.get(&cn) {
                 for p in &cd.random_properties {
@@ -1452,10 +1450,7 @@ impl Simulator {
                         // every element unconstrained. Use the live size.
                         .filter(|&(l, h)| h >= l)
                         .unwrap_or_else(|| (0, self.get_queue_size(&arr_name) as i64 - 1));
-                    let elem_w = self
-                        .module
-                        .arrays
-                        .get(&arr_name)
+                    let elem_w = self.array_bounds_opt(&arr_name)
                         .map(|t| t.2)
                         .unwrap_or(32)
                         .max(1);
@@ -1528,7 +1523,7 @@ impl Simulator {
             return None;
         };
         let nm = self.resolve_hier_name(h);
-        if self.module.dynamic_arrays.contains(&*nm) || self.module.arrays.contains_key(&*nm) {
+        if self.has_dynamic_array(&*nm) || self.has_array_entry(&*nm) {
             Some(nm.to_string())
         } else {
             None
@@ -1801,12 +1796,8 @@ impl Simulator {
             }
             // The struct variables: the root itself, or each element of a
             // 1-D array of structs.
-            let elem_array = self
-                .module
-                .arrays
-                .get(&root)
-                .copied()
-                .filter(|_| !self.module.dynamic_arrays.contains(&root));
+            let elem_array = self.array_bounds_opt(&root)
+                .filter(|_| !self.has_dynamic_array(&root));
             let prefixes: Vec<String> = match elem_array {
                 Some((lo, hi, _)) => (lo.min(hi)..=lo.max(hi))
                     .map(|i| format!("{}[{}]", root, i))
@@ -1856,7 +1847,7 @@ impl Simulator {
             class_metadata!(self.module.arrays, insert(base, (lo, hi, w)));
         }
         for (name, w, is_q) in new_dyn {
-            if self.module.dynamic_arrays.contains(&name) {
+            if self.has_dynamic_array(&name) {
                 continue;
             }
             class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
@@ -1883,9 +1874,9 @@ impl Simulator {
             let Some(su) = self.unpacked_struct_of(dt) else {
                 continue;
             };
-            let prefixes: Vec<String> = match self.module.arrays.get(root.as_str()) {
-                Some(_) if self.module.dynamic_arrays.contains(root.as_str()) => continue,
-                Some(&(lo, hi, _)) if hi.abs_diff(lo) < 4096 => (lo.min(hi)..=lo.max(hi))
+            let prefixes: Vec<String> = match self.array_bounds_opt(root.as_str()) {
+                Some(_) if self.has_dynamic_array(root.as_str()) => continue,
+                Some((lo, hi, _)) if hi.abs_diff(lo) < 4096 => (lo.min(hi)..=lo.max(hi))
                     .map(|i| format!("{}[{}]", root, i))
                     .collect(),
                 Some(_) => continue,
@@ -1931,8 +1922,8 @@ impl Simulator {
                         self.collect_struct_member_colls(&target, &inner, depth + 1, budget, out);
                     }
                 } else if d.dimensions.len() == 1 && Self::coll_kind_of(&d.dimensions).is_some() {
-                    if !self.module.dynamic_arrays.contains(&target)
-                        && !self.module.associative_arrays.contains_key(&target)
+                    if !self.has_dynamic_array(&target)
+                        && !self.has_assoc_entry(&target)
                     {
                         out.push(target);
                     }
@@ -1953,10 +1944,7 @@ impl Simulator {
     /// otherwise unconstrained; later constraint items may overwrite).
     pub(super) fn resize_random_dyn_target(&mut self, arr: &str, n: u64) {
         use rand::Rng;
-        let w = self
-            .module
-            .arrays
-            .get(arr)
+        let w = self.array_bounds_opt(arr)
             .map(|t| t.2)
             .unwrap_or(32)
             .max(1);
@@ -2012,10 +2000,7 @@ impl Simulator {
             if size == 0 {
                 continue;
             }
-            let w = self
-                .module
-                .arrays
-                .get(&arr)
+            let w = self.array_bounds_opt(&arr)
                 .map(|t| t.2)
                 .unwrap_or(32)
                 .max(1);
@@ -4152,8 +4137,8 @@ impl Simulator {
                     if let Some(s) = self.instance_assoc_member(&name) {
                         name = std::borrow::Cow::Owned(s);
                     }
-                    if self.module.arrays.contains_key(&*name)
-                        || self.module.dynamic_arrays.contains(&*name)
+                    if self.has_array_entry(&*name)
+                        || self.has_dynamic_array(&*name)
                     {
                         let sz = self.get_queue_size(&name);
                         for i in 0..sz {
@@ -4250,7 +4235,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone())
+                .map(|i| i.class_name.to_string())
             {
                 if let Some(tn) = self.class_prop_type_named(&cls, vname) {
                     if self.module.enum_members.contains_key(&tn) {

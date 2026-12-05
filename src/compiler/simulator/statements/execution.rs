@@ -239,8 +239,8 @@ impl Simulator {
                     // Put its captured leaves through the ordinary scheduler
                     // so a later `a[i] <= v` overrides this whole-array store.
                     if let Some(dst) = self.array_operand_name(lvalue)
-                        && !self.module.dynamic_arrays.contains(&dst)
-                        && !self.module.queue_vars.contains(&dst)
+                        && !self.has_dynamic_array(&dst)
+                        && !self.has_queue_var(&dst)
                         && let Some((targets, _)) = self.stream_elem_order(&dst)
                     {
                         for (target, value) in targets.into_iter().zip(elements) {
@@ -297,8 +297,8 @@ impl Simulator {
                         }
                         let capture = if let ExprKind::Ident(h) = &root.kind {
                             let name = self.resolve_hier_name(h);
-                            !self.module.dynamic_arrays.contains(name.as_ref())
-                                && !self.module.queue_vars.contains(name.as_ref())
+                            !self.has_dynamic_array(name.as_ref())
+                                && !self.has_queue_var(name.as_ref())
                                 && !self.is_associative_array(name.as_ref())
                         } else {
                             true
@@ -1025,7 +1025,7 @@ impl Simulator {
                                 continue;
                             }
                         }
-                        if let Some(v) = self.signals.get_mut(nm) {
+                        if let Some(v) = self.sig_get_mut(nm) {
                             v.is_signed = true;
                         }
                     }
@@ -1704,7 +1704,7 @@ impl Simulator {
                         // §23.9 / §8.10: `return str;` of a scalar `string
                         // str` formal, local or property returns that scalar,
                         // not a same-named module-level `str[$]`.
-                        if self.module.dynamic_arrays.contains(&*n)
+                        if self.has_dynamic_array(&*n)
                             && !(from_bare
                                 && h.path.len() == 1
                                 && self.scalar_hides_module_coll(bare))

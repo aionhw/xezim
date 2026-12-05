@@ -43,8 +43,8 @@ impl Simulator {
             return None;
         }
         let name = self.resolve_hier_name(h).into_owned();
-        if self.module.dynamic_arrays.contains(&name)
-            || self.module.queue_vars.contains(&name)
+        if self.has_dynamic_array(&name)
+            || self.has_queue_var(&name)
             || self.is_associative_array(&name)
         {
             return None;

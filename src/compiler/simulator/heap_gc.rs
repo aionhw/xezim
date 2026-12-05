@@ -436,7 +436,8 @@ impl Simulator {
         let grown_signals = self
             .signals
             .len()
-            .saturating_sub(self.class_gc_live_signals);
+            .saturating_sub(self.class_gc_live_signals)
+            .saturating_add(self.class_gc_coll_elems);
         // A collection traces the previous survivors and the slots allocated
         // since, not every slot ever allocated, so its cost follows the live
         // objects plus the new ones and a fixed threshold stays linear over a
@@ -460,11 +461,8 @@ impl Simulator {
         // threshold like the allocation count does, not retry the root trace
         // at every time advance.
         self.class_gc_live_signals = self.signals.len();
-        let objects: Vec<usize> = self
-            .class_gc_survivors
-            .iter()
-            .copied()
-            .chain(self.class_gc_scan_from.max(1)..self.heap.len())
+        self.class_gc_coll_elems = 0;
+        let objects: Vec<usize> = (1..self.heap.len())
             .filter(|&h| self.heap[h].is_some())
             .collect();
         // No object, nothing to release: skip the trace of every root.
@@ -474,12 +472,12 @@ impl Simulator {
         let Ok(marked) = self.class_heap_mark() else {
             return;
         };
-        self.class_gc_scan_from = self.heap.len();
         let (live, dead_list): (Vec<usize>, Vec<usize>) =
             objects.into_iter().partition(|&h| marked.get(h));
         let released = self.release_class_storage(&dead_list);
         self.class_gc_live = live.len();
         self.class_gc_live_signals = self.signals.len();
+        self.class_gc_coll_elems = 0;
         self.class_gc_survivors = live;
         self.class_gc_released += released;
         self.class_gc_runs += 1;
@@ -536,7 +534,6 @@ impl Simulator {
             static_local_vars,
             join_waiters,
             await_waiters,
-            vm_regs,
             vm_ret_vals,
             foreach_arena,
             ts_regs,
@@ -614,6 +611,7 @@ impl Simulator {
             method_receiver_cache,
             cond_waiter_conditions,
         );
+        self.vm_regs.trace_active(&mut trace)?;
         for (_, value) in self.vc_saved.values() {
             trace.trace(value)?;
         }
@@ -813,9 +811,36 @@ impl Simulator {
             let Some(object) = self.heap.get(handle).and_then(Option::as_ref) else {
                 continue;
             };
-            for (property, value) in object.properties.iter() {
+            for (property, value) in object.iter_props() {
                 if !self.class_property_has_no_handles(handle, property) {
                     trace.trace_value(value)?;
+                }
+            }
+            if let (Some(layout), Some(colls)) =
+                (object.layout.as_deref(), object.collections.as_deref())
+            {
+                for (slot, coll) in colls.iter().enumerate() {
+                    match coll {
+                        ObjectCollection::Empty => {}
+                        ObjectCollection::Assoc(table) => {
+                            if !table.entries.is_empty() || table.evaluated_default.is_some() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_assoc_table(&mut trace, &name, table)?;
+                            }
+                        }
+                        ObjectCollection::Seq(elems) => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                        ObjectCollection::Fixed { elems, .. } => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                    }
                 }
             }
             if let Some(values) = self.mailboxes.get(&handle) {
@@ -885,7 +910,7 @@ impl Simulator {
                         return self.module.classes.contains_key(key_type).then_some(true);
                     }
                     let concrete = Self::carried_type_binding(
-                        &object.type_bindings,
+                        object.type_bindings(),
                         &chain,
                         chain.len() - 1,
                         key_type,
@@ -937,8 +962,8 @@ impl Simulator {
             let scalar = match dim {
                 Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
                 Some(_) => true,
-                None => match self.module.associative_arrays.get(parent) {
-                    Some(&string_keyed) => {
+                None => match self.assoc_string_keyed_opt(parent) {
+                    Some(string_keyed) => {
                         string_keyed
                             || self.live_storage_owner(parent).is_none()
                                 && !parent.contains("::")
@@ -946,9 +971,9 @@ impl Simulator {
                                 && !self.module.assoc_key_type_names.contains_key(parent)
                     }
                     None => {
-                        self.module.dynamic_arrays.contains(parent)
-                            || self.module.queue_vars.contains(parent)
-                            || self.module.arrays.contains_key(parent)
+                        self.has_dynamic_array(parent)
+                            || self.has_queue_var(parent)
+                            || self.has_array_entry(parent)
                             || self.module.arrays_nd.contains_key(parent)
                             || self.module.arrays_2d.contains_key(parent)
                     }
@@ -1011,8 +1036,8 @@ impl Simulator {
         let scalar_key = match dim {
             Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
             Some(_) => true,
-            None => match self.module.associative_arrays.get(name) {
-                Some(&string_keyed) => {
+            None => match self.assoc_string_keyed_opt(name) {
+                Some(string_keyed) => {
                     string_keyed
                         || self.live_storage_owner(name).is_none()
                             && !name.contains("::")
@@ -1078,8 +1103,8 @@ impl Simulator {
         let Some(base) = name.strip_suffix(".size") else {
             return false;
         };
-        self.module.dynamic_arrays.contains(base)
-            || self.module.queue_vars.contains(base)
+        self.has_dynamic_array(base)
+            || self.has_queue_var(base)
             || self.coll_shape_at(base).is_some_and(|(shape, depth)| {
                 matches!(shape.dims.get(depth), Some(Dim::Dyn | Dim::Queue))
             })
@@ -1146,7 +1171,7 @@ impl Simulator {
                             cursor = def.extends.as_deref();
                         }
                         return Self::carried_type_binding(
-                            &object.type_bindings,
+                            object.type_bindings(),
                             &chain,
                             depth,
                             param,
@@ -1230,8 +1255,41 @@ impl Simulator {
             pending_class_initializers,
             prop_vif_bindings
         );
+        // Registries keyed by `(class handle, name)`: prune the swept handles
+        // so a recycled handle never inherits a dead object's randc counter / dist
+        // state (it is stored by handle, not by name, and is otherwise persistent).
+        if !self.randc_wide.is_empty() {
+            self.randc_wide.retain(|&(h, _), _| !dead_handle(h));
+        }
+        if !self.randc_wide_pending.is_empty() {
+            self.randc_wide_pending.retain(|&(h, _), _| !dead_handle(h));
+        }
+        if !self.dist_picked_once.is_empty() {
+            self.dist_picked_once.retain(|&(h, _)| !dead_handle(h));
+        }
         let mut affected_event_ids = HashSet::default();
+        let mut cleared_weak_refs = false;
         for &owner in dead_list {
+            // §8.30: if a weak_reference instance itself is swept, unlink it from its referent.
+            if let Some(referent) = self.weak_references.remove(&owner)
+                && referent != 0
+                && let Some(list) = self.weak_ref_by_referent.get_mut(&referent)
+            {
+                list.retain(|&h| h != owner);
+                if list.is_empty() {
+                    self.weak_ref_by_referent.remove(&referent);
+                }
+            }
+            // §8.29 / §8.30: if a referent object is swept, clear all weak_references pointing to it.
+            if let Some(wr_handles) = self.weak_ref_by_referent.remove(&owner) {
+                for wr_h in wr_handles {
+                    if let Some(slot) = self.weak_references.get_mut(&wr_h) {
+                        *slot = 0;
+                        cleared_weak_refs = true;
+                    }
+                }
+            }
+            self.weak_ref_ids.remove(&owner);
             self.virtual_iface_bindings.remove_owner(owner, |_, _| {});
             self.randc_used.remove_owner(owner, |_, _| {});
             self.randc_pending.remove_owner(owner, |_, _| {});
@@ -1252,9 +1310,13 @@ impl Simulator {
         for &handle in dead_list {
             if self.heap.get_mut(handle).and_then(Option::take).is_some() {
                 released += 1;
+                self.heap.reclaim(handle);
             }
         }
         self.heap.release_empty_pages(dead_list);
+        if cleared_weak_refs && !self.condition_waiters.is_empty() {
+            self.promote_true_ungated_waiters();
+        }
         released
     }
 }

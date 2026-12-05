@@ -592,8 +592,7 @@ impl<'a> BytecodeCompiler<'a> {
         // STORED element type — Some iff the collection holds handles).
         let (coll, _bare, coll_recv) = self.member_coll_elem_target(coll_base)?;
         let elem_class = self.coll_owner_class(coll_recv.as_ref()).and_then(|cls| {
-            self.handle_member_types?
-                .get(&cls)?
+            self.handle_member_type_map(&cls)?
                 .get(coll.as_str())
                 .cloned()
         })?;
@@ -613,12 +612,28 @@ impl<'a> BytecodeCompiler<'a> {
         // element value (a class handle here).
         let handle_reg = self.compile_member_coll_elem_read(coll_base, index, 0)?;
         let dest = self.alloc_reg();
+        let hint = self.member_slot_hint(Some(elem_class.as_str()), member);
         self.emit(Insn::LoadClassMember(
             dest,
             handle_reg,
-            member.to_string().into_boxed_str(),
+            Box::new(ClassMemberRef::new(member, hint)),
         ));
         Some(dest)
+    }
+
+    /// Look up the static `ClassLayout` slot hint for `field` on `class`
+    /// (`u16::MAX` when unknown or shadowed).
+    #[inline]
+    pub(super) fn member_slot_hint(&self, class: Option<&str>, field: &str) -> u16 {
+        let Some(cls) = class else {
+            return u16::MAX;
+        };
+        self.method_admission
+            .as_deref()
+            .and_then(|a| a.instance_field_slots.get(cls))
+            .and_then(|m| m.get(field))
+            .copied()
+            .unwrap_or(u16::MAX)
     }
 
     /// class-perf method-mode: when `base` denotes the receiving object
@@ -666,10 +681,11 @@ impl<'a> BytecodeCompiler<'a> {
                 if self.bare_member_names.contains(name) && self.member_class_names.contains(name) {
                     let this = self.method_this_reg?;
                     let r = self.alloc_reg();
+                    let hint = self.member_slot_hint(self.method_class.as_deref(), name);
                     self.emit(Insn::LoadClassMember(
                         r,
                         this,
-                        name.to_string().into_boxed_str(),
+                        Box::new(ClassMemberRef::new(name, hint)),
                     ));
                     return Some(r);
                 }
@@ -791,7 +807,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if self.static_member_names.contains(name) {
                     let cls = self.method_class.as_deref()?;
-                    return self.handle_member_types?.get(cls)?.get(name).cloned();
+                    return self.handle_member_type_map(cls)?.get(name).cloned();
                 }
                 if self.bare_member_names.contains(name) {
                     // Step 9e: a COLLECTION member carries its ELEMENT class
@@ -805,7 +821,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                     let cls = self.method_class.as_deref()?;
-                    return self.handle_member_types?.get(cls)?.get(name).cloned();
+                    return self.handle_member_type_map(cls)?.get(name).cloned();
                 }
                 None
             }
@@ -828,8 +844,7 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                     return self
-                        .handle_member_types?
-                        .get(&cur)?
+                        .handle_member_type_map(&cur)?
                         .get(member.name.as_str())
                         .cloned();
                 }
@@ -870,7 +885,7 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     return None;
                 }
-                self.handle_member_types?.get(&cur)?.get(mname).cloned()
+                self.handle_member_type_map(&cur)?.get(mname).cloned()
             }
             // An ELEMENT of a member collection of handles (`p.contents[i]`,
             // `q[i]`) is typed by the collection's element class.
@@ -883,8 +898,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let (coll, _, recv) = self.member_coll_elem_target(coll_base)?;
                 let owner = self.coll_owner_class(recv.as_ref())?;
-                self.handle_member_types?
-                    .get(&owner)?
+                self.handle_member_type_map(&owner)?
                     .get(coll.as_str())
                     .cloned()
             }
@@ -1547,8 +1561,7 @@ impl<'a> BytecodeCompiler<'a> {
         let elem_is_class = self
             .coll_owner_class(base_expr.as_ref())
             .and_then(|cls| {
-                self.handle_member_types?
-                    .get(&cls)?
+                self.handle_member_type_map(&cls)?
                     .get(coll.as_str())
                     .map(|_| true)
             })

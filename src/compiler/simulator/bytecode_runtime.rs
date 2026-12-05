@@ -6,6 +6,54 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    /// Materialize auxiliary interpreter caller frames on demand when a light
+    /// direct VM frame (`is_light_vm`) falls through to an AST method call.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn enter_light_ast_fallback(&mut self) -> Option<std::rc::Rc<String>> {
+        let lc = self.vm_light_class.take()?;
+        self.push_queue_frame();
+        self.class_context_stack.push(Some((*lc).clone()));
+        let locals = self.take_pooled_frame();
+        self.push_local_frame(locals);
+        self.method_local_base.push(self.local_stack.len() - 1);
+        self.local_iface_aliases.push(None);
+        Some(lc)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn exit_light_ast_fallback(&mut self, saved: Option<std::rc::Rc<String>>) {
+        if let Some(lc) = saved {
+            self.method_local_base.pop();
+            self.pop_local_frame();
+            self.local_iface_aliases.pop();
+            self.class_context_stack.pop();
+            self.pop_and_restore_queue_frame();
+            self.vm_light_class = Some(lc);
+        }
+    }
+
+    /// Resolve the storage key a `ClassMemberRef` addressed at a possibly
+    /// shadowed member of its lexical class reads/writes. No-op (returns
+    /// `mref.field`) unless the field is shadowed and carries a lexical
+    /// declaring class; then it applies the interpreter's
+    /// `shadowed_prop_key_in` rule against the object's runtime leaf class
+    /// (§8.14), so a compiled `base` method reads the copy `base` declares
+    /// even when the receiver is a subclass that re-declares the name.
+    fn member_resolved_key(&self, mref: &super::bytecode::ClassMemberRef, handle: usize) -> String {
+        let field = mref.field.as_ref();
+        if self.shadowed_prop_names.is_empty() || !self.shadowed_prop_names.contains(field) {
+            return field.to_string();
+        }
+        if let Some(lex) = mref.lexical_class.as_deref() {
+            return self
+                .shadowed_prop_key_in(lex, handle, field)
+                .unwrap_or_else(|| field.to_string());
+        }
+        field.to_string()
+    }
+
     pub(in crate::compiler::simulator) fn negate_value(v: &Value) -> Value {
         let mut r = if v.is_real {
             // §6.12, §11.4.3: real unary minus flips the sign, including for zero.
@@ -57,7 +105,8 @@ impl Simulator {
                 | Insn::CallFreeFunction(..)
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
-                | Insn::ConstructObject(..) => {
+                | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..) => {
                     debug_assert!(false, "class-member insn in isolated comb exec");
                     break;
                 }
@@ -870,7 +919,8 @@ impl Simulator {
                 | Insn::CallFreeFunction(..)
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
-                | Insn::ConstructObject(..) => {
+                | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..) => {
                     debug_assert!(false, "CallMethod insn in isolated comb exec");
                     break;
                 }
@@ -2121,8 +2171,9 @@ impl Simulator {
         use super::bytecode::{CastDest, Insn};
         let mut local_count = 0;
         match insn {
-            Insn::CallMethod(dest, handle_reg, method, arg_start, n_args) => {
-                let method: &str = &method.0;
+            Insn::CallMethod(dest, handle_reg, mref, arg_start, n_args) => {
+                let method: &str = &mref.method;
+                let static_class = mref.static_class.as_deref();
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
@@ -2131,12 +2182,20 @@ impl Simulator {
                 // materialization (the sized-hex round-trip) and the
                 // interpreter's binding loop. Guards inside return
                 // None for every shape the interpreter handles
-                // specially; the historic path below is unchanged.
-                if let Some(v) = self.vm_try_direct_call(handle, method, base, n) {
+                // specially (including omitted default arguments, which
+                // fall back below with `static_class`).
+                if let Some(v) =
+                    self.vm_try_direct_call_from(handle, None, method, Some(mref.as_ref()), base, n)
+                {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
                 } else {
+                    let saved_light = self
+                        .vm_light_class
+                        .is_some()
+                        .then(|| self.enter_light_ast_fallback())
+                        .flatten();
                     // class-perf row 2: resolve the callee once more for the
                     // write-back temp set. A wrong guess here (ctor-stack
                     // dispatch edge) merely keeps the constant wrapper —
@@ -2144,34 +2203,50 @@ impl Simulator {
                     let callee_class = self
                         .heap
                         .get(handle)
-                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
-                    let (args, temps) = match callee_class {
-                        Some(cn) => self.vm_args_with_writeback(&cn, method, handle, base, n),
-                        None => {
-                            let mut a = Vec::with_capacity(n);
-                            for i in 0..n {
-                                let v = self
-                                    .vm_regs
-                                    .get(base + i)
-                                    .cloned()
-                                    .unwrap_or_else(|| Value::zero(32));
-                                a.push(self.value_method_arg_expr(&v));
+                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
+                    if let Some(ref cn) = callee_class
+                        && self.can_stage_vm_value_args(handle, cn, method, n)
+                    {
+                        self.stage_vm_value_args(base, n);
+                        let result =
+                            self.exec_method_call_with_static(handle, method, &[], static_class);
+                        self.clear_vm_value_args();
+                        self.vm_regs[*dest as usize] = result;
+                        self.vm_ret_coll = self.pending_ret_collection.take();
+                        local_count += 1;
+                    } else {
+                        let (args, temps) = match callee_class {
+                            Some(cn) => self.vm_args_with_writeback(&cn, method, handle, base, n),
+                            None => {
+                                let mut a = Vec::with_capacity(n);
+                                for i in 0..n {
+                                    let v = self
+                                        .vm_regs
+                                        .get(base + i)
+                                        .cloned()
+                                        .unwrap_or_else(|| Value::zero(32));
+                                    a.push(self.value_method_arg_expr(&v));
+                                }
+                                (a, VmArgTemps::default())
                             }
-                            (a, VmArgTemps::default())
+                        };
+                        let result =
+                            self.exec_method_call_with_static(handle, method, &args, static_class);
+                        if temps.any() {
+                            self.vm_drain_arg_temps(base, n, temps);
                         }
-                    };
-                    let result = self.exec_method_call(handle, method, &args);
-                    if temps.any() {
-                        self.vm_drain_arg_temps(base, n, temps);
+                        self.vm_regs[*dest as usize] = result;
+                        // class-perf collection-return: only a following
+                        // `AssignPendingColl` can consume a collection result, so
+                        // move it there; a `pending_ret_collection` surviving here
+                        // could only leak into an outer, unrelated assign (the AST
+                        // path's `assign_pending_ret_collection` TAKES it too).
+                        self.vm_ret_coll = self.pending_ret_collection.take();
+                        local_count += 1;
                     }
-                    self.vm_regs[*dest as usize] = result;
-                    // class-perf collection-return: only a following
-                    // `AssignPendingColl` can consume a collection result, so
-                    // move it there; a `pending_ret_collection` surviving here
-                    // could only leak into an outer, unrelated assign (the AST
-                    // path's `assign_pending_ret_collection` TAKES it too).
-                    self.vm_ret_coll = self.pending_ret_collection.take();
-                    local_count += 1;
+                    if saved_light.is_some() {
+                        self.exit_light_ast_fallback(saved_light);
+                    }
                 }
             }
             Insn::CallScopedMethod(dest, this_reg, names, arg_start, n_args) => {
@@ -2184,37 +2259,60 @@ impl Simulator {
                 // time (§8.15 super / §8.20 non-virtual bare call): run
                 // the body via the hierarchy walk from that class —
                 // non-virtual, ctor chaining included.
-                if let Some(v) =
-                    self.vm_try_direct_call_from(handle, Some(start_class), method, base, n)
-                {
+                if let Some(v) = self.vm_try_direct_call_from(
+                    handle,
+                    Some(start_class),
+                    method,
+                    None,
+                    base,
+                    n,
+                ) {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
                     return local_count;
                 }
-                let (args, temps) =
-                    self.vm_args_with_writeback(start_class, method, handle, base, n);
-                let result = if handle == 0 {
-                    // §8.23: a null receiver still has a legally callable
-                    // STATIC target — a static method neither needs nor
-                    // references `this` (§8.7), so it resolves on the
-                    // declared class. §8.4: so does a non-virtual instance
-                    // method (see `call_on_null_receiver`).
-                    match self.call_on_null_receiver(start_class, method, &args) {
-                        Some(v) => v,
-                        None => self
-                            .exec_static_method_via_object(start_class, method, &args, 0)
-                            .unwrap_or_else(|| Value::zero(32)),
-                    }
+                let saved_light = self
+                    .vm_light_class
+                    .is_some()
+                    .then(|| self.enter_light_ast_fallback())
+                    .flatten();
+                if handle != 0 && self.can_stage_vm_value_args(handle, start_class, method, n) {
+                    self.stage_vm_value_args(base, n);
+                    let result =
+                        self.exec_method_in_class_hierarchy(handle, start_class, method, &[]);
+                    self.clear_vm_value_args();
+                    self.vm_regs[*dest as usize] = result;
+                    self.vm_ret_coll = self.pending_ret_collection.clone();
+                    local_count += 1;
                 } else {
-                    self.exec_method_in_class_hierarchy(handle, start_class, method, &args)
-                };
-                if temps.any() {
-                    self.vm_drain_arg_temps(base, n, temps);
+                    let (args, temps) =
+                        self.vm_args_with_writeback(start_class, method, handle, base, n);
+                    let result = if handle == 0 {
+                        // §8.23: a null receiver still has a legally callable
+                        // STATIC target — a static method neither needs nor
+                        // references `this` (§8.7), so it resolves on the
+                        // declared class. §8.4: so does a non-virtual instance
+                        // method (see `call_on_null_receiver`).
+                        match self.call_on_null_receiver(start_class, method, &args) {
+                            Some(v) => v,
+                            None => self
+                                .exec_static_method_via_object(start_class, method, &args, 0)
+                                .unwrap_or_else(|| Value::zero(32)),
+                        }
+                    } else {
+                        self.exec_method_in_class_hierarchy(handle, start_class, method, &args)
+                    };
+                    if temps.any() {
+                        self.vm_drain_arg_temps(base, n, temps);
+                    }
+                    self.vm_regs[*dest as usize] = result;
+                    self.vm_ret_coll = self.pending_ret_collection.clone();
+                    local_count += 1;
                 }
-                self.vm_regs[*dest as usize] = result;
-                self.vm_ret_coll = self.pending_ret_collection.clone();
-                local_count += 1;
+                if saved_light.is_some() {
+                    self.exit_light_ast_fallback(saved_light);
+                }
             }
             Insn::CallFreeFunction(dest, fname, arg_start, n_args) => 'call: {
                 let base = *arg_start as usize;
@@ -2325,7 +2423,7 @@ impl Simulator {
                         .unwrap_or_else(|| Value::zero(32)),
                 };
                 for (slot, nm) in out_slots {
-                    if let Some(v) = self.signals.remove(&nm) {
+                    if let Some(v) = self.sig_remove(&nm) {
                         if slot < self.vm_regs.len() {
                             self.vm_regs[slot] = v;
                         }
@@ -2428,9 +2526,18 @@ impl Simulator {
                     .collect();
                 let v = if let Some(cd) = self.module.classes.get(class).cloned() {
                     self.instantiate_class(&cd, &args)
+                } else if let Some(kind) = self.builtin_container_kind(class) {
+                    let h = self.alloc_builtin_container(kind, &args);
+                    Value::from_u64(h as u64, 32)
                 } else {
                     Value::zero(32)
                 };
+                self.vm_regs[*dest as usize] = v;
+                local_count += 1;
+            }
+            Insn::ShallowCopy(dest, src) => {
+                let src_h = self.vm_regs[*src as usize].to_u64().unwrap_or(0) as usize;
+                let v = self.copy_construct(src_h);
                 self.vm_regs[*dest as usize] = v;
                 local_count += 1;
             }
@@ -2469,7 +2576,7 @@ impl Simulator {
                     let callee_class = self
                         .heap
                         .get(handle)
-                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.clone()));
+                        .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
                     let (mut args, mut temps) = (Vec::with_capacity(n), VmArgTemps::default());
                     match callee_class {
                         Some(cn) => {
@@ -2567,31 +2674,35 @@ impl Simulator {
                 };
                 let value = match store {
                     Some(an) => {
-                        let key = self.assoc_key_str(&an, &idx_val);
-                        // class-perf: use the pre-sized manual renderer instead
-                        // of `format!` — this runs once per element access on
-                        // associative-array procedural loops.
-                        let elem = Self::name_with_key(&an, &key);
-                        // §7.9 / §7.10.4: an element at or past a queue's or
-                        // dynamic array's current SIZE does not exist and
-                        // reads the element type's default. The store keeps
-                        // the cells a shrink (`delete()`, `delete(i)`,
-                        // `pop_*`) orphaned, so the map hit below returned
-                        // the retired element. Same default as this arm's
-                        // own miss path.
-                        let idx = idx_val.to_i64().unwrap_or(-1);
-                        if !self.is_associative_array(&an)
-                            && (idx < 0 || idx as u64 >= self.get_queue_size(&an))
-                        {
-                            self.coll_missing_elem_value(&an)
-                                .unwrap_or_else(|| Value::zero(32))
+                        if let Some((h, slot, ..)) = self.parse_class_seq_slot(&an) {
+                            let idx = idx_val.to_i64().unwrap_or(-1);
+                            if idx < 0 {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            } else if let Some(v) = self.heap[h]
+                                .as_deref()
+                                .and_then(|inst| inst.seq_coll(slot))
+                                .and_then(|seq| seq.get(idx as usize))
+                            {
+                                v.clone()
+                            } else {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            }
                         } else if self.is_associative_array(&an) {
                             self.coll_elem_read(&an, &an, idx_val, 32)
                         } else {
-                            self.signals
-                                .get(&elem)
-                                .cloned()
-                                .unwrap_or_else(|| Value::zero(32))
+                            let idx = idx_val.to_i64().unwrap_or(-1);
+                            if idx < 0 || idx as u64 >= self.get_queue_size(&an) {
+                                self.coll_missing_elem_value(&an)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            } else {
+                                let key = self.assoc_key_str(&an, &idx_val);
+                                let elem = Self::name_with_key(&an, &key);
+                                self.sig_get(&elem)
+                                    .cloned()
+                                    .unwrap_or_else(|| Value::zero(32))
+                            }
                         }
                     }
                     None => Value::zero(32),
@@ -2663,6 +2774,60 @@ impl Simulator {
                         }
                         return 1;
                     }
+                    if let Some((h, slot, elem_width, ..)) = self.parse_class_seq_slot(&an) {
+                        let Some(idx_i) = self.prepare_sequence_write(&an, &idx_val) else {
+                            return 1;
+                        };
+                        let mut fitted = match self.assoc_elem_width(&an) {
+                            Some(w) if w != val.width && !val.is_real => val.resize_for_assign(w),
+                            _ => val.clone(),
+                        };
+                        fitted = self.fit_coll_store_elem(&an, fitted);
+                        if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
+                            fitted = self.fit_signed_class_coll_elem(&an, fitted);
+                        }
+                        let mut changed = false;
+                        if idx_i >= 0
+                            && let Some(inst) = self.heap[h].as_deref_mut()
+                        {
+                            let i = idx_i as usize;
+                            let seq = inst.seq_coll_or_default(slot);
+                            if i < seq.len() {
+                                changed = seq[i] != fitted;
+                                seq[i] = fitted;
+                            } else {
+                                if i > seq.len() {
+                                    seq.resize(i, Value::zero(elem_width.max(1)));
+                                }
+                                seq.push_back(fitted);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.touch_queue(&an);
+                            if !self.condition_waiters.is_empty() {
+                                let lhs = Expression::new(
+                                    ExprKind::Ident(HierarchicalIdentifier {
+                                        root: None,
+                                        path: vec![HierPathSegment {
+                                            name: crate::ast::Identifier {
+                                                name: member.to_string(),
+                                                span: crate::ast::Span::dummy(),
+                                            },
+                                            selects: Vec::new(),
+                                        }],
+                                        span: crate::ast::Span::dummy(),
+                                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                                        bound: crate::ast::binding::Bound::UNSET,
+                                    }),
+                                    crate::ast::Span::dummy(),
+                                );
+                                self.check_condition_waiters_for_write(&lhs);
+                            }
+                        }
+                        return 1;
+                    }
                     let key = self.assoc_key_str(&an, &idx_val);
                     // class-perf: pre-sized manual renderer, as in `LoadCollElem`.
                     let elem_name = Self::name_with_key(&an, &key);
@@ -2682,8 +2847,8 @@ impl Simulator {
                     if !fitted.is_real && !fitted.is_signed && self.signed_class_coll(&an) {
                         fitted = self.fit_signed_class_coll_elem(&an, fitted);
                     }
-                    let changed = self.signals.get(&elem_name) != Some(&fitted);
-                    self.signals.insert(elem_name, fitted);
+                    let changed = self.sig_get(&elem_name) != Some(&fitted);
+                    self.sig_insert(elem_name, fitted);
                     if changed {
                         self.touch_queue(&an);
                         // Waiter notify, as `assign_value` does for the
@@ -2737,9 +2902,96 @@ impl Simulator {
             // interpreter does; the function form is silent.
             Insn::Cast(ci, src_reg, out) => {
                 let (dest, dest_expr, stmt_form) = (&ci.dest, &ci.expr, ci.stmt_form);
-                let v = self.vm_regs[*src_reg as usize].clone();
-                let ok = self.cast_type_ok_ex(dest_expr, &v, ci.decl_class.as_deref());
+                let src_ref = &self.vm_regs[*src_reg as usize];
+                let h = if !src_ref.is_real {
+                    src_ref.to_u64().unwrap_or(0) as usize
+                } else {
+                    0
+                };
+                let ok = if h != 0 {
+                    let mut cached = ci.cached_dest_meta.get();
+                    if cached == 0 || ci.cached_gen.get() != self.type_tables_gen {
+                        cached = u32::MAX;
+                        let dest_cls: Option<std::borrow::Cow<'_, str>> =
+                            if let Some(dc) = ci.decl_class.as_deref() {
+                                Some(std::borrow::Cow::Borrowed(dc))
+                            } else if matches!(dest, CastDest::Reg(_))
+                                && self.current_spec.is_none()
+                                && self
+                                    .vm_light_class
+                                    .as_deref()
+                                    .or_else(|| {
+                                        self.class_context_stack
+                                            .last()
+                                            .and_then(|c| c.as_ref())
+                                    })
+                                    .and_then(|cc| self.resolve_class_meta_id(cc.as_str()))
+                                    .is_some_and(|id| {
+                                        let (hp, dep) = self.class_meta_flags(id);
+                                        !hp && !dep
+                                    })
+                            {
+                                self.cast_dest_declared_type(dest_expr)
+                                    .map(std::borrow::Cow::Owned)
+                            } else {
+                                None
+                            };
+                        if let Some(dc) = dest_cls.as_deref()
+                            && !dc.contains('#')
+                            && !self.dep_typedefs.contains(dc)
+                            && !self.is_current_class_type_param(dc)
+                            && matches!(&dest_expr.kind, ExprKind::Ident(hh) if hh.path.len() == 1 && self.enum_typename_of_var(&hh.path[0].name.name).is_none())
+                            && let Some(sup_id) = self.resolve_class_meta_id(dc)
+                        {
+                            let (has_params, is_dep) = self.class_meta_flags(sup_id);
+                            if !has_params && !is_dep && !self.typedef_unroll(dc).contains('#') {
+                                cached = sup_id + 1;
+                            }
+                        }
+                        ci.cached_dest_meta.set(cached);
+                        ci.cached_gen.set(self.type_tables_gen);
+                    }
+                    if cached != u32::MAX
+                        && let Some(sub_id) = self
+                            .heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| self.instance_meta_id(inst))
+                    {
+                        let fast_ok = self.class_meta.borrow().is_a_ids(sub_id, cached - 1);
+                        debug_assert_eq!(
+                            fast_ok,
+                            self.cast_type_ok_ex(
+                                dest_expr,
+                                Some(&ci.src_expr),
+                                &self.vm_regs[*src_reg as usize],
+                                ci.decl_class.as_deref(),
+                                ci.src_decl_class.as_deref(),
+                            )
+                        );
+                        fast_ok
+                    } else {
+                        let v = self.vm_regs[*src_reg as usize].clone();
+                        self.cast_type_ok_ex(
+                            dest_expr,
+                            Some(&ci.src_expr),
+                            &v,
+                            ci.decl_class.as_deref(),
+                            ci.src_decl_class.as_deref(),
+                        )
+                    }
+                } else {
+                    let v = self.vm_regs[*src_reg as usize].clone();
+                    self.cast_type_ok_ex(
+                        dest_expr,
+                        Some(&ci.src_expr),
+                        &v,
+                        ci.decl_class.as_deref(),
+                        ci.src_decl_class.as_deref(),
+                    )
+                };
                 if ok {
+                    let v = self.vm_regs[*src_reg as usize].clone();
                     match dest {
                         CastDest::Reg(r) => {
                             // Frame-arm fit (assign_value's local slot):
@@ -2748,18 +3000,20 @@ impl Simulator {
                             // included — byte-identical to the AST
                             // path's frame write.
                             let r = *r as usize;
-                            let prev = Some(self.vm_regs[r].clone());
-                            let fitted = match prev.as_ref() {
-                                Some(p) if p.is_real && !v.is_real => Value::from_f64(v.to_f64()),
-                                Some(p) if !p.is_real && !v.is_real && p.width > 0 => {
-                                    v.resize(p.width)
-                                }
-                                Some(p) if !p.is_real && v.is_real => {
-                                    let mut f = Self::real_to_int(v.to_f64(), p.width.max(1));
-                                    f.is_signed = p.is_signed;
-                                    f
-                                }
-                                _ => v.clone(),
+                            let (p_real, p_width, p_signed) = {
+                                let p = &self.vm_regs[r];
+                                (p.is_real, p.width, p.is_signed)
+                            };
+                            let fitted = if p_real && !v.is_real {
+                                Value::from_f64(v.to_f64())
+                            } else if !p_real && !v.is_real && p_width > 0 && v.width != p_width {
+                                v.resize(p_width)
+                            } else if !p_real && v.is_real {
+                                let mut f = Self::real_to_int(v.to_f64(), p_width.max(1));
+                                f.is_signed = p_signed;
+                                f
+                            } else {
+                                v
                             };
                             self.vm_regs[r] = fitted;
                         }
@@ -2767,7 +3021,7 @@ impl Simulator {
                             let h = self.vm_regs[*hreg as usize].to_u64().unwrap_or(0) as usize;
                             let fitted = self.fit_class_prop(h, field, &v);
                             if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                                o.properties.insert(field.to_string(), fitted);
+                                o.write_prop(field.as_ref(), fitted);
                             }
                         }
                         CastDest::Scope => {
@@ -3108,19 +3362,17 @@ impl Simulator {
                 // interpreter's cell of its name; the compiled block works on
                 // a register between these two.
                 Insn::LoadStaticLocal(dest, cell) => {
-                    let value = self
-                        .signals
-                        .get(cell.0.as_ref())
+                    let value = self.sig_get(cell.0.as_ref())
                         .cloned()
                         .unwrap_or_else(|| cell.1.clone());
                     self.vm_regs[*dest as usize] = value;
                 }
                 Insn::StoreStaticLocal(name, src) => {
                     let value = self.vm_regs[*src as usize].clone();
-                    match self.signals.get_mut(name.as_ref()) {
+                    match self.sig_get_mut(name.as_ref()) {
                         Some(slot) => *slot = value,
                         None => {
-                            self.signals.insert(name.to_string(), value);
+                            self.sig_insert(name.to_string(), value);
                         }
                     }
                 }
@@ -3139,32 +3391,86 @@ impl Simulator {
                 // held in the `this_handle` VM register slot that the method-
                 // body prologue seeds. Missing object / missing member yield
                 // a zero value and a no-op drop write respectively.
-                Insn::LoadClassMember(dest, handle, field) => {
+                Insn::LoadClassMember(dest, handle, mref) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
-                    let value = self
-                        .heap
-                        .get(h)
-                        .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.properties.get(field.as_ref()))
-                        .cloned()
-                        .unwrap_or_else(|| Value::zero(1));
+                    if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
+                        self.vm_regs[*dest as usize] = Value::new(32);
+                        break;
+                    }
+                    let value = if mref.lexical_class.is_some() {
+                        // A shadowed member of the method's lexical class
+                        // resolves at runtime against the object's leaf class
+                        // (§8.14): the copy `base` declares when a descendant
+                        // re-declares it (key `base::m`), else bare `m`. The
+                        // interpreter applies the identical
+                        // `shadowed_prop_key_in` rule. The slot hint points at
+                        // the compile-class layout, which may differ from the
+                        // resolved key's slot, so read un-hinted.
+                        let key = self.member_resolved_key(mref, h);
+                        self.heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| inst.read_prop(&key))
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(1))
+                    } else {
+                        self.heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| {
+                                inst.read_prop_hinted(mref.field.as_ref(), mref.slot_hint)
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(1))
+                    };
                     self.vm_regs[*dest as usize] = value;
                 }
-                Insn::StoreClassMember(handle, value, field) => {
+                Insn::StoreClassMember(handle, value, mref) => {
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
+                    if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
+                        break;
+                    }
+                    // A shadowed member of the method's lexical class
+                    // resolves at runtime against the object's leaf class,
+                    // exactly as the load path does (un-hinted: the resolved
+                    // key's slot may differ from the compile-class hint).
+                    let key = if mref.lexical_class.is_some() {
+                        Some(self.member_resolved_key(mref, h))
+                    } else {
+                        None
+                    };
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`
                     // write does (`fit_class_prop`) — otherwise a compiled
                     // store could leave a differently-sized value in the heap
                     // than the AST path, diverging on the next read.
-                    let fitted = {
-                        let v = &self.vm_regs[*value as usize];
-                        self.fit_class_prop(h, field, v)
-                    };
-                    if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                        o.properties.insert(field.to_string(), fitted);
+                    let v = &self.vm_regs[*value as usize];
+                    let wrote_slotted = self
+                        .heap
+                        .get_mut(h)
+                        .and_then(|o| o.as_mut())
+                        .is_some_and(|o| {
+                            if let Some(ref key) = key {
+                                o.fit_and_write_slotted_hinted(key, u16::MAX, v)
+                            } else {
+                                o.fit_and_write_slotted_hinted(mref.field.as_ref(), mref.slot_hint, v)
+                            }
+                        });
+                    if !wrote_slotted {
+                        let fitted = if let Some(ref key) = key {
+                            self.fit_class_prop(h, key, v)
+                        } else {
+                            self.fit_class_prop(h, &mref.field, v)
+                        };
+                        if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
+                            if let Some(key) = key {
+                                o.write_prop(&key, fitted);
+                            } else {
+                                o.write_prop(mref.field.as_ref(), fitted);
+                            }
+                        }
                     }
                 }
                 Insn::CallMethod(..)
@@ -3174,6 +3480,7 @@ impl Simulator {
                 | Insn::LoadClassStatic(..)
                 | Insn::StoreClassStatic(..)
                 | Insn::ConstructObject(..)
+                | Insn::ShallowCopy(..)
                 | Insn::CallCollMethod(..)
                 | Insn::LoadCollElem(..)
                 | Insn::StoreCollElem(..)
@@ -3850,10 +4157,11 @@ impl Simulator {
                     continue;
                 }
                 Insn::Format(dst, f) => {
-                    self.vm_regs[*dst as usize] = Self::exec_format(f, &self.vm_regs);
+                    self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
                 }
                 Insn::StrOp(dst, kind, args) => {
-                    self.vm_regs[*dst as usize] = Self::exec_str_op(*kind, args, &self.vm_regs);
+                    self.vm_regs[*dst as usize] =
+                        Self::exec_str_op(*kind, args, self.vm_regs.as_slice());
                 }
                 Insn::NbaAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);
@@ -5036,7 +5344,7 @@ impl Simulator {
             && ix <= hi
             && *self.spec_static_coll_key(&op.name) == *op.name
         {
-            let size = match self.signals.get(&*op.size_key) {
+            let size = match self.sig_get(&*op.size_key) {
                 Some(v) => v.to_u64().unwrap_or(0),
                 None => self.get_queue_size(&op.name),
             };

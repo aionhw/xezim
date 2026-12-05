@@ -118,12 +118,19 @@ endmodule
         "{:?}",
         sim.output
     );
-    for property in ["#data", "#flags"] {
-        assert!(
-            sim.signals.elem_runs().any(|(name, first, values)| {
-                name.ends_with(property) && first == 1 && values.len() == 8
-            }),
-            "no run for {property}"
-        );
-    }
+    // Descending `byte data[8:1]` stays in dense `signals.elem_runs()`, while
+    // plain ascending `logic [7:0] flags[1:8]` is stored directly in the
+    // owning `ClassInstance::collections` slot without populating `signals`.
+    assert!(
+        sim.signals.elem_runs().any(|(name, first, values)| {
+            name.ends_with("#data") && first == 1 && values.len() == 8
+        }),
+        "no run for #data"
+    );
+    assert!(
+        !sim.signals
+            .elem_runs()
+            .any(|(name, _, _)| name.ends_with("#flags")),
+        "#flags should live in ClassInstance::collections, not global signals"
+    );
 }

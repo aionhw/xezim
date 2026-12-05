@@ -205,7 +205,7 @@ impl Simulator {
             }
         } else if !matches!(recv.kind, ExprKind::Index { .. })
             && let Some(n) = self.expr_assoc_name(recv)
-            && (self.is_associative_array(&n) || self.module.dynamic_arrays.contains(&n))
+            && (self.is_associative_array(&n) || self.has_dynamic_array(&n))
         {
             return None;
         }
@@ -232,8 +232,8 @@ impl Simulator {
     /// collection property of the method's class.
     fn plain_name_is_collection(&self, h: &HierarchicalIdentifier, name: &str) -> bool {
         let storage = self.resolve_hier_name(h);
-        if self.module.dynamic_arrays.contains(&*storage)
-            || self.module.associative_arrays.contains_key(&*storage)
+        if self.has_dynamic_array(&*storage)
+            || self.has_assoc_entry(&*storage)
             || self.foreach_dims(&storage).is_some()
         {
             return true;
@@ -447,8 +447,8 @@ impl Simulator {
         let selected = flat.ends_with(']');
         let rank = if arr.as_ref().is_some_and(|a| !a.is_empty()) {
             Rank::Fixed(arr.map_or(0, |a| a.len()))
-        } else if self.module.dynamic_arrays.contains(flat)
-            || self.module.associative_arrays.contains_key(flat)
+        } else if self.has_dynamic_array(flat)
+            || self.has_assoc_entry(flat)
         {
             Rank::Open
         } else if !selected && let Some(dims) = self.foreach_dims(flat) {
@@ -553,8 +553,8 @@ impl Simulator {
             .any(|m| m.contains_key(name) || m.contains_key(marker.as_str()));
         let storage = self.dyn_name_lookup(name).unwrap_or(name);
         let table_rank = |sim: &Self| -> Option<Rank> {
-            if sim.module.dynamic_arrays.contains(storage)
-                || sim.module.associative_arrays.contains_key(storage)
+            if sim.has_dynamic_array(storage)
+                || sim.has_assoc_entry(storage)
             {
                 Some(Rank::Open)
             } else {

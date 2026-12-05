@@ -333,7 +333,7 @@ impl Simulator {
                     self.ensure_spec_statics(sb, ss);
                 }
                 let key = self.static_fixed_key_in_spec(&cn, &leaf, spec.as_ref())?;
-                let ew = self.module.arrays.get(&key).map(|t| t.2)?;
+                let ew = self.array_bounds_opt(&key).map(|t| t.2)?;
                 let iv = self.eval_expr(index);
                 return match iv.to_i64().filter(|_| !iv.has_xz()) {
                     Some(i) => Some(
@@ -607,9 +607,9 @@ impl Simulator {
         let Some(inst) = self.heap.get(handle).and_then(|i| i.as_ref()) else {
             return false;
         };
-        let spec = inst.spec.clone().unwrap_or_else(|| {
+        let spec = inst.spec().cloned().unwrap_or_else(|| {
             (
-                inst.class_name.clone(),
+                inst.class_name.to_string(),
                 self.canonicalize_spec_sig(&inst.class_name, ""),
             )
         });
@@ -637,7 +637,7 @@ impl Simulator {
         for (offset, value) in elems.into_iter().enumerate() {
             let name = format!("{}[{}]", scoped, lo + offset as i64);
             self.widths.insert(name.clone(), width);
-            self.signals.insert(name, value);
+            self.sig_insert(name, value);
         }
         true
     }
@@ -868,7 +868,7 @@ impl Simulator {
                 .collect()
         };
         for (index, value) in values {
-            self.signals.insert(format!("{key}[{index}]"), value);
+            self.sig_insert(format!("{key}[{index}]"), value);
         }
     }
 

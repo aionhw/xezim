@@ -21,6 +21,24 @@ impl<'a> BytecodeCompiler<'a> {
     /// `result`: (this_reg, result_reg, return_val_reg) where `return_val_reg`
     /// is `Some` only for functions that can `return e`. The caller seeds
     /// `this`/formal registers before executing and reads the result after.
+    pub(crate) fn set_handle_member_types_override(
+        &mut self,
+        class_name: &'a str,
+        map: &'a HashMap<String, String>,
+    ) {
+        self.handle_member_types_override = Some((class_name, map));
+    }
+
+    #[inline]
+    pub(crate) fn handle_member_type_map(&self, cls: &str) -> Option<&HashMap<String, String>> {
+        if let Some((ov_cls, ov_map)) = self.handle_member_types_override
+            && ov_cls == cls
+        {
+            return Some(ov_map);
+        }
+        self.handle_member_types?.get(cls)
+    }
+
     pub fn compile_class_method(
         &mut self,
         formals: &[(String, u32)],
@@ -117,7 +135,22 @@ impl<'a> BytecodeCompiler<'a> {
         }
 
         // `this` handle lives in a dedicated register.
-        let this_reg = self.alloc_reg();
+        let this_reg = {
+            let r = self.alloc_reg();
+            // Register 0 is the runtime's BARE / null-receiver sentinel: the
+            // collection-element dispatch arms (`StoreCollElem`/`LoadCollElem`/
+            // `ForeachKeys`) read `handle_reg == 0` as "resolve the member via
+            // `instance_assoc_member` (bare, shadow-guarded)" and never look at
+            // the actual vm_regs[0] value. A real `this` handle must therefore
+            // never live in register 0, or a DOTTED `this.m[i]` / foreach over a
+            // member collection would be misread as a bare (or, when a same-
+            // named formal shadows the member, as a dropped shadow store) —
+            // the compiled UVM `uvm_reg_item::set_value` `this.value[idx]=value`
+            // write vanished exactly this way (issue-1714). Take the next
+            // register so `this` is non-zero; formals follow at this_reg+1.. and
+            // the prologue already lays them out relative to `this_reg`.
+            if r == 0 { self.alloc_reg() } else { r }
+        };
         self.method_this_reg = Some(this_reg);
 
         self.method_class = Some(method_class.to_string());
@@ -368,6 +401,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.dpi_import_fds = None;
             self.method_class = None;
             self.handle_member_types = None;
+            self.handle_member_types_override = None;
             self.class_method_names.clear();
             self.method_formal_widths.clear();
             self.method_result_reg = None;

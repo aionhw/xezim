@@ -31,7 +31,7 @@ fn lifetime_fixture_exercises_hidden_roots_while_processes_are_parked() {
             .find_map(|(handle, object)| {
                 let object = object.as_ref()?;
                 (object.class_name == "Node"
-                    && object.properties.get("id").and_then(|v| v.to_u64()) == Some(id))
+                    && object.read_prop("id").and_then(|v| v.to_u64()) == Some(id))
                 .then_some(handle as u64)
             })
             .expect("retained node")
@@ -77,7 +77,7 @@ fn heap_graph_keeps_hidden_roots_and_drops_unreferenced_churn() {
             .position(|object| {
                 object.as_ref().is_some_and(|o| {
                     o.class_name == "Node"
-                        && o.properties.get("id").and_then(|v| v.to_u64()) == Some(id)
+                        && o.read_prop("id").and_then(|v| v.to_u64()) == Some(id)
                 })
             })
             .expect("retained node");
@@ -129,7 +129,7 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
             .position(|o| {
                 o.as_ref().is_some_and(|o| {
                     o.class_name == "Storage"
-                        && o.properties.get("id").and_then(|v| v.to_u64()) == Some(id)
+                        && o.read_prop("id").and_then(|v| v.to_u64()) == Some(id)
                 })
             })
             .unwrap()
@@ -140,7 +140,38 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     let live_array = format!("{live}#fixed_data");
     let dead_assoc = format!("{dead}#empty_assoc");
     let live_assoc = format!("{live}#empty_assoc");
-    assert!(sim.module.associative_arrays.contains_key(&dead_assoc));
+    let dead_assoc_data = format!("{dead}#assoc_data");
+    let live_assoc_data = format!("{live}#assoc_data");
+    let dead_queue = format!("{dead}#queue_data");
+    let live_queue = format!("{live}#queue_data");
+    // Slotted class associative arrays and 1-D queues stay off the global
+    // `module.*` and `signals` maps; they live in `ClassInstance::collections`.
+    assert!(!sim.module.associative_arrays.contains_key(&dead_assoc));
+    assert!(!sim.module.associative_arrays.contains_key(&live_assoc));
+    assert!(!sim.module.queue_vars.contains(&dead_queue));
+    assert!(!sim.module.dynamic_arrays.contains(&dead_queue));
+    assert!(!sim.module.arrays.contains_key(&dead_queue));
+    assert!(!sim.signals.contains_key(&format!("{dead_queue}.size")));
+    assert_eq!(sim.get_queue_size(&dead_queue), 1);
+    assert_eq!(sim.get_queue_size(&live_queue), 1);
+    assert_eq!(
+        sim.sig_get(&format!("{dead_queue}[0]")).and_then(|v| v.to_u64()),
+        Some(43)
+    );
+    assert_eq!(
+        sim.sig_get(&format!("{live_queue}[0]")).and_then(|v| v.to_u64()),
+        Some(42)
+    );
+    assert!(sim.has_assoc_entry(&dead_assoc));
+    assert!(sim.has_assoc_entry(&live_assoc));
+    assert_eq!(
+        sim.assoc_get_by_canon(&dead_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(43)
+    );
+    assert_eq!(
+        sim.assoc_get_by_canon(&live_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(42)
+    );
     assert!(sim.signals.elem_keys(&dead_assoc).is_empty());
     assert!(sim.class_metadata_keys_are_current());
 
@@ -150,10 +181,12 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     sim.event_obj_ids.insert(dead_slot.clone(), 101);
     sim.event_obj_slots
         .insert(101, vec![live_slot.clone(), dead_slot.clone()]);
-    assert!(!sim.signals.elem_keys(&dead_array).is_empty());
+    assert!(sim.signals.elem_keys(&dead_array).is_empty());
+    assert!(!sim.module.arrays.contains_key(&dead_array));
+    assert!(sim.has_array_entry(&dead_array));
+    assert!(!sim.sig_elem_keys(&dead_array).is_empty());
     let saved = sim
-        .signals
-        .get(&format!("{live_array}[0]"))
+        .sig_get(&format!("{live_array}[0]"))
         .cloned()
         .unwrap();
     let mut mask = vec![false; sim.heap.len()];
@@ -164,9 +197,21 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert!(sim.heap[live].is_some());
     assert_eq!(sim.heap.len(), slots);
     assert!(sim.signals.elem_keys(&dead_array).is_empty());
-    assert!(!sim.module.arrays.contains_key(&dead_array));
-    assert!(!sim.module.associative_arrays.contains_key(&dead_assoc));
-    assert!(sim.module.associative_arrays.contains_key(&live_assoc));
+    assert!(sim.sig_elem_keys(&dead_array).is_empty());
+    assert!(!sim.has_array_entry(&dead_array));
+    assert!(!sim.has_assoc_entry(&dead_assoc));
+    assert!(sim.has_assoc_entry(&live_assoc));
+    assert_eq!(sim.assoc_get_by_canon(&dead_assoc_data, "7"), None);
+    assert_eq!(
+        sim.assoc_get_by_canon(&live_assoc_data, "7").and_then(|v| v.to_u64()),
+        Some(42)
+    );
+    assert_eq!(sim.get_queue_size(&dead_queue), 0);
+    assert_eq!(sim.get_queue_size(&live_queue), 1);
+    assert_eq!(
+        sim.sig_get(&format!("{live_queue}[0]")).and_then(|v| v.to_u64()),
+        Some(42)
+    );
     assert!(!sim.event_obj_ids.contains_key(&dead_slot));
     assert_eq!(sim.event_obj_ids.get(&live_slot), Some(&101));
     assert_eq!(sim.event_obj_slots[&101], [live_slot]);
@@ -176,8 +221,8 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
             .keys()
             .any(|n| super::Simulator::class_storage_owner(&n) == Some(dead))
     );
-    assert_eq!(sim.signals.get(&format!("{live_array}[0]")), Some(&saved));
-    assert!(sim.module.arrays.contains_key(&live_array));
+    assert_eq!(sim.sig_get(&format!("{live_array}[0]")), Some(&saved));
+    assert!(sim.has_array_entry(&live_array));
     assert_eq!(sim.release_unreachable_class_storage(&mask), 0);
 }
 
@@ -316,7 +361,7 @@ fn mailbox_pattern_objects_survive_collection_and_delivery() {
                 .position(|o| {
                     o.as_ref().is_some_and(|o| {
                         o.class_name == "Node"
-                            && o.properties.get("tag").and_then(|v| v.to_u64()) == Some(777)
+                            && o.read_prop("tag").and_then(|v| v.to_u64()) == Some(777)
                     })
                 })
                 .expect("queued object");
@@ -429,7 +474,7 @@ fn incremental_collection_tracks_survivors_across_runs() {
         .iter()
         .flatten()
         .filter(|object| object.class_name == "Node")
-        .filter_map(|object| object.properties.get("id").and_then(|v| v.to_u64()))
+        .filter_map(|object| object.read_prop("id").and_then(|v| v.to_u64()))
         .filter(|&id| id < 1000)
         .collect();
     assert_eq!(ids, vec![1, 8], "node 7 must be reclaimed, 1 and 8 kept");
@@ -947,9 +992,13 @@ fn queue_element_ref_does_not_retain_popped_objects() {
     assert!(sim.output.iter().any(|o| o.message.contains("QREF_PASS")));
     assert!(sim.detached_qref_vals.is_empty(), "detached values kept");
     assert!(sim.queue_elem_ids.is_empty(), "element ids still tracked");
+    // Untouched `pad[16]` lives lazily in `ClassInstance::collections` with
+    // zero allocation, so GC triggers on the 20k allocation cadence rather
+    // than per-element signal growth; popped objects are still reclaimed well
+    // below the 40k allocation count.
     let live = sim.heap.iter().filter(|o| o.is_some()).count();
     assert!(
-        live < 15_000,
+        live < 25_000,
         "{live} objects still live after 40000 allocations"
     );
 }

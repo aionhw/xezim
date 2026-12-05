@@ -464,9 +464,9 @@ impl Simulator {
         let (inst_class, inst_spec, prop_val) = {
             let inst = self.heap.get(handle)?.as_ref()?;
             (
-                inst.class_name.clone(),
-                inst.spec.clone(),
-                inst.properties.get(&prop).cloned()?,
+                inst.class_name.to_string(),
+                inst.spec().cloned(),
+                inst.read_prop(&prop).cloned()?,
             )
         };
         // Walk the instance's class hierarchy to find the declaring class and
@@ -606,9 +606,9 @@ impl Simulator {
                     // `var_decl_types` entry, so recurse through `render_p_var`
                     // when the element is a registered collection; otherwise
                     // it renders as the scalar element type.
-                    if self.module.dynamic_arrays.contains(&elem)
-                        || self.module.associative_arrays.contains_key(&elem)
-                        || self.module.arrays.contains_key(&elem)
+                    if self.has_dynamic_array(&elem)
+                        || self.has_assoc_entry(&elem)
+                        || self.has_array_entry(&elem)
                     {
                         if let Some(nested) = self.render_p_var(&elem) {
                             return nested;
@@ -625,7 +625,7 @@ impl Simulator {
     pub(super) fn render_p_typed(&mut self, name: &str, dt: &DataType) -> String {
         if let Some((base, rest)) = name.rsplit_once('[')
             && rest.ends_with(']')
-            && let Some(table) = self.assoc_tables.get(base)
+            && let Some(table) = self.assoc_table(base)
         {
             let canon = &rest[..rest.len() - 1];
             if let Some(super::assoc_store::AssocEntry::Scalar(v)) = table
@@ -908,9 +908,9 @@ impl Simulator {
         let Some(flat) = self.flat_member_name(arg) else {
             return false;
         };
-        self.module.dynamic_arrays.contains(&flat)
-            || self.module.associative_arrays.contains_key(&flat)
-            || self.module.arrays.contains_key(&flat)
+        self.has_dynamic_array(&flat)
+            || self.has_assoc_entry(&flat)
+            || self.has_array_entry(&flat)
             || self.module.arrays_2d.contains_key(&flat)
             || self.module.arrays_nd.contains_key(&flat)
     }
@@ -1061,9 +1061,9 @@ impl Simulator {
                 .and_then(|(h, _)| h.split_once('#'))
                 .map(|(b, sig)| (b.to_string(), sig.to_string()));
             let bound = inst
-                .and_then(|i| i.type_bindings.get(&t).cloned())
+                .and_then(|i| i.type_bindings().get(&t).cloned())
                 .or_else(|| {
-                    let spec = inst.and_then(|i| i.spec.clone())?;
+                    let spec = inst.and_then(|i| i.spec().cloned())?;
                     self.resolve_type_param_with(&t, &Some(spec))
                 })
                 .or_else(|| self.resolve_type_param_binding(&t))
@@ -1188,7 +1188,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .and_then(|i| i.properties.get(key))
+            .and_then(|i| i.read_prop(key))
             .cloned();
         if Self::dt_is_class_handle(dt, &self.module)
             && v.as_ref().is_none_or(|v| v.to_u64().unwrap_or(0) == 0)
@@ -1262,7 +1262,7 @@ impl Simulator {
             return su.map(|su| self.render_p_class_prop_struct(handle, prop, &su));
         }
         let scoped = format!("{}#{}", handle, prop);
-        let dims: Vec<(i64, i64)> = if let Some(&(lo, hi, _)) = self.module.arrays.get(&scoped) {
+        let dims: Vec<(i64, i64)> = if let Some((lo, hi, _)) = self.array_bounds_opt(&scoped) {
             vec![(lo, hi)]
         } else if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(&scoped) {
             vec![d1, d2]
@@ -1333,7 +1333,7 @@ impl Simulator {
             let start = bounds.len() - dims.len();
             bounds[start..].copy_from_slice(&dims);
         }
-        let dynamic = self.module.dynamic_arrays.contains(&storage);
+        let dynamic = self.has_dynamic_array(&storage);
         for (depth, index) in indices.iter().enumerate() {
             let sequence_index = depth == 0 && dynamic;
             let bounds = if sequence_index {
@@ -1539,7 +1539,7 @@ impl Simulator {
         let inst = self.heap.get(handle)?.as_ref()?;
         // Walk the inheritance chain, then emit base-first.
         let mut chain: Vec<String> = Vec::new();
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         while let Some(c) = cur {
             if chain.contains(&c) {
                 break; // defensive: cyclic extends
@@ -1557,7 +1557,7 @@ impl Simulator {
                         let is_str = k.string_properties.contains(p)
                             || self.class_prop_typedef_is_string(k, p)
                             || self.class_prop_param_is_string(handle, p);
-                        if let Some(v) = inst.properties.get(p) {
+                        if let Some(v) = inst.read_prop(p) {
                             out.push((p.clone(), Some(v.clone()), is_str));
                         } else if k.queue_properties.contains_key(p)
                             || k.assoc_properties.contains_key(p)
@@ -1635,9 +1635,9 @@ impl Simulator {
             return false;
         }
         let vname = &h.path[0].name.name;
-        if self.module.arrays.contains_key(vname)
-            || self.module.dynamic_arrays.contains(vname)
-            || self.module.associative_arrays.contains_key(vname)
+        if self.has_array_entry(vname)
+            || self.has_dynamic_array(vname)
+            || self.has_assoc_entry(vname)
         {
             return false;
         }
@@ -1658,9 +1658,9 @@ impl Simulator {
         // An ARRAY of structs is not a struct: `%p` must print it as an element
         // list, and scope-randomize handles it via the array path. Never treat
         // it as a single aggregate here.
-        if self.module.arrays.contains_key(&vname)
-            || self.module.dynamic_arrays.contains(&vname)
-            || self.module.associative_arrays.contains_key(&vname)
+        if self.has_array_entry(&vname)
+            || self.has_dynamic_array(&vname)
+            || self.has_assoc_entry(&vname)
         {
             return None;
         }
@@ -1809,10 +1809,7 @@ impl Simulator {
             // members — `var_decl_types[nm]` is already the element type.
             if let Some(nm) = self.array_operand_name(a) {
                 let size = self.get_queue_size(&nm);
-                let w = self
-                    .module
-                    .arrays
-                    .get(&nm)
+                let w = self.array_bounds_opt(&nm)
                     .map(|t| t.2)
                     .unwrap_or(32)
                     .max(1);

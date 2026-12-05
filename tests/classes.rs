@@ -671,6 +671,8 @@ mod nested_rand_joint_solve;
 mod cast_defaulted_extends_type_argument;
 #[path = "classes/null_deref_fatal.rs"]
 mod null_deref_fatal;
+#[path = "classes/null_this_nonvirtual_read.rs"]
+mod null_this_nonvirtual_read;
 #[path = "classes/shadowed_property_initializers.rs"]
 mod shadowed_property_initializers;
 #[path = "classes/std_randomize_object_member.rs"]
@@ -772,6 +774,8 @@ mod compiled_string_member_methods;
 
 #[path = "classes/compiled_coll_elem_store_width.rs"]
 mod compiled_coll_elem_store_width;
+#[path = "classes/formal_shadowing_member_array_element_store.rs"]
+mod formal_shadowing_member_array_element_store;
 #[path = "classes/compiled_ctor_decl_init.rs"]
 mod compiled_ctor_decl_init;
 
@@ -1320,6 +1324,10 @@ mod typed_constructor_scope;
 
 #[path = "classes/gc_large_payload_reclamation_1054.rs"]
 mod gc_large_payload_reclamation_1054;
+#[path = "classes/gc_handle_reuse_churn.rs"]
+mod gc_handle_reuse_churn;
+#[path = "classes/shadowed_prop_compiled_access.rs"]
+mod shadowed_prop_compiled_access;
 #[path = "classes/class_property_nba_real_targets.rs"]
 mod class_property_nba_real_targets;
 #[path = "classes/static_packed_member_reads.rs"]
@@ -1448,6 +1456,52 @@ mod static_collection_member_scope;
 mod undeclared_class_member;
 #[path = "classes/review_undeclared_class_member.rs"]
 mod review_undeclared_class_member;
+#[path = "classes/null_handle_value_param.rs"]
+mod null_handle_value_param;
+#[path = "classes/ctor_derived_init_after_super_new.rs"]
+mod ctor_derived_init_after_super_new;
+#[path = "classes/ctor_legality.rs"]
+mod ctor_legality;
+#[path = "classes/shallow_copy_rand_and_vif.rs"]
+mod shallow_copy_rand_and_vif;
+#[path = "classes/shallow_copy_cg_and_arrays.rs"]
+mod shallow_copy_cg_and_arrays;
+#[path = "classes/shallow_copy_type_check.rs"]
+mod shallow_copy_type_check;
+#[path = "classes/this_legality.rs"]
+mod this_legality;
+#[path = "classes/static_member_access.rs"]
+mod static_member_access;
+#[path = "classes/typed_new_legality.rs"]
+mod typed_new_legality;
+#[path = "classes/ch8_legality_checks.rs"]
+mod ch8_legality_checks;
+#[path = "classes/lrm_ch8_inheritance_ctor_cast.rs"]
+mod lrm_ch8_inheritance_ctor_cast;
+#[path = "classes/lrm_ch8_encap_virtual_scope.rs"]
+mod lrm_ch8_encap_virtual_scope;
+#[path = "classes/lrm_ch8_vtable_cast_perf.rs"]
+mod lrm_ch8_vtable_cast_perf;
+#[path = "classes/interface_class_method_default_1713.rs"]
+mod interface_class_method_default_1713;
+#[path = "classes/interface_class_multi_extends_1713.rs"]
+mod interface_class_multi_extends_1713;
+#[path = "classes/interface_class_typedef_1713.rs"]
+mod interface_class_typedef_1713;
+#[path = "classes/interface_class_unqualified_typedef_1713.rs"]
+mod interface_class_unqualified_typedef_1713;
+#[path = "classes/extern_method_validation_1713.rs"]
+mod extern_method_validation_1713;
+#[path = "classes/interface_class_legality_1713.rs"]
+mod interface_class_legality_1713;
+#[path = "classes/param_class_scope_17b_1713.rs"]
+mod param_class_scope_17b_1713;
+#[path = "classes/param_class_required_17a_1713.rs"]
+mod param_class_required_17a_1713;
+#[path = "classes/param_class_extends_type_17d_1713.rs"]
+mod param_class_extends_type_17d_1713;
+#[path = "classes/param_class_distinct_spec_17c_1713.rs"]
+mod param_class_distinct_spec_17c_1713;
 #[path = "classes/spec_width_paths.rs"]
 mod spec_width_paths;
 #[path = "classes/class_scope_arg_design_params.rs"]
@@ -1550,3 +1604,5 @@ mod sibling_class_value_params;
 mod sibling_struct_nba_fixes;
 #[path = "classes/sibling_string_and_repeat_fixes.rs"]
 mod sibling_string_and_repeat_fixes;
+#[path = "classes/weak_reference.rs"]
+mod weak_reference;

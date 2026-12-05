@@ -119,7 +119,7 @@ impl Simulator {
                 .is_some_and(|m| m.contains_key(root))
             || self.this_stack.last().copied().flatten().is_some_and(|h| {
                 self.heap.get(h).and_then(|o| o.as_ref()).is_some_and(|i| {
-                    i.properties.keys().any(|k| {
+                    i.prop_keys().into_iter().any(|k| {
                         k.strip_prefix(root)
                             .is_some_and(|r| r.is_empty() || r.starts_with('.'))
                     })
@@ -130,7 +130,7 @@ impl Simulator {
         }
         let flat = self.flat_member_name(caller_leaf)?;
         let exists = |sim: &Self, n: &str| {
-            sim.signal_name_to_id.contains_key(n) || sim.signals.contains_key(n)
+            sim.signal_name_to_id.contains_key(n) || sim.sig_contains_key(n)
         };
         if exists(self, &flat) {
             return Some(flat);
@@ -243,7 +243,7 @@ impl Simulator {
             return;
         }
         let bname = bh.path[0].name.name.as_str();
-        if !self.module.associative_arrays.contains_key(bname)
+        if !self.has_assoc_entry(bname)
             || self
                 .local_stack
                 .last()
@@ -259,14 +259,13 @@ impl Simulator {
             return;
         };
         if self
-            .assoc_tables
-            .get(bname)
+            .assoc_table(bname)
             .is_some_and(|t| t.entries.contains_key(&key))
         {
             return;
         }
         let cell = format!("{}[{}]", bname, key.to_canon_string());
-        if self.signals.contains_key(&cell) || self.signal_name_to_id.contains_key(cell.as_str()) {
+        if self.sig_contains_key(&cell) || self.signal_name_to_id.contains_key(cell.as_str()) {
             return;
         }
         let v = self.eval_expr(arg);
@@ -314,7 +313,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.properties.get(prop).cloned()),
+                .and_then(|inst| inst.read_prop(prop).cloned()),
             None => self.get_signal_value_by_name(storage),
         }
     }
@@ -360,8 +359,7 @@ impl Simulator {
         if let Some((aname, canon)) = Self::aref_parts(storage) {
             let fitted = self.fit_assoc_elem_val(aname, val.clone());
             let key = self
-                .assoc_tables
-                .get(aname)
+                .assoc_table(aname)
                 .and_then(|t| t.entries.keys().find(|k| k.to_canon_string() == canon).cloned());
             if let Some(ak) = key {
                 let changed = self.assoc_set_scalar(aname, ak, fitted);
@@ -519,7 +517,7 @@ impl Simulator {
         while let ExprKind::Paren(inner) = &arg.kind {
             arg = inner;
         }
-        if !self.module.associative_arrays.is_empty() {
+        if self.has_any_assoc_arrays() {
             self.ref_alloc_assoc_actual(arg);
         }
         if let ExprKind::Index { expr, index } = &arg.kind {
@@ -559,10 +557,10 @@ impl Simulator {
                 // (`u_ifa[1].iv`) parses as a member access too.
                 None => {
                     return self.ref_leaf_alias_target(arg).filter(|flat| {
-                        !(self.module.arrays.contains_key(flat.as_str())
-                            || self.module.dynamic_arrays.contains(flat)
-                            || self.module.queue_vars.contains(flat)
-                            || self.module.associative_arrays.contains_key(flat))
+                        !(self.has_array_entry(flat.as_str())
+                            || self.has_dynamic_array(flat)
+                            || self.has_queue_var(flat)
+                            || self.has_assoc_entry(flat))
                     });
                 }
             },
@@ -625,10 +623,10 @@ impl Simulator {
             return None;
         }
         if self.member_is_static_prop(&inst.class_name, prop) {
-            let class = inst.class_name.clone();
+            let class = inst.class_name.to_string();
             return self.ref_static_alias_target(&class, prop);
         }
-        if !inst.properties.contains_key(prop)
+        if !inst.contains_prop(prop)
             || (self.shadowed_prop_mask != 0 && self.prop_maybe_shadowed(prop))
         {
             return None;
@@ -699,14 +697,14 @@ impl Simulator {
             return None;
         }
         let flat = self.resolve_hier_name(h).into_owned();
-        if self.module.arrays.contains_key(flat.as_str())
-            || self.module.dynamic_arrays.contains(&flat)
-            || self.module.queue_vars.contains(&flat)
-            || self.module.associative_arrays.contains_key(&flat)
+        if self.has_array_entry(flat.as_str())
+            || self.has_dynamic_array(&flat)
+            || self.has_queue_var(&flat)
+            || self.has_assoc_entry(&flat)
         {
             return None;
         }
-        (self.signal_name_to_id.contains_key(flat.as_str()) || self.signals.contains_key(&flat))
+        (self.signal_name_to_id.contains_key(flat.as_str()) || self.sig_contains_key(&flat))
             .then_some(flat)
     }
 
@@ -765,7 +763,7 @@ impl Simulator {
                 let n = self.ref_pin_users.entry(h).or_insert(0);
                 *n += 1;
                 if *n == 1 {
-                    self.signals.insert(pin, Value::from_u64(h as u64, 32));
+                    self.sig_insert(pin, Value::from_u64(h as u64, 32));
                 }
             }
         }
@@ -784,7 +782,7 @@ impl Simulator {
                     *n -= 1;
                     if *n == 0 {
                         self.ref_pin_users.remove(&h);
-                        self.signals.remove(&pin);
+                        self.sig_remove(&pin);
                     }
                 }
             }

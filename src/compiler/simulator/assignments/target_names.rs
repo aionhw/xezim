@@ -36,8 +36,8 @@ impl Simulator {
             }
             return None;
         }
-        let (arr_lo, arr_hi) = match self.module.arrays.get(name) {
-            Some(&(lo, hi, _)) => (lo, hi),
+        let (arr_lo, arr_hi) = match self.array_bounds_opt(name) {
+            Some((lo, hi, _)) => (lo, hi),
             None => return None,
         };
         if idx < arr_lo || idx > arr_hi {
@@ -113,24 +113,21 @@ impl Simulator {
                 .or_else(|| {
                     scope.as_ref().and_then(|scope| {
                         let key = format!("{scope}.{name}");
-                        self.module.arrays.contains_key(&key).then_some(key)
+                        self.has_array_entry(&key).then_some(key)
                     })
                 })
                 .or_else(|| self.array_operand_name(arg))
-                .or_else(|| self.module.arrays.contains_key(&name).then(|| name.clone()))
+                .or_else(|| self.has_array_entry(&name).then(|| name.clone()))
                 .or_else(|| {
                     let key = name.replace('.', "::");
-                    self.module.arrays.contains_key(&key).then_some(key)
+                    self.has_array_entry(&key).then_some(key)
                 });
             if let Some((key, shape)) = canonical.and_then(|key| {
-                self.module
-                    .arrays
-                    .get(&key)
-                    .copied()
+                self.array_bounds_opt(&key)
                     .map(|shape| (key, shape))
             }) {
-                if query == "$bits" && !self.module.dynamic_arrays.contains(&key)
-                    && !self.module.associative_arrays.contains_key(&key)
+                if query == "$bits" && !self.has_dynamic_array(&key)
+                    && !self.has_assoc_entry(&key)
                     && let Ok(count) = u32::try_from(shape.0.abs_diff(shape.1) + 1)
                     && let Some(total) = shape.2.checked_mul(count)
                 {
@@ -140,11 +137,11 @@ impl Simulator {
                 view.insert(key, shape);
             } else if query == "$bits" {
                 let width = if let Some(key) = lexical {
-                    self.widths.get(&key).copied()
+                    self.width_get(&key)
                         .or_else(|| self.get_signal_value_by_name(&key).map(|v| v.width))
                 } else if let ExprKind::Ident(h) = &arg.kind {
                     self.frame_bound_bare_name(h)
-                        .and_then(|key| self.widths.get(key).copied())
+                        .and_then(|key| self.width_get(key))
                         .or_else(|| {
                             self.local_stack
                                 .iter()
@@ -268,7 +265,7 @@ impl Simulator {
                         && !self
                             .signal_name_to_id
                             .contains_key(h.path[0].name.name.as_str())
-                        && !self.signals.contains_key(&h.path[0].name.name),
+                        && !self.sig_contains_key(&h.path[0].name.name),
                 );
                 // §23.6: `$root.top.x` is the absolute `top.x`, which the
                 // top module's own storage spells `x`.
@@ -352,8 +349,8 @@ impl Simulator {
                 // format too, or `aa["k"]` in a method names element `aa[107]`
                 // while every read keys it `aa[k]`.
                 if !self.no_class_objects()
-                    && !self.module.arrays.contains_key(&base)
-                    && !self.module.dynamic_arrays.contains(&base)
+                    && !self.has_array_entry(&base)
+                    && !self.has_dynamic_array(&base)
                 {
                     let st = self.resolve_locator_storage(&base);
                     if st != base && self.is_associative_array(&st) {

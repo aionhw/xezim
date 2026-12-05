@@ -152,14 +152,14 @@ impl Simulator {
                     self.heap
                         .get(csp.handle)
                         .and_then(|o| o.as_ref())
-                        .and_then(|i| i.properties.get(key.as_ref()).cloned())
+                        .and_then(|i| i.read_prop(key.as_ref()).cloned())
                 }
                 VarKey::Elem(k) => self.read_coll_elem(k),
                 VarKey::Sub(h, n) => self
                     .heap
                     .get(*h)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(n).cloned()),
+                    .and_then(|i| i.read_prop(n).cloned()),
                 VarKey::Aux => None,
             }
         };
@@ -190,14 +190,14 @@ impl Simulator {
             VarKey::Prop(n) => {
                 let key = self.rand_var_key(csp.handle, n).into_owned();
                 if let Some(Some(inst)) = self.heap.get_mut(csp.handle) {
-                    inst.properties.insert(key, val);
+                    inst.write_prop(&key, val);
                 }
             }
             VarKey::Elem(k) => self.write_coll_elem(k, val),
             VarKey::Aux => {}
             VarKey::Sub(h, n) => {
                 if let Some(Some(inst)) = self.heap.get_mut(*h) {
-                    inst.properties.insert(n.clone(), val);
+                    inst.write_prop(&n, val);
                 }
             }
         }
@@ -318,7 +318,7 @@ impl Simulator {
                 .heap
                 .get(sub)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             let mut seen = HashSet::default();
             while let Some(cn) = cur {
                 let Some(cd) = self.module.classes.get(&cn) else {
@@ -498,7 +498,7 @@ impl Simulator {
         hold_sub_sizes: bool,
         held_wide: &mut Vec<(usize, Value)>,
     ) -> Option<(Vec<ConstraintItem>, bool)> {
-        let class_name = self.heap.get(sub)?.as_ref()?.class_name.clone();
+        let class_name = self.heap.get(sub)?.as_ref()?.class_name.to_string();
         let rand_disabled = self
             .rand_mode_disabled
             .get(&sub)
@@ -760,8 +760,7 @@ impl Simulator {
                 self.heap
                     .get(sub)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(&name))
-                    .cloned()
+                    .and_then(|i| i.read_prop(&name).cloned())
             } else {
                 None
             };

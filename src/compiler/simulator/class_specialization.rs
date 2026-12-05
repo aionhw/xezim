@@ -1590,8 +1590,8 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.module.associative_arrays.contains_key(&spec_key)
-                || self.module.dynamic_arrays.contains(&spec_key)
+            if self.has_assoc_entry(&spec_key)
+                || self.has_dynamic_array(&spec_key)
             {
                 continue;
             }
@@ -1725,7 +1725,7 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.module.arrays.contains_key(&spec_key)
+            if self.has_array_entry(&spec_key)
                 || self.module.arrays_2d.contains_key(&spec_key)
                 || self.module.arrays_nd.contains_key(&spec_key)
             {
@@ -1780,8 +1780,8 @@ impl Simulator {
                     Self::push_i64(&mut elem, i);
                     elem.push(']');
                     self.widths.insert(elem.clone(), layout.width);
-                    if !self.signals.contains_key(&elem) {
-                        self.signals.insert(elem, default.clone());
+                    if !self.sig_contains_key(&elem) {
+                        self.sig_insert(elem, default.clone());
                     }
                 }
                 if let Some(init) = init {
@@ -2106,7 +2106,28 @@ impl Simulator {
                             .next()
                             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                             && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                        v.push(if is_name { name_arg(t) } else { t.to_string() });
+                        v.push(if is_name {
+                            name_arg(t)
+                        } else {
+                            // A parametric type or value fragment: `logic[(W-1):0]`
+                            // or `(W*2)` in an `extends` clause. Substitute this
+                            // class's bound parameters, then fold the result so an
+                            // ancestor method's parameters resolve (e.g. `N` = W*2,
+                            // `$bits(T)` over `logic[W-1:0]`).
+                            let mut sub = t.to_string();
+                            for (p, binding) in bindings.iter() {
+                                if cd.param_order.iter().any(|x| x == p) {
+                                    sub = Self::replace_ident_token(&sub, p, binding);
+                                }
+                            }
+                            if let Some(folded) = self.fold_vector_frag_ranges(&sub) {
+                                folded
+                            } else if let Some(folded) = self.fold_const_spec_text(&sub) {
+                                folded
+                            } else {
+                                sub
+                            }
+                        });
                     }
                     v
                 };
@@ -2825,10 +2846,8 @@ impl Simulator {
         }
     }
 
-    #[cold]
     #[inline(never)]
     pub(super) fn fold_const_spec_text(&self, text: &str) -> Option<String> {
-        use crate::ast::decl::{ModuleItem, ParameterKind};
         // Literals, operators, and parameters in the executing lexical scope.
         let literal_only = |e: &Expression| -> bool {
             fn walk(e: &Expression, ok_name: &dyn Fn(&str) -> bool) -> bool {
@@ -2893,33 +2912,19 @@ impl Simulator {
                 _ => None,
             }
         }
-        let src = format!(
-            "module __xezim_spec_arg; localparam __xezim_v = {};\nendmodule\n",
-            text
-        );
-        let tokens = crate::lexer::Lexer::new(&src).tokenize();
-        let mut parser = sv_parser::parse::Parser::new(tokens);
-        let parsed = parser.parse_source_text();
-        if parser
-            .diagnostics()
-            .iter()
-            .any(|d| d.severity == sv_parser::diagnostics::Severity::Error)
-        {
-            return None;
-        }
-        let Some(crate::ast::Description::Module(m)) = parsed.descriptions.into_iter().next()
-        else {
-            return None;
-        };
-        let init = m.items.into_iter().find_map(|it| match it {
-            ModuleItem::LocalparamDeclaration(pd) => match pd.kind {
-                ParameterKind::Data { assignments, .. } => {
-                    assignments.into_iter().next().and_then(|a| a.init)
+        let init = {
+            if let Some(hit) = self.spec_expr_parse_cache.borrow().get(text) {
+                hit.clone()
+            } else {
+                let parsed = Self::parse_const_spec_expr(text);
+                let mut cache = self.spec_expr_parse_cache.borrow_mut();
+                if cache.len() >= 8192 {
+                    cache.clear();
                 }
-                _ => None,
-            },
-            _ => None,
-        })?;
+                cache.insert(text.to_string(), parsed.clone());
+                parsed
+            }
+        }?;
         if !literal_only(&init) {
             return None;
         }
@@ -3257,20 +3262,89 @@ impl Simulator {
     }
 
     pub(super) fn canonicalize_spec_sig(&self, class_name: &str, sig: &str) -> String {
-        // Enclosing value-parameter references depend on active method lexical context,
-        // so only memoize when no class context is active.
-        let has_ctx = self.class_context_stack.last().is_some_and(|c| c.is_some());
-        if !has_ctx {
-            let key = (class_name.to_string(), sig.to_string());
-            if let Some(cached) = self.spec_sig_cache.borrow().get(&key) {
+        let ctx = self.class_context_stack.last().and_then(|c| c.as_deref());
+        let Some(ctx) = ctx else {
+            if let Some(cached) = self
+                .spec_sig_cache
+                .borrow()
+                .no_ctx
+                .get(class_name)
+                .and_then(|m| m.get(sig))
+            {
                 return cached.clone();
             }
+            self.spec_opt_work[1].set(self.spec_opt_work[1].get() + 1);
             let res = self.canonicalize_spec_sig_uncached(class_name, sig);
-            self.spec_sig_cache.borrow_mut().insert(key, res.clone());
-            res
+            self.spec_sig_cache
+                .borrow_mut()
+                .no_ctx
+                .entry(class_name.to_string())
+                .or_default()
+                .insert(sig.to_string(), res.clone());
+            return res;
+        };
+
+        // Inside a class method/constructor: key by the full active lexical
+        // specialization context so repeated calls within the same context hit
+        // without allocating, and switches between contexts stay warm.
+        let num_classes = self.module.classes.len();
+        let current_spec = self
+            .current_spec
+            .as_ref()
+            .map(|(b, s)| (b.as_str(), s.as_str()));
+        let lex_owned = if self
+            .current_spec
+            .as_ref()
+            .is_none_or(|(b, _)| b == ctx || self.class_is_a(ctx, b))
+        {
+            None
         } else {
-            self.canonicalize_spec_sig_uncached(class_name, sig)
+            self.lexical_spec()
+        };
+        let lex_spec = match &lex_owned {
+            Some((b, s)) => Some((b.as_str(), s.as_str())),
+            None => current_spec,
+        };
+        let this_bindings = self
+            .this_stack
+            .last()
+            .copied()
+            .flatten()
+            .and_then(|h| self.heap.get(h))
+            .and_then(|o| o.as_ref())
+            .map(|inst| inst.type_bindings())
+            .filter(|m| !m.is_empty());
+
+        let key = {
+            let hint_guard = self.name_resolve_hint.borrow();
+            let hint = hint_guard.as_deref();
+            if let Some(hit) = self.spec_sig_cache.borrow().get_last_in_ctx(
+                ctx,
+                current_spec,
+                lex_spec,
+                hint,
+                this_bindings,
+                num_classes,
+                class_name,
+                sig,
+            ) {
+                return hit;
+            }
+            SpecSigCtxKey::new(ctx, current_spec, lex_spec, hint, this_bindings, num_classes)
+        };
+        if let Some(hit) = self
+            .spec_sig_cache
+            .borrow_mut()
+            .promote_and_get(&key, class_name, sig)
+        {
+            return hit;
         }
+        self.spec_opt_work[1].set(self.spec_opt_work[1].get() + 1);
+        let res = self.canonicalize_spec_sig_uncached(class_name, sig);
+        self.spec_sig_cache
+            .borrow_mut()
+            .insert_in_ctx(key, class_name, sig, &res);
+        res
     }
 
     fn canonicalize_spec_sig_uncached(&self, class_name: &str, sig: &str) -> String {
@@ -3692,7 +3766,7 @@ impl Simulator {
             self.heap
                 .get(handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.spec.clone())
+                .and_then(|inst| inst.spec().cloned())
         } else {
             self.current_spec.clone()
         };
@@ -3733,7 +3807,7 @@ impl Simulator {
         if self.class_origin(&inst.class_name) == origin {
             return None;
         }
-        if let Some((base, sig)) = &inst.spec {
+        if let Some((base, sig)) = inst.spec() {
             let inherited = self.ancestor_spec(base, sig, origin)?;
             return Some((
                 origin.to_string(),
@@ -4009,14 +4083,41 @@ impl Simulator {
         }
         // Static property / localparam fallback.
         let mut chain_classes: Vec<String> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
         let mut cur: Option<&str> = Some(start_class);
         while let Some(cn) = cur {
+            if seen.contains(&cn.to_string()) {
+                break;
+            }
+            seen.push(cn.to_string());
             chain_classes.push(cn.to_string());
-            cur = self
-                .module
-                .classes
-                .get(cn)
-                .and_then(|cd| cd.extends.as_deref());
+            let cd = self.module.classes.get(cn);
+            // §8.26.5: an interface class's extra `extends` bases (and any
+            // directly implemented interfaces) contribute their constants to
+            // its scope, just as its first base does.
+            if let Some(cd) = cd
+                && cd.is_interface
+            {
+                for imp in &cd.implements {
+                    if !seen.contains(imp) {
+                        chain_classes.push(imp.clone());
+                        seen.push(imp.clone());
+                        // Their first-base extends chain is folded in too.
+                        if let Some(e) = self
+                            .module
+                            .classes
+                            .get(imp)
+                            .and_then(|d| d.extends.clone())
+                        {
+                            if !seen.contains(&e) {
+                                chain_classes.push(e.clone());
+                                seen.push(e);
+                            }
+                        }
+                    }
+                }
+            }
+            cur = cd.and_then(|d| d.extends.as_deref());
         }
         for cn in &chain_classes {
             if let Some(v) = self.class_static_get(cn, member) {
@@ -4130,7 +4231,7 @@ impl Simulator {
             // method local or formal of the same name shadows the class
             // constant (the element arm applies the same rule), so `$size`,
             // `foreach` and a whole-array copy read the local.
-            if self.module.arrays.contains_key(&leaf) || self.signal_name_to_id.contains_key(&leaf)
+            if self.has_array_entry(&leaf) || self.signal_name_to_id.contains_key(&leaf)
             {
                 return None;
             }
@@ -4156,8 +4257,8 @@ impl Simulator {
         // array, so mirror the static-fixed element source.
         if start.is_none() && n >= 2 && self.module.packages.contains(&segs[0]) {
             let joined = segs.join("::");
-            if !self.module.dynamic_arrays.contains(&joined) {
-                if let Some(&(lo, hi, _)) = self.module.arrays.get(&joined) {
+            if !self.has_dynamic_array(&joined) {
+                if let Some((lo, hi, _)) = self.array_bounds_opt(&joined) {
                     // Declared order for `$left`/`$right`/`$increment` and the
                     // `foreach` visit order: the `arrays` row is normalized,
                     // so a descending `[5:4]` package array would otherwise
@@ -4237,7 +4338,7 @@ impl Simulator {
                 // (see the registration in compilation.rs) is keyed by the
                 // bare `cd.name`, so building the key from `cn` would miss.
                 let key = format!("{}::{}", reg_name, leaf);
-                let (lo, hi) = self.module.arrays.get(&key).map(|&(lo, hi, _)| (lo, hi))?;
+                let (lo, hi) = self.array_bounds_opt(&key).map(|(lo, hi, _)| (lo, hi))?;
                 let (left, right) = self
                     .module
                     .unpacked_decl_dims
@@ -4759,5 +4860,716 @@ impl Simulator {
             cur = cd.extends.as_deref();
         }
         false
+    }
+
+    /// Direct recursive-descent Pratt parser for specialization constant
+    /// integer expressions (eliminating runtime `Lexer` + `Parser` invocation
+    /// in `fold_const_spec_text`). Accepts the exact subset allowed by
+    /// `literal_only`: integer literals, `(pkg::|u.)?ident` names, parens,
+    /// unary prefix operators, binary operators, and ternary `?:`.
+    pub(super) fn parse_const_spec_expr(text: &str) -> Option<Expression> {
+        let mut p = ConstSpecExprParser::new(text);
+        let expr = p.parse_expr_bp(0).ok()?;
+        p.skip_ws_and_comments().ok()?;
+        (p.pos == p.bytes.len()).then_some(expr)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SpecSigCtxKey {
+    ctx: String,
+    current_spec: Option<(String, String)>,
+    lex_spec: Option<(String, String)>,
+    name_resolve_hint: Option<String>,
+    this_type_bindings: Vec<(String, String)>,
+    num_classes: usize,
+}
+
+impl SpecSigCtxKey {
+    fn new(
+        ctx: &str,
+        current_spec: Option<(&str, &str)>,
+        lex_spec: Option<(&str, &str)>,
+        hint: Option<&str>,
+        this_bindings: Option<&HashMap<String, String>>,
+        num_classes: usize,
+    ) -> Self {
+        let mut tb = match this_bindings {
+            Some(m) => m
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Vec<_>>(),
+            None => Vec::new(),
+        };
+        if tb.len() > 1 {
+            tb.sort();
+        }
+        Self {
+            ctx: ctx.to_string(),
+            current_spec: current_spec.map(|(b, s)| (b.to_string(), s.to_string())),
+            lex_spec: lex_spec.map(|(b, s)| (b.to_string(), s.to_string())),
+            name_resolve_hint: hint.map(str::to_string),
+            this_type_bindings: tb,
+            num_classes,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matches(
+        &self,
+        ctx: &str,
+        current_spec: Option<(&str, &str)>,
+        lex_spec: Option<(&str, &str)>,
+        hint: Option<&str>,
+        this_bindings: Option<&HashMap<String, String>>,
+        num_classes: usize,
+    ) -> bool {
+        if self.num_classes != num_classes
+            || self.ctx != ctx
+            || self.name_resolve_hint.as_deref() != hint
+        {
+            return false;
+        }
+        let pair_eq = |a: &Option<(String, String)>, b: Option<(&str, &str)>| match (a, b) {
+            (None, None) => true,
+            (Some((ab, asig)), Some((bb, bsig))) => ab == bb && asig == bsig,
+            _ => false,
+        };
+        if !pair_eq(&self.current_spec, current_spec) || !pair_eq(&self.lex_spec, lex_spec) {
+            return false;
+        }
+        match this_bindings {
+            None => self.this_type_bindings.is_empty(),
+            Some(tb) => {
+                tb.len() == self.this_type_bindings.len()
+                    && self
+                        .this_type_bindings
+                        .iter()
+                        .all(|(k, v)| tb.get(k) == Some(v))
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SpecSigCache {
+    no_ctx: HashMap<String, HashMap<String, String>>,
+    last_in_ctx: Option<(SpecSigCtxKey, HashMap<String, HashMap<String, String>>)>,
+    in_ctx: HashMap<SpecSigCtxKey, HashMap<String, HashMap<String, String>>>,
+}
+
+impl SpecSigCache {
+    #[allow(clippy::too_many_arguments)]
+    fn get_last_in_ctx(
+        &self,
+        ctx: &str,
+        current_spec: Option<(&str, &str)>,
+        lex_spec: Option<(&str, &str)>,
+        hint: Option<&str>,
+        this_bindings: Option<&HashMap<String, String>>,
+        num_classes: usize,
+        class_name: &str,
+        sig: &str,
+    ) -> Option<String> {
+        let (last_key, last_map) = self.last_in_ctx.as_ref()?;
+        if !last_key.matches(
+            ctx,
+            current_spec,
+            lex_spec,
+            hint,
+            this_bindings,
+            num_classes,
+        ) {
+            return None;
+        }
+        last_map.get(class_name)?.get(sig).cloned()
+    }
+
+    fn promote_and_get(
+        &mut self,
+        key: &SpecSigCtxKey,
+        class_name: &str,
+        sig: &str,
+    ) -> Option<String> {
+        if let Some((ref last_key, ref last_map)) = self.last_in_ctx
+            && last_key == key
+        {
+            return last_map.get(class_name)?.get(sig).cloned();
+        }
+        let map = self.in_ctx.remove(key)?;
+        if let Some((old_key, old_map)) = self.last_in_ctx.take() {
+            if self.in_ctx.len() >= 4096 {
+                self.in_ctx.clear();
+            }
+            self.in_ctx.insert(old_key, old_map);
+        }
+        let hit = map.get(class_name).and_then(|m| m.get(sig)).cloned();
+        self.last_in_ctx = Some((key.clone(), map));
+        hit
+    }
+
+    fn insert_in_ctx(
+        &mut self,
+        key: SpecSigCtxKey,
+        class_name: &str,
+        sig: &str,
+        res: &str,
+    ) {
+        if let Some((ref last_key, ref mut last_map)) = self.last_in_ctx {
+            if *last_key == key {
+                last_map
+                    .entry(class_name.to_string())
+                    .or_default()
+                    .insert(sig.to_string(), res.to_string());
+                return;
+            }
+            if let Some((old_key, old_map)) = self.last_in_ctx.take() {
+                if self.in_ctx.len() >= 4096 {
+                    self.in_ctx.clear();
+                }
+                self.in_ctx.insert(old_key, old_map);
+            }
+        }
+        let mut map = self.in_ctx.remove(&key).unwrap_or_default();
+        map.entry(class_name.to_string())
+            .or_default()
+            .insert(sig.to_string(), res.to_string());
+        self.last_in_ctx = Some((key, map));
+    }
+}
+
+struct ConstSpecExprParser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> ConstSpecExprParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn is_lit_space(b: u8) -> bool {
+        matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
+    }
+
+    fn skip_ws_and_comments(&mut self) -> Result<(), ()> {
+        loop {
+            while self.pos < self.bytes.len() && Self::is_lit_space(self.bytes[self.pos]) {
+                self.pos += 1;
+            }
+            if self.pos + 1 < self.bytes.len() && self.bytes[self.pos] == b'/' {
+                if self.bytes[self.pos + 1] == b'/' {
+                    self.pos += 2;
+                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                        self.pos += 1;
+                    }
+                    continue;
+                }
+                if self.bytes[self.pos + 1] == b'*' {
+                    self.pos += 2;
+                    let mut closed = false;
+                    while self.pos + 1 < self.bytes.len() {
+                        if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
+                            self.pos += 2;
+                            closed = true;
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                    if !closed {
+                        return Err(());
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+        Ok(())
+    }
+
+    fn is_ident_start(b: u8) -> bool {
+        b.is_ascii_alphabetic() || b == b'_'
+    }
+
+    fn is_ident_char(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+    }
+
+    fn is_sv_keyword(s: &str) -> bool {
+        matches!(
+            s,
+            "int"
+                | "logic"
+                | "bit"
+                | "reg"
+                | "byte"
+                | "shortint"
+                | "longint"
+                | "integer"
+                | "time"
+                | "real"
+                | "shortreal"
+                | "realtime"
+                | "string"
+                | "void"
+                | "chandle"
+                | "event"
+                | "virtual"
+                | "signed"
+                | "unsigned"
+                | "const"
+                | "class"
+                | "struct"
+                | "union"
+                | "enum"
+                | "typedef"
+                | "localparam"
+                | "parameter"
+                | "type"
+                | "static"
+                | "automatic"
+                | "rand"
+                | "randc"
+                | "new"
+                | "null"
+                | "this"
+                | "super"
+                | "inside"
+                | "matches"
+                | "dist"
+                | "iff"
+                | "and"
+                | "or"
+                | "xor"
+                | "not"
+                | "implies"
+                | "throughout"
+                | "within"
+                | "until"
+                | "until_with"
+                | "s_until"
+                | "s_until_with"
+                | "intersect"
+                | "module"
+                | "endmodule"
+                | "function"
+                | "endfunction"
+                | "task"
+                | "endtask"
+                | "begin"
+                | "end"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "case"
+                | "endcase"
+                | "return"
+                | "import"
+                | "export"
+                | "package"
+                | "endpackage"
+                | "interface"
+                | "endinterface"
+                | "modport"
+                | "generate"
+                | "endgenerate"
+                | "genvar"
+                | "tagged"
+        )
+    }
+
+    fn parse_ident(&mut self) -> Result<String, ()> {
+        self.skip_ws_and_comments()?;
+        if self.pos >= self.bytes.len() || !Self::is_ident_start(self.bytes[self.pos]) {
+            return Err(());
+        }
+        let start = self.pos;
+        self.pos += 1;
+        while self.pos < self.bytes.len() && Self::is_ident_char(self.bytes[self.pos]) {
+            self.pos += 1;
+        }
+        let name = &self.src[start..self.pos];
+        if Self::is_sv_keyword(name) {
+            return Err(());
+        }
+        Ok(name.to_string())
+    }
+
+    fn parse_based_tail(&mut self, size: Option<u32>) -> Result<NumberLiteral, ()> {
+        if self.pos >= self.bytes.len() || self.bytes[self.pos] != b'\'' {
+            return Err(());
+        }
+        self.pos += 1;
+        let signed = if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b's' | b'S') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        if self.pos >= self.bytes.len() {
+            return Err(());
+        }
+        let base = match self.bytes[self.pos] {
+            b'b' | b'B' => NumberBase::Binary,
+            b'o' | b'O' => NumberBase::Octal,
+            b'd' | b'D' => NumberBase::Decimal,
+            b'h' | b'H' => NumberBase::Hex,
+            _ => return Err(()),
+        };
+        self.pos += 1;
+        while self.pos < self.bytes.len() && Self::is_lit_space(self.bytes[self.pos]) {
+            self.pos += 1;
+        }
+        let val_start = self.pos;
+        let mut has_digit = false;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'_' {
+                self.pos += 1;
+                continue;
+            }
+            let valid = match base {
+                NumberBase::Binary => matches!(b, b'0' | b'1'),
+                NumberBase::Octal => matches!(b, b'0'..=b'7'),
+                NumberBase::Decimal => b.is_ascii_digit(),
+                NumberBase::Hex => b.is_ascii_hexdigit(),
+            };
+            if valid {
+                has_digit = true;
+                self.pos += 1;
+            } else if b.is_ascii_alphanumeric() || b == b'?' {
+                // x/z/? or invalid digit for base -> cannot fold to i64
+                return Err(());
+            } else {
+                break;
+            }
+        }
+        if !has_digit {
+            return Err(());
+        }
+        Ok(NumberLiteral::Integer {
+            size,
+            signed,
+            base,
+            value: self.src[val_start..self.pos].to_string(),
+            cached_val: crate::ast::cache::LiteralCache::new(None),
+        })
+    }
+
+    fn parse_number(&mut self) -> Result<NumberLiteral, ()> {
+        if self.bytes[self.pos] == b'\'' {
+            if let Ok(lit) = self.parse_based_tail(None) {
+                return Ok(lit);
+            }
+            // Unbased unsized: '0 or '1
+            if self.pos + 1 < self.bytes.len() && matches!(self.bytes[self.pos + 1], b'0' | b'1') {
+                let ch = self.bytes[self.pos + 1] as char;
+                let after = self.pos + 2;
+                if after < self.bytes.len()
+                    && (self.bytes[after].is_ascii_alphanumeric() || self.bytes[after] == b'_')
+                {
+                    return Err(());
+                }
+                self.pos = after;
+                return Ok(NumberLiteral::UnbasedUnsized(ch));
+            }
+            return Err(());
+        }
+
+        let start = self.pos;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+        {
+            self.pos += 1;
+        }
+        let digits_end = self.pos;
+
+        // Probe past literal spaces for <size>'<base><digits>
+        let mut probe = self.pos;
+        while probe < self.bytes.len() && Self::is_lit_space(self.bytes[probe]) {
+            probe += 1;
+        }
+        if probe < self.bytes.len() && self.bytes[probe] == b'\'' {
+            let mut b = probe + 1;
+            if b < self.bytes.len() && matches!(self.bytes[b], b's' | b'S') {
+                b += 1;
+            }
+            if b < self.bytes.len()
+                && matches!(
+                    self.bytes[b],
+                    b'b' | b'B' | b'o' | b'O' | b'd' | b'D' | b'h' | b'H'
+                )
+            {
+                let size_str = self.src[start..digits_end].replace('_', "");
+                let size = size_str.parse::<u32>().map_err(|_| ())?;
+                if size == 0 {
+                    return Err(());
+                }
+                self.pos = probe;
+                return self.parse_based_tail(Some(size));
+            }
+        }
+
+        // Reject real literals (digits.digits or digitsEexp) and time literals
+        if self.pos < self.bytes.len()
+            && self.bytes[self.pos] == b'.'
+            && self.bytes.get(self.pos + 1).is_some_and(u8::is_ascii_digit)
+        {
+            return Err(());
+        }
+        if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'e' | b'E') {
+            let mut ep = self.pos + 1;
+            if ep < self.bytes.len() && matches!(self.bytes[ep], b'+' | b'-') {
+                ep += 1;
+            }
+            if ep < self.bytes.len() && self.bytes[ep].is_ascii_digit() {
+                return Err(());
+            }
+        }
+        let rest = &self.bytes[self.pos..];
+        for suffix in &[b"ns" as &[u8], b"us", b"ms", b"ps", b"fs", b"s"] {
+            if rest.starts_with(suffix)
+                && !rest
+                    .get(suffix.len())
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                return Err(());
+            }
+        }
+        if self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_alphabetic() || self.bytes[self.pos] == b'_')
+        {
+            return Err(());
+        }
+
+        Ok(NumberLiteral::Integer {
+            size: None,
+            signed: true,
+            base: NumberBase::Decimal,
+            value: self.src[start..digits_end].replace('_', ""),
+            cached_val: crate::ast::cache::LiteralCache::new(None),
+        })
+    }
+
+    fn parse_prefix(&mut self) -> Result<Expression, ()> {
+        self.skip_ws_and_comments()?;
+        if self.pos >= self.bytes.len() {
+            return Err(());
+        }
+        let span = crate::ast::Span::dummy();
+        let b0 = self.bytes[self.pos];
+        let b1 = self.bytes.get(self.pos + 1).copied();
+        let unary = match (b0, b1) {
+            (b'~', Some(b'&')) => Some((UnaryOp::BitNand, 2)),
+            (b'~', Some(b'|')) => Some((UnaryOp::BitNor, 2)),
+            (b'~', Some(b'^')) | (b'^', Some(b'~')) => Some((UnaryOp::BitXnor, 2)),
+            (b'+', _) => Some((UnaryOp::Plus, 1)),
+            (b'-', _) => Some((UnaryOp::Minus, 1)),
+            (b'!', _) => Some((UnaryOp::LogNot, 1)),
+            (b'~', _) => Some((UnaryOp::BitNot, 1)),
+            (b'&', _) => Some((UnaryOp::BitAnd, 1)),
+            (b'|', _) => Some((UnaryOp::BitOr, 1)),
+            (b'^', _) => Some((UnaryOp::BitXor, 1)),
+            _ => None,
+        };
+        if let Some((op, len)) = unary {
+            self.pos += len;
+            let operand = self.parse_expr_bp(35)?;
+            return Ok(Expression::new(
+                ExprKind::Unary {
+                    op,
+                    operand: Box::new(operand),
+                },
+                span,
+            ));
+        }
+
+        if b0 == b'(' {
+            self.pos += 1;
+            let inner = self.parse_expr_bp(0)?;
+            self.skip_ws_and_comments()?;
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b')' {
+                return Err(());
+            }
+            self.pos += 1;
+            return Ok(Expression::new(ExprKind::Paren(Box::new(inner)), span));
+        }
+
+        if b0.is_ascii_digit() || b0 == b'\'' {
+            let num = self.parse_number()?;
+            return Ok(Expression::new(ExprKind::Number(num), span));
+        }
+
+        if Self::is_ident_start(b0) {
+            let first = self.parse_ident()?;
+            let mut path = vec![crate::ast::expr::HierPathSegment {
+                name: crate::ast::Identifier { name: first, span },
+                selects: Vec::new(),
+            }];
+            loop {
+                self.skip_ws_and_comments()?;
+                if self.pos + 1 < self.bytes.len()
+                    && self.bytes[self.pos] == b':'
+                    && self.bytes[self.pos + 1] == b':'
+                {
+                    self.pos += 2;
+                    let seg = self.parse_ident()?;
+                    path.push(crate::ast::expr::HierPathSegment {
+                        name: crate::ast::Identifier { name: seg, span },
+                        selects: Vec::new(),
+                    });
+                } else {
+                    break;
+                }
+            }
+            let ident_expr = Expression::new(
+                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    root: None,
+                    path,
+                    span,
+                    cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                    cached_resolved_name: crate::ast::cache::NameCache::new(),
+                    bound: crate::ast::binding::Bound::UNSET,
+                }),
+                span,
+            );
+            self.skip_ws_and_comments()?;
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+                self.pos += 1;
+                let mem = self.parse_ident()?;
+                return Ok(Expression::new(
+                    ExprKind::MemberAccess {
+                        expr: Box::new(ident_expr),
+                        member: crate::ast::Identifier { name: mem, span },
+                    },
+                    span,
+                ));
+            }
+            return Ok(ident_expr);
+        }
+
+        Err(())
+    }
+
+    fn peek_infix(&self) -> Option<(BinaryOp, u8, u8, usize)> {
+        let rem = &self.bytes[self.pos..];
+        if rem.starts_with(b"===") {
+            return Some((BinaryOp::CaseEq, 23, 24, 3));
+        }
+        if rem.starts_with(b"!==") {
+            return Some((BinaryOp::CaseNeq, 23, 24, 3));
+        }
+        if rem.starts_with(b"<<<") {
+            return Some((BinaryOp::ArithShiftLeft, 27, 28, 3));
+        }
+        if rem.starts_with(b">>>") {
+            return Some((BinaryOp::ArithShiftRight, 27, 28, 3));
+        }
+        if rem.starts_with(b"==?") || rem.starts_with(b"!=?") || rem.starts_with(b"<->") {
+            return None;
+        }
+        if rem.starts_with(b"**") {
+            return Some((BinaryOp::Power, 33, 34, 2));
+        }
+        if rem.starts_with(b"<<") {
+            return Some((BinaryOp::ShiftLeft, 27, 28, 2));
+        }
+        if rem.starts_with(b">>") {
+            return Some((BinaryOp::ShiftRight, 27, 28, 2));
+        }
+        if rem.starts_with(b"<=") {
+            return Some((BinaryOp::Leq, 25, 26, 2));
+        }
+        if rem.starts_with(b">=") {
+            return Some((BinaryOp::Geq, 25, 26, 2));
+        }
+        if rem.starts_with(b"==") {
+            return Some((BinaryOp::Eq, 23, 24, 2));
+        }
+        if rem.starts_with(b"!=") {
+            return Some((BinaryOp::Neq, 23, 24, 2));
+        }
+        if rem.starts_with(b"&&") {
+            return Some((BinaryOp::LogAnd, 15, 16, 2));
+        }
+        if rem.starts_with(b"||") {
+            return Some((BinaryOp::LogOr, 13, 14, 2));
+        }
+        if rem.starts_with(b"~^") || rem.starts_with(b"^~") {
+            return Some((BinaryOp::BitXnor, 19, 20, 2));
+        }
+        if rem.starts_with(b"->") {
+            return None;
+        }
+        match *rem.first()? {
+            b'*' => Some((BinaryOp::Mul, 31, 32, 1)),
+            b'/' => Some((BinaryOp::Div, 31, 32, 1)),
+            b'%' => Some((BinaryOp::Mod, 31, 32, 1)),
+            b'+' => Some((BinaryOp::Add, 29, 30, 1)),
+            b'-' => Some((BinaryOp::Sub, 29, 30, 1)),
+            b'<' => Some((BinaryOp::Lt, 25, 26, 1)),
+            b'>' => Some((BinaryOp::Gt, 25, 26, 1)),
+            b'&' => Some((BinaryOp::BitAnd, 21, 22, 1)),
+            b'^' => Some((BinaryOp::BitXor, 19, 20, 1)),
+            b'|' => Some((BinaryOp::BitOr, 17, 18, 1)),
+            _ => None,
+        }
+    }
+
+    fn parse_expr_bp(&mut self, min_bp: u8) -> Result<Expression, ()> {
+        let span = crate::ast::Span::dummy();
+        let mut lhs = self.parse_prefix()?;
+        loop {
+            self.skip_ws_and_comments()?;
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            if let Some((op, l_bp, r_bp, len)) = self.peek_infix() {
+                if l_bp < min_bp {
+                    break;
+                }
+                self.pos += len;
+                let rhs = self.parse_expr_bp(r_bp)?;
+                lhs = Expression::new(
+                    ExprKind::Binary {
+                        op,
+                        left: Box::new(lhs),
+                        right: Box::new(rhs),
+                    },
+                    span,
+                );
+                continue;
+            }
+            if self.bytes[self.pos] == b'?' {
+                if 1 < min_bp {
+                    break;
+                }
+                self.pos += 1;
+                let then_expr = self.parse_expr_bp(0)?;
+                self.skip_ws_and_comments()?;
+                if self.pos >= self.bytes.len() || self.bytes[self.pos] != b':' {
+                    return Err(());
+                }
+                self.pos += 1;
+                let else_expr = self.parse_expr_bp(1)?;
+                lhs = Expression::new(
+                    ExprKind::Conditional {
+                        condition: Box::new(lhs),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    },
+                    span,
+                );
+                continue;
+            }
+            break;
+        }
+        Ok(lhs)
     }
 }

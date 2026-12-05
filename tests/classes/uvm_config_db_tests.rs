@@ -99,8 +99,13 @@ pub(super) fn test_config_db_inst_name() {
 `include "uvm_macros.svh"
 module top;
   import uvm_pkg::*;
+  class test_comp extends uvm_component;
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+    endfunction
+  endclass
   initial begin
-    uvm_component comp1;
+    test_comp comp1;
     int val;
     #1;
     uvm_config_db#(int)::set(null, "tc", "my_int", 42);
@@ -155,8 +160,13 @@ pub(super) fn test_config_db_wildcard() {
 `include "uvm_macros.svh"
 module top;
   import uvm_pkg::*;
+  class test_comp extends uvm_component;
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+    endfunction
+  endclass
   initial begin
-    uvm_component comp;
+    test_comp comp;
     int val;
     #1;
     uvm_config_db#(int)::set(null, "*", "my_int", 99);
@@ -195,8 +205,13 @@ pub(super) fn test_config_db_hit_wildcard_and_miss() {
 `include "uvm_macros.svh"
 module top;
   import uvm_pkg::*;
+  class test_comp extends uvm_component;
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+    endfunction
+  endclass
   initial begin
-    uvm_component comp;
+    test_comp comp;
     int val;
     #1;
     uvm_config_db#(int)::set(null, "tc", "my_int", 42);

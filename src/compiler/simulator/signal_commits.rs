@@ -507,7 +507,7 @@ impl Simulator {
         }
         for (name, id) in elems {
             if let Some(v) = self.signal_table.get(id) {
-                self.signals.insert(name, v.clone());
+                self.sig_insert(name, v.clone());
             }
         }
         self.table_modified = false;
@@ -1444,7 +1444,7 @@ impl Simulator {
                         // per-element names, which is what this path did
                         // before, so the writer census stays exact.
                         None => {
-                            if let Some(&(lo, hi, _)) = self.module.arrays.get(&name) {
+                            if let Some((lo, hi, _)) = self.array_bounds_opt(&name) {
                                 for i in lo..=hi {
                                     if let Some(id) = self
                                         .resolve_read_name(&format!("{}[{}]", name, i), &top_prefix)

@@ -1250,10 +1250,11 @@ impl<'a> BytecodeCompiler<'a> {
                 let Some(this) = self.method_this_reg else {
                     return false;
                 };
+                let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                 self.emit(Insn::StoreClassMember(
                     this,
                     val_reg,
-                    bare.to_string().into_boxed_str(),
+                    Box::new(ClassMemberRef::new(bare, hint)),
                 ));
                 return true;
             }
@@ -1275,10 +1276,12 @@ impl<'a> BytecodeCompiler<'a> {
                     None => return false,
                 },
             };
+            let recv_cls = self.method_handle_chain_class(base);
+            let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
             self.emit(Insn::StoreClassMember(
                 handle_reg,
                 val_reg,
-                member.name.clone().into_boxed_str(),
+                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
             ));
             return true;
         }
@@ -1846,10 +1849,12 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("method_member_noload");
                 return false;
             }
+            let recv_cls = self.method_handle_chain_class(base);
+            let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
             self.emit(Insn::StoreClassMember(
                 handle_reg,
                 val_reg,
-                member.name.clone().into_boxed_str(),
+                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
             ));
             return true;
         }
@@ -2183,10 +2188,11 @@ impl<'a> BytecodeCompiler<'a> {
                             self.bail("blocking_target");
                             return false;
                         };
+                        let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
                         self.emit(Insn::StoreClassMember(
                             this,
                             val_reg,
-                            bare.to_string().into_boxed_str(),
+                            Box::new(ClassMemberRef::new(bare, hint)),
                         ));
                         return true;
                     }
@@ -2211,10 +2217,30 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     // Any other class-scope name (a collection member,
                     // static or not) must not fall through to a same-named
-                    // module signal, as on the bare read path.
+                    // module signal, as on the bare read path — unless it is
+                    // a plain loadable instance property, which lowers to a
+                    // runtime-resolved StoreClassMember (mirror of the read
+                    // admission above).
                     if !self.local_var_regs.contains_key(bare)
                         && self.class_shadow_names.contains(bare)
                     {
+                        if self.member_safe_names.contains(bare) {
+                            self.emit(Insn::StoreClassMember(
+                                self.method_this_reg.expect("this in method_mode"),
+                                val_reg,
+                                Box::new(ClassMemberRef::lexical(
+                                    bare,
+                                    self.member_slot_hint(
+                                        self.method_class.as_deref(),
+                                        bare,
+                                    ),
+                                    self.method_class
+                                        .clone()
+                                        .expect("method_class in method_mode"),
+                                )),
+                            ));
+                            return true;
+                        }
                         self.bail("method_class_shadow");
                         return false;
                     }

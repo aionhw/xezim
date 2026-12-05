@@ -870,7 +870,7 @@ impl Simulator {
                 .dyn_name_lookup(&ret_name)
                 .map(str::to_string)
                 .unwrap_or_else(|| ret_name.clone());
-            if self.module.dynamic_arrays.contains(&n) || self.is_associative_array(&n) {
+            if self.has_dynamic_array(&n) || self.is_associative_array(&n) {
                 if ret_is_assoc {
                     self.snapshot_ret_assoc(&n);
                 } else if let Some(su) = self.queue_elem_struct(&n) {
@@ -1327,9 +1327,9 @@ impl Simulator {
         self.purge_array_formals(&staged_arrays);
         for param_name in &array_params {
             let prefix = format!("{}[", param_name);
-            let keys: Vec<String> = self.signals.keys_with_elem_prefix(&prefix);
+            let keys: Vec<String> = self.sig_keys_with_elem_prefix(&prefix);
             for k in keys {
-                self.signals.remove(&k);
+                self.sig_remove(&k);
             }
             self.purge_array_formal(param_name);
         }
@@ -1828,7 +1828,7 @@ impl Simulator {
         }
         match self.module.var_decl_types.get(name) {
             Some(old) if Self::dt_trivially_equal(old, dt) => return,
-            None if !self.widths.contains_key(name) => {
+            None if !self.width_contains_key(name) => {
                 // §6.21: a fresh `string` local still adds its name to the
                 // global `string_signals` set, where a later task's same-named
                 // enum formal read as text (`256 >= 16` compared false). Take
@@ -1863,7 +1863,7 @@ impl Simulator {
         // a bit slice into the handle. Putting back a finished call's stale
         // entries is harmless: it is the state from before this call.
         let save = DeclShadow {
-            width: self.widths.get(name).copied(),
+            width: self.width_get(name),
             signed: self.signed_signals.contains(name),
             real: self.real_signals.contains(name),
             string: self.string_signals.contains(name),
@@ -4032,21 +4032,20 @@ impl Simulator {
         let mut spec = None;
         if let Some(h) = handle_opt {
             if let Some(inst) = self.heap.get(h).and_then(|o| o.as_ref()) {
-                let cn = inst.class_name.clone();
-                let bindings = inst.type_bindings.clone();
+                let cn = inst.class_name.to_string();
+                let bindings = inst.type_bindings().clone();
                 let differs = match self.current_spec.as_ref() {
                     None => true,
                     Some((b, s)) => {
                         *b != self.class_origin(&cn)
                             || inst
-                                .spec
-                                .as_ref()
+                                .spec()
                                 .is_some_and(|(ib, is)| ib != b || is != s)
                     }
                 };
                 if differs {
-                    if inst.spec.is_some() {
-                        spec = inst.spec.clone();
+                    if inst.spec().is_some() {
+                        spec = inst.spec().cloned();
                     } else if let Some(cd) = self.module.classes.get(&cn) {
                         let mut param_names = cd.param_order.clone();
                         if param_names.is_empty() {
@@ -4058,7 +4057,7 @@ impl Simulator {
                                 .filter_map(|p| {
                                     if let Some(b) = bindings.get(p) {
                                         Some(b.clone())
-                                    } else if let Some(v) = inst.properties.get(p) {
+                                    } else if let Some(v) = inst.get_unslotted_prop(p) {
                                         Some(v.to_string())
                                     } else {
                                         None

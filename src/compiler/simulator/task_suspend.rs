@@ -513,7 +513,7 @@ impl Simulator {
     /// array (element kind from its element type name), or a signal whose
     /// type name names a class. `None` when the name is unknown.
     fn ts_pkg_var_kind(&self, n: &str) -> Option<TsRecv> {
-        if self.module.dynamic_arrays.contains(n) {
+        if self.has_dynamic_array(n) {
             let elem = self
                 .module
                 .signals

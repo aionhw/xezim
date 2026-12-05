@@ -776,7 +776,7 @@ impl Simulator {
                     continue;
                 }
                 seen_params.push(pname.as_str());
-                if let Some(v) = inst.properties.get(pname) {
+                if let Some(v) = inst.get_unslotted_prop(pname) {
                     fingerprint.push_str(pname);
                     fingerprint.push('=');
                     fingerprint.push_str(&v.to_dec_string());
@@ -794,7 +794,7 @@ impl Simulator {
         }
         let mut params: HashMap<String, Value> = HashMap::default();
         for pname in seen_params {
-            if let Some(v) = inst.properties.get(pname) {
+            if let Some(v) = inst.get_unslotted_prop(pname) {
                 params.insert(pname.to_string(), v.clone());
             }
         }
@@ -1053,8 +1053,7 @@ impl Simulator {
             self.heap
                 .get(handle)?
                 .as_ref()?
-                .properties
-                .get(&key)
+                .read_prop(&key)
                 .cloned()
         })
     }
@@ -1199,7 +1198,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.clone())?;
+            .map(|i| i.class_name.to_string())?;
         let mut cur = Some(leaf);
         while let Some(cn) = cur {
             let cd = self.module.classes.get(&cn)?;
@@ -1216,6 +1215,14 @@ impl Simulator {
     }
 
     pub(super) fn fit_class_prop(&self, handle: usize, prop: &str, val: &Value) -> Value {
+        if let Some(fitted) = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .and_then(|inst| inst.fit_slotted(prop, val))
+        {
+            return fitted;
+        }
         // §10.7: every integral store takes the destination's signedness,
         // including stores whose width already matches the declaration.
         if val.is_real {

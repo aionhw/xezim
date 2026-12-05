@@ -2247,11 +2247,11 @@ impl Simulator {
                 }
                 let type_changes = match self.module.var_decl_types.get(nm) {
                     Some(old) => !Self::dt_trivially_equal(old, data_type),
-                    None => self.widths.contains_key(nm),
+                    None => self.width_contains_key(nm),
                 };
                 if type_changes {
                     sv.declarations.push(DeclShadow {
-                        width: self.widths.get(nm).copied(),
+                        width: self.width_get(nm),
                         signed: self.signed_signals.contains(nm),
                         real: self.real_signals.contains(nm),
                         string: self.string_signals.contains(nm),
@@ -3658,7 +3658,7 @@ impl Simulator {
         // source spelling (`list.contents`). Resolve that store before
         // looking up the last index, including for a class-handle formal.
         if let Some(n) = self.expr_assoc_name(base) {
-            if self.module.dynamic_arrays.contains(&n) {
+            if self.has_dynamic_array(&n) {
                 return Some(self.get_queue_size(&n) as i64 - 1);
             }
         }
@@ -3666,10 +3666,10 @@ impl Simulator {
             ExprKind::Ident(h) => Some(self.resolve_hier_name(h)),
             _ => self.flat_member_name(base).map(std::borrow::Cow::Owned),
         }?;
-        if self.module.dynamic_arrays.contains(&*n) {
+        if self.has_dynamic_array(&*n) {
             Some(self.get_queue_size(&n) as i64 - 1)
         } else {
-            self.module.arrays.get(&*n).map(|&(_, hi, _)| hi)
+            self.array_bounds_opt(&*n).map(|(_, hi, _)| hi)
         }
     }
 
@@ -4141,7 +4141,7 @@ impl Simulator {
                 .flatten()
                 .and_then(|h| self.heap.get(h))
                 .and_then(|o| o.as_ref())
-                .is_some_and(|o| o.properties.contains_key(name))
+                .is_some_and(|o| o.contains_prop(name))
     }
 
     /// §8.4: in a method, a target rooted at a property of `this` (`s.f <=
@@ -4157,7 +4157,7 @@ impl Simulator {
                 .last()
                 .copied()
                 .flatten()
-                .and_then(|th| self.heap.get(th)?.as_ref().map(|i| i.class_name.clone()))
+                .and_then(|th| self.heap.get(th)?.as_ref().map(|i| i.class_name.to_string()))
                 .is_some_and(|cn| self.class_vif_decl(&cn, name).is_some())
     }
 
@@ -4250,12 +4250,12 @@ impl Simulator {
                     // `module.arrays`, which is why assoc was always correct).
                     // Static arrays keep the fast path: their element ids ARE
                     // what comb readers depend on.
-                    if self.module.dynamic_arrays.contains(&*name)
-                        || self.module.queue_vars.contains(&*name)
+                    if self.has_dynamic_array(&*name)
+                        || self.has_queue_var(&*name)
                     {
                         return None;
                     }
-                    if self.module.arrays.contains_key(&*name) {
+                    if self.has_array_entry(&*name) {
                         // `$` here is the collection's last index (§11.4.12);
                         // without the bound it evaluates to u64::MAX and the
                         // element lookup misses, silently dropping the write.
@@ -4336,7 +4336,7 @@ impl Simulator {
                                 .heap
                                 .get(this_h)
                                 .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.clone());
+                                .map(|i| i.class_name.to_string());
                             let is_vif = cls_name
                                 .as_ref()
                                 .is_some_and(|cn| self.class_vif_decl(cn, prop).is_some());
@@ -4378,9 +4378,9 @@ impl Simulator {
                         let name = self.resolve_hier_name(h).into_owned();
                         let scoped = self.hint_scoped(&name);
                         [Some(name), scoped].into_iter().flatten().any(|n| {
-                            self.module.dynamic_arrays.contains(&n)
-                                || self.module.queue_vars.contains(&n)
-                                || self.module.associative_arrays.contains_key(&n)
+                            self.has_dynamic_array(&n)
+                                || self.has_queue_var(&n)
+                                || self.has_assoc_entry(&n)
                         })
                     }
                     _ => true,
@@ -4493,10 +4493,10 @@ impl Simulator {
             return false;
         }
         let name = self.resolve_hier_name(hier);
-        if self.module.arrays.contains_key(&*name)
-            || self.module.queue_vars.contains(&*name)
-            || self.module.dynamic_arrays.contains(&*name)
-            || self.module.associative_arrays.contains_key(&*name)
+        if self.has_array_entry(&*name)
+            || self.has_queue_var(&*name)
+            || self.has_dynamic_array(&*name)
+            || self.has_assoc_entry(&*name)
         {
             return false;
         }
@@ -4794,7 +4794,7 @@ impl Simulator {
                 .heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             if cls_name
                 .as_ref()
                 .is_some_and(|cn| self.class_vif_decl(cn, head).is_some())
@@ -4963,7 +4963,7 @@ impl Simulator {
                         val.to_u64()
                             .and_then(|h| self.heap.get(h as usize))
                             .and_then(|o| o.as_ref())
-                            .map(|o| o.class_name.clone())
+                            .map(|o| o.class_name.to_string())
                     });
                     let mut frame: HashMap<String, Value> = HashMap::default();
                     let mut types = self.take_pooled_types();

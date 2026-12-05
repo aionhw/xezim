@@ -88,7 +88,7 @@ impl Simulator {
                     self.get_signal_value_by_name(&format!("{name}[0]"))
                         .map(|v| v.width)
                 })
-                .or_else(|| self.module.arrays.get(name).map(|a| a.2))
+                .or_else(|| self.array_bounds_opt(name).map(|a| a.2))
                 .unwrap_or(32);
             return Some((vec![(0, size as i64 - 1)], ew));
         }
@@ -131,7 +131,7 @@ impl Simulator {
             }
             return None;
         }
-        if let Some(&(lo, hi, ew)) = self.module.arrays.get(name) {
+        if let Some((lo, hi, ew)) = self.array_bounds_opt(name) {
             let d = match self.module.unpacked_decl_dims.get(name) {
                 Some(d) if d.len() == 1 => d[0],
                 _ if self.module.descending_arrays.contains(name) => (hi, lo),
@@ -301,8 +301,8 @@ impl Simulator {
         }
         if FIXED_ROW
             && (selects + 1 != dims.len()
-                || self.module.dynamic_arrays.contains(&root_name)
-                || self.module.queue_vars.contains(&root_name)
+                || self.has_dynamic_array(&root_name)
+                || self.has_queue_var(&root_name)
                 || self.coll_shape_at(&root_name).is_some_and(|(shape, depth)| {
                     shape.dims.iter().skip(depth).any(|d| !matches!(d, Dim::Fixed(_)))
                 })
@@ -901,7 +901,7 @@ impl Simulator {
             None => self.read_unpacked_elems(&src),
         };
         for (&i, v) in order.iter().zip(values) {
-            self.signals.insert(format!("{param}[{i}]"), v);
+            self.sig_insert(format!("{param}[{i}]"), v);
         }
         class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, src.ew)));
         let copies_back = !matches!(port.direction, crate::ast::types::PortDirection::Input);

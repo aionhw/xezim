@@ -28,9 +28,9 @@ impl Simulator {
         let mut name_bytes = 0usize;
         for inst in self.heap.iter().flatten() {
             objs += 1;
-            props += inst.properties.len();
-            key_bytes += inst.properties.keys().map(|k| k.len()).sum::<usize>();
-            name_bytes += inst.class_name.len() + inst.creation_scope.len();
+            props += inst.prop_keys().len();
+            key_bytes += inst.unslotted_key_bytes();
+            name_bytes += inst.class_name.len() + inst.creation_scope().len();
         }
         format!(
             "class heap: {} slots, {} live objects, {} properties ({:.1} MB of property-name bytes, {:.1} MB of class/scope name bytes)",
@@ -4768,6 +4768,7 @@ impl Simulator {
             class_prop_struct_cache: std::cell::RefCell::new(HashMap::default()),
             class_packed_layout_cache: std::cell::RefCell::new(HashMap::default()),
             aggregate_type_work: Default::default(),
+            spec_opt_work: Default::default(),
             decl_param_rows: Default::default(),
             aggregate_type_generation: Default::default(),
             class_value_param_names: std::cell::RefCell::new(HashMap::default()),
@@ -5006,6 +5007,7 @@ impl Simulator {
             local_meta_claims: Vec::new(),
             class_gc_live: 0,
             class_gc_live_signals: 0,
+            class_gc_coll_elems: 0,
             class_gc_released: 0,
             class_gc_runs: 0,
             class_metadata_keys: Default::default(),
@@ -5135,6 +5137,10 @@ impl Simulator {
             randc_wide_pending: HashMap::default(),
             dist_decks: Default::default(),
             semaphores: HashMap::default(),
+            weak_references: HashMap::default(),
+            weak_ref_by_referent: HashMap::default(),
+            weak_ref_ids: HashMap::default(),
+            next_weak_ref_id: 1,
             cg_heap: vec![None],
             assertion_stats: HashMap::default(),
             assertion_labels: HashMap::default(),
@@ -5188,6 +5194,7 @@ impl Simulator {
             }),
             timescale_scope_override: None,
             pending_ret_collection: None,
+            pending_call_static_class: None,
             vm_ret_coll: None,
             vm_ret_vals: None,
             fn_ret_collection_stack: Vec::new(),
@@ -5245,6 +5252,7 @@ impl Simulator {
             spec_clone_origin: HashMap::default(),
             dep_typedefs: HashSet::default(),
             inst_templates: std::cell::RefCell::new(HashMap::default()),
+            next_class_id: std::cell::Cell::new(1),
             inst_key_scratch: String::new(),
             settling: false,
             in_edge_block: false,
@@ -5314,7 +5322,10 @@ impl Simulator {
             edge_block_needs_hint: Vec::new(),
             edge_block_light: Vec::new(),
             edge_block_insn_len: Vec::new(),
-            vm_regs: Vec::new(),
+            vm_regs: Default::default(),
+            vm_light_class: None,
+            pending_vm_value_args: None,
+            vm_val_args_pool: Vec::new(),
             foreach_arena: Vec::new(),
             vm_regs_pool: Vec::new(),
             clock_generators: Vec::new(),
@@ -5405,6 +5416,7 @@ impl Simulator {
             hint_key_scratch: std::cell::RefCell::new(String::new()),
             decl_param_scope_cache: std::cell::RefCell::default(),
             spec_frag_fold_cache: RefCell::new(HashMap::default()),
+            spec_expr_parse_cache: RefCell::new(HashMap::default()),
             param_leaf_names: std::cell::OnceCell::new(),
             unpacked_typedef_reps: std::cell::OnceCell::new(),
             unpacked_typedef_names: std::cell::OnceCell::new(),
@@ -5430,11 +5442,14 @@ impl Simulator {
             class_member_names_cell: std::cell::OnceCell::new(),
             class_bits_plain: vec![(0, 0, 0); super::class_stream_bits::PLAIN_BITS_SLOTS],
             method_def_cache: std::cell::RefCell::new(HashMap::default()),
+            method_slot_ids: std::cell::RefCell::new(HashMap::default()),
+            class_vtables: HashMap::default(),
             string_keyed_member_cache: std::cell::RefCell::new(HashMap::default()),
             nonvirtual_target_cache: std::cell::RefCell::new(HashMap::default()),
             class_is_a_cache: std::cell::RefCell::new(HashMap::default()),
+            class_meta: std::cell::RefCell::new(Default::default()),
             interface_resolve_cache: std::cell::RefCell::new(HashMap::default()),
-            spec_sig_cache: std::cell::RefCell::new(HashMap::default()),
+            spec_sig_cache: std::cell::RefCell::new(Default::default()),
             has_any_array_nd_properties: std::cell::Cell::new(None),
             has_method_cache: std::cell::RefCell::new(HashMap::default()),
             covergroup_leaf_names: std::cell::OnceCell::new(),

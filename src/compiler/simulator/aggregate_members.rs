@@ -150,7 +150,7 @@ impl Simulator {
             if !self.static_struct_names.is_empty()
                 && self.static_struct_names.contains(prop.as_str())
             {
-                let cls = self.heap.get(h)?.as_ref()?.class_name.clone();
+                let cls = self.heap.get(h)?.as_ref()?.class_name.to_string();
                 if let Some(sh) = self.static_struct_holder(&cls, &prop) {
                     return Some((sh, prop));
                 }
@@ -185,7 +185,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .map(|i| i.class_name.clone()),
+                    .map(|i| i.class_name.to_string()),
                 None => self.class_context_stack.last().cloned().flatten(),
             };
             if let Some(cls) = cls
@@ -240,14 +240,9 @@ impl Simulator {
             .split_once("::")
             .and_then(|(head, _)| head.split_once('#'))
             .map(|(b, sig)| (b.to_string(), sig.to_string()));
-        let h = self.heap.len();
-        self.heap.push(Some(Box::new(ClassInstance {
-            class_name: decl,
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
-            spec,
-            creation_scope: String::new(),
-        })));
+        let mut inst = ClassInstance::shell(decl, String::new());
+        inst.set_spec(spec);
+        let h = self.heap.push(Some(Box::new(inst)));
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
         Some(h)
@@ -313,7 +308,7 @@ impl Simulator {
                 (self.this_stack.last().copied().flatten()?, prop)
             }
         };
-        let class = self.heap.get(h)?.as_ref()?.class_name.clone();
+        let class = self.heap.get(h)?.as_ref()?.class_name.to_string();
         let key = (class, prop);
         if let Some(hit) = self.class_prop_dim_cache.borrow().get(&key) {
             return *hit;
@@ -391,10 +386,10 @@ impl Simulator {
             self.aggregate_type_generation.set(self.type_tables_gen);
         }
         let inst = self.heap.get(handle)?.as_ref()?;
-        if let Some(entries) = self.class_prop_struct_cache.borrow().get(&inst.class_name)
+        if let Some(entries) = self.class_prop_struct_cache.borrow().get(inst.class_name.as_str())
             && let Some((_, props)) = entries
                 .iter()
-                .find(|(bindings, _)| *bindings == inst.type_bindings)
+                .find(|(bindings, _)| bindings == inst.type_bindings())
             && let Some(su) = props.get(prop)
         {
             return Some(Rc::clone(su));
@@ -402,12 +397,12 @@ impl Simulator {
         let su = Rc::new(self.class_prop_struct_uncached(handle, prop)?);
         self.aggregate_type_work[0].set(self.aggregate_type_work[0].get() + 1);
         let mut cache = self.class_prop_struct_cache.borrow_mut();
-        let entries = cache.entry(inst.class_name.clone()).or_default();
+        let entries = cache.entry(inst.class_name.to_string()).or_default();
         let index = entries
             .iter()
-            .position(|(bindings, _)| *bindings == inst.type_bindings)
+            .position(|(bindings, _)| bindings == inst.type_bindings())
             .unwrap_or_else(|| {
-                entries.push((inst.type_bindings.clone(), HashMap::default()));
+                entries.push((inst.type_bindings().clone(), HashMap::default()));
                 entries.len() - 1
             });
         entries[index].1.insert(prop.to_string(), Rc::clone(&su));
@@ -610,12 +605,12 @@ impl Simulator {
                     let k = chain.len() - 1;
                     if k > 0 {
                         if let Some(b) =
-                            Self::carried_type_binding(&inst.type_bindings, chain, k, tn)
+                            Self::carried_type_binding(inst.type_bindings(), chain, k, tn)
                         {
                             // A fragment naming a type parameter of the
                             // object's own class that the object leaves
                             // unbound stays unresolved, as before.
-                            if inst.type_bindings.get(&b).is_none()
+                            if inst.type_bindings().get(&b).is_none()
                                 && chain[0].type_param_names.iter().any(|t| *t == b)
                             {
                                 return None;
@@ -624,7 +619,7 @@ impl Simulator {
                         }
                         // `extends comp_base` with the argument left out:
                         // the parameter's declared default (§6.20.2).
-                        if let Some(b) = inst.type_bindings.get(tn.as_str()) {
+                        if let Some(b) = inst.type_bindings().get(tn.as_str()) {
                             return Some(b.clone());
                         }
                         return cd
@@ -634,7 +629,7 @@ impl Simulator {
                             .map(|(_, d)| d.trim().to_string())
                             .filter(|d| !d.is_empty() && !cd.type_param_names.contains(d));
                     }
-                    return inst.type_bindings.get(tn.as_str()).cloned();
+                    return inst.type_bindings().get(tn.as_str()).cloned();
                 }
                 return Some(tn.to_string());
             }
@@ -774,10 +769,10 @@ impl Simulator {
             if cd.name == decl {
                 let k = n - 1;
                 if k == 0 {
-                    return inst.type_bindings.get(tp).cloned();
+                    return inst.type_bindings().get(tp).cloned();
                 }
-                return Self::carried_type_binding(&inst.type_bindings, &buf[..n], k, tp)
-                    .or_else(|| inst.type_bindings.get(tp).cloned());
+                return Self::carried_type_binding(inst.type_bindings(), &buf[..n], k, tp)
+                    .or_else(|| inst.type_bindings().get(tp).cloned());
             }
             let e = cd.extends.as_deref()?;
             if n == buf.len() {
@@ -968,7 +963,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h)?.as_ref())
-                .is_some_and(|i| !i.type_bindings.is_empty())
+                .is_some_and(|i| !i.type_bindings().is_empty())
     }
 
     /// §8.25/§7.2: the width of a struct, union or enum type whose members
@@ -986,7 +981,7 @@ impl Simulator {
                 .copied()
                 .flatten()
                 .and_then(|h| self.heap.get(h)?.as_ref())
-                .is_some_and(|i| !i.type_bindings.is_empty());
+                .is_some_and(|i| !i.type_bindings().is_empty());
         if !in_param_class {
             return None;
         }
@@ -1204,7 +1199,7 @@ impl Simulator {
                     if h == 0 {
                         return None;
                     }
-                    (h, self.heap.get(h)?.as_ref()?.class_name.clone())
+                    (h, self.heap.get(h)?.as_ref()?.class_name.to_string())
                 };
                 let member = &method_name;
                 // Find the method's declaring class along the extends chain.
@@ -1247,7 +1242,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)?
                                 .as_ref()?
-                                .type_bindings
+                                .type_bindings()
                                 .get(&tn)?
                                 .clone();
                             ret = self.module.typedef_types.get(bound.as_str())?.clone();
@@ -1391,7 +1386,7 @@ impl Simulator {
         };
         let handle = obj?;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut guard = 0;
         while let Some(cn) = cur {
             guard += 1;
@@ -2417,7 +2412,7 @@ impl Simulator {
         // Reverse declaration order: the LAST leaf sits at the LSB end.
         for (suffix, w) in cells.iter().rev() {
             let key = format!("{}{}", prop, suffix);
-            if let Some(fv) = inst.properties.get(&key) {
+            if let Some(fv) = inst.get_unslotted_prop(&key) {
                 any = true;
                 for b in 0..*w {
                     res.set_bit((off + b) as usize, fv.get_bit(b as usize));
@@ -2573,7 +2568,7 @@ impl Simulator {
             .heap
             .get(handle)
             .and_then(|o| o.as_ref())
-            .and_then(|i| self.module.classes.get(&i.class_name));
+            .and_then(|i| self.module.classes.get(i.class_name.as_str()));
         for _ in 0..=self.module.classes.len() {
             let Some(cd) = cur else {
                 return false;
@@ -3153,7 +3148,7 @@ impl Simulator {
     /// The heap-backed value of a fully scoped class-array leaf.
     pub(super) fn class_array_heap_leaf(&self, handle: usize, key: &str) -> Option<Value> {
         let (_, member) = key.split_once('#')?;
-        self.heap.get(handle)?.as_ref()?.properties.get(member).cloned()
+        self.heap.get(handle)?.as_ref()?.read_prop(member).cloned()
     }
 
     /// One candidate split: `base` names the property, `suffix` addresses a
@@ -4275,10 +4270,7 @@ impl Simulator {
             && dims.len() == 1
         {
             let (lo, hi) = dims[0];
-            if !self
-                .module
-                .dynamic_arrays
-                .contains(&Self::name_with_index(&name, lo))
+            if !self.has_dynamic_array(&Self::name_with_index(&name, lo))
             {
                 return None;
             }
@@ -4351,8 +4343,8 @@ impl Simulator {
         let name = self.resolve_hier_name(h).into_owned();
         // This arm requires fixed outer dimensions, not a collection's
         // allocated backing range.
-        if self.module.dynamic_arrays.contains(&name)
-            || self.module.associative_arrays.contains_key(&name)
+        if self.has_dynamic_array(&name)
+            || self.has_assoc_entry(&name)
         {
             return None;
         }
@@ -4367,8 +4359,8 @@ impl Simulator {
         let first = dims
             .iter()
             .fold(name.clone(), |n, d| Self::name_with_index(&n, d.0));
-        if !self.module.dynamic_arrays.contains(&first)
-            && !self.module.associative_arrays.contains_key(&first)
+        if !self.has_dynamic_array(&first)
+            && !self.has_assoc_entry(&first)
         {
             return None;
         }
@@ -4379,8 +4371,8 @@ impl Simulator {
     /// registries (see [`register_coll_name`]) when its declared type says it
     /// is one. Returns whether `name` is a registered collection afterwards.
     pub(super) fn ensure_struct_member_coll(&mut self, name: &str) -> bool {
-        if self.module.dynamic_arrays.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+        if self.has_dynamic_array(name)
+            || self.has_assoc_entry(name)
         {
             return true;
         }
@@ -4548,7 +4540,7 @@ impl Simulator {
                             .copied()
                             .flatten()
                             .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                            .map(|i| i.class_name.clone())
+                            .map(|i| i.class_name.to_string())
                             .or_else(|| self.class_context_stack.last().cloned().flatten())?;
                         (cls, name.to_string())
                     }
@@ -4559,10 +4551,10 @@ impl Simulator {
                                 .copied()
                                 .flatten()
                                 .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                                .map(|i| i.class_name.clone())?
+                                .map(|i| i.class_name.to_string())?
                         } else if let Some(hd) = self.eval_handle_expr(recv).filter(|&hd| hd != 0)
                         {
-                            self.heap.get(hd)?.as_ref()?.class_name.clone()
+                            self.heap.get(hd)?.as_ref()?.class_name.to_string()
                         } else if let ExprKind::Ident(rh) = &recv.kind
                             && rh.path.len() == 1
                             && rh.path[0].selects.is_empty()
@@ -4583,7 +4575,7 @@ impl Simulator {
                         let cls = if let Some(hd) =
                             self.eval_handle_expr(&recv).filter(|&hd| hd != 0)
                         {
-                            self.heap.get(hd)?.as_ref()?.class_name.clone()
+                            self.heap.get(hd)?.as_ref()?.class_name.to_string()
                         } else if h.path.len() == 2
                             && h.path[0].selects.is_empty()
                             && self.module.classes.contains_key(&h.path[0].name.name)
@@ -4672,7 +4664,7 @@ impl Simulator {
             return None;
         };
         let bn = self.resolve_hier_name(bh).into_owned();
-        if !self.module.associative_arrays.contains_key(&bn) {
+        if !self.has_assoc_entry(&bn) {
             return None;
         }
         let m = m.to_string();
@@ -4808,9 +4800,9 @@ impl Simulator {
     ) {
         let name = name.to_string();
         let known = match kind {
-            StructCollKind::Dynamic => self.module.dynamic_arrays.contains(&name),
-            StructCollKind::Queue => self.module.queue_vars.contains(&name),
-            StructCollKind::Assoc => self.module.associative_arrays.contains_key(&name),
+            StructCollKind::Dynamic => self.has_dynamic_array(&name),
+            StructCollKind::Queue => self.has_queue_var(&name),
+            StructCollKind::Assoc => self.has_assoc_entry(&name),
         };
         if known {
             return;
@@ -5073,7 +5065,7 @@ impl Simulator {
         // const-evaluating, and is BORROWED outright when the class chain
         // contributes no overrides (the common case).
         let mut param_overrides: Vec<(String, Value)> = Vec::new();
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         let mut decl: Option<&crate::ast::types::DataType> = None;
         // The declaring class, whose local typedefs an ALIAS-typed property
@@ -5103,7 +5095,7 @@ impl Simulator {
                 return None;
             }
             for (pname, _) in &cd.param_defaults {
-                if let Some(v) = inst.properties.get(pname) {
+                if let Some(v) = inst.get_unslotted_prop(pname) {
                     param_overrides.push((pname.clone(), v.clone()));
                 }
             }
@@ -5233,8 +5225,7 @@ impl Simulator {
         names
             .iter()
             .filter_map(|name| {
-                inst.properties
-                    .get(name)
+                inst.read_prop(name)
                     .map(|value| (name.clone(), value.clone()))
             })
             .collect()
@@ -5255,7 +5246,7 @@ impl Simulator {
         let names = self.instance_value_param_names(&inst.class_name);
         let mut idx = 0usize;
         for name in names.iter() {
-            if let Some(val) = inst.properties.get(name) {
+            if let Some(val) = inst.read_prop(name) {
                 let Some((en, ev)) = expected.get(idx) else {
                     return false;
                 };
@@ -5364,7 +5355,7 @@ impl Simulator {
                     .copied()
                     .flatten()
                     .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                    .map(|i| i.class_name.clone())
+                    .map(|i| i.class_name.to_string())
                     .or_else(|| self.class_context_stack.last().cloned().flatten())?;
                 (cls, name.to_string())
             }
@@ -5375,9 +5366,9 @@ impl Simulator {
                         .copied()
                         .flatten()
                         .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                        .map(|i| i.class_name.clone())?
+                        .map(|i| i.class_name.to_string())?
                 } else if let Some(hd) = self.eval_handle_expr(recv).filter(|&hd| hd != 0) {
-                    self.heap.get(hd)?.as_ref()?.class_name.clone()
+                    self.heap.get(hd)?.as_ref()?.class_name.to_string()
                 } else if let ExprKind::Ident(rh) = &recv.kind
                     && rh.path.len() == 1
                     && rh.path[0].selects.is_empty()
@@ -5395,7 +5386,7 @@ impl Simulator {
                 let recv = Self::hier_receiver_expr(h, base.span);
                 let prop = h.path.last().unwrap().name.name.clone();
                 let cls = if let Some(hd) = self.eval_handle_expr(&recv).filter(|&hd| hd != 0) {
-                    self.heap.get(hd)?.as_ref()?.class_name.clone()
+                    self.heap.get(hd)?.as_ref()?.class_name.to_string()
                 } else if h.path.len() == 2
                     && h.path[0].selects.is_empty()
                     && self.module.classes.contains_key(&h.path[0].name.name)
@@ -6410,7 +6401,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(prop))
+                    .and_then(|i| i.read_prop(prop))
                 {
                     Some(v) => v,
                     None => {
@@ -6436,7 +6427,7 @@ impl Simulator {
                 .heap
                 .get(*handle)
                 .and_then(|o| o.as_ref())
-                .and_then(|i| i.properties.get(key))
+                .and_then(|i| i.get_unslotted_prop(key))
                 .cloned()
                 .unwrap_or_else(|| Value::zero((*w).max(1))),
             ClassAggRef::UnpackedSlice {
@@ -6451,7 +6442,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(key))
+                    .and_then(|i| i.get_unslotted_prop(key))
                 {
                     Some(v) => v,
                     None => {
@@ -6496,16 +6487,21 @@ impl Simulator {
                 // whole vector for each member written.
                 if val.width >= *w
                     && let Some(Some(inst)) = self.heap.get_mut(*handle)
-                    && inst.properties.get(prop).is_some_and(|c| c.width == *total)
-                    && let Some(cur) = inst.properties.get_mut(prop)
+                    && let Some(cur) = inst.read_prop(prop).cloned()
+                    && cur.width == *total
                 {
-                    return cur.copy_bits_from(*off as usize, val, 0, *w as usize);
+                    let mut next = cur;
+                    let changed = next.copy_bits_from(*off as usize, val, 0, *w as usize);
+                    if changed {
+                        inst.write_prop(prop, next);
+                    }
+                    return changed;
                 }
                 let mut whole = self
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(prop))
+                    .and_then(|i| i.read_prop(prop))
                     .cloned()
                     .unwrap_or_else(|| Value::zero(*total));
                 if whole.width != *total {
@@ -6518,7 +6514,7 @@ impl Simulator {
                 }
                 let changed = whole != before;
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    inst.properties.insert(prop.clone(), whole);
+                    inst.write_prop(prop, whole);
                 }
                 changed
             }
@@ -6544,7 +6540,7 @@ impl Simulator {
                 // signedness (and realness) when overwriting an existing cell.
                 let mut nv = self.fit_member_cell(key, (*w).max(1), val);
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    if let Some(prior) = inst.properties.get(key) {
+                    if let Some(prior) = inst.get_unslotted_prop(key) {
                         if prior.is_real {
                             nv = Value::from_f64(val.to_f64());
                         } else if val.is_real {
@@ -6553,8 +6549,8 @@ impl Simulator {
                             nv.is_signed = prior.is_signed;
                         }
                     }
-                    let changed = inst.properties.get(key) != Some(&nv);
-                    inst.properties.insert(key.clone(), nv);
+                    let changed = inst.get_unslotted_prop(key) != Some(&nv);
+                    inst.insert_unslotted_prop(key.clone(), nv);
                     return changed;
                 }
                 false
@@ -6578,8 +6574,8 @@ impl Simulator {
                 // already at its width is edited in place.
                 if val.width >= *w
                     && let Some(Some(inst)) = self.heap.get_mut(*handle)
-                    && inst.properties.get(key).is_some_and(|c| c.width >= *cell_w)
-                    && let Some(cur) = inst.properties.get_mut(key)
+                    && inst.get_unslotted_prop(key).is_some_and(|c| c.width >= *cell_w)
+                    && let Some(cur) = inst.get_unslotted_prop_mut(key)
                 {
                     return cur.copy_bits_from(*off as usize, val, 0, *w as usize);
                 }
@@ -6587,7 +6583,7 @@ impl Simulator {
                     .heap
                     .get(*handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.properties.get(key))
+                    .and_then(|i| i.get_unslotted_prop(key))
                     .cloned()
                     .unwrap_or_else(|| Value::zero((*cell_w).max(1)));
                 if cell.width < *cell_w {
@@ -6600,7 +6596,7 @@ impl Simulator {
                 }
                 let changed = cell != before;
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
-                    inst.properties.insert(key.clone(), cell);
+                    inst.insert_unslotted_prop(key.clone(), cell);
                 }
                 changed
             }
@@ -6672,7 +6668,7 @@ impl Simulator {
         if base_flat.ends_with(']')
             && base_flat
                 .rfind('[')
-                .is_some_and(|cut| self.module.dynamic_arrays.contains(&base_flat[..cut]))
+                .is_some_and(|cut| self.has_dynamic_array(&base_flat[..cut]))
         {
             return self.missing_struct_elem_member(expr, member);
         }
@@ -6721,7 +6717,7 @@ impl Simulator {
             }
         };
         let is_assoc = self.is_associative_array(&an);
-        if !is_assoc && !self.module.dynamic_arrays.contains(&an) {
+        if !is_assoc && !self.has_dynamic_array(&an) {
             return None;
         }
         let su = self.queue_elem_struct(&an)?;
@@ -6732,11 +6728,9 @@ impl Simulator {
             }
             let key = self.assoc_key_str(&an, &kv);
             let elem = Self::name_with_key(&an, &key);
-            self.signals.contains_key(&elem)
+            self.sig_contains_key(&elem)
                 || self.signal_name_to_id.contains_key(elem.as_str())
-                || self
-                    .signals
-                    .any_key_with_prefix(&Self::name_with_suffix(&elem, "."))
+                || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem, "."))
         } else {
             let size = self.get_queue_size(&an);
             self.dollar_bound.push(size as i64 - 1);
@@ -6813,7 +6807,7 @@ impl Simulator {
     ) -> Option<crate::ast::types::StructUnionType> {
         use crate::ast::types::DataType;
         let inst = self.heap.get(handle)?.as_ref()?;
-        let mut cur = Some(inst.class_name.clone());
+        let mut cur = Some(inst.class_name.to_string());
         let mut seen: HashSet<String> = HashSet::default();
         while let Some(cn) = cur {
             if !seen.insert(cn.clone()) {

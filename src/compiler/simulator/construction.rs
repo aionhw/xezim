@@ -128,7 +128,7 @@ impl Simulator {
                         break;
                     };
                     for (pname, _) in &c.param_defaults {
-                        if let Some(v) = instance.properties.get(pname) {
+                        if let Some(v) = instance.get_unslotted_prop(pname) {
                             params.entry(pname.clone()).or_insert_with(|| v.clone());
                         }
                     }
@@ -181,9 +181,8 @@ impl Simulator {
             Some(Some(i)) => i.clone(),
             _ => return Value::zero(32),
         };
-        let class_name = src_inst.class_name.clone();
-        let new_handle = self.heap.len();
-        self.heap.push(Some(src_inst));
+        let class_name = src_inst.class_name.to_string();
+        let new_handle = self.heap.push(Some(src_inst));
         // Walk the class hierarchy to clone instance-scoped collections.
         let mut classes = Vec::new();
         let mut cur = Some(class_name);
@@ -195,11 +194,55 @@ impl Simulator {
                 break;
             }
         }
+        let mut seen_props: HashSet<String> = HashSet::default();
         for cd in &classes {
+            // §8.12 item 2: "The object handle of an embedded covergroup shall
+            // be set to null in the new object."
+            let base = cd.name.split('#').next().unwrap_or(&cd.name);
+            for (prop, sig) in &cd.properties {
+                let is_first = seen_props.insert(prop.clone());
+                if sig.type_name.as_deref() == Some(prop)
+                    && self
+                        .module
+                        .covergroups
+                        .contains_key(&format!("{}::{}", base, prop))
+                {
+                    let key = if is_first {
+                        prop.clone()
+                    } else {
+                        format!("{}::{}", cd.name, prop)
+                    };
+                    if let Some(Some(inst)) = self.heap.get_mut(new_handle) {
+                        if inst.contains_prop(&key) {
+                            inst.write_prop(&key, Value::zero(32));
+                        }
+                    }
+                }
+            }
             for (prop, &(w, max)) in &cd.queue_properties {
+                if self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| {
+                        matches!(
+                            d.kind,
+                            CollSlotKind::Queue { .. } | CollSlotKind::DynArray { .. }
+                        )
+                    })
+                {
+                    // Slotted 1-D sequence: `src_inst.clone()` already cloned
+                    // `ObjectCollection::Seq(VecDeque<Value>)` in place.
+                    continue;
+                }
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                if cd.queue_property_names.contains(prop) {
+                if self.signed_class_colls.contains(&s_name) {
+                    class_metadata!(self.signed_class_colls, insert(n_name.clone()));
+                }
+                if cd.queue_property_names.contains(prop) || self.has_queue_var(&s_name)
+                {
                     class_metadata!(self.module.queue_vars, insert(n_name.clone()));
                 }
                 class_metadata!(self.module.dynamic_arrays, insert(n_name.clone()));
@@ -224,39 +267,71 @@ impl Simulator {
                 // arrays (`a[i][j]`, a dynamic row's own size) are copied too,
                 // each dynamic row registered under the copy.
                 if cd.dynamic_tail_properties.contains_key(prop) {
-                    for k in self.signals.keys_with_elem_prefix(&format!("{}[", s_name)) {
-                        let Some(v) = self.signals.get(&k).cloned() else {
+                    for k in self.sig_keys_with_elem_prefix(&format!("{}[", s_name)) {
+                        let Some(v) = self.sig_get(&k).cloned() else {
                             continue;
                         };
                         let nk = format!("{}{}", n_name, &k[s_name.len()..]);
                         if let Some(row) = k.strip_suffix(".size") {
                             let nrow = format!("{}{}", n_name, &row[s_name.len()..]);
-                            if self.module.dynamic_arrays.contains(row) {
+                            if self.has_dynamic_array(row) {
                                 class_metadata!(self.module.dynamic_arrays, insert(nrow.clone()));
                             }
-                            if let Some(&t) = self.module.arrays.get(row) {
+                            if let Some(t) = self.array_bounds_opt(row) {
                                 class_metadata!(self.module.arrays, insert(nrow, t));
                             }
                         }
-                        self.signals.insert(nk, v);
+                        self.sig_insert(nk, v);
                     }
                 }
             }
             for (prop, &is_str) in &cd.assoc_properties {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                class_metadata!(
-                    self.module.associative_arrays,
-                    insert(n_name.clone(), is_str)
-                );
+                let slotted = self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Assoc { .. }));
+                if !slotted {
+                    class_metadata!(
+                        self.module.associative_arrays,
+                        insert(n_name.clone(), is_str)
+                    );
+                }
                 if let Some(&kw) = self.module.assoc_index_widths.get(&s_name) {
                     class_metadata!(self.module.assoc_index_widths, insert(n_name.clone(), kw));
                 }
+                if slotted {
+                    let s_pre = format!("{}[", s_name);
+                    let has_compound = self
+                        .assoc_table(&s_name)
+                        .is_some_and(|t| {
+                            t.entries
+                                .values()
+                                .any(|e| matches!(e, super::assoc_store::AssocEntry::Compound(_)))
+                        });
+                    let has_legacy_rows = self.sig_any_key_with_prefix(&s_pre);
+                    let has_ext_default = self.class_assoc_defaults.contains_key(&s_name)
+                        || self.module.assoc_defaults.contains_key(&s_name);
+                    if !has_compound && !has_legacy_rows && !has_ext_default {
+                        // Fast path: `src_inst.clone()` already copied the per-object
+                        // `AssocTable` (including `evaluated_default`) in place.
+                        continue;
+                    }
+                    // Clear the cloned slot on `new_handle` before `copy_assoc_entries`
+                    // runs `assoc_clear`, so cloned `Compound` prefixes pointing at
+                    // `src_handle` are never swept from the source object.
+                    if let Some(Some(inst)) = self.heap.get_mut(new_handle)
+                        && let Some((slot, _)) = inst.coll_slot_def(prop)
+                    {
+                        inst.take_assoc_coll(slot);
+                    }
+                }
                 // Preserve row registrations for nested queue/dynamic-array rows before copying.
                 let s_pre = format!("{}[", s_name);
-                let row_metas: Vec<(String, bool, Option<(i64, i64, u32)>)> = self
-                    .signals
-                    .keys_with_elem_prefix(&s_pre)
+                let row_metas: Vec<(String, bool, Option<(i64, i64, u32)>)> = self.sig_keys_with_elem_prefix(&s_pre)
                     .into_iter()
                     .filter_map(|k| {
                         let rest = &k[s_pre.len()..];
@@ -264,8 +339,8 @@ impl Simulator {
                         let srow = format!("{s_pre}{row}");
                         Some((
                             format!("{n_name}[{row}"),
-                            self.module.dynamic_arrays.contains(&srow),
-                            self.module.arrays.get(&srow).copied(),
+                            self.has_dynamic_array(&srow),
+                            self.array_bounds_opt(&srow),
                         ))
                     })
                     .collect();
@@ -288,9 +363,20 @@ impl Simulator {
                 .keys()
                 .chain(cd.array_nd_properties.keys())
             {
+                if self
+                    .heap
+                    .get(new_handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.coll_slot_def(prop))
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Fixed1D { .. }))
+                {
+                    // Slotted 1-D fixed array: `src_inst.clone()` already cloned
+                    // `ObjectCollection::Fixed` (or kept it lazily `Empty`).
+                    continue;
+                }
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
-                if let Some(&t) = self.module.arrays.get(&s_name) {
+                if let Some(t) = self.array_bounds_opt(&s_name) {
                     class_metadata!(self.module.arrays, insert(n_name.clone(), t));
                 }
                 if let Some(&t) = self.module.arrays_2d.get(&s_name) {
@@ -299,17 +385,47 @@ impl Simulator {
                 if let Some(t) = self.module.arrays_nd.get(&s_name).cloned() {
                     class_metadata!(self.module.arrays_nd, insert(n_name.clone(), t));
                 }
-                for k in self.signals.keys_with_elem_prefix(&format!("{}[", s_name)) {
-                    let Some(v) = self.signals.get(&k).cloned() else {
+                for k in self.sig_keys_with_elem_prefix(&format!("{}[", s_name)) {
+                    let Some(v) = self.sig_get(&k).cloned() else {
                         continue;
                     };
                     let nk = format!("{}{}", n_name, &k[s_name.len()..]);
-                    if let Some(&w) = self.widths.get(&k) {
+                    if let Some(w) = self.width_get(&k) {
                         self.widths.insert(nk.clone(), w);
                     }
-                    self.signals.insert(nk, v);
+                    self.sig_insert(nk, v);
                 }
             }
+        }
+        // §8.12: an object's contents include its `rand_mode` and
+        // `constraint_mode` state (§18.6). `rand_mode(0)`/`constraint_mode(0)`
+        // record the disabled member/constraint names keyed by handle, so a
+        // shallow copy must re-key them to the new object's handle.
+        if let Some(disabled) = self.rand_mode_disabled.get(&src_handle).cloned() {
+            self.rand_mode_disabled.insert(new_handle, disabled);
+        }
+        if let Some(disabled) = self.constraint_mode_disabled.get(&src_handle).cloned() {
+            self.constraint_mode_disabled.insert(new_handle, disabled);
+        }
+        // §8.12: instance handles are copied, so a live virtual-interface
+        // binding of the source object is shared by the copy. A declared
+        // `virtual I vi` property binds in `virtual_iface_bindings` keyed by
+        // (handle, prop); a type-parameterized vif property (`T vi` where T
+        // is `virtual I`) binds in `prop_vif_bindings` keyed by handle.
+        // Re-key each binding to the copy's handle so reads/writes through it
+        // resolve to the same interface instance.
+        let src_vifs: Vec<((usize, String), (String, Option<String>))> = self
+            .virtual_iface_bindings
+            .iter_mut()
+            .filter(|((h, _), _)| *h == src_handle)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for ((_, prop), binding) in src_vifs {
+            self.virtual_iface_bindings
+                .insert((new_handle, prop), binding);
+        }
+        if let Some(bindings) = self.prop_vif_bindings.get(&src_handle).cloned() {
+            self.prop_vif_bindings.insert(new_handle, bindings);
         }
         Value::from_u64(new_handle as u64, 32)
     }
@@ -1483,7 +1599,7 @@ impl Simulator {
         }
         // When the ACTIVE specialization DIRECTLY declares `tn`, its sig
         // argument is authoritative over an instance's cached binding. The
-        // cached `this.type_bindings` can be stale for a parameterized type
+        // cached `this.type_bindings()` can be stale for a parameterized type
         // built recursively: constructing `uvm_resource#(T)` inside
         // `uvm_config_db_default_implementation_t#(T=uvm_bitstream_t)` came up
         // with the OUTER instance bound as `T ->
@@ -1528,7 +1644,7 @@ impl Simulator {
                 .heap
                 .get(h)
                 .and_then(|o| o.as_ref())
-                .and_then(|inst| inst.type_bindings.get(tn).cloned())
+                .and_then(|inst| inst.type_bindings().get(tn).cloned())
             {
                 return Some(c);
             }
@@ -2472,8 +2588,8 @@ impl Simulator {
             .get(h)
             .and_then(|o| o.as_ref())?
             .class_name
-            .clone();
-        let mut cur = self.module.classes.get(&class_name).cloned();
+            .as_str();
+        let mut cur = self.module.classes.get(class_name).cloned();
         while let Some(c) = cur {
             if let Some(ta) = c.property_type_args.get(prop_name) {
                 return Some(ta.clone());
@@ -2560,7 +2676,7 @@ impl Simulator {
         if owner == 0 {
             return None;
         }
-        let mut cur = Some(self.heap.get(owner)?.as_ref()?.class_name.clone());
+        let mut cur = Some(self.heap.get(owner)?.as_ref()?.class_name.to_string());
         for _ in 0..64 {
             let cn = cur?;
             let cd = self.module.classes.get(&cn)?;
@@ -2615,10 +2731,10 @@ impl Simulator {
             .get(h)
             .and_then(|o| o.as_ref())?
             .class_name
-            .clone();
+            .as_str();
         let mut cur = Some(this_cn);
         while let Some(cn) = cur {
-            let cd = self.module.classes.get(&cn)?;
+            let cd = self.module.classes.get(cn)?;
             if let Some(prop) = cd.properties.get(&leaf) {
                 if let Some(raw) = &prop.type_name {
                     // `raw` is the declared type name. If it is a typedef
@@ -2630,7 +2746,7 @@ impl Simulator {
                 }
                 return None;
             }
-            cur = cd.extends.clone();
+            cur = cd.extends.as_deref();
         }
         None
     }
@@ -2663,10 +2779,10 @@ impl Simulator {
             return None;
         }
         let inst = self.heap.get(h)?.as_ref()?;
-        if inst.spec.is_none() && inst.type_bindings.is_empty() {
+        if inst.spec().is_none() && inst.type_bindings().is_empty() {
             return None;
         }
-        let (cls, spec) = (inst.class_name.clone(), inst.spec.clone());
+        let (cls, spec) = (inst.class_name.to_string(), inst.spec().cloned());
         // The class in `obj`'s chain that declares `m`, and its declared type.
         let mut cur = Some(cls.as_str());
         let mut decl = None;
@@ -2743,9 +2859,8 @@ impl Simulator {
                     names.push(n.clone());
                 }
                 if let Some(v) = instance.and_then(|inst| {
-                    inst.properties
-                        .get(&format!("{}::{}", cd.name, n))
-                        .or_else(|| inst.properties.get(n))
+                    inst.read_prop(&format!("{}::{}", cd.name, n))
+                        .or_else(|| inst.read_prop(n))
                 }) {
                     map.entry(n.clone()).or_insert_with(|| v.clone());
                 }
@@ -2785,7 +2900,7 @@ impl Simulator {
         let mut frame = self.take_pooled_frame();
         for c in chain {
             for (pn, _) in &c.param_defaults {
-                if let Some(v) = instance.properties.get(pn) {
+                if let Some(v) = instance.get_unslotted_prop(pn) {
                     frame.entry(pn.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -2876,7 +2991,7 @@ impl Simulator {
                     )
                 }
             } else {
-                let v = inst.properties.get(p)?;
+                let v = inst.get_unslotted_prop(p)?;
                 if v.has_xz() {
                     return None;
                 }
@@ -3050,14 +3165,7 @@ impl Simulator {
             .as_deref()
             .or(spec_entry.as_deref())
             .unwrap_or(class_def);
-        let handle = self.heap.len();
-        let mut instance = ClassInstance {
-            class_name: class_def.name.clone(),
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
-            spec: None,
-            creation_scope: self.active_instance_scope(),
-        };
+        let handle = self.heap.reserve();
         // §8.25: map the specialization's `#(...)` args onto the leaf
         // class's parameters BY NAME (type and value params interleave in
         // `param_order`), so value-parameter overrides land on the right
@@ -3116,6 +3224,11 @@ impl Simulator {
                 owned_chain = chain;
                 &owned_chain
             };
+        let inst_name = match tpl.as_ref() {
+            Some(t) => t.layout.class_name.clone(),
+            None => ClassName::new(&class_def.name),
+        };
+        let mut instance = ClassInstance::shell(inst_name, self.active_instance_scope());
         let chain_has_params = match tpl.as_ref() {
             Some(t) => t.has_value_params,
             None => classes_to_init.iter().any(|c| !c.param_defaults.is_empty()),
@@ -3229,17 +3342,29 @@ impl Simulator {
                         binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
                     } else if let Some(v) = leaf_params.get(frag) {
                         binds.insert(pname.clone(), v.clone());
-                    } else if child.extends_args.len() == child.extends_type_args.len() {
-                        // EXPRESSION arg (`extends Base#(N * 3)`): the
-                        // textual fragment is neither a literal nor a bare
-                        // leaf param — evaluate the parsed extends
-                        // expression against the leaf's bindings. (Guarded
-                        // on 1:1 alignment with the textual list, since
-                        // extends_args filters non-expression items.)
-                        if let Some(e) = child.extends_args.get(i) {
-                            if let Some(v) =
-                                crate::elaborate::const_eval_i64_with_params(e, Some(&leaf_params))
-                            {
+                    } else {
+                        // EXPRESSION arg (`extends Base#(N * 3)` or, mixed
+                        // with type args, `extends Stack#(logic[W-1:0], W*2)`):
+                        // the textual fragment is neither a literal nor a bare
+                        // leaf param — evaluate the parsed extends expression
+                        // against the leaf's bindings. `extends_args` is 1:1
+                        // only when every argument is an expression (the type
+                        // args it filters are dropped); `extends_param_values`
+                        // keeps every `ParamValue::Expr` positionally, so use
+                        // it as the longer alignment source.
+                        let expr = if child.extends_args.len() == child.extends_type_args.len() {
+                            child.extends_args.get(i)
+                        } else {
+                            child.extends_param_values.get(i).and_then(|pv| match pv {
+                                crate::ast::decl::ParamValue::Expr(e) => Some(e),
+                                crate::ast::decl::ParamValue::Type(_) => None,
+                            })
+                        };
+                        if let Some(e) = expr {
+                            if let Some(v) = crate::elaborate::const_eval_i64_with_params(
+                                e,
+                                Some(&leaf_params),
+                            ) {
                                 binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
                             }
                         }
@@ -3282,7 +3407,16 @@ impl Simulator {
             // The object is not on the heap yet, so no parked waiter reads
             // these properties: seeding them notes no name.
             if t.property_seed_keys.is_none() {
-                instance.properties = PropMap(t.base_props.clone());
+                // Attach the shared layout and seed `fields` directly from
+                // `t.layout.defaults` without cloning `t.base_props` into
+                // `instance.properties`.
+                instance.layout = Some(std::rc::Rc::clone(&t.layout));
+                instance.fields = t.layout.defaults.clone().into_boxed_slice();
+                debug_assert_eq!(
+                    instance.fields.len(),
+                    t.layout.keys.len(),
+                    "ClassLayout fields/keys length mismatch"
+                );
             }
         }
         for (ci, cdef) in classes_to_init
@@ -3296,9 +3430,7 @@ impl Simulator {
             if let Some(t) = tpl.as_ref() {
                 if let Some(keys) = &t.property_seed_keys {
                     for key in &keys[ci] {
-                        instance
-                            .properties
-                            .insert(key.clone(), t.base_props[key].clone());
+                        instance.insert_unslotted_prop(key.clone(), t.base_props[key].clone());
                     }
                 }
             } else {
@@ -3346,10 +3478,10 @@ impl Simulator {
                     if seed & SEED_X != 0 {
                         let mut v = Value::new(prop_sig.width.max(1));
                         v.is_signed = prop_sig.is_signed;
-                        instance.properties.insert(key, v);
+                        instance.write_prop(&key, v);
                         continue;
                     }
-                    instance.properties.insert(key, prop_sig.value.to_value());
+                    instance.write_prop(&key, prop_sig.value.to_value());
                 }
             }
             // Bind class VALUE parameters (§8.25): each parameter gets the
@@ -3373,8 +3505,13 @@ impl Simulator {
                     && arg_map.get(pname).is_none()
                     && let Some(v) = self.resolve_value_param_from_spec(pname)
                 {
-                    let v = self.fit_class_value_param(cdef, pname, v, Some(&instance.properties));
-                    instance.properties.insert(pname.clone(), v);
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
+                    instance.insert_unslotted_prop(pname.clone(), v);
                     continue;
                 }
                 // An ancestor's parameter supplied by the `extends B#(..)`
@@ -3388,9 +3525,9 @@ impl Simulator {
                             cdef,
                             pname,
                             v.clone(),
-                            Some(&instance.properties),
+                            instance.unslotted_props_map(),
                         );
-                        instance.properties.insert(pname.clone(), v);
+                        instance.insert_unslotted_prop(pname.clone(), v);
                         continue;
                     }
                 }
@@ -3407,8 +3544,13 @@ impl Simulator {
                     } else {
                         self.eval_expr(a)
                     };
-                    let v = self.fit_class_value_param(cdef, pname, v, Some(&instance.properties));
-                    instance.properties.insert(pname.clone(), v);
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
+                    instance.insert_unslotted_prop(pname.clone(), v);
                 } else if let Some(e) = pdefault {
                     let v = if matches!(e.kind, ExprKind::Number(_) | ExprKind::StringLiteral(_)) {
                         self.eval_expr(e)
@@ -3420,8 +3562,13 @@ impl Simulator {
                             &computed_spec,
                         )
                     };
-                    let v = self.fit_class_value_param(cdef, pname, v, Some(&instance.properties));
-                    instance.properties.insert(pname.clone(), v);
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
+                    instance.insert_unslotted_prop(pname.clone(), v);
                 }
             }
         }
@@ -3456,17 +3603,11 @@ impl Simulator {
                     else {
                         continue;
                     };
-                    if let Some(v) = instance.properties.get_mut(prop) {
-                        if !v.is_real && v.width != w {
-                            *v = v.clone().resize(w);
-                        }
-                    } else if let Some(v) =
-                        instance.properties.get_mut(&format!("{}::{}", cdef.name, prop))
-                    {
-                        if !v.is_real && v.width != w {
-                            *v = v.clone().resize(w);
-                        }
-                    }
+                    // Resize the property's packed width in `fields[slot]` (or
+                    // the unslotted side map) once the specialization's value
+                    // parameters are known.
+                    instance.resize_prop(prop, w);
+                    instance.resize_prop(&format!("{}::{}", cdef.name, prop), w);
                 }
             }
         }
@@ -3477,6 +3618,16 @@ impl Simulator {
         for (ci, cdef) in classes_to_init.iter().enumerate() {
             for (prop, &is_str) in &cdef.assoc_properties {
                 if hidden_collections.contains(prop.as_str()) {
+                    continue;
+                }
+                if instance
+                    .coll_slot_def(prop)
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Assoc { .. }))
+                {
+                    // Slotted per-object associative array: metadata lives on
+                    // `ClassLayout::coll_slots` and entries live lazily inside
+                    // `ClassInstance::collections`, so `new()` does zero global
+                    // map inserts.
                     continue;
                 }
                 class_metadata!(
@@ -3506,6 +3657,18 @@ impl Simulator {
                 if hidden_collections.contains(prop.as_str()) {
                     continue;
                 }
+                if instance.coll_slot_def(prop).is_some_and(|(_, d)| {
+                    matches!(
+                        d.kind,
+                        CollSlotKind::Queue { .. } | CollSlotKind::DynArray { .. }
+                    )
+                }) {
+                    // Slotted plain 1-D queue / dynamic array: metadata lives on
+                    // `ClassLayout::coll_slots` and elements live lazily in
+                    // `ClassInstance::collections`, so `new()` does zero global
+                    // map or signal inserts.
+                    continue;
+                }
                 let width = if scan_prop_widths {
                     self.resolve_prop_packed_width(cdef, prop, &instance, &mut cdef_params[ci])
                         .unwrap_or(width)
@@ -3530,7 +3693,7 @@ impl Simulator {
                     // are read from the instance being built.
                     let mut overrides: HashMap<String, Value> = HashMap::default();
                     for (pn, _) in &cdef.param_defaults {
-                        if let Some(v) = instance.properties.get(pn) {
+                        if let Some(v) = instance.get_unslotted_prop(pn) {
                             overrides.insert(pn.clone(), v.clone());
                         }
                     }
@@ -3547,7 +3710,7 @@ impl Simulator {
                             if let Some(value) = ancestor_value_args
                                 .get(&cdef.name)
                                 .and_then(|args| args.get(name))
-                                .or_else(|| instance.properties.get(name))
+                                .or_else(|| instance.get_unslotted_prop(name))
                             {
                                 bindings.insert(name.clone(), value.clone());
                             }
@@ -3573,6 +3736,15 @@ impl Simulator {
             // element to 0 so index reads / foreach see a populated range.
             for (prop, &(lo, hi, width)) in &cdef.array_properties {
                 if hidden_collections.contains(prop.as_str()) {
+                    continue;
+                }
+                if instance
+                    .coll_slot_def(prop)
+                    .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Fixed1D { .. }))
+                {
+                    // Slotted plain 1-D fixed array: bounds and default fill live
+                    // on `ClassLayout::coll_slots` and element storage allocates
+                    // lazily on first write, so `new()` does zero allocations.
                     continue;
                 }
                 let width = if scan_prop_widths {
@@ -3628,13 +3800,13 @@ impl Simulator {
                             &mut cells,
                         );
                         for (k, v) in cells {
-                            instance.properties.insert(k, v);
+                            instance.insert_unslotted_prop(k, v);
                         }
                     }
                     if !shared_width {
                         self.widths.insert(elem.clone(), width);
                     }
-                    self.signals.insert(elem.clone(), fill.clone());
+                    self.sig_insert(elem.clone(), fill.clone());
                 }
             }
             // Per-instance MULTI-dim fixed array members (`test_t foo[0:3][0:7]`):
@@ -3686,11 +3858,11 @@ impl Simulator {
                             let cell = format!("{}{}", prop, &name[scoped.len()..]);
                             self.struct_leaf_plain_defaults(&cell, su, 0, &mut cells);
                             for (k, v) in cells {
-                                instance.properties.insert(k, v);
+                                instance.insert_unslotted_prop(k, v);
                             }
                         }
                         self.widths.insert(name.clone(), width);
-                        self.signals.insert(name, fill.clone());
+                        self.sig_insert(name, fill.clone());
                         let mut k = shape.len();
                         loop {
                             if k == 0 {
@@ -3811,7 +3983,7 @@ impl Simulator {
                             arg_map
                                 .get(dflt)
                                 .and_then(Self::leaf_ident_name)
-                                .or_else(|| instance.type_bindings.get(dflt).cloned())
+                                .or_else(|| instance.type_bindings().get(dflt).cloned())
                                 .or_else(|| self.resolve_type_param_binding(dflt))
                                 .unwrap_or_else(|| dflt.to_string())
                         } else {
@@ -3823,7 +3995,7 @@ impl Simulator {
                 }
             }
             if let Some(resolved) = bound {
-                instance.type_bindings.insert(tp_name.clone(), resolved);
+                instance.type_bindings_mut().insert(tp_name.clone(), resolved);
             }
         }
         // Capture the active specialization on the instance when it targets
@@ -3840,19 +4012,19 @@ impl Simulator {
                 .next()
                 .unwrap_or(&class_name_owned);
             if active_targets_leaf || b == c_base {
-                instance.spec = Some((c_base.to_string(), sig.clone()));
+                instance.set_spec(Some((c_base.to_string(), sig.clone())));
             } else if self.class_extends(b, c_base) {
                 if let Some(anc_sig) = self.ancestor_spec(b, sig, c_base) {
                     let anc_sig = self.canonicalize_spec_sig(c_base, &anc_sig);
-                    instance.spec = Some((c_base.to_string(), anc_sig));
+                    instance.set_spec(Some((c_base.to_string(), anc_sig)));
                 }
             }
         }
         // §8.25: retain typed defaults before parameter fields initialize.
-        if caller_spec.is_some() && instance.spec.is_none() {
-            instance.spec = computed_spec.clone();
+        if caller_spec.is_some() && instance.spec().is_none() {
+            instance.set_spec(computed_spec.clone());
         }
-        self.heap.push(Some(Box::new(instance)));
+        self.heap.place(handle, Some(Box::new(instance)));
         // §8.25 / §6.20.2: the ELEMENT width of a fixed-array or queue member
         // follows this specialization too (`bit [W-1:0] a[2]`, `T q[$]`).
         // The per-instance storage registered above used the class table's
@@ -3910,7 +4082,7 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .and_then(|i| i.type_bindings.get(raw).cloned())
+                    .and_then(|i| i.type_bindings().get(raw).cloned())
                     .unwrap_or_else(|| raw.to_string());
                 let w = self
                     .module
@@ -3937,7 +4109,7 @@ impl Simulator {
         if let Some(t) = tpl.as_ref().filter(|t| !t.struct_cells.is_empty()) {
             if let Some(Some(inst)) = self.heap.get_mut(handle) {
                 for (key, v) in &t.struct_cells {
-                    inst.properties.insert(key.clone(), v.clone());
+                    inst.insert_unslotted_prop(key.clone(), v.clone());
                 }
             }
         }
@@ -3990,7 +4162,7 @@ impl Simulator {
                 let signed = self.type_is_signed_concrete(&mdt);
                 let v = Self::fit_local_decl_init(raw, w, &mdt, two_state, is_real, signed);
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
-                    inst.properties.insert(key, v);
+                    inst.insert_unslotted_prop(key, v);
                 }
             }
         }
@@ -4182,12 +4354,27 @@ impl Simulator {
         None
     }
 
+    pub(super) fn exec_method_call_with_static(
+        &mut self,
+        handle: usize,
+        method_name: &str,
+        args: &[Expression],
+        static_class: Option<&str>,
+    ) -> Value {
+        let prev = self.pending_call_static_class.take();
+        self.pending_call_static_class = static_class.map(str::to_string);
+        let res = self.exec_method_call(handle, method_name, args);
+        self.pending_call_static_class = prev;
+        res
+    }
+
     pub(super) fn exec_method_call(
         &mut self,
         handle: usize,
         method_name: &str,
         args: &[Expression],
     ) -> Value {
+        let call_static_class = self.pending_call_static_class.take();
         // Ctor-time binding: a call on the object UNDER CONSTRUCTION starts
         // its search at the constructing class, not the runtime leaf.
         if method_name != "new" {
@@ -4288,6 +4475,27 @@ impl Simulator {
             let r = self.exec_randomize(handle);
             self.randomize_subset = saved;
             return r;
+        }
+
+        // Built-in weak_reference#(T) methods (§8.30)
+        if self.weak_references.contains_key(&handle) {
+            match method_name {
+                "get" => return self.weak_ref_get(handle),
+                "clear" => {
+                    self.weak_ref_clear(handle);
+                    return Value::zero(32);
+                }
+                "get_id" => return self.weak_ref_get_id(args.first()),
+                _ => {}
+            }
+        }
+        if handle == 0
+            && method_name == "get_id"
+            && call_static_class
+                .as_deref()
+                .is_some_and(|c| self.builtin_container_kind(c) == Some("weak_reference"))
+        {
+            return self.weak_ref_get_id(args.first());
         }
 
         // Built-in mailbox / semaphore methods
@@ -4434,7 +4642,7 @@ impl Simulator {
             }
         }
         let class_name = if let Some(Some(inst)) = self.heap.get(handle) {
-            inst.class_name.clone()
+            inst.class_name.to_string()
         } else {
             // §8.4: calling a method through a null handle dereferences
             // null; the reference simulator reports it and aborts. This
@@ -4465,7 +4673,11 @@ impl Simulator {
                 return res;
             }
         }
-        if args.len() <= 1 && !self.compiled_method_plans.is_empty() && compiled_methods_enabled() {
+        if args.len() <= 1
+            && self.pending_vm_value_args.is_none()
+            && !self.compiled_method_plans.is_empty()
+            && compiled_methods_enabled()
+        {
             if let Some(md) = self.method_defining_class(&class_name, method_name) {
                 let spec_id = self.instance_spec_id(handle);
                 if let Some(entry) =
@@ -4477,7 +4689,7 @@ impl Simulator {
                                 .heap
                                 .get(handle)
                                 .and_then(|o| o.as_ref())
-                                .and_then(|inst| inst.properties.get(field.as_ref()))
+                                .and_then(|inst| inst.read_prop(field.as_ref()))
                                 .cloned()
                                 .unwrap_or_else(|| Value::zero(1));
                             let mut result = value;
@@ -4505,7 +4717,7 @@ impl Simulator {
                                 self.fit_class_prop(handle, field.as_ref(), &v)
                             };
                             if let Some(o) = self.heap.get_mut(handle).and_then(|o| o.as_mut()) {
-                                o.properties.insert(field.to_string(), fitted);
+                                o.write_prop(field.as_ref(), fitted);
                             }
                             return Value::zero(32);
                         }
@@ -4514,6 +4726,7 @@ impl Simulator {
                 }
             }
         }
+        self.pending_call_static_class = call_static_class;
         self.exec_method_in_class_hierarchy(handle, &class_name, method_name, args)
     }
 }

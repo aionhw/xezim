@@ -697,18 +697,15 @@ impl Simulator {
         if let Some(d) = self.module.unpacked_decl_dims.get(base) {
             return d.iter().map(|&(l, r)| TnDim::Fixed(l, r)).collect();
         }
-        if self.module.queue_vars.contains(base) {
+        if self.has_queue_var(base) {
             return vec![TnDim::Queue(
-                self.module
-                    .queue_max_sizes
-                    .get(base)
-                    .map(|n| i64::from(*n) - 1),
+                self.queue_max_size_for(base).map(|n| i64::from(n) - 1),
             )];
         }
-        if self.module.dynamic_arrays.contains(base) {
+        if self.has_dynamic_array(base) {
             return vec![TnDim::Unsized];
         }
-        if let Some(&string_keyed) = self.module.associative_arrays.get(base) {
+        if let Some(string_keyed) = self.assoc_string_keyed_opt(base) {
             let key = if string_keyed {
                 "string".to_string()
             } else {

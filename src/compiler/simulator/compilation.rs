@@ -638,8 +638,8 @@ impl Simulator {
                 self.widths.insert(elem.clone(), width);
                 // `insert` (not the map's `entry`) keeps the element index
                 // of `SignalMap` exact.
-                if !self.signals.contains_key(&elem) {
-                    self.signals.insert(elem, default.clone());
+                if !self.sig_contains_key(&elem) {
+                    self.sig_insert(elem, default.clone());
                 }
             }
             self.seed_static_struct_array_leaves(&cls, &name, lo, hi);

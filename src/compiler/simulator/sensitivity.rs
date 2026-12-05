@@ -2726,9 +2726,9 @@ impl Simulator {
                 let name = Self::resolve_hier_name_static(hier, &self.module);
                 let scoped = scope_hint.map(|sc| format!("{sc}.{name}"));
                 let unpacked = |name: &str| {
-                    self.module.arrays.contains_key(name)
-                        || self.module.dynamic_arrays.contains(name)
-                        || self.module.associative_arrays.contains_key(name)
+                    self.has_array_entry(name)
+                        || self.has_dynamic_array(name)
+                        || self.has_assoc_entry(name)
                 };
                 if unpacked(&name) || scoped.as_deref().is_some_and(unpacked) {
                     return None;
@@ -3409,13 +3409,49 @@ impl Simulator {
             .is_some_and(|class| self.module.classes.contains_key(&class))
     }
 
-    /// §9.4.2: a signal-only waiter cannot follow a selected handle's property.
+    fn event_is_class_scoped_static(&self, e: &Expression) -> bool {
+        let e = Self::peel_parens(e);
+        match &e.kind {
+            ExprKind::MemberAccess { expr: base, .. } => {
+                if let ExprKind::Ident(h) = &Self::peel_parens(base).kind
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && self.module.classes.contains_key(&h.path[0].name.name)
+                {
+                    return true;
+                }
+                if let Some(cls) = Self::expr_scoped_chain_key(base)
+                    && self.module.classes.contains_key(&cls)
+                {
+                    return true;
+                }
+                false
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                self.module.classes.contains_key(&h.path[0].name.name)
+                    || {
+                        let resolved = self.resolve_hier_name(h);
+                        let prefix = resolved.split('.').next().unwrap_or("");
+                        let cls_part = prefix.split("::").next().unwrap_or("");
+                        (!cls_part.is_empty() && self.module.classes.contains_key(cls_part))
+                            || resolved
+                                .rsplit_once("::")
+                                .is_some_and(|(cls, _)| self.module.classes.contains_key(cls))
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    /// §9.4.2: a signal-only waiter cannot follow a selected handle's property
+    /// or a class-scoped static event (`@(Class::static_ev)`).
     pub(super) fn event_needs_indexed_class_waiter(&self, event: &EventControl) -> bool {
         if self.module.classes.is_empty() {
             return false;
         }
         let selected = |expr: &Expression| {
-            Self::event_expr_needs_value_wait(expr) && self.event_member_of_class_handle(expr)
+            (Self::event_expr_needs_value_wait(expr) && self.event_member_of_class_handle(expr))
+                || self.event_is_class_scoped_static(expr)
         };
         match event {
             EventControl::EventExpr(terms) => terms.iter().any(|term| selected(&term.expr)),
@@ -3666,9 +3702,9 @@ impl Simulator {
     }
 
     fn event_struct_collection(&self, name: &str) -> bool {
-        self.module.dynamic_arrays.contains(name)
-            || self.module.queue_vars.contains(name)
-            || self.module.associative_arrays.contains_key(name)
+        self.has_dynamic_array(name)
+            || self.has_queue_var(name)
+            || self.has_assoc_entry(name)
     }
 
     /// §11.2.1: every value operand of a fixed element index must be constant.
@@ -3985,7 +4021,7 @@ impl Simulator {
                             // literal index resolves here; a variable index
                             // keeps the old base-name behavior.
                             let bn = self.resolve_hier_name(bh);
-                            if self.module.arrays.contains_key(&*bn) {
+                            if self.has_array_entry(&*bn) {
                                 out.push(Sensitivity {
                                     signal_name: format!("{}[{}]", bn, value.replace('_', "")),
                                     edge,
@@ -4120,7 +4156,7 @@ impl Simulator {
                         // snitch driver stall: every wait degenerated to a
                         // same-time yield and the run never left time 0).
                         if !self.signal_name_to_id.contains_key(sig.as_ref())
-                            && !self.signals.contains_key(&*sig)
+                            && !self.sig_contains_key(&*sig)
                         {
                             let raw = segs.join(".");
                             if let Some(resolved) = self.resolve_sens_name_via_handles(&raw) {
@@ -4145,7 +4181,7 @@ impl Simulator {
                         // the armed snapshot (the non-trivial-expression
                         // machinery).
                         if !self.signal_name_to_id.contains_key(sig.as_ref())
-                            && !self.signals.contains_key(&*sig)
+                            && !self.sig_contains_key(&*sig)
                         {
                             if let Some((base, _off, _w)) = self.packed_leaf_of_hier(&sig) {
                                 out.push(Sensitivity {
@@ -5101,9 +5137,9 @@ impl Simulator {
     /// Number of unpacked dimensions of the array named `bn` (0 when it is
     /// not a fixed-size unpacked array: a vector, a collection, unknown).
     pub(super) fn unpacked_dims_of(&self, bn: &str) -> usize {
-        if self.module.queue_vars.contains(bn)
-            || self.module.dynamic_arrays.contains(bn)
-            || self.module.associative_arrays.contains_key(bn)
+        if self.has_queue_var(bn)
+            || self.has_dynamic_array(bn)
+            || self.has_assoc_entry(bn)
         {
             return 0;
         }
@@ -5113,7 +5149,7 @@ impl Simulator {
         if self.module.arrays_2d.contains_key(bn) {
             return 2;
         }
-        if self.module.arrays.contains_key(bn) || self.array_first_id.contains_key(bn) {
+        if self.has_array_entry(bn) || self.array_first_id.contains_key(bn) {
             return 1;
         }
         0
@@ -5553,7 +5589,7 @@ impl Simulator {
                 .get(h)
                 .and_then(|o| o.as_ref())?
                 .class_name
-                .clone(),
+                .to_string(),
             None => self.class_context_stack.last().cloned().flatten()?,
         };
         if !Self::cond_triggered_monotone(cond)
@@ -5628,7 +5664,7 @@ impl Simulator {
             self.heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.properties.contains_key(n))
+                .is_some_and(|i| i.contains_prop(n))
                 || self.class_prop_type_name(this_h, n).is_some()
                 || self.static_prop_key(this_cls, n).is_some()
         };
@@ -5652,7 +5688,7 @@ impl Simulator {
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.properties.contains_key(n))
+                    .is_some_and(|i| i.contains_prop(n))
         };
         // `ev.triggered` re-checks on every trigger (`note_event_trigger`)
         // and on writes to the names reaching the event.

@@ -57,10 +57,12 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::mixed_local_two_state, ::tagged_union_strings, ::packed_seg_deps / ::packed_seg_dirty /
 // ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
 // §38.34: Simulator::vpi_puts and ::vpi_put_seq, the pending delayed VPI puts.
+// §8.3–§8.12: ClassInstance serializes slotted fields and per-object collections directly.
 // §23.6 (#1745): FormalMetaParts::struct_members saves a procedure's ordered struct-member names.
 // §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
 // §7.2, §12.7.3 (#1814, #1815, #1816): ClassMemberNames::struct_members.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2d";
+// §8.30: Simulator::weak_references, ::weak_ref_by_referent, ::weak_ref_ids, ::next_weak_ref_id.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2e";
 
 #[derive(Default)]
 struct Session {
@@ -881,6 +883,49 @@ impl Simulator {
         refill_in_place(&mut self.signal_inline_bits, kept, "signal_inline_bits")
     }
 
+    /// Reattach `ClassLayout` to every restored live class instance that was
+    /// built from an `InstTemplate`, restoring slot-indexed `fields` and
+    /// `collections` access without touching `properties`.
+    fn reattach_class_layouts(&mut self) {
+        let len = self.heap.len();
+        for handle in 0..len {
+            let Some((cn, fields_len, colls_len)) =
+                self.heap.get(handle).and_then(|o| o.as_deref()).map(|i| {
+                    (
+                        i.class_name.to_string(),
+                        i.fields.len(),
+                        i.collections.as_deref().map(Vec::len),
+                    )
+                })
+            else {
+                continue;
+            };
+            let mut chain: Vec<Arc<crate::compiler::elaborate::ElaboratedClass>> = Vec::new();
+            let mut cur: Option<&str> = Some(cn.as_str());
+            while let Some(name) = cur {
+                if chain.len() >= 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(name) else {
+                    break;
+                };
+                chain.push(Arc::clone(cd));
+                cur = cd.extends.as_deref();
+            }
+            if chain.is_empty() {
+                continue;
+            }
+            let tpl = self.inst_template(&chain);
+            if tpl.property_seed_keys.is_none()
+                && fields_len == tpl.layout.keys.len()
+                && colls_len.is_none_or(|n| n == tpl.layout.coll_slots.len())
+                && let Some(Some(inst)) = self.heap.get_mut(handle)
+            {
+                inst.layout = Some(std::rc::Rc::clone(&tpl.layout));
+            }
+        }
+    }
+
     /// Write a checkpoint of the state at the end of the current slot.
     pub(super) fn checkpoint_save(&mut self, path: &str) -> Result<(), String> {
         use std::io::Write as _;
@@ -1010,6 +1055,8 @@ impl Simulator {
                 .map_err(|_| "static_local_first: wrong length".to_string())?;
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             keep_shared(&mut self.module.classes, dec(&b)?);
+            self.reattach_class_layouts();
+            self.class_gc_coll_elems = 0;
             let (_, b) = fields.pop_front().ok_or("the checkpoint ends early")?;
             let toggle: Option<code_cov::Toggle> = dec(&b)?;
             if let Some(cov) = self.code_cov.as_mut() {
@@ -1550,6 +1597,7 @@ checkpoint_state!(
     next_event_obj_id,
     next_pid,
     next_sync_wake,
+    next_weak_ref_id,
     nonstatic_scope_reported,
     nonvirtual_target_cache,
     null_call_reported,
@@ -1795,6 +1843,9 @@ checkpoint_state!(
     warned_assoc_index,
     warned_delay_spikes,
     warned_system_tasks,
+    weak_ref_by_referent,
+    weak_ref_ids,
+    weak_references,
     widths,
     module.array_elem_class,
     module.arrays,

@@ -225,7 +225,7 @@ impl Simulator {
             }
         } else if !self.in_process_block_scope()
             || self.signal_name_to_id.contains_key(name)
-            || !(self.signals.contains_key(name) || self.module.arrays.contains_key(name))
+            || !(self.sig_contains_key(name) || self.has_array_entry(name))
         {
             // Inside a subroutine every local is in its frame: a name
             // outside it is a class property or a module variable. (A

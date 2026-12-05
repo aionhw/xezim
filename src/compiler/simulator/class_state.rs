@@ -19,11 +19,6 @@ impl PropMap {
         note_store_write(name_bit(k));
         self.0.get_mut(k)
     }
-    #[inline]
-    pub(super) fn remove(&mut self, k: &str) -> Option<Value> {
-        note_store_write(name_bit(k));
-        self.0.remove(k)
-    }
 }
 
 /// Class static properties (`Class::prop` keys), noted like `PropMap`.
@@ -206,32 +201,231 @@ pub(super) struct ClassPackedLayouts {
     pub(super) variants: Vec<(Vec<(String, Value)>, Rc<PackedAggregateLayout>)>,
 }
 
+/// Dense identifier assigned per `ClassLayout` when elaborated/instantiated.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize,
+    serde::Deserialize,
+)]
+pub(super) struct ClassId(pub(super) u32);
+
+/// Interned, reference-counted class name (16 B inline, zero heap allocation
+/// on `new()` via `Rc::clone` from `ClassLayout`).
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct ClassName(std::rc::Rc<str>);
+
+impl ClassName {
+    #[inline]
+    pub(super) fn new(s: &str) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+
+    #[inline]
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for ClassName {
+    fn default() -> Self {
+        Self(std::rc::Rc::from(""))
+    }
+}
+
+impl std::ops::Deref for ClassName {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for ClassName {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<str> for ClassName {
+    #[inline]
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ClassName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::fmt::Debug for ClassName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl From<String> for ClassName {
+    #[inline]
+    fn from(s: String) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+}
+
+impl From<&str> for ClassName {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self(std::rc::Rc::from(s))
+    }
+}
+
+impl PartialEq<str> for ClassName {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        &*self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ClassName {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+
+impl PartialEq<String> for ClassName {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        &*self.0 == other.as_str()
+    }
+}
+
+impl PartialEq<ClassName> for String {
+    #[inline]
+    fn eq(&self, other: &ClassName) -> bool {
+        self.as_str() == &*other.0
+    }
+}
+
+impl PartialEq<ClassName> for &str {
+    #[inline]
+    fn eq(&self, other: &ClassName) -> bool {
+        *self == &*other.0
+    }
+}
+
+impl serde::Serialize for ClassName {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ClassName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        Ok(Self(std::rc::Rc::from(s)))
+    }
+}
+
+static EMPTY_TYPE_BINDINGS: std::sync::LazyLock<HashMap<String, String>> =
+    std::sync::LazyLock::new(HashMap::default);
+
+/// Cold per-instance metadata boxed out of `ClassInstance` so ordinary
+/// unspecialized top-scope objects pay zero inline bytes or heap allocations
+/// when empty.
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassInstanceExtra {
+    /// Maps a class TYPE-parameter name (e.g. `T` in `class Mk #(type T=Base)`)
+    /// to the concrete class name it was specialized with (e.g. `Base`).
+    pub(super) type_bindings: HashMap<String, String>,
+    /// Active specialization (`(base_class, sig)`) captured for virtual
+    /// method dispatch on parameterized instances.
+    pub(super) spec: Option<(String, String)>,
+    /// §23.8 / §23.10.1: instance scope whose process ran `new()`, empty at
+    /// top scope.
+    pub(super) creation_scope: String,
+}
+
+impl ClassInstanceExtra {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.type_bindings.is_empty() && self.spec.is_none() && self.creation_scope.is_empty()
+    }
+}
+
+/// Declared metadata for a per-object collection slot on [`ClassLayout`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum CollSlotKind {
+    /// Per-instance associative array (`T aa[K]`).
+    Assoc {
+        is_string_key: bool,
+    },
+    /// Plain 1-D queue (`T q[$]` or `T q[$:max]`).
+    Queue {
+        elem_width: u32,
+        max_size: Option<usize>,
+        is_signed: bool,
+    },
+    /// Plain 1-D dynamic array (`T da[]`).
+    DynArray {
+        elem_width: u32,
+        is_signed: bool,
+    },
+    /// Plain 1-D fixed-size unpacked array (`T arr[lo:hi]`).
+    Fixed1D {
+        lo: i64,
+        hi: i64,
+        elem_width: u32,
+        fill: Value,
+    },
+}
+
+/// One collection member assigned a dense `u16` slot in [`ClassLayout::coll_slots`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CollSlotDef {
+    pub(super) name: String,
+    pub(super) kind: CollSlotKind,
+}
+
+/// Per-object storage for one slotted class collection member.
+/// Untouched collections stay [`ObjectCollection::Empty`] (and the owning
+/// `ClassInstance::collections` box stays `None` until first write, so `new()`
+/// allocates nothing for collections).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) enum ObjectCollection {
+    #[default]
+    Empty,
+    Assoc(Box<super::assoc_store::AssocTable>),
+    Seq(VecDeque<Value>),
+    Fixed {
+        lo: i64,
+        elems: Box<[Value]>,
+    },
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
-    pub(super) class_name: String,
-    pub(super) properties: PropMap,
-    /// Maps a class TYPE-parameter name (e.g. `T` in
-    /// `class Mk #(type T=Base)`) to the concrete class name it was
-    /// specialized with (e.g. `Base`). Populated by
-    /// `instantiate_class_with_type_args`. Used so an unqualified `obj = new()`
-    /// unqualified `obj = new()` whose declared type is a type parameter
-    /// constructs the bound concrete class (running its real `new`). Empty
-    /// for classes without type parameters / non-specialized instances.
-    pub(super) type_bindings: HashMap<String, String>,
-    /// The active specialization (`(base_class, sig)`) the instance was
-    /// constructed under, captured so a later VIRTUAL method call on the
-    /// instance can restore it (current_spec is otherwise lost once the
-    /// constructing static call returns). Used by the dispatch override in
-    /// `exec_method_in_class_hierarchy`. `None` for placeholder/stub
-    /// instances and unspecialized constructions.
-    pub(super) spec: Option<(String, String)>,
-    /// §23.8 / §23.10.1: the INSTANCE scope whose process ran `new()`.
-    /// Hierarchical names in this object's methods resolve upward from
-    /// here, not from the caller's scope — a checker class constructed
-    /// inside a bound module must see its binder's host even when the
-    /// method is invoked from the top level (e.g. through a handle held
-    /// in an associative array). Empty for objects built at top scope.
-    pub(super) creation_scope: String,
+    pub(super) class_name: ClassName,
+    properties: Option<Box<PropMap>>,
+    extra: Option<Box<ClassInstanceExtra>>,
+    /// Precomputed slot layout this instance was built under (resolved from its
+    /// leaf class + params). `None` only for stubs/container shells that never
+    /// got an `InstTemplate` (mailboxes, struct aggregates). Not serialized:
+    /// checkpoint restore reattaches it from `inst_template`.
+    #[serde(skip)]
+    pub(super) layout: Option<std::rc::Rc<ClassLayout>>,
+    /// The single source of truth for SCALAR instance properties that occupy
+    /// a `ClassLayout` slot: `fields[i]` holds slot `i`. Keys NOT in the
+    /// layout (value/localparams, unpacked-struct `.<member>` cells) stay in
+    /// `properties`. Serialized directly in checkpoints; `layout` is reattached
+    /// on restore.
+    pub(super) fields: Box<[Value]>,
+    /// Lazily allocated per-object storage for slotted collection members
+    /// (`ClassLayout::coll_slots`). Thin 8-byte pointer keeps `ClassInstance`
+    /// within a single 64-byte cache line and costs zero heap allocations on
+    /// `new()` until a collection is written.
+    pub(super) collections: Option<Box<Vec<ObjectCollection>>>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -245,12 +439,905 @@ pub(super) struct MethodDef {
     pub(super) plan: std::rc::Rc<std::cell::RefCell<Option<std::rc::Rc<MethodCallPlan>>>>,
 }
 
+pub(super) const VTABLE_FLAG_STATIC: u8 = 1 << 0;
+pub(super) const VTABLE_FLAG_FAST_NEVER: u8 = 1 << 1;
+
+/// Compact cached dispatch entry in flat `class_vtables` keyed by
+/// `(ClassId, SpecId, vslot)` — 32 bytes with zero sparse-Vec padding or
+/// duplicate `MethodDef` wrappers.
+#[derive(Clone)]
+pub(super) struct VTableSlot {
+    pub(super) def_class_id: u32,
+    pub(super) def_method_id: u32,
+    pub(super) def_class: Option<std::rc::Rc<String>>,
+    pub(super) fast_entry: Option<std::rc::Rc<super::FastCallEntry>>,
+    pub(super) flags: u8,
+}
+
+impl VTableSlot {
+    #[inline]
+    pub(super) fn is_static(&self) -> bool {
+        self.flags & VTABLE_FLAG_STATIC != 0
+    }
+
+    #[inline]
+    pub(super) fn fast_never(&self) -> bool {
+        self.flags & VTABLE_FLAG_FAST_NEVER != 0
+    }
+
+    #[inline]
+    pub(super) fn set_fast_never(&mut self) {
+        self.flags |= VTABLE_FLAG_FAST_NEVER;
+    }
+}
+
+/// Per-chunk register capacity for `VmRegStack` (~20–28 KiB, strictly below
+/// mimalloc's 64 KiB small-page threshold so deep recursion never triggers
+/// large-page arena commits).
+pub(super) const VM_REG_CHUNK_CAP: usize = 512;
+
+/// Opaque frame token returned by `VmRegStack::push_frame` and passed back to
+/// `pop_frame`, `parent_get`, and `parent_set`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VmFrameToken {
+    pub(super) fp: usize,
+    pub(super) len: usize,
+    pub(super) switched: bool,
+}
+
+/// Contiguous, reusable register stack across nested compiled calls (`fp`, `len`
+/// window inside `buf`, overflowing into bounded chunks on deep recursion).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct VmRegStack {
+    buf: Vec<Value>,
+    fp: usize,
+    len: usize,
+    saved_chunks: Vec<Vec<Value>>,
+    #[serde(skip)]
+    free_chunks: Vec<Vec<Value>>,
+}
+
+impl VmRegStack {
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+        self.fp = 0;
+        self.saved_chunks.clear();
+        self.free_chunks.clear();
+    }
+
+    #[inline]
+    pub(super) fn get(&self, idx: usize) -> Option<&Value> {
+        if idx < self.len {
+            self.buf.get(self.fp + idx)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn get_mut(&mut self, idx: usize) -> Option<&mut Value> {
+        if idx < self.len {
+            self.buf.get_mut(self.fp + idx)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn resize(&mut self, new_len: usize, val: Value) {
+        let end = self.fp + new_len;
+        if self.buf.len() < end {
+            self.buf.resize(end, val);
+        } else if new_len > self.len {
+            for slot in &mut self.buf[self.fp + self.len..end] {
+                *slot = val.clone();
+            }
+        }
+        self.len = new_len;
+    }
+
+    #[inline]
+    pub(super) fn split_at_mut(&mut self, mid: usize) -> (&mut [Value], &mut [Value]) {
+        self.buf[self.fp..self.fp + self.len].split_at_mut(mid)
+    }
+
+    #[inline]
+    pub(super) fn as_slice(&self) -> &[Value] {
+        &self.buf[self.fp..self.fp + self.len]
+    }
+
+    #[inline]
+    pub(super) fn as_mut_slice(&mut self) -> &mut [Value] {
+        &mut self.buf[self.fp..self.fp + self.len]
+    }
+
+    #[inline]
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, Value> {
+        self.as_slice().iter()
+    }
+
+    #[inline]
+    pub(super) fn push_frame(&mut self, num_regs: usize) -> VmFrameToken {
+        let saved = VmFrameToken {
+            fp: self.fp,
+            len: self.len,
+            switched: false,
+        };
+        let new_fp = self.fp + self.len;
+        let end = new_fp + num_regs;
+        if end <= VM_REG_CHUNK_CAP || (new_fp == 0 && self.saved_chunks.is_empty()) {
+            if self.buf.len() < end {
+                self.buf.resize(end, Value::zero(1));
+            }
+            for slot in &mut self.buf[new_fp..end] {
+                if slot.width != 1
+                    || slot.is_real
+                    || slot.is_signed
+                    || slot.inline_bits() != Some((0, 0))
+                {
+                    *slot = Value::zero(1);
+                }
+            }
+            self.fp = new_fp;
+            self.len = num_regs;
+            saved
+        } else {
+            self.push_frame_overflow(saved, num_regs)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_frame_overflow(&mut self, mut saved: VmFrameToken, num_regs: usize) -> VmFrameToken {
+        saved.switched = true;
+        self.saved_chunks.push(std::mem::take(&mut self.buf));
+        let mut chunk = if let Some(pos) = self
+            .free_chunks
+            .iter()
+            .rposition(|c| c.capacity() >= num_regs)
+        {
+            self.free_chunks.swap_remove(pos)
+        } else {
+            Vec::with_capacity(VM_REG_CHUNK_CAP.max(num_regs))
+        };
+        if chunk.len() < num_regs {
+            chunk.resize(num_regs, Value::zero(1));
+        }
+        for slot in &mut chunk[..num_regs] {
+            if slot.width != 1
+                || slot.is_real
+                || slot.is_signed
+                || slot.inline_bits() != Some((0, 0))
+            {
+                *slot = Value::zero(1);
+            }
+        }
+        self.buf = chunk;
+        self.fp = 0;
+        self.len = num_regs;
+        saved
+    }
+
+    #[inline]
+    pub(super) fn pop_frame(&mut self, tok: VmFrameToken) {
+        if tok.switched {
+            self.pop_frame_overflow();
+        }
+        self.fp = tok.fp;
+        self.len = tok.len;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pop_frame_overflow(&mut self) {
+        let finished =
+            std::mem::replace(&mut self.buf, self.saved_chunks.pop().unwrap_or_default());
+        if self.free_chunks.len() < 2 && finished.capacity() <= VM_REG_CHUNK_CAP {
+            self.free_chunks.push(finished);
+        }
+    }
+
+    #[inline]
+    pub(super) fn push_vec_frame(&mut self, vec: &mut Vec<Value>) -> Option<VmFrameToken> {
+        if self.fp == 0 && self.len == 0 && self.saved_chunks.is_empty() {
+            let n = vec.len();
+            std::mem::swap(&mut self.buf, vec);
+            self.len = n;
+            None
+        } else {
+            let saved = self.push_frame(vec.len());
+            self.buf[self.fp..self.fp + self.len].clone_from_slice(vec.as_slice());
+            Some(saved)
+        }
+    }
+
+    #[inline]
+    pub(super) fn pop_vec_frame(&mut self, saved: Option<VmFrameToken>, vec: &mut Vec<Value>) {
+        match saved {
+            None => {
+                std::mem::swap(&mut self.buf, vec);
+                self.fp = 0;
+                self.len = 0;
+            }
+            Some(s) => {
+                let copy_n = self.len.min(vec.len());
+                vec[..copy_n].clone_from_slice(&self.buf[self.fp..self.fp + copy_n]);
+                self.pop_frame(s);
+            }
+        }
+    }
+
+    #[inline]
+    pub(super) fn parent_get(&self, tok: VmFrameToken, idx: usize) -> Option<&Value> {
+        if tok.switched {
+            self.saved_chunks.last()?.get(tok.fp + idx)
+        } else {
+            self.buf.get(tok.fp + idx)
+        }
+    }
+
+    #[inline]
+    pub(super) fn parent_set(&mut self, tok: VmFrameToken, idx: usize, v: Value) {
+        let slot = if tok.switched {
+            self.saved_chunks
+                .last_mut()
+                .and_then(|c| c.get_mut(tok.fp + idx))
+        } else {
+            self.buf.get_mut(tok.fp + idx)
+        };
+        if let Some(slot) = slot {
+            *slot = v;
+        }
+    }
+
+    pub(super) fn trace_active(
+        &self,
+        trace: &mut super::heap_trace::HandleTrace,
+    ) -> Result<(), super::heap_trace::TraceError> {
+        for chunk in &self.saved_chunks {
+            trace.trace(chunk.as_slice())?;
+        }
+        let end = (self.fp + self.len).min(self.buf.len());
+        trace.trace(&self.buf[..end])
+    }
+}
+
+impl std::ops::Index<usize> for VmRegStack {
+    type Output = Value;
+
+    #[inline]
+    fn index(&self, idx: usize) -> &Self::Output {
+        debug_assert!(idx < self.len, "vm_regs OOB: {} >= {}", idx, self.len);
+        &self.buf[self.fp + idx]
+    }
+}
+
+impl std::ops::IndexMut<usize> for VmRegStack {
+    #[inline]
+    fn index_mut(&mut self, idx: usize) -> &mut Self::Output {
+        debug_assert!(idx < self.len, "vm_regs OOB: {} >= {}", idx, self.len);
+        &mut self.buf[self.fp + idx]
+    }
+}
+
 /// Per leaf class: the facts of its `extends` chain that instantiation used
 /// to re-derive on every `new` (see `Simulator::inst_template`). The class
 /// tables are fixed at run time; the template also records the chain it was
 /// built from and is only used for that same chain (compared by pointer).
 /// `InstTemplate::seed` flag: seed the property with x (`prop_seeds_x`).
 pub(super) const SEED_X: u8 = 4;
+
+/// Precomputed store coercion metadata for a slotted class property,
+/// matching `Simulator::fit_class_prop` without walking `module.classes`
+/// on every property store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum SlotFit {
+    /// Width, signedness, or 2-state status depends on per-object parameter
+    /// bindings; fall back to `Simulator::fit_class_prop`.
+    Dynamic,
+    /// Fixed at class-layout time (`width == 0` passes `real`/handle/`string`
+    /// values through without resizing).
+    Fixed {
+        width: u32,
+        is_signed: bool,
+        is_two_state: bool,
+    },
+}
+
+impl SlotFit {
+    #[inline]
+    pub(super) fn apply(&self, val: &Value) -> Option<Value> {
+        let SlotFit::Fixed {
+            width,
+            is_signed,
+            is_two_state,
+        } = *self
+        else {
+            return None;
+        };
+        if val.is_real {
+            return if width > 0 {
+                let mut f = Simulator::real_to_int(val.to_f64(), width);
+                f.is_signed = is_signed;
+                Some(f)
+            } else {
+                Some(val.clone())
+            };
+        }
+        let mut fitted = if width > 0 {
+            let mut f = val.resize_for_assign(width);
+            f.is_signed = is_signed;
+            f
+        } else {
+            val.clone()
+        };
+        if fitted.has_xz() && is_two_state {
+            fitted = fitted.to_two_state();
+        }
+        Some(fitted)
+    }
+}
+
+/// Precomputed, slot-indexed layout of a class's INSTANCE property fields,
+/// built alongside `InstTemplate` from its `extends` chain. Each property is
+/// assigned a dense `u16` slot, resolving a shadowed `Base::v` vs `Derived::v`
+/// to DISTINCT slots statically (the runtime keys are `name` for an unshadowed
+/// property and `Base::name` for a shadowed one, matching `base_props`).
+/// `defaults` holds the pre-folded constant default value for each slot in
+/// slot order, applied by cloning into `Box<[Value]>` instead of cloning a
+/// `HashMap`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassLayout {
+    /// Dense identifier for this class layout.
+    pub(super) class_id: ClassId,
+    /// Shared interned leaf class name cloned into instances on `new()`.
+    pub(super) class_name: ClassName,
+    /// `slot_of[k] = slot` for each layout key (see below).
+    pub(super) keys: Vec<String>,
+    /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
+    /// `base_props` values computed by `inst_template`.
+    pub(super) defaults: Vec<Value>,
+    /// Condition-waiter write gate bit for slot `i`, from the UNQUALIFIED
+    /// property name (`Base::v` -> `v`). A slot-indexed store calls
+    /// `note_store_write(write_bits[i])` with no String allocation; hashing the
+    /// unqualified name matches how `cond_gate_for`/`signal_key_bits` wake
+    /// waiters (hashing `Base::v` instead silently missed `wait(v)` on a
+    /// shadowed property).
+    pub(super) write_bits: Vec<u64>,
+    /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
+    pub(super) fits: Vec<SlotFit>,
+    /// Slotted per-object collection members (associative arrays, plain 1-D
+    /// queues/dynamic arrays, and plain 1-D fixed arrays), indexed by dense
+    /// `u16` slot in `ClassInstance::collections`.
+    pub(super) coll_slots: Vec<CollSlotDef>,
+    /// Lazy `ClassMeta` table ID (`0` = uncomputed, `id + 1` = cached, `u32::MAX` = none).
+    #[serde(skip)]
+    pub(super) meta_id: std::cell::Cell<u32>,
+}
+
+impl ClassLayout {
+    #[inline]
+    pub(super) fn slot_of(&self, key: &str) -> Option<u16> {
+        self.keys.iter().position(|k| k == key).map(|i| i as u16)
+    }
+
+    #[inline]
+    pub(super) fn coll_slot_of(&self, name: &str) -> Option<u16> {
+        self.coll_slots
+            .iter()
+            .position(|c| c.name == name)
+            .map(|i| i as u16)
+    }
+}
+
+/// Opaque snapshot (see `ClassInstance::snapshot_props`/`restore_props`).
+#[derive(Clone)]
+pub(super) struct PropSnapshot {
+    class: Option<Rc<ClassLayout>>,
+    fields: Box<[Value]>,
+    properties: Option<Box<PropMap>>,
+    collections: Option<Box<Vec<ObjectCollection>>>,
+}
+
+impl ClassInstance {
+    /// A bare container/struct shell with no `InstTemplate`: no slot layout
+    /// and no `fields` must be created. These are synthetic classes (mailbox,
+    /// semaphore, aggregate-member stubs) whose scalar members are stored in
+    /// `properties` as usual.
+    pub(super) fn shell(class_name: impl Into<ClassName>, creation_scope: String) -> ClassInstance {
+        let extra = if creation_scope.is_empty() {
+            None
+        } else {
+            Some(Box::new(ClassInstanceExtra {
+                creation_scope,
+                ..Default::default()
+            }))
+        };
+        ClassInstance {
+            class_name: class_name.into(),
+            properties: None,
+            extra,
+            layout: None,
+            fields: Box::new([]),
+            collections: None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn coll_slot_def(&self, name: &str) -> Option<(u16, &CollSlotDef)> {
+        let layout = self.layout.as_deref()?;
+        let slot = layout.coll_slot_of(name)?;
+        Some((slot, &layout.coll_slots[slot as usize]))
+    }
+
+    #[inline]
+    pub(super) fn coll_at(&self, slot: u16) -> Option<&ObjectCollection> {
+        self.collections.as_deref()?.get(slot as usize)
+    }
+
+    #[inline]
+    pub(super) fn coll_at_mut(&mut self, slot: u16) -> Option<&mut ObjectCollection> {
+        self.collections.as_deref_mut()?.get_mut(slot as usize)
+    }
+
+    #[inline]
+    pub(super) fn ensure_coll_slot(&mut self, slot: u16) -> &mut ObjectCollection {
+        let n = self
+            .layout
+            .as_deref()
+            .map_or(slot as usize + 1, |l| l.coll_slots.len().max(slot as usize + 1));
+        let colls = self
+            .collections
+            .get_or_insert_with(|| Box::new(vec![ObjectCollection::Empty; n]));
+        if colls.len() < n {
+            colls.resize_with(n, Default::default);
+        }
+        &mut colls[slot as usize]
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll(&self, slot: u16) -> Option<&super::assoc_store::AssocTable> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Assoc(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll_mut(
+        &mut self,
+        slot: u16,
+    ) -> Option<&mut super::assoc_store::AssocTable> {
+        match self.coll_at_mut(slot)? {
+            ObjectCollection::Assoc(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn assoc_coll_or_default(
+        &mut self,
+        slot: u16,
+    ) -> &mut super::assoc_store::AssocTable {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Assoc(_)) {
+            *entry = ObjectCollection::Assoc(Box::default());
+        }
+        match entry {
+            ObjectCollection::Assoc(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn take_assoc_coll(&mut self, slot: u16) -> Option<super::assoc_store::AssocTable> {
+        let entry = self.coll_at_mut(slot)?;
+        if !matches!(entry, ObjectCollection::Assoc(_)) {
+            return None;
+        }
+        match std::mem::take(entry) {
+            ObjectCollection::Assoc(t) => Some(*t),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn set_assoc_coll(&mut self, slot: u16, table: super::assoc_store::AssocTable) {
+        *self.ensure_coll_slot(slot) = ObjectCollection::Assoc(Box::new(table));
+    }
+
+    #[inline]
+    pub(super) fn seq_coll(&self, slot: u16) -> Option<&VecDeque<Value>> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Seq(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_coll_mut(&mut self, slot: u16) -> Option<&mut VecDeque<Value>> {
+        match self.coll_at_mut(slot)? {
+            ObjectCollection::Seq(q) => Some(q),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_coll_or_default(&mut self, slot: u16) -> &mut VecDeque<Value> {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Seq(_)) {
+            *entry = ObjectCollection::Seq(VecDeque::new());
+        }
+        match entry {
+            ObjectCollection::Seq(q) => q,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn seq_len(&self, slot: u16) -> usize {
+        self.seq_coll(slot).map_or(0, VecDeque::len)
+    }
+
+    #[inline]
+    pub(super) fn fixed_coll(&self, slot: u16) -> Option<(i64, &[Value])> {
+        match self.coll_at(slot)? {
+            ObjectCollection::Fixed { lo, elems } => Some((*lo, elems.as_ref())),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) fn fixed_coll_or_init(
+        &mut self,
+        slot: u16,
+        lo: i64,
+        len: usize,
+        fill: &Value,
+    ) -> &mut [Value] {
+        let entry = self.ensure_coll_slot(slot);
+        if !matches!(entry, ObjectCollection::Fixed { .. }) {
+            *entry = ObjectCollection::Fixed {
+                lo,
+                elems: vec![fill.clone(); len].into_boxed_slice(),
+            };
+        }
+        match entry {
+            ObjectCollection::Fixed { elems, .. } => elems.as_mut(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn creation_scope(&self) -> &str {
+        self.extra
+            .as_deref()
+            .map_or("", |e| e.creation_scope.as_str())
+    }
+
+    #[inline]
+    pub(super) fn spec(&self) -> Option<&(String, String)> {
+        self.extra.as_deref().and_then(|e| e.spec.as_ref())
+    }
+
+    #[inline]
+    pub(super) fn set_spec(&mut self, spec: Option<(String, String)>) {
+        if spec.is_none() {
+            if let Some(extra) = &mut self.extra {
+                extra.spec = None;
+                if extra.is_empty() {
+                    self.extra = None;
+                }
+            }
+        } else {
+            self.extra.get_or_insert_with(Default::default).spec = spec;
+        }
+    }
+
+    #[inline]
+    pub(super) fn type_bindings(&self) -> &HashMap<String, String> {
+        self.extra
+            .as_deref()
+            .map_or(&*EMPTY_TYPE_BINDINGS, |e| &e.type_bindings)
+    }
+
+    #[inline]
+    pub(super) fn type_bindings_mut(&mut self) -> &mut HashMap<String, String> {
+        &mut self
+            .extra
+            .get_or_insert_with(Default::default)
+            .type_bindings
+    }
+
+    /// Read instance property `key`.
+    /// Slotted scalar properties live in `fields[slot]` (with zero map
+    /// seeding on construction, zero map mirroring on store, and zero map
+    /// lookup on read). Unslotted keys (value/localparams, `<prop>.<member>`
+    /// struct cells, `layout == None` shells, and chains whose param/property
+    /// names collide) live in `properties`.
+    #[inline]
+    pub(super) fn read_prop(&self, key: &str) -> Option<&Value> {
+        if let Some(slot) = self.slot_for_key(key) {
+            return Some(&self.fields[slot as usize]);
+        }
+        self.properties.as_deref()?.0.get(key)
+    }
+
+    /// O(1) slot-hinted read for bytecode `LoadClassMember`: checks `slot_hint`
+    /// directly before falling back to linear key lookup / unslotted map.
+    #[inline]
+    pub(super) fn read_prop_hinted(&self, key: &str, slot_hint: u16) -> Option<&Value> {
+        if slot_hint != u16::MAX
+            && let Some(l) = self.layout.as_deref()
+            && l.keys
+                .get(slot_hint as usize)
+                .is_some_and(|k| k.as_str() == key)
+        {
+            return Some(&self.fields[slot_hint as usize]);
+        }
+        self.read_prop(key)
+    }
+
+    /// Insert an inherently unslotted key (class value/localparam, unpacked-
+    /// struct `<prop>.<member>` cell, synthetic `m_type`, or `property_seed_keys`
+    /// interleaved fallback) into the instance's side map.
+    #[inline]
+    pub(super) fn insert_unslotted_prop(&mut self, key: String, value: Value) {
+        self.properties
+            .get_or_insert_with(Default::default)
+            .insert(key, value);
+    }
+
+    /// Read an unslotted key directly from the side map.
+    #[inline]
+    pub(super) fn get_unslotted_prop(&self, key: &str) -> Option<&Value> {
+        self.properties.as_deref()?.0.get(key)
+    }
+
+    /// Borrow the underlying unslotted property map, if allocated.
+    #[inline]
+    pub(super) fn unslotted_props_map(&self) -> Option<&HashMap<String, Value>> {
+        self.properties.as_deref().map(|p| &p.0)
+    }
+
+    /// Mutably borrow an unslotted key directly from the side map (noting the
+    /// write gate).
+    #[inline]
+    pub(super) fn get_unslotted_prop_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.properties.as_deref_mut()?.get_mut(key)
+    }
+
+    /// Total key string bytes still carried in the unslotted side map (heap
+    /// census reporting).
+    #[inline]
+    pub(super) fn unslotted_key_bytes(&self) -> usize {
+        self.properties.as_deref().map_or(0, |p| {
+            p.0.keys()
+                .filter(|k| self.slot_for_key(k).is_none())
+                .map(|k| k.len())
+                .sum()
+        })
+    }
+
+    /// Return the slot index for `key` when it has a slot in the instance's
+    /// layout (callers index `fields[slot]` directly), else `None` (callers
+    /// fall back to the `properties` side map). See `write_prop` for updates.
+    #[inline]
+    pub(super) fn slot_for_key(&self, key: &str) -> Option<u16> {
+        self.layout.as_ref().and_then(|l| l.slot_of(key))
+    }
+
+    /// Whether instance property `key` is present, whether it owns a slot in
+    /// `fields` or lives only in the `properties` side map.
+    #[inline]
+    pub(super) fn contains_prop(&self, key: &str) -> bool {
+        self.slot_for_key(key).is_some()
+            || self
+                .properties
+                .as_deref()
+                .is_some_and(|p| p.0.contains_key(key))
+    }
+
+    /// Opaque snapshot of BOTH stores for a `ClassInstance`: the slot-indexed
+    /// `fields` box and the `properties` side map. Used by constraint solves /
+    /// rejection sampling that must roll an instance back to a pre-solve state;
+    /// restoring the side map alone would leave `fields` holding failed
+    /// trial-candidate values. The snapshot carries `class` as an identity tag
+    /// so a restore on a recycled handle is refused.
+    #[inline]
+    pub(super) fn snapshot_props(&self) -> PropSnapshot {
+        PropSnapshot {
+            class: self.layout.clone(),
+            fields: self.fields.clone(),
+            properties: self.properties.clone(),
+            collections: self.collections.clone(),
+        }
+    }
+
+    /// Restore both stores to a snapshot. Refuses to overwrite an instance
+    /// whose class identity changed since the snapshot (defensive guard;
+    /// callers snapshot and restore the same handle within a solve).
+    #[inline]
+    pub(super) fn restore_props(&mut self, snap: &PropSnapshot) {
+        if self.layout.as_ref().map(Rc::as_ptr) != snap.class.as_ref().map(Rc::as_ptr) {
+            return;
+        }
+        self.fields = snap.fields.clone();
+        self.properties = snap.properties.clone();
+        self.collections = snap.collections.clone();
+    }
+
+    /// Yield every `(key, &value)` property the instance owns, in slot order
+    /// for slotted scalar properties followed by the unslotted side-map entries
+    /// (unslotted struct cells, value/localparams, and `layout == None`
+    /// shells).
+    #[inline]
+    pub(super) fn iter_props(&self) -> Vec<(&str, &Value)> {
+        let map_len = self.properties.as_deref().map_or(0, |p| p.len());
+        let mut out = Vec::with_capacity(self.fields.len() + map_len);
+        if let Some(l) = self.layout.as_ref() {
+            for (i, k) in l.keys.iter().enumerate() {
+                out.push((k.as_str(), &self.fields[i]));
+            }
+            if let Some(props) = self.properties.as_deref() {
+                for (k, v) in props.iter() {
+                    if l.slot_of(k).is_none() {
+                        out.push((k.as_str(), v));
+                    }
+                }
+            }
+        } else if let Some(props) = self.properties.as_deref() {
+            for (k, v) in props.iter() {
+                out.push((k.as_str(), v));
+            }
+        }
+        out
+    }
+
+    /// The keys of every property the instance owns (see `iter_props`).
+    #[inline]
+    pub(super) fn prop_keys(&self) -> Vec<&str> {
+        if let Some(l) = self.layout.as_ref() {
+            let mut out: Vec<&str> = l.keys.iter().map(String::as_str).collect();
+            if let Some(props) = self.properties.as_deref() {
+                for (k, _) in props.iter() {
+                    if l.slot_of(k).is_none() {
+                        out.push(k.as_str());
+                    }
+                }
+            }
+            out
+        } else if let Some(props) = self.properties.as_deref() {
+            props.keys().map(String::as_str).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Write instance property `key`.
+    /// Slotted scalar properties update `fields[slot]` directly with zero
+    /// `String` allocation and zero `HashMap` insert; unslotted keys
+    /// (value/localparams, unpacked-struct `<prop>.<member>` cells, and
+    /// `layout == None` shells) write into `properties`.
+    #[inline]
+    pub(super) fn write_prop(&mut self, key: &str, value: Value) -> bool {
+        if let Some(slot) = self.slot_for_key(key) {
+            let write_bit = self.layout.as_ref().unwrap().write_bits[slot as usize];
+            note_store_write(write_bit);
+            self.fields[slot as usize] = value;
+            true
+        } else {
+            note_store_write(name_bit(key));
+            self.properties
+                .get_or_insert_with(Default::default)
+                .0
+                .insert(key.to_string(), value);
+            false
+        }
+    }
+
+    /// Fit `val` using the precomputed `SlotFit` for slotted property `key`.
+    /// Returns `None` if `key` is unslotted or requires dynamic parameter lookup.
+    #[inline]
+    pub(super) fn fit_slotted(&self, key: &str, val: &Value) -> Option<Value> {
+        let slot = self.slot_for_key(key)?;
+        self.layout.as_ref()?.fits[slot as usize].apply(val)
+    }
+
+    /// Fit and write slotted property `key` in one lookup with zero
+    /// `module.classes` traversal and zero `String` allocation. Returns `false`
+    /// when `key` is unslotted or `SlotFit::Dynamic`.
+    #[inline]
+    pub(super) fn fit_and_write_slotted(&mut self, key: &str, val: &Value) -> bool {
+        let Some(slot) = self.slot_for_key(key) else {
+            return false;
+        };
+        let (fit, write_bit) = {
+            let layout = self.layout.as_ref().unwrap();
+            (layout.fits[slot as usize], layout.write_bits[slot as usize])
+        };
+        let Some(fitted) = fit.apply(val) else {
+            return false;
+        };
+        note_store_write(write_bit);
+        self.fields[slot as usize] = fitted;
+        true
+    }
+
+    /// O(1) slot-hinted fit-and-write for bytecode `StoreClassMember`: avoids
+    /// scanning `layout.keys` when `slot_hint` matches `key`.
+    #[inline]
+    pub(super) fn fit_and_write_slotted_hinted(
+        &mut self,
+        key: &str,
+        slot_hint: u16,
+        val: &Value,
+    ) -> bool {
+        if slot_hint != u16::MAX
+            && let Some(layout) = self.layout.as_deref()
+            && layout
+                .keys
+                .get(slot_hint as usize)
+                .is_some_and(|k| k.as_str() == key)
+        {
+            let slot = slot_hint as usize;
+            let (fit, write_bit) = (layout.fits[slot], layout.write_bits[slot]);
+            let Some(fitted) = fit.apply(val) else {
+                return false;
+            };
+            note_store_write(write_bit);
+            self.fields[slot] = fitted;
+            return true;
+        }
+        self.fit_and_write_slotted(key, val)
+    }
+
+    /// Resize an existing scalar property's packed width in place (e.g.
+    /// `scan_prop_widths` re-resolving a property whose range mentions a class
+    /// parameter after the specialization's value params are known).
+    pub(super) fn resize_prop(&mut self, key: &str, w: u32) {
+        if let Some(slot) = self.slot_for_key(key) {
+            let f = &mut self.fields[slot as usize];
+            if !f.is_real && f.width != w {
+                *f = f.clone().resize(w);
+            }
+        } else if let Some(props) = self.properties.as_deref_mut()
+            && let Some(v) = props.0.get_mut(key)
+        {
+            if !v.is_real && v.width != w {
+                *v = v.clone().resize(w);
+            }
+        }
+    }
+
+    /// Remove instance property `key`. A slotted scalar still owns its slot
+    /// in `fields` (removal drops any side-map override); an unslotted key is
+    /// removed from `properties`.
+    pub(super) fn remove_prop(&mut self, key: &str) {
+        if let Some(slot) = self.slot_for_key(key) {
+            note_store_write(self.layout.as_ref().unwrap().write_bits[slot as usize]);
+        } else {
+            note_store_write(name_bit(key));
+        }
+        if let Some(props) = self.properties.as_deref_mut() {
+            props.0.remove(key);
+            if props.0.is_empty() {
+                self.properties = None;
+            }
+        }
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct InstTemplate {
@@ -279,6 +1366,8 @@ pub(super) struct InstTemplate {
     /// properties (`st_t st;`), keyed `<prop>.<member>`: x for a 4-state
     /// member, 0 for a 2-state one. `struct_defaults` applies on top.
     pub(super) struct_cells: Vec<(String, Value)>,
+    /// Shared slot-indexed field layout of the chain's instance properties.
+    pub(super) layout: std::rc::Rc<ClassLayout>,
 }
 
 /// Width of a spec fragment naming a DIMENSIONED vector type —
@@ -465,5 +1554,311 @@ pub(super) struct ValparamResolveGuard;
 impl Drop for ValparamResolveGuard {
     fn drop(&mut self) {
         VALPARAM_RESOLVING.with(|r| r.borrow_mut().pop());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The slot layout resolves a shadowed `Base::v` vs the derived class's own
+    /// `v` to DISTINCT slots, and each slot carries the pre-folded constant
+    /// default in slot order.
+    #[test]
+    fn class_layout_resolves_shadowed_members_to_distinct_slots() {
+        // Root-first order is how `inst_template` records layout pairs.
+        let layout = ClassLayout {
+            class_id: ClassId(1),
+            class_name: ClassName::new("Derived"),
+            keys: vec![
+                "z".to_string(),
+                "Base::v".to_string(), // shadowed: the base declares it too
+                "w".to_string(),
+                "v".to_string(), // Derived's own redeclaration
+            ],
+            defaults: vec![
+                Value::zero(8),
+                Value::from_u64(1, 8),
+                Value::from_u64(2, 8),
+                Value::from_u64(3, 8),
+            ],
+            write_bits: vec![
+                name_bit("z"),
+                name_bit("v"), // unqualified: shadowed Base::v wakes wait(v)
+                name_bit("w"),
+                name_bit("v"),
+            ],
+            fits: vec![SlotFit::Dynamic; 4],
+            coll_slots: Vec::new(),
+            meta_id: std::cell::Cell::new(0),
+        };
+        // Shadowed Base::v must wake the SAME waiters as the unqualified name.
+        assert_eq!(layout.write_bits[1], name_bit("v"));
+        assert_ne!(layout.write_bits[1], name_bit("Base::v"));
+        let base_v = layout.slot_of("Base::v");
+        let derived_v = layout.slot_of("v");
+        let base_slot = base_v.expect("shadowed Base::v must have a slot") as usize;
+        let derived_slot = derived_v.expect("Derived::v must have a slot") as usize;
+        assert_ne!(
+            base_slot, derived_slot,
+            "shadowed and derived v must NOT share a slot"
+        );
+        assert_eq!(layout.defaults[base_slot].to_u64(), Some(1), "Base::v slot holds its base default");
+        assert_eq!(
+            layout.defaults[derived_slot].to_u64(),
+            Some(3),
+            "Derived v slot holds the derived default"
+        );
+        assert_eq!(layout.slot_of("z"), Some(0));
+        assert_eq!(layout.slot_of("w"), Some(2));
+        assert_eq!(layout.slot_of("missing"), None);
+    }
+
+    /// `read_prop` routes a slotted key to `fields[slot]` (the single source of
+    /// truth) and falls back to the `properties` map only when an unslotted
+    /// override/entry exists; `slot_for_key`/`shell` behave as the construction
+    /// and container-stub paths expect.
+    #[test]
+    fn instance_read_prop_prefers_slot_fields_with_map_fallback() {
+        let layout = ClassLayout {
+            class_id: ClassId(1),
+            class_name: ClassName::new("Derived"),
+            keys: vec!["x".to_string(), "Y::w".to_string()],
+            defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
+            write_bits: vec![name_bit("x"), name_bit("w")],
+            fits: vec![SlotFit::Dynamic; 2],
+            coll_slots: Vec::new(),
+            meta_id: std::cell::Cell::new(0),
+        };
+        // A real object: layout attached, fields seeded from the defaults.
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.layout = Some(std::rc::Rc::new(layout));
+        obj.fields = obj
+            .layout
+            .as_ref()
+            .unwrap()
+            .defaults
+            .clone()
+            .into_boxed_slice();
+        // A non-slotted key (e.g. an unpacked-struct cell) lives in `properties`.
+        obj.insert_unslotted_prop("x.a".to_string(), Value::from_u64(3, 8));
+
+        assert_eq!(obj.slot_for_key("x"), Some(0));
+        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(7));
+        assert_eq!(obj.slot_for_key("Y::w"), Some(1));
+        assert_eq!(obj.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+        // Non-slotted key: falls back to the map, not `fields`.
+        assert_eq!(obj.slot_for_key("x.a"), None);
+        assert_eq!(obj.read_prop("x.a").and_then(|v| v.to_u64()), Some(3));
+        // Missing key routes to neither.
+        assert_eq!(obj.read_prop("nope"), None);
+
+        // A shell (mailbox/struct stub) has no layout and no fields.
+        let shell = ClassInstance::shell("mailbox".to_string(), String::new());
+        assert_eq!(shell.slot_for_key("anything"), None);
+        assert_eq!(shell.read_prop("anything"), None);
+        assert_eq!(shell.fields.len(), 0);
+    }
+
+    #[test]
+    fn fields_authoritative_and_checkpoint_roundtrip() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(2),
+            class_name: ClassName::new("C"),
+            keys: vec!["x".to_string(), "Y::w".to_string()],
+            defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
+            write_bits: vec![name_bit("x"), name_bit("w")],
+            fits: vec![SlotFit::Dynamic; 2],
+            coll_slots: Vec::new(),
+            meta_id: std::cell::Cell::new(0),
+        });
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Slotted write mutates `fields[slot]` with zero map allocation.
+        assert!(obj.write_prop("x", Value::from_u64(42, 8)));
+        assert_eq!(obj.fields[0].to_u64(), Some(42));
+        assert_eq!(obj.read_prop("x").and_then(|v| v.to_u64()), Some(42));
+        assert!(obj.properties.is_none());
+        assert_eq!(obj.unslotted_key_bytes(), 0);
+
+        // Non-slotted struct cell lives in `properties`.
+        obj.insert_unslotted_prop("x.a".to_string(), Value::from_u64(3, 8));
+        assert_eq!(obj.unslotted_key_bytes(), 3);
+        assert_eq!(obj.read_prop("x.a").and_then(|v| v.to_u64()), Some(3));
+        let props: Vec<(&str, Option<u64>)> = obj
+            .iter_props()
+            .into_iter()
+            .map(|(k, v)| (k, v.to_u64()))
+            .collect();
+        assert_eq!(
+            props,
+            vec![("x", Some(42)), ("Y::w", Some(9)), ("x.a", Some(3))]
+        );
+
+        // Populate per-object collection slots (Assoc, Seq, Fixed) and verify
+        // direct bincode roundtrip + layout reattachment preserves fields,
+        // unslotted properties, and collections without touching `properties`.
+        use super::super::assoc_store::{AssocEntry, AssocKey};
+        let key = AssocKey::from_unsigned_words(vec![10]);
+        obj.assoc_coll_or_default(0)
+            .entries
+            .insert(key.clone(), AssocEntry::Scalar(Value::from_u64(99, 32)));
+        obj.seq_coll_or_default(1).push_back(Value::from_u64(7, 32));
+        obj.fixed_coll_or_init(2, 1, 2, &Value::zero(8))[1] = Value::from_u64(0x5a, 8);
+
+        let bytes = bincode::serde::encode_to_vec(&obj, bincode::config::standard())
+            .expect("serialize ClassInstance");
+        let (mut restored, _): (ClassInstance, usize) =
+            bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                .expect("deserialize ClassInstance");
+        assert!(restored.layout.is_none());
+        restored.layout = obj.layout.clone();
+
+        assert!(restored.get_unslotted_prop("x").is_none());
+        assert_eq!(
+            restored.get_unslotted_prop("x.a").and_then(|v| v.to_u64()),
+            Some(3)
+        );
+        assert_eq!(restored.read_prop("x").and_then(|v| v.to_u64()), Some(42));
+        assert_eq!(restored.read_prop("Y::w").and_then(|v| v.to_u64()), Some(9));
+        assert_eq!(
+            restored
+                .assoc_coll(0)
+                .and_then(|t| t.entries.get(&key))
+                .and_then(|e| match e {
+                    AssocEntry::Scalar(v) => v.to_u64(),
+                    _ => None,
+                }),
+            Some(99)
+        );
+        assert_eq!(
+            restored
+                .seq_coll(1)
+                .and_then(|q| q.front())
+                .and_then(|v| v.to_u64()),
+            Some(7)
+        );
+        assert_eq!(
+            restored
+                .fixed_coll(2)
+                .and_then(|(lo, elems)| (lo == 1).then(|| elems[1].to_u64()).flatten()),
+            Some(0x5a)
+        );
+    }
+
+    #[test]
+    fn slot_fit_applies_width_signedness_real_and_two_state() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(2),
+            class_name: ClassName::new("C"),
+            keys: vec![
+                "byte_s".to_string(),
+                "pass_real".to_string(),
+                "dyn_t".to_string(),
+            ],
+            defaults: vec![Value::zero(8), Value::from_f64(0.0), Value::zero(32)],
+            write_bits: vec![name_bit("byte_s"), name_bit("pass_real"), name_bit("dyn_t")],
+            fits: vec![
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: true,
+                    is_two_state: true,
+                },
+                SlotFit::Fixed {
+                    width: 0,
+                    is_signed: false,
+                    is_two_state: false,
+                },
+                SlotFit::Dynamic,
+            ],
+            coll_slots: Vec::new(),
+            meta_id: std::cell::Cell::new(0),
+        });
+        let mut obj = ClassInstance::shell("C".to_string(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Integral truncation + signedness + 2-state X/Z drop.
+        assert!(obj.fit_and_write_slotted("byte_s", &Value::from_u64(0x1ff, 16)));
+        assert_eq!(obj.fields[0].width, 8);
+        assert!(obj.fields[0].is_signed);
+        assert_eq!(obj.fields[0].to_u64(), Some(0xff));
+
+        let mut xz = Value::new(16); // all X
+        xz.set_bit(0, LogicBit::One);
+        assert!(obj.fit_and_write_slotted("byte_s", &xz));
+        assert!(!obj.fields[0].has_xz());
+        assert_eq!(obj.fields[0].to_u64(), Some(1));
+
+        // Real-to-int conversion.
+        assert!(obj.fit_and_write_slotted("byte_s", &Value::from_f64(-2.7)));
+        assert!(!obj.fields[0].is_real);
+        assert_eq!(obj.fields[0].to_i64(), Some(-3));
+
+        // width == 0 passes real values through unchanged.
+        assert!(obj.fit_and_write_slotted("pass_real", &Value::from_f64(1.25)));
+        assert!(obj.fields[1].is_real);
+        assert_eq!(obj.fields[1].to_f64(), 1.25);
+
+        // Dynamic and unslotted keys decline so caller falls back to full lookup.
+        assert!(!obj.fit_and_write_slotted("dyn_t", &Value::from_u64(5, 32)));
+        assert!(obj.fit_slotted("dyn_t", &Value::from_u64(5, 32)).is_none());
+        assert!(!obj.fit_and_write_slotted("missing", &Value::from_u64(5, 32)));
+    }
+
+    #[test]
+    fn class_instance_header_fits_single_cache_line() {
+        assert!(
+            std::mem::size_of::<ClassInstance>() <= 64,
+            "ClassInstance grew to {} bytes (> 64 B)",
+            std::mem::size_of::<ClassInstance>()
+        );
+        let obj = ClassInstance::shell("Simple", String::new());
+        assert!(obj.properties.is_none());
+        assert!(obj.extra.is_none());
+        assert!(obj.collections.is_none());
+        assert_eq!(obj.creation_scope(), "");
+        assert!(obj.spec().is_none());
+        assert!(obj.type_bindings().is_empty());
+    }
+
+    #[test]
+    fn slot_hinted_read_and_write_hit_and_fallback() {
+        let layout = std::rc::Rc::new(ClassLayout {
+            class_id: ClassId(3),
+            class_name: ClassName::new("C"),
+            keys: vec!["a".to_string(), "b".to_string()],
+            defaults: vec![Value::from_u64(1, 8), Value::from_u64(2, 8)],
+            write_bits: vec![name_bit("a"), name_bit("b")],
+            fits: vec![
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: false,
+                    is_two_state: true,
+                },
+                SlotFit::Fixed {
+                    width: 8,
+                    is_signed: false,
+                    is_two_state: true,
+                },
+            ],
+            coll_slots: Vec::new(),
+            meta_id: std::cell::Cell::new(0),
+        });
+        let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());
+        obj.fields = layout.defaults.clone().into_boxed_slice();
+        obj.layout = Some(layout);
+
+        // Exact hint hit.
+        assert_eq!(obj.read_prop_hinted("b", 1).and_then(|v| v.to_u64()), Some(2));
+        assert!(obj.fit_and_write_slotted_hinted("b", 1, &Value::from_u64(0x1ab, 16)));
+        assert_eq!(obj.read_prop_hinted("b", 1).and_then(|v| v.to_u64()), Some(0xab));
+
+        // Stale/wrong hint safely falls back to key lookup.
+        assert_eq!(obj.read_prop_hinted("b", 0).and_then(|v| v.to_u64()), Some(0xab));
+        assert!(obj.fit_and_write_slotted_hinted("a", 1, &Value::from_u64(77, 16)));
+        assert_eq!(obj.read_prop_hinted("a", u16::MAX).and_then(|v| v.to_u64()), Some(77));
     }
 }

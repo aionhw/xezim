@@ -390,10 +390,10 @@ impl Simulator {
                             DataType::Struct(su) if Self::spreads_member_wise(su)
                         )
                     })
-                    && !self.module.dynamic_arrays.contains(base_name.as_str())
-                    && !self.module.arrays.contains_key(base_name.as_str())
+                    && !self.has_dynamic_array(base_name.as_str())
+                    && !self.has_array_entry(base_name.as_str())
                     && !self.names_nd_subarray(base_name.as_str())
-                    && !self.module.associative_arrays.contains_key(base_name.as_str());
+                    && !self.has_assoc_entry(base_name.as_str());
                 if !base_is_struct {
                     return None;
                 }
@@ -819,10 +819,10 @@ impl Simulator {
         // queue of handles) is not a scope. Checked first, on the borrowed
         // root name: this runs for every such member read.
         let root = Self::expr_root_first_seg(base)?;
-        if self.module.arrays.contains_key(root)
-            || self.module.dynamic_arrays.contains(root)
-            || self.module.queue_vars.contains(root)
-            || self.module.associative_arrays.contains_key(root)
+        if self.has_array_entry(root)
+            || self.has_dynamic_array(root)
+            || self.has_queue_var(root)
+            || self.has_assoc_entry(root)
             || self
                 .local_stack
                 .last()
@@ -845,10 +845,10 @@ impl Simulator {
         member: &crate::ast::Identifier,
     ) -> Option<String> {
         let root = path.first()?.name.name.as_str();
-        if self.module.arrays.contains_key(root)
-            || self.module.dynamic_arrays.contains(root)
-            || self.module.queue_vars.contains(root)
-            || self.module.associative_arrays.contains_key(root)
+        if self.has_array_entry(root)
+            || self.has_dynamic_array(root)
+            || self.has_queue_var(root)
+            || self.has_assoc_entry(root)
             || self
                 .local_stack
                 .last()
@@ -885,7 +885,7 @@ impl Simulator {
         // packed vector as well as an unpacked array. Use its registered
         // storage so further selects keep that signal's packed geometry.
         let has_storage = |n: &str| {
-            self.module.arrays.contains_key(n)
+            self.has_array_entry(n)
                 || self.module.arrays_2d.contains_key(n)
                 || self.module.arrays_nd.contains_key(n)
                 || self.signal_name_to_id.contains_key(n)
@@ -1289,7 +1289,7 @@ impl Simulator {
             expanded_parts.clear();
             if let crate::compiler::elaborate::ContinuousAssignment::PlainLink { lhs, .. } = &raw_ca
                 && !self.module.unpacked_decl_dims.contains_key(lhs.as_str())
-                && !self.module.arrays.contains_key(lhs.as_str())
+                && !self.has_array_entry(lhs.as_str())
                 && !self.module.arrays_2d.contains_key(lhs.as_str())
             {
                 expanded_parts.push(raw_ca.into_full());
@@ -2151,7 +2151,7 @@ impl Simulator {
                                 compiler.bail_reason.unwrap_or("unknown"),
                                 width,
                                 lhs_base,
-                                lhs_base.as_ref().and_then(|n| self.module.arrays.get(n)),
+                                lhs_base.as_ref().and_then(|n| self.array_bounds_opt(n)),
                                 lhs_base.as_ref().and_then(|n| self.module.arrays_2d.get(n)),
                                 lhs_base
                                     .as_ref()
@@ -2243,7 +2243,7 @@ impl Simulator {
                                 compiler.bail_reason.unwrap_or("unknown"),
                                 lhs_w,
                                 lhs_base,
-                                lhs_base.as_ref().and_then(|n| self.module.arrays.get(n)),
+                                lhs_base.as_ref().and_then(|n| self.array_bounds_opt(n)),
                                 lhs_base.as_ref().and_then(|n| self.module.arrays_2d.get(n)),
                                 lhs_base
                                     .as_ref()
@@ -6560,9 +6560,9 @@ impl Simulator {
                     || self.array_nd_first_id.contains_key(n.as_str())
             })?;
             let n = cand.as_str();
-            if self.module.dynamic_arrays.contains(n)
-                || self.module.queue_vars.contains(n)
-                || self.module.associative_arrays.contains_key(n)
+            if self.has_dynamic_array(n)
+                || self.has_queue_var(n)
+                || self.has_assoc_entry(n)
                 || self.module.resolved_net_kinds.contains_key(n)
             {
                 return None;

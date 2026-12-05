@@ -51,32 +51,97 @@ impl Simulator {
         }
     }
 
-    /// §15.4.1 — record a bounded mailbox's capacity from its `new(N)` arg.
-    /// N absent or 0 leaves it unbounded (no entry).
-    /// Allocate a built-in `mailbox` / `semaphore` object (§15.3, §15.4) on
-    /// the class heap and register its queue or key count; `args` are the
-    /// constructor arguments (bound / initial key count).
+    /// Allocate a built-in `mailbox` / `semaphore` / `weak_reference` object
+    /// (§8.30, §15.3, §15.4) on the class heap and register its state;
+    /// `args` are the constructor arguments.
     pub(super) fn alloc_builtin_container(&mut self, kind: &str, args: &[Expression]) -> usize {
-        let handle = self.heap.len();
-        self.heap.push(Some(Box::new(ClassInstance {
-            class_name: kind.to_string(),
-            properties: PropMap::default(),
-            type_bindings: HashMap::default(),
-            spec: None,
-            creation_scope: self.active_instance_scope(),
-        })));
+        let handle = self.heap.push(Some(Box::new(ClassInstance::shell(
+            kind.to_string(),
+            self.active_instance_scope(),
+        ))));
         if kind == "semaphore" {
             let n = args
                 .first()
                 .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
                 .unwrap_or(0);
             self.semaphores.insert(handle, n);
+        } else if kind == "weak_reference" {
+            let referent = args
+                .first()
+                .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as usize)
+                .unwrap_or(0);
+            self.alloc_weak_reference(handle, referent);
         } else {
             self.mailboxes
                 .insert(handle, std::collections::VecDeque::new());
             self.record_mailbox_bound(handle, args);
         }
         handle
+    }
+
+    /// §8.30.2: register a newly constructed `std::weak_reference#(T)` instance.
+    pub(super) fn alloc_weak_reference(&mut self, handle: usize, referent: usize) {
+        let live_ref = if referent != 0 && self.heap.get(referent).is_some_and(|o| o.is_some()) {
+            referent
+        } else {
+            0
+        };
+        self.weak_references.insert(handle, live_ref);
+        if live_ref != 0 {
+            self.weak_ref_by_referent
+                .entry(live_ref)
+                .or_default()
+                .push(handle);
+        }
+    }
+
+    /// §8.30.3: `weak_reference::get()` — returns the referent handle or null (0).
+    pub(super) fn weak_ref_get(&self, handle: usize) -> Value {
+        let referent = self.weak_references.get(&handle).copied().unwrap_or(0);
+        let live = referent != 0 && self.heap.get(referent).is_some_and(|o| o.is_some());
+        Value::from_u64(if live { referent as u64 } else { 0 }, 32)
+    }
+
+    /// §8.30.4: `weak_reference::clear()` — atomically clears the referent to null
+    /// and wakes any `wait (wr.get() == null)` condition waiters.
+    pub(super) fn weak_ref_clear(&mut self, handle: usize) {
+        if let Some(slot) = self.weak_references.get_mut(&handle) {
+            let old_ref = std::mem::replace(slot, 0);
+            if old_ref != 0 {
+                if let Some(list) = self.weak_ref_by_referent.get_mut(&old_ref) {
+                    list.retain(|&h| h != handle);
+                    if list.is_empty() {
+                        self.weak_ref_by_referent.remove(&old_ref);
+                    }
+                }
+                if !self.condition_waiters.is_empty() {
+                    self.promote_true_ungated_waiters();
+                }
+            }
+        }
+    }
+
+    /// §8.30.5: `static function longint get_id(T obj)` — returns 0 for null,
+    /// or a unique, deterministic nonzero `longint` per live referent object.
+    pub(super) fn weak_ref_get_id(&mut self, obj_arg: Option<&Expression>) -> Value {
+        let referent = obj_arg
+            .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as usize)
+            .unwrap_or(0);
+        let id = if referent != 0 && self.heap.get(referent).is_some_and(|o| o.is_some()) {
+            if let Some(&existing) = self.weak_ref_ids.get(&referent) {
+                existing
+            } else {
+                let id = self.next_weak_ref_id;
+                self.next_weak_ref_id += 1;
+                self.weak_ref_ids.insert(referent, id);
+                id
+            }
+        } else {
+            0
+        };
+        let mut v = Value::from_u64(id as u64, 64);
+        v.is_signed = true;
+        v
     }
 
     pub(super) fn record_mailbox_bound(&mut self, handle: usize, args: &[Expression]) {
