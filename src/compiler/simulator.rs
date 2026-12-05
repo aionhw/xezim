@@ -222,7 +222,11 @@ thread_local! {}
 // assignment-pattern or based-literal class specialization argument evaluates under its
 // parameter's type, and a member of a struct-typed class value parameter or class localparam
 // reads its value (#1704).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3196;
+// §7.4.1, §11.5.1 (#1749): singleton packed lanes keep their width; multi-dim packed free functions decline.
+// §6.16, §6.16.3, §6.18, §8.25 (#1792, #1793): design string character selects emit GetC at 8 bits;
+// typedef-of-string and type-parameter-bound-to-string class properties join string members.
+// §8.25, §10.9 (#1704): project struct-typed class parameter members and static-fn returns.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3198;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -612,7 +616,8 @@ macro_rules! write_sig {
 // §4.4, §4.7: a combinational cycle is broken after the cycles that feed it, at an entry a
 // change enters it through (#1728); §6.21: static process-block locals keep their value through
 // `LoadStaticLocal`/`StoreStaticLocal` (#1649); §9.2.3, §27.6: final procedures keep their
-// generate scope (#1651).
+// generate scope (#1651); §7.4.1, §11.5.1 (#1749): singleton packed lanes keep their width and
+// lane indices are bounds-checked before scaling; §6.16.3 (#1792): design string character selects emit GetC.
 const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB094";
 
 // Register the actual names written to each table, including dynamically
@@ -1229,6 +1234,9 @@ pub struct Simulator {
     pub output: Vec<SimOutput>,
     capture_output: bool,
     pub finished: bool,
+    /// §20.2: `$stop` (or `vpi_control(vpiStop)`) ended the batch run rather
+    /// than `$finish`.
+    pub saw_stop: bool,
     /// §20.10: a `$fatal` executed, or the run ended on a run-time error
     /// (`abort_run`) — the run must not exit 0.
     pub saw_fatal: bool,
@@ -2212,6 +2220,10 @@ pub struct Simulator {
     join_waiters: Vec<JoinWaiter>,
     /// Map from child PID -> parent PID
     process_parents: HashMap<usize, usize>,
+    /// §9.7 (#1718): original children of an already-finished process whose
+    /// `process_parents` entries were re-parented up to a grandparent, so
+    /// `p.kill()` on the finished process still terminates its live descendants.
+    finished_process_children: HashMap<usize, Vec<usize>>,
     /// Processes handed up to a grandparent in `process_parents` because
     /// their own parent finished. They stay its descendants for `disable
     /// fork` (§9.6.3), but are not its immediate children for `wait fork`
@@ -3072,6 +3084,21 @@ pub struct Simulator {
     enum_recv_cache: HashMap<String, Option<std::rc::Rc<enum_receivers::EnumRecvType>>>,
     #[serde(skip)]
     enum_recv_cache_gen: u64,
+    /// §7.2.1, §7.4, §8.25 (#1756): memo of specialized declared types for
+    /// class-local typedefs used in collection-element selects, valid for
+    /// `type_tables_gen == decl_type_memo_gen`.
+    #[serde(skip)]
+    decl_type_memo: HashMap<String, HashMap<String, Vec<class_state::DeclTypeMemoEntry>>>,
+    #[serde(skip)]
+    decl_type_memo_gen: u64,
+    /// §7.2, §7.4.5, §11.4.11 (#1765): count of struct members copied by the
+    /// owning declared-type lookups of the assignment and typing paths.
+    #[serde(skip)]
+    type_clone_rows_count: std::cell::Cell<u64>,
+    /// §6.18, §7.2.1, §8.25 (#1734): parameter-table rows copied whenever a
+    /// path clones `self.module.parameters`.
+    #[serde(skip)]
+    param_table_rows_copied: std::cell::Cell<u64>,
     /// §13.5: the slice actuals of the `output`, `inout` and `ref` array
     /// formals of the calls running now, by caller key (`bind_slice_array_arg`):
     /// each formal index and the slice element it copies back to.
@@ -3089,8 +3116,11 @@ pub struct Simulator {
     /// Prepared frames for loops that suspend once per iteration.
     suspended_loop_frames: HashMap<usize, HashMap<(usize, usize), Arc<[Statement]>>>,
     /// Bytecode cached for non-suspending process loops after their enclosing
-    /// local frame is known.
-    process_loop_bytecode: HashMap<(usize, usize, usize), Option<super::bytecode::CompiledBlock>>,
+    /// local frame is known. Stored behind `Arc` so execution borrows via a
+    /// refcount bump instead of removing and re-inserting the `HashMap` entry
+    /// on every iteration (#1719).
+    process_loop_bytecode:
+        HashMap<(usize, usize, usize), Option<Arc<super::bytecode::CompiledBlock>>>,
     /// Processes owning an entry in the four per-process execution caches
     /// (`process_loop_bytecode`, `process_cond_bytecode`, `forever_cont_cache`,
     /// `forever_sens_cache`), so releasing one that owns none skips the scan.
@@ -3107,7 +3137,7 @@ pub struct Simulator {
     /// unobservable.
     process_cond_bytecode: HashMap<
         (usize, usize, usize),
-        Option<(super::bytecode::CompiledBlock, super::bytecode::RegId, u8)>,
+        Option<(Arc<super::bytecode::CompiledBlock>, super::bytecode::RegId, u8)>,
     >,
     /// SV-2023: PIDs killed by `disable fork` — skip dispatch on these.
     killed_pids: HashSet<usize>,

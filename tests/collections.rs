@@ -13,6 +13,8 @@
 
 #[path = "collections/bounded_class_queues.rs"]
 mod bounded_class_queues;
+#[path = "collections/vcd_queue_pop_front_fast_path.rs"]
+mod vcd_queue_pop_front_fast_path;
 #[path = "collections/struct_copy_selector.rs"]
 mod struct_copy_selector;
 

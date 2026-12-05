@@ -1475,8 +1475,25 @@ impl<'a> BytecodeCompiler<'a> {
                 if let ExprKind::Ident(h) = &expr.kind {
                     let raw = Self::hier_raw_name(h);
                     if let Some(&ew) = self.local_var_elem.get(&raw) {
-                        if let Some((src, _w)) = self.local_var_reg_of(h) {
+                        if let Some((src, width)) = self.local_var_reg_of(h) {
                             let idx_reg = self.compile_expr(index, 0)?;
+                            let two_state = self.local_packed_types.get(&src).is_some_and(|dt| {
+                                self.typedef_types.is_some_and(|types| {
+                                    crate::compiler::elaborate::is_type_two_state_resolved(
+                                        dt, types,
+                                    )
+                                })
+                            });
+                            let default = if two_state {
+                                Value::zero(ew)
+                            } else {
+                                Value::all_x(ew)
+                            };
+                            let dest = self.alloc_reg();
+                            self.emit(Insn::LoadConst(dest, Box::new(default)));
+                            let valid = self.local_lane_in_bounds(idx_reg, width / ew);
+                            let skip = self.insns.len();
+                            self.emit(Insn::BranchIfFalse(valid, 0));
                             let ew_reg = self.alloc_reg();
                             self.emit(Insn::LoadConst(
                                 ew_reg,
@@ -1493,8 +1510,8 @@ impl<'a> BytecodeCompiler<'a> {
                             let hi_reg = self.alloc_reg();
                             self.emit(Insn::Add(hi_reg, lo_reg, ewm1));
                             self.emit(Insn::Resize(hi_reg, 32));
-                            let dest = self.alloc_reg();
                             self.emit(Insn::RangeSelect(dest, src, hi_reg, lo_reg));
+                            self.insns[skip] = Insn::BranchIfFalse(valid, self.insns.len() as u32);
                             return Some(dest);
                         }
                     }
@@ -1655,6 +1672,30 @@ impl<'a> BytecodeCompiler<'a> {
                         let dest = self.alloc_reg();
                         self.emit(Insn::RangeSelectW(dest, base, lo_reg, elem_w, true));
                         return Some(dest);
+                    }
+                    // §6.16, §6.16.3 (#1792): a character select `ms[i]` on a
+                    // module-level `string` variable reads byte `i` (0 out of
+                    // range, signed `byte`), not bit `i` of the 1024-bit
+                    // container.
+                    if let Some(exact) = self.module_string_select_base(expr) {
+                        if exact {
+                            let src = self.compile_expr(expr, 0)?;
+                            let idx = self.compile_expr(index, 32)?;
+                            let dest = self.alloc_reg();
+                            self.emit(Insn::StrOp(
+                                dest,
+                                StrOpKind::GetC,
+                                Box::new(vec![src, idx]),
+                            ));
+                            return Some(dest);
+                        }
+                        if let Some(dest) =
+                            self.emit_expr_fallback(whole, ctx_width, "module_string_index")
+                        {
+                            return Some(dest);
+                        }
+                        self.bail("module_string_index");
+                        return None;
                     }
                 }
                 // Bit select

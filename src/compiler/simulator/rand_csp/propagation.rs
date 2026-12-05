@@ -133,6 +133,37 @@ impl Simulator {
                 }
             }
         }
+        // §18.5.9: quotient/remainder/carry auxiliary variables depend on their
+        // `terms`; any `solve b before t` ordering on a term `t` must also order
+        // `b` before `sv` and `kv` so they are neither decided before `b` nor
+        // weighed against `b` in `csp_weigh`.
+        for &(sv, kv, ref terms) in &csp.carry_deps {
+            let mut preds: Vec<usize> = Vec::new();
+            for &t in terms {
+                for b in 0..n {
+                    if aux.user_succs[b].contains(&t) {
+                        preds.push(b);
+                    }
+                }
+            }
+            preds.sort_unstable();
+            preds.dedup();
+            for b in preds {
+                for u in [sv, kv] {
+                    if u != b {
+                        if !aux.preds[u].contains(&b) {
+                            aux.preds[u].push(b);
+                        }
+                        if !aux.succs[b].contains(&u) {
+                            aux.succs[b].push(u);
+                        }
+                        if !aux.user_succs[b].contains(&u) {
+                            aux.user_succs[b].push(u);
+                        }
+                    }
+                }
+            }
+        }
         fn conds(n: &Node, srcs: &[Src], out: &mut Vec<usize>) {
             match n {
                 Node::And(ns) | Node::Or(ns) => ns.iter().for_each(|m| conds(m, srcs, out)),

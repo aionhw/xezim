@@ -1102,6 +1102,12 @@ impl ClassInstance {
         self.properties.as_deref()?.0.get(key)
     }
 
+    /// Borrow the underlying unslotted property map, if allocated.
+    #[inline]
+    pub(super) fn unslotted_props_map(&self) -> Option<&HashMap<String, Value>> {
+        self.properties.as_deref().map(|p| &p.0)
+    }
+
     /// Mutably borrow an unslotted key directly from the side map (noting the
     /// write gate).
     #[inline]
@@ -1526,6 +1532,15 @@ pub(super) enum RandMemberTarget {
 thread_local! {
     pub(super) static VALPARAM_RESOLVING: std::cell::RefCell<Vec<String>> =
         std::cell::RefCell::new(Vec::new());
+}
+
+/// Cached specialized declared type for a class-local typedef used on a
+/// method-local collection element (§7.2.1, §7.4, §8.25, #1756).
+pub(super) struct DeclTypeMemoEntry {
+    pub(super) spec: Option<(String, String)>,
+    pub(super) spec_scope: Vec<(String, String)>,
+    pub(super) inst_params: Vec<(String, Value)>,
+    pub(super) result: Option<std::rc::Rc<crate::ast::types::DataType>>,
 }
 
 /// Drop guard that pops the last entry from `VALPARAM_RESOLVING` when it goes

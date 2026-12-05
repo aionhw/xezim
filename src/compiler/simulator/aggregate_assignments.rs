@@ -2,6 +2,16 @@
 
 use super::*;
 
+enum FlatPathDims<'a> {
+    None,
+    BaseArray(i64, i64),
+    Member {
+        dt: &'a DataType,
+        decl_dims: &'a [crate::ast::types::UnpackedDimension],
+        nidx: usize,
+    },
+}
+
 impl Simulator {
     /// Spread a whole-value pattern over a fixed unpacked array property.
     /// Per-instance array elements live under an instance-scoped storage name,
@@ -3049,8 +3059,42 @@ impl Simulator {
         if matches!(
             self.unpacked_pattern(rvalue).kind,
             ExprKind::AssignmentPattern(_)
-        ) || !Self::expr_root_first_seg(lvalue).is_some_and(|r| self.struct_root_possible(r))
+        ) {
+            return None;
+        }
+        // §10.4.2, §7.2.2 (#1791): nonblocking assignment of a whole struct to
+        // an element of a class property's fixed array (or collection) of
+        // structs (`arr[3] <= q[0]`, `this.arr[k] <= s`, `h.arr[1] <= d`,
+        // `arr[2] <= mk()`). Freeze the LHS indices now and evaluate every
+        // source leaf now; each leaf schedules via the per-leaf NBA path.
+        let is_indexed_target = matches!(&lvalue.kind, ExprKind::Index { .. })
+            || matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()));
+        if !self.module.classes.is_empty()
+            && is_indexed_target
+            && self.chain_may_name_struct_prop(lvalue)
+            && let Some(su) = self
+                .class_unpacked_array_prop_of(lvalue)
+                .map(|(_, _, su)| su)
+                .or_else(|| self.static_fixed_array_struct_of(lvalue))
         {
+            let frozen_lhs = self.freeze_lvalue_indices(lvalue);
+            let mut out = Vec::new();
+            if Self::plain_struct_reference(rvalue) {
+                self.collect_class_struct_nba_leaves(&frozen_lhs, rvalue, &su, &mut out);
+            } else if !self.struct_has_collection_member(&su) {
+                let fields = self.struct_leaf_layout("X", &su);
+                if !fields.is_empty() && fields.iter().all(|(_, _, w, _)| *w > 0) {
+                    let v = self.eval_expr(rvalue);
+                    for (suffix, mv) in self.cut_packed_struct_leaves(&su, &fields, &v) {
+                        out.push((Self::append_leaf_path(&frozen_lhs, &suffix), mv));
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Some(out);
+            }
+        }
+        if !Self::expr_root_first_seg(lvalue).is_some_and(|r| self.struct_root_possible(r)) {
             return None;
         }
         let dst = self.flat_member_name(lvalue)?;
@@ -3118,6 +3162,50 @@ impl Simulator {
     /// (`.mm[1][0]`, `.body.sd[1]`), built in the parse shape of the same
     /// source text: a member step extends an identifier path, an index step
     /// wraps in `Index`.
+    /// §10.4.2, §7.2.2 (#1791): recursively collect `(leaf_lvalue, leaf_value)`
+    /// pairs for a whole-struct nonblocking assignment into a class-property
+    /// element, evaluating every source leaf at NBA scheduling time.
+    fn collect_class_struct_nba_leaves(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        out: &mut Vec<(Expression, Value)>,
+    ) {
+        for m in &su.members {
+            for md in &m.declarators {
+                let mn = md.name.name.as_str();
+                let lhs_f = Self::append_member_expr(lvalue, mn);
+                let rhs_f = Self::append_member_expr(rvalue, mn);
+                let dims = self.member_dims(&m.data_type, &md.dimensions);
+                if !dims.is_empty() {
+                    if let Some(elem_indices) = self.member_elem_indices(&dims) {
+                        let inner = self.unpacked_struct_of(&m.data_type);
+                        for idxs in elem_indices {
+                            let mut lhs_e = lhs_f.clone();
+                            let mut rhs_e = rhs_f.clone();
+                            for idx in idxs {
+                                lhs_e = Self::index_expr(&lhs_e, idx);
+                                rhs_e = Self::index_expr(&rhs_e, idx);
+                            }
+                            if let Some(ref inner_su) = inner {
+                                self.collect_class_struct_nba_leaves(&lhs_e, &rhs_e, inner_su, out);
+                            } else {
+                                let v = self.eval_pattern_leaf_value(&m.data_type, &rhs_e, None);
+                                out.push((lhs_e, v));
+                            }
+                        }
+                    }
+                } else if let Some(inner) = self.unpacked_struct_of(&m.data_type) {
+                    self.collect_class_struct_nba_leaves(&lhs_f, &rhs_f, &inner, out);
+                } else {
+                    let v = self.eval_pattern_leaf_value(&m.data_type, &rhs_f, None);
+                    out.push((lhs_f, v));
+                }
+            }
+        }
+    }
+
     pub(super) fn append_leaf_path(base: &Expression, suffix: &str) -> Expression {
         let mut out = base.clone();
         let mut rest = suffix;
@@ -5231,11 +5319,21 @@ impl Simulator {
                     self.copy_class_struct_prop_to(elem, h, &prop, &su);
                     return;
                 }
-                // §7.2.2, §7.10.2: an ELEMENT of a class property's collection
-                // of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a nested
-                // struct member of one) keeps its members in the object under
-                // `<handle>#arr[k].<m>`; its spelling names no storage, so the
-                // copy left the new element at its defaults.
+                // §7.10.2, §8.9 (#1790): an element of a static fixed array of
+                // structs (`sarr[1]`, `this.sarr[k]`, `h.sarr[k]`) keeps its
+                // member leaves under `<Class>::<prop>[k]`, not its surface name.
+                if !self.module.classes.is_empty()
+                    && matches!(&arg.kind, ExprKind::Index { .. })
+                    && let Some(src) = self.static_fixed_struct_element_path(arg)
+                    && self.struct_storage_exists(&src, &su)
+                {
+                    self.copy_unpacked_struct(elem, &src, &su);
+                    return;
+                }
+                // §7.2.2, §7.10.2 (#1772): an ELEMENT of a class property's
+                // collection of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a
+                // nested struct member of one) keeps its members in the object
+                // under `<handle>#arr[k].<m>`.
                 if matches!(arg.kind, ExprKind::Index { .. } | ExprKind::MemberAccess { .. })
                     && !self.no_class_objects()
                     && self.chain_may_name_struct_prop(arg)
@@ -7143,7 +7241,10 @@ impl Simulator {
         None
     }
 
-    pub(super) fn flat_path_type(&self, flat: &str) -> Option<(DataType, Option<Vec<Vec<i64>>>)> {
+    /// Walk a dotted/indexed flat path by borrowing declared types from the
+    /// design's tables instead of cloning the enclosing struct at every step
+    /// (§7.2, §7.4.5, #1765).
+    fn flat_path_walk<'a>(&'a self, flat: &str) -> Option<(&'a DataType, FlatPathDims<'a>)> {
         // Without a select the first segment is the text before the first
         // `.`; a base with no declared type answers None before any split.
         if !flat.as_bytes().contains(&b'[') {
@@ -7156,39 +7257,93 @@ impl Simulator {
         if !self.module.var_decl_types.contains_key(&segs.first()?.0) {
             segs = self.flat_path_scoped_segs(flat)?;
         }
-        let (base, base_idx) = segs.first()?.clone();
+        let (base, base_idx) = segs.first()?;
         // For an array (or associative array) this is already the ELEMENT type.
-        let mut dt = self.module.var_decl_types.get(&base)?.clone();
-        let mut arr: Option<Vec<Vec<i64>>> =
-            if base_idx > 0 || self.has_assoc_entry(&base) {
-                None
+        let mut dt: &'a DataType = self.module.var_decl_types.get(base)?;
+        let mut dims: FlatPathDims<'a> =
+            if *base_idx > 0 || self.has_assoc_entry(base) {
+                FlatPathDims::None
+            } else if let Some((lo, hi, _)) = self.array_bounds_opt(base) {
+                FlatPathDims::BaseArray(lo, hi)
             } else {
-                self.array_bounds_opt(&base).and_then(|(lo, hi, _)| {
-                    if hi >= lo && hi - lo < 4096 {
-                        Some(vec![(lo..=hi).collect()])
-                    } else {
-                        None
-                    }
-                })
+                FlatPathDims::None
             };
 
         for (seg, nidx) in segs.iter().skip(1) {
-            let DataType::Struct(su) = self.resolve_dt(&dt) else {
+            let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
                 return None;
             };
-            let (mdt, dims) = su.members.iter().find_map(|m| {
+            let (mdt, decl_dims) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .find(|md| md.name.name == *seg)
-                    .map(|md| (m.data_type.clone(), self.member_dims(&m.data_type, &md.dimensions)))
+                    .map(|md| (&m.data_type, md.dimensions.as_slice()))
             })?;
             dt = mdt;
-            arr = self
-                .member_dim_indices(&dims)
-                .filter(|lists| *nidx < lists.len())
-                .map(|lists| lists[*nidx..].to_vec());
+            dims = FlatPathDims::Member {
+                dt: mdt,
+                decl_dims,
+                nidx: *nidx,
+            };
         }
-        Some((dt, arr))
+        Some((dt, dims))
+    }
+
+    /// Borrowed view of [`Self::flat_path_type`] returning only the resolved
+    /// leaf type, without cloning any struct or building index lists (#1765).
+    pub(super) fn flat_path_type_ref(&self, flat: &str) -> Option<&DataType> {
+        self.flat_path_walk(flat).map(|(dt, _)| dt)
+    }
+
+    /// Predicate view of [`Self::flat_path_type`] answering whether `flat` has
+    /// remaining fixed unpacked dimensions, without cloning any type or
+    /// materializing index vectors (#1765).
+    pub(super) fn flat_path_has_unpacked_dims(&self, flat: &str) -> bool {
+        let Some((_, dims)) = self.flat_path_walk(flat) else {
+            return false;
+        };
+        match dims {
+            FlatPathDims::None => false,
+            FlatPathDims::BaseArray(lo, hi) => hi >= lo && hi - lo < 4096,
+            FlatPathDims::Member {
+                dt,
+                decl_dims,
+                nidx,
+            } => {
+                if decl_dims.is_empty() && !matches!(dt, DataType::TypeReference { .. }) {
+                    return false;
+                }
+                let combined = self.member_dims(dt, decl_dims);
+                self.member_dim_count(&combined)
+                    .is_some_and(|len| nidx < len)
+            }
+        }
+    }
+
+    pub(super) fn flat_path_type(&self, flat: &str) -> Option<(DataType, Option<Vec<Vec<i64>>>)> {
+        let (dt, dims) = self.flat_path_walk(flat)?;
+        let arr = match dims {
+            FlatPathDims::None => None,
+            FlatPathDims::BaseArray(lo, hi) => {
+                if hi >= lo && hi - lo < 4096 {
+                    Some(vec![(lo..=hi).collect()])
+                } else {
+                    None
+                }
+            }
+            FlatPathDims::Member {
+                dt: mdt,
+                decl_dims,
+                nidx,
+            } => {
+                let combined = self.member_dims(mdt, decl_dims);
+                self.member_dim_indices(&combined)
+                    .filter(|lists| nidx < lists.len())
+                    .map(|lists| lists[nidx..].to_vec())
+            }
+        };
+        self.record_type_clone(dt);
+        Some((dt.clone(), arr))
     }
 
     /// `O(dims.len())` twin of [`flat_path_type`] returning declared `(left, right)`
@@ -7207,35 +7362,37 @@ impl Simulator {
         if !self.module.var_decl_types.contains_key(&segs.first()?.0) {
             segs = self.flat_path_scoped_segs(flat)?;
         }
-        let (base, base_idx) = segs.first()?.clone();
-        let mut dt = self.module.var_decl_types.get(&base)?.clone();
+        let (base, base_idx) = segs.first()?;
+        let mut dt = self.module.var_decl_types.get(base)?;
         let mut bounds: Option<Vec<(i64, i64)>> =
-            if base_idx > 0 || self.has_assoc_entry(&base) {
+            if *base_idx > 0 || self.has_assoc_entry(base) {
                 None
-            } else if let Some(dd) = self.module.unpacked_decl_dims.get(&base) {
+            } else if let Some(dd) = self.module.unpacked_decl_dims.get(base) {
                 Some(dd.to_vec())
             } else {
-                self.array_bounds_opt(&base)
+                self.array_bounds_opt(base)
                     .map(|(lo, hi, _)| vec![(lo, hi)])
             };
 
         for (seg, nidx) in segs.iter().skip(1) {
-            let DataType::Struct(su) = self.resolve_dt(&dt) else {
+            let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
                 return None;
             };
-            let (mdt, dims) = su.members.iter().find_map(|m| {
+            let (mdt, decl_dims) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .find(|md| md.name.name == *seg)
-                    .map(|md| (m.data_type.clone(), self.member_dims(&m.data_type, &md.dimensions)))
+                    .map(|md| (&m.data_type, md.dimensions.as_slice()))
             })?;
             dt = mdt;
+            let dims = self.member_dims(mdt, decl_dims);
             bounds = self
                 .member_dim_bounds(&dims)
                 .filter(|b| *nidx < b.len())
                 .map(|b| b[*nidx..].to_vec());
         }
-        Some((dt, bounds))
+        self.record_type_clone(dt);
+        Some((dt.clone(), bounds))
     }
 
     /// Remaining dimensions of a partially indexed multi-dimensional array
@@ -7259,18 +7416,17 @@ impl Simulator {
     /// Element type recorded for `name`, or derived from its base when `name`
     /// is a flattened sub-path (`q[i]`, which has no declaration of its own).
     pub(super) fn p_elem_type(&self, name: &str) -> Option<DataType> {
-        self.p_elem_type_ref(name).map(std::borrow::Cow::into_owned)
+        let dt = self.p_elem_type_ref(name)?;
+        self.record_type_clone(dt);
+        Some(dt.clone())
     }
 
-    /// `p_elem_type` without the clone: the declared type is borrowed from the
-    /// design's type tables whenever it lives there (the common case), and
-    /// only the flat-path fallback materialises an owned value. The blocking
-    /// assignment path consults this on every write purely as a predicate,
-    /// which used to clone a `DataType` (and drop it) per assignment.
-    pub(super) fn p_elem_type_ref(&self, name: &str) -> Option<std::borrow::Cow<'_, DataType>> {
-        use std::borrow::Cow;
+    /// `p_elem_type` without cloning: borrows the declared type directly from
+    /// the design's tables (including dotted/indexed struct member paths via
+    /// [`Self::flat_path_type_ref`], #1765).
+    pub(super) fn p_elem_type_ref(&self, name: &str) -> Option<&DataType> {
         if let Some(dt) = self.module.var_decl_types.get(name) {
-            return Some(Cow::Borrowed(dt));
+            return Some(dt);
         }
         // A collection formal's per-call key `@name#N` (see
         // `formal_dyn_key`): the formal's own declared type.
@@ -7286,12 +7442,10 @@ impl Simulator {
                     .rfind(']')
                     .is_some_and(|p| sel[p + 1..].starts_with('.'))
             {
-                return self
-                    .flat_path_type(&format!("{bare}{sel}"))
-                    .map(|(d, _)| Cow::Owned(d));
+                return self.flat_path_type_ref(&format!("{bare}{sel}"));
             }
             if let Some(dt) = self.module.var_decl_types.get(bare) {
-                return Some(Cow::Borrowed(dt));
+                return Some(dt);
             }
         }
         // A plain identifier without `[` or `.` already missed `var_decl_types`
@@ -7303,8 +7457,8 @@ impl Simulator {
         match Self::flat_single_base(name) {
             // `flat_path_type` of a one-segment path is its base's
             // declared type: borrow it.
-            Some(base) => self.module.var_decl_types.get(base).map(Cow::Borrowed),
-            None => self.flat_path_type(name).map(|(d, _)| Cow::Owned(d)),
+            Some(base) => self.module.var_decl_types.get(base),
+            None => self.flat_path_type_ref(name),
         }
         .or_else(|| {
             // An ELEMENT (`arr[2]`) carries no type of its own, but
@@ -7330,7 +7484,7 @@ impl Simulator {
             if base.is_empty() {
                 return None;
             }
-            self.module.var_decl_types.get(base).map(Cow::Borrowed)
+            self.module.var_decl_types.get(base)
         })
     }
 

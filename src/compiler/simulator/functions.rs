@@ -200,58 +200,6 @@ impl Simulator {
             self.meta_note(&port.name.name);
         }
         self.meta_note(&fd.name.name.name);
-        // §7.4.1: packed-of-packed FORMALS (and the return variable) need
-        // their element width registered under the bare formal name, or the
-        // body's `x[i]` reads collapse to single-bit selects (same defect as
-        // the VarDecl path; see the local-declaration twin).
-        for port in fd.ports.iter() {
-            if !port.dimensions.is_empty() {
-                continue;
-            }
-            let w = super::elaborate::resolve_type_width(
-                &port.data_type,
-                Some(&self.module.parameters),
-                Some(&self.module.typedefs),
-            );
-            if let Some(ew) = self.ast_decl_elem_width(&port.data_type) {
-                if ew > 0 && w > ew && w % ew == 0 {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        insert(port.name.name.clone(), ew)
-                    );
-                } else {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        remove(&port.name.name)
-                    );
-                }
-            } else {
-                class_metadata!(
-                    self.module.packed_signal_elem_widths,
-                    remove(&port.name.name)
-                );
-            }
-        }
-        {
-            let rw = super::elaborate::resolve_type_width(
-                &fd.return_type,
-                Some(&self.module.parameters),
-                Some(&self.module.typedefs),
-            );
-            let rname = &fd.name.name.name;
-            if let Some(ew) = self.ast_decl_elem_width(&fd.return_type) {
-                if ew > 0 && rw > ew && rw % ew == 0 {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        insert(rname.clone(), ew)
-                    );
-                } else {
-                    class_metadata!(self.module.packed_signal_elem_widths, remove(rname));
-                }
-            } else {
-                class_metadata!(self.module.packed_signal_elem_widths, remove(rname));
-            }
-        }
         let args: &[Expression] = normalized.as_deref().unwrap_or(args);
         let arg_supplied = |i: usize| {
             i < args.len()
@@ -303,6 +251,9 @@ impl Simulator {
         let static_fn = !matches!(fd.lifetime, Some(crate::ast::types::Lifetime::Automatic))
             && self.module.functions.contains_key(&fd.name.name.name);
         let mut static_outputs = Vec::new();
+        // Install scalar formal types after supplied arguments have been
+        // evaluated. A caller's variable may have the same bare name.
+        let mut scalar_formals: Vec<usize> = Vec::new();
         for (i, port) in fd.ports.iter().enumerate() {
             let is_out = matches!(
                 port.direction,
@@ -488,8 +439,26 @@ impl Simulator {
                 self.in_subroutine_default_scope(None, None, |sim| {
                     sim.push_local_frame_typed(locals.clone(), frame_types.clone());
                     sim.push_pending_formal_dyn(&formal_dyn);
+                    // Defaults may index previously bound formals. Expose
+                    // their types for this expression, then restore the caller.
+                    let prior_types: Vec<_> = scalar_formals
+                        .iter()
+                        .map(|&j| {
+                            let p = &fd.ports[j];
+                            let saved = sim.snapshot_formal_metadata(&p.name.name);
+                            sim.register_formal_type_metadata(
+                                &p.name.name,
+                                &p.data_type,
+                                p.dimensions.is_empty(),
+                            );
+                            saved
+                        })
+                        .collect();
                     let value = sim.eval_formal_default(port, def);
                     let value = sim.vif_argument_value(port, def, value);
+                    for saved in prior_types.into_iter().rev() {
+                        sim.restore_formal_metadata(saved);
+                    }
                     sim.pop_pending_formal_dyn();
                     sim.pop_local_frame();
                     value
@@ -560,13 +529,16 @@ impl Simulator {
                     }
                 }
             }
-            // Same §13.3 metadata registration as the task path.
+            scalar_formals.push(i);
+            locals.insert(port.name.name.clone(), val);
+        }
+        for i in scalar_formals {
+            let port = &fd.ports[i];
             self.register_formal_type_metadata(
                 &port.name.name,
                 &port.data_type,
                 port.dimensions.is_empty(),
             );
-            locals.insert(port.name.name.clone(), val);
         }
         // Initialize return variable (function name). Size it to the
         // declared return type's width so a bit-select write
@@ -1614,7 +1586,8 @@ impl Simulator {
     /// selects of it resolve: a packed struct's field layout, or the
     /// dimensions of a multidimensional packed array.
     pub(super) fn formal_meta_has_selects(&self, name: &str) -> bool {
-        self.module.packed_struct_fields.contains_key(name)
+        self.module.struct_members.contains_key(name)
+            || self.module.packed_struct_fields.contains_key(name)
             || self.module.packed_signal_elem_widths.contains_key(name)
             || self
                 .module
@@ -1643,17 +1616,15 @@ impl Simulator {
         let frames = std::mem::take(&mut self.task_cleanup);
         for c in &frames {
             for (name, own) in &c.struct_formal_meta {
-                let same = self
-                    .module
-                    .packed_struct_fields
-                    .get(name)
-                    .map(|f| f.as_slice())
-                    == own.packed_fields.as_deref()
+                let same = self.module.struct_members.get(name).map(|m| m.as_slice())
+                    == own.struct_members.as_deref()
                     && self
                         .module
-                        .packed_full_dims
+                        .packed_struct_fields
                         .get(name)
-                        .map(|d| d.as_slice())
+                        .map(|f| f.as_slice())
+                        == own.packed_fields.as_deref()
+                    && self.module.packed_full_dims.get(name).map(|d| d.as_slice())
                         == own.packed_dimensions.as_deref()
                     && self.module.packed_signal_elem_widths.get(name).copied()
                         == own
@@ -1676,7 +1647,7 @@ impl Simulator {
         }
     }
 
-    /// Formal-metadata write barrier: called before any write to the six
+    /// Formal-metadata write barrier: called before any write to the
     /// tables `snapshot_formal_parts` reads, with the written key. Every open
     /// class-method save (see `MetaFrame`) that names the key's base and has
     /// no snapshot yet takes it now.
@@ -1774,6 +1745,7 @@ impl Simulator {
         };
         FormalMetaParts {
             declared_type: self.module.var_decl_types.get_shared(name).cloned(),
+            struct_members: self.module.struct_members.get(name).map(|m| m.to_vec()),
             packed_fields: self
                 .module
                 .packed_struct_fields
@@ -1790,6 +1762,7 @@ impl Simulator {
     pub(super) fn clear_formal_metadata(&mut self, name: &str) {
         self.meta_note(name);
         class_metadata!(self.module.var_decl_types, remove(name));
+        class_metadata!(self.module.struct_members, remove(name));
         class_metadata!(self.module.packed_struct_fields, remove(name));
         self.clear_formal_elem_widths(name);
         class_metadata!(self.module.packed_full_dims, remove(name));
@@ -1978,6 +1951,8 @@ impl Simulator {
             name: name.to_string(),
             parts: FormalMetaParts {
                 declared_type: class_metadata!(self.module.var_decl_types, remove(name)),
+                struct_members: class_metadata!(self.module.struct_members, remove(name))
+                    .map(|m| m.to_vec()),
                 packed_fields: class_metadata!(self.module.packed_struct_fields, remove(name))
                     .map(|f| f.to_vec()),
                 packed_element_widths,
@@ -2041,6 +2016,7 @@ impl Simulator {
             && !m.packed_full_dims.contains_key(name)
             && !m.packed_signal_elem_widths.contains_key(name)
             && !m.packed_struct_fields.contains_key(name)
+            && !m.struct_members.contains_key(name)
         {
             return;
         }
@@ -2147,6 +2123,7 @@ impl Simulator {
                 }
             };
         }
+        put_shared!(struct_members, saved.struct_members);
         put_shared!(packed_struct_fields, saved.packed_fields);
         let mut elem_widths = saved.packed_element_widths;
         if elem_widths.iter().all(|(key, _)| key == name) && !self.elem_base_has_dotted(name) {
@@ -2217,6 +2194,14 @@ impl Simulator {
     ) {
         // `clear_formal_metadata` notes `name` before any write.
         self.clear_formal_metadata(name);
+        if let Some(members) = super::elaborate::struct_member_names(dt, &self.module.typedef_types)
+            && !members.is_empty()
+        {
+            class_metadata!(
+                self.module.struct_members,
+                insert(name.to_string(), members)
+            );
+        }
         class_metadata!(
             self.module.var_decl_types,
             insert(name.to_string(), dt.clone())
@@ -2380,6 +2365,423 @@ impl Simulator {
         self.resolve_dt(dt)
     }
 
+    /// IEEE 1800-2023 §8.25, §8.25.1, §6.20.2 (#1754): evaluate value arguments
+    /// in a class-scoped type reference (`box#(W)::item_t`, `box#(V * 2)::item_t`)
+    /// that read a parameter or constant of the executing class (or an ancestor)
+    /// in the method's own scope, replacing them with integer literals so the
+    /// downstream sizing and layout paths do not resolve them against the target
+    /// class's defaults.
+    ///
+    /// Returns `None` without cloning or evaluating when `dt` is not a
+    /// parameterized class-scoped reference or none of its value arguments
+    /// mentions a parameter/constant of the executing class hierarchy.
+    pub(super) fn scope_args_bound_in_ctx(&mut self, dt: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            span,
+        } = dt
+        else {
+            return None;
+        };
+        if !name.has_scope() || !name.scopes.iter().any(|s| !s.type_args.is_empty()) {
+            return None;
+        }
+        let ctx = self.class_context_stack.last().cloned().flatten()?;
+        if !self.class_chain_has_params_or_consts(&ctx) {
+            return None;
+        }
+        let mut needs_bind = false;
+        'scan: for scope in &name.scopes {
+            if scope.type_args.is_empty() {
+                continue;
+            }
+            let Some(target_cls) = self.module.classes.get(&scope.name.name) else {
+                continue;
+            };
+            for (idx, arg) in scope.type_args.iter().enumerate() {
+                let Some(val_expr) = Self::scope_value_arg_expr(target_cls, idx, arg) else {
+                    continue;
+                };
+                if self.expr_reads_class_param_or_const(&ctx, val_expr) {
+                    needs_bind = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !needs_bind {
+            return None;
+        }
+
+        let mut new_name = name.clone();
+        let mut changed = false;
+        for scope in &mut new_name.scopes {
+            if scope.type_args.is_empty() {
+                continue;
+            }
+            let Some(target_cls) = self.module.classes.get(&scope.name.name).cloned() else {
+                continue;
+            };
+            for (idx, arg) in scope.type_args.iter_mut().enumerate() {
+                let val_expr = match Self::scope_value_arg_expr(&target_cls, idx, arg) {
+                    Some(e) if self.expr_reads_class_param_or_const(&ctx, e) => e.clone(),
+                    _ => continue,
+                };
+                let val = self.eval_expr(&val_expr);
+                if val.has_xz() {
+                    continue;
+                }
+                let Some(n) = val.to_i64() else {
+                    continue;
+                };
+                let lit = Self::int_literal_expr(n, val_expr.span);
+                match &mut arg.kind {
+                    ExprKind::NamedArg { expr: Some(inner), .. } => {
+                        **inner = lit;
+                    }
+                    _ => {
+                        *arg = lit;
+                    }
+                }
+                changed = true;
+            }
+        }
+        changed.then(|| DataType::TypeReference {
+            name: new_name,
+            dimensions: dimensions.clone(),
+            type_args: type_args.clone(),
+            span: *span,
+        })
+    }
+
+    fn scope_value_arg_expr<'a>(
+        target_cls: &crate::elaborate::ElaboratedClass,
+        idx: usize,
+        arg: &'a Expression,
+    ) -> Option<&'a Expression> {
+        match &arg.kind {
+            ExprKind::NamedArg {
+                name: pn,
+                expr: Some(inner),
+            } => {
+                if target_cls.type_param_names.iter().any(|t| t == &pn.name)
+                    || matches!(inner.kind, ExprKind::TypeLiteral(_))
+                {
+                    None
+                } else {
+                    Some(inner.as_ref())
+                }
+            }
+            ExprKind::NamedArg { .. } | ExprKind::TypeLiteral(_) => None,
+            _ => {
+                if target_cls
+                    .param_order
+                    .get(idx)
+                    .is_some_and(|pn| target_cls.type_param_names.iter().any(|t| t == pn))
+                {
+                    None
+                } else {
+                    Some(arg)
+                }
+            }
+        }
+    }
+
+    fn int_literal_expr(v: i64, span: crate::ast::Span) -> Expression {
+        let lit = Expression::new(
+            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                size: None,
+                signed: false,
+                base: crate::ast::expr::NumberBase::Decimal,
+                value: v.unsigned_abs().to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }),
+            span,
+        );
+        if v < 0 {
+            Expression::new(
+                ExprKind::Unary {
+                    op: crate::ast::expr::UnaryOp::Minus,
+                    operand: Box::new(lit),
+                },
+                span,
+            )
+        } else {
+            lit
+        }
+    }
+
+    /// True when `start_class` or any ancestor declares a value parameter or
+    /// class-body constant (stored in `param_defaults` / `param_order`).
+    pub(super) fn class_chain_has_params_or_consts(&self, start_class: &str) -> bool {
+        let mut cur = Some(start_class);
+        let mut guard = 0usize;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            if !cd.param_defaults.is_empty()
+                || cd.param_order.iter().any(|p| !cd.type_param_names.contains(p))
+            {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
+    fn class_chain_has_named_value_param_or_const(&self, start_class: &str, ident: &str) -> bool {
+        let mut cur = Some(start_class);
+        let mut guard = 0usize;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            if cd.type_param_names.iter().any(|t| t == ident) {
+                return false;
+            }
+            if cd.param_defaults.iter().any(|(p, _)| p == ident)
+                || cd.param_order.iter().any(|p| p == ident)
+            {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
+    fn expr_reads_class_param_or_const(&self, ctx: &str, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                self.class_chain_has_named_value_param_or_const(ctx, &h.path[0].name.name)
+            }
+            ExprKind::Paren(inner) => self.expr_reads_class_param_or_const(ctx, inner),
+            ExprKind::Unary { operand, .. } => self.expr_reads_class_param_or_const(ctx, operand),
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_reads_class_param_or_const(ctx, left)
+                    || self.expr_reads_class_param_or_const(ctx, right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.expr_reads_class_param_or_const(ctx, condition)
+                    || self.expr_reads_class_param_or_const(ctx, then_expr)
+                    || self.expr_reads_class_param_or_const(ctx, else_expr)
+            }
+            ExprKind::Concatenation(parts) => parts
+                .iter()
+                .any(|p| self.expr_reads_class_param_or_const(ctx, p)),
+            ExprKind::Replication { count, exprs } => {
+                self.expr_reads_class_param_or_const(ctx, count)
+                    || exprs
+                        .iter()
+                        .any(|p| self.expr_reads_class_param_or_const(ctx, p))
+            }
+            ExprKind::Call { func, args } => {
+                self.expr_reads_class_param_or_const(ctx, func)
+                    || args
+                        .iter()
+                        .any(|a| self.expr_reads_class_param_or_const(ctx, a))
+            }
+            ExprKind::SystemCall { args, .. } => args
+                .iter()
+                .any(|a| self.expr_reads_class_param_or_const(ctx, a)),
+            ExprKind::Index { expr, index } => {
+                self.expr_reads_class_param_or_const(ctx, expr)
+                    || self.expr_reads_class_param_or_const(ctx, index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                self.expr_reads_class_param_or_const(ctx, expr)
+                    || self.expr_reads_class_param_or_const(ctx, left)
+                    || self.expr_reads_class_param_or_const(ctx, right)
+            }
+            ExprKind::MemberAccess { expr, .. } => self.expr_reads_class_param_or_const(ctx, expr),
+            _ => false,
+        }
+    }
+
+    /// IEEE 1800-2023 §7.2.1, §7.4, §8.25 (#1756): specialize a class-local
+    /// typedef's target type by folding all packed ranges under the executing
+    /// specialization's and object's bound value parameters, so `declared_packed_type`
+    /// sizes collection-element member selects (`q[1].data`, `a[2].data`, `d[1].data`)
+    /// with the object's parameter values rather than `self.module.parameters`.
+    fn class_specialized_decl_type(&mut self, ctx: &str, tname: &str) -> Option<DataType> {
+        let (owner, target) = self.class_typedef_target_chain(ctx, tname)?;
+        let owner = owner.to_string();
+        let target = target.clone();
+
+        let mut top: HashMap<String, Value> = HashMap::default();
+        self.populate_class_chain_params(ctx, &mut top);
+        if let Some(spec_map) = self.class_spec_value_params() {
+            top.extend(spec_map);
+        }
+        if let Some(h) = self.this_stack.last().copied().flatten() {
+            top.extend(self.instance_value_params(h));
+        }
+        if owner != ctx {
+            let spec = match &self.current_spec {
+                Some((b, _)) if *b == ctx || self.class_extends(ctx, b) => {
+                    self.current_spec.clone()
+                }
+                _ => self.inherited_param_spec(ctx),
+            };
+            if let Some((base, sig)) = spec
+                && let Some(ancestor_params) = self.class_typedef_spec_params(&base, &sig, &owner)
+            {
+                top.extend(ancestor_params);
+            }
+        }
+        // Re-evaluate class-body constants (localparams not in `param_order`)
+        // along `owner`'s chain on top of the active value parameters so a
+        // static method or specialization override sees the bound constant.
+        let mut chain: Vec<String> = Vec::new();
+        let mut cur = Some(owner.as_str());
+        while let Some(cn) = cur {
+            if chain.len() >= 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            chain.push(cn.to_string());
+            cur = cd.extends.as_deref();
+        }
+        for cn in chain.iter().rev() {
+            let Some(cd) = self.module.classes.get(cn) else {
+                continue;
+            };
+            for (pn, init) in &cd.param_defaults {
+                if cd.param_order.iter().any(|p| p == pn) {
+                    continue;
+                }
+                if let Some(init) = init {
+                    let env = super::elaborate::ParamEnv::Overlay {
+                        base: &self.module.parameters,
+                        top: &top,
+                    };
+                    if let Some(v) =
+                        super::elaborate::const_eval_i64_with_params_env(init, Some(&env))
+                    {
+                        top.insert(pn.clone(), Value::from_u64(v as u64, 32));
+                    }
+                }
+            }
+        }
+
+        let env = super::elaborate::ParamEnv::Overlay {
+            base: &self.module.parameters,
+            top: &top,
+        };
+        let mut changed = false;
+        let folded = self.fold_member_dt_env(&target, &env, &mut changed);
+        Some(folded)
+    }
+
+    /// Memoized entry point for [`Self::class_specialized_decl_type`] used by
+    /// `declared_packed_access` (#1756). Keeps up to 16 states per
+    /// `(class, typedef_name)` keyed by `(current_spec, spec_scope_stack,
+    /// this instance's value parameters)` and invalidated by `type_tables_gen`.
+    pub(super) fn class_local_specialized_decl_type(
+        &mut self,
+        tname_ref: &str,
+        dimensions: &[crate::ast::types::PackedDimension],
+    ) -> Option<Rc<DataType>> {
+        const DECL_TYPE_MEMO_WAYS: usize = 16;
+
+        let ctx_ref = self.class_context_stack.last()?.as_deref()?;
+        if !self.class_chain_has_params_or_consts(ctx_ref) {
+            return None;
+        }
+        self.class_local_typedef_decl(ctx_ref, tname_ref)?;
+
+        let resolving = class_state::VALPARAM_RESOLVING.with(|r| !r.borrow().is_empty());
+        if !dimensions.is_empty() || resolving {
+            let ctx_owned = ctx_ref.to_string();
+            let tname_owned = tname_ref.to_string();
+            let mut specialized = self.class_specialized_decl_type(&ctx_owned, &tname_owned)?;
+            if !dimensions.is_empty() {
+                match &mut specialized {
+                    DataType::Struct(su) => {
+                        let mut merged = dimensions.to_vec();
+                        merged.extend(std::mem::take(&mut su.dimensions));
+                        su.dimensions = merged;
+                    }
+                    DataType::IntegerVector {
+                        dimensions: vdims, ..
+                    }
+                    | DataType::Implicit {
+                        dimensions: vdims, ..
+                    } => {
+                        let mut merged = dimensions.to_vec();
+                        merged.extend(std::mem::take(vdims));
+                        *vdims = merged;
+                    }
+                    _ => {}
+                }
+            }
+            return Some(Rc::new(specialized));
+        }
+
+        if self.decl_type_memo_gen != self.type_tables_gen {
+            self.decl_type_memo.clear();
+            self.decl_type_memo_gen = self.type_tables_gen;
+        }
+        let this_h = self.this_stack.last().copied().flatten();
+        if let Some(entries) = self
+            .decl_type_memo
+            .get(ctx_ref)
+            .and_then(|m| m.get(tname_ref))
+        {
+            for entry in entries {
+                if entry.spec == self.current_spec
+                    && entry.spec_scope == self.spec_scope_stack
+                    && self.instance_value_params_are(this_h, &entry.inst_params)
+                {
+                    return entry.result.clone();
+                }
+            }
+        }
+
+        let ctx_owned = ctx_ref.to_string();
+        let tname_owned = tname_ref.to_string();
+        let result = self
+            .class_specialized_decl_type(&ctx_owned, &tname_owned)
+            .map(Rc::new);
+        let inst_params = this_h
+            .map(|h| self.instance_value_params(h))
+            .unwrap_or_default();
+        let entry = class_state::DeclTypeMemoEntry {
+            spec: self.current_spec.clone(),
+            spec_scope: self.spec_scope_stack.clone(),
+            inst_params,
+            result: result.clone(),
+        };
+        let bucket = self
+            .decl_type_memo
+            .entry(ctx_owned)
+            .or_default()
+            .entry(tname_owned)
+            .or_default();
+        if bucket.len() >= DECL_TYPE_MEMO_WAYS {
+            bucket.remove(0);
+        }
+        bucket.push(entry);
+        result
+    }
+
     /// Follow lexical alias links, retaining the owner of the final target.
     fn follow_class_local_typedef<'a>(
         &'a self,
@@ -2489,16 +2891,33 @@ impl Simulator {
             .collect::<Option<Vec<_>>>()?;
         let sig = self.canonicalize_spec_sig(base, &args.join(","));
         let bindings = self.class_typedef_spec_params(base, &sig, &owner)?;
-        let mut params = self.module.parameters.clone();
+        // §6.18, §8.25 (#1734): return ONLY the class overlay bindings; callers
+        // layer them over `&self.module.parameters` via `ParamEnv::Overlay`.
+        let mut params: HashMap<String, Value> = HashMap::default();
         self.populate_class_chain_params(&owner, &mut params);
         params.extend(bindings);
         Some((target, params))
+    }
+
+    /// True when `dt` (following design typedef aliases) resolves to a struct
+    /// or union, avoiding unnecessary parameter-overlay construction for
+    /// non-struct locals in `packed_struct_layout_in_ctx` (#1734).
+    fn names_struct_type(&self, dt: &DataType) -> bool {
+        matches!(self.resolve_dt_ref(dt), DataType::Struct(_))
     }
 
     pub(super) fn packed_struct_layout_in_ctx(
         &mut self,
         dt: &DataType,
     ) -> Option<Vec<(String, u32, u32)>> {
+        let bound_scope;
+        let dt = match self.scope_args_bound_in_ctx(dt) {
+            Some(b) => {
+                bound_scope = b;
+                &bound_scope
+            }
+            None => dt,
+        };
         if let DataType::TypeReference {
             name,
             dimensions,
@@ -2515,16 +2934,23 @@ impl Simulator {
             let target_dt = self
                 .follow_class_local_typedef(owner, target_dt)
                 .map_or_else(|| target_dt.clone(), |(_, dt)| dt.clone());
-            if let Some((target, params)) = self.scoped_inherited_typedef(name) {
-                return super::elaborate::packed_struct_field_layout(
+            if !self.names_struct_type(&target_dt) {
+                return None;
+            }
+            if let Some((target, top)) = self.scoped_inherited_typedef(name) {
+                let env = super::elaborate::ParamEnv::Overlay {
+                    base: &self.module.parameters,
+                    top: &top,
+                };
+                return super::elaborate::packed_struct_field_layout_env(
                     &target,
-                    &params,
+                    &env,
                     &self.module.typedefs,
                     &self.module.typedef_types,
                 );
             }
             if !scope.type_args.is_empty() || self.class_chain_has_value_params(&cls.name) {
-                let mut params = self.module.parameters.clone();
+                let mut params: HashMap<String, Value> = HashMap::default();
                 self.populate_class_chain_params(&cls.name, &mut params);
                 let mut overridden: HashSet<String> = HashSet::default();
                 for (i, arg) in scope.type_args.iter().enumerate() {
@@ -2572,9 +2998,13 @@ impl Simulator {
                         }
                     }
                 }
-                return super::elaborate::packed_struct_field_layout(
+                let env = super::elaborate::ParamEnv::Overlay {
+                    base: &self.module.parameters,
+                    top: &params,
+                };
+                return super::elaborate::packed_struct_field_layout_env(
                     &target_dt,
-                    &params,
+                    &env,
                     &self.module.typedefs,
                     &self.module.typedef_types,
                 )
@@ -2594,8 +3024,11 @@ impl Simulator {
                 .map(|(owner, dt)| (owner.to_string(), dt.clone()));
             if local.is_some() || self.class_chain_has_value_params(&ctx) {
                 let target_dt = local.as_ref().map_or(dt, |(_, target)| target);
+                if !self.names_struct_type(target_dt) {
+                    return None;
+                }
                 if self.class_chain_has_value_params(&ctx) {
-                    let mut params = self.module.parameters.clone();
+                    let mut params: HashMap<String, Value> = HashMap::default();
                     self.populate_class_chain_params(&ctx, &mut params);
                     if let Some(spec_map) = self.class_spec_value_params() {
                         params.extend(spec_map);
@@ -2611,9 +3044,13 @@ impl Simulator {
                             params.extend(spec);
                         }
                     }
-                    return super::elaborate::packed_struct_field_layout(
+                    let env = super::elaborate::ParamEnv::Overlay {
+                        base: &self.module.parameters,
+                        top: &params,
+                    };
+                    return super::elaborate::packed_struct_field_layout_env(
                         target_dt,
-                        &params,
+                        &env,
                         &self.module.typedefs,
                         &self.module.typedef_types,
                     )

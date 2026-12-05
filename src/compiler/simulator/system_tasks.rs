@@ -614,10 +614,14 @@ impl Simulator {
             // initial blocks run in the reactive region of the same event
             // loop), so plain `$finish` semantics are the accurate mapping.
             "$finish" | "$stop" | "$exit" => {
-                // xezim has no interactive mode: `$stop` ends the run like
-                // `$finish`, reported to VPI as cbEnterInteractive.
-                if name == "$stop" && self.vpi_cb_mask != 0 {
-                    self.vpi_note_stop();
+                // §20.2: xezim has no interactive mode; `$stop` ends the batch
+                // run, reports cbEnterInteractive to VPI, and marks `saw_stop`
+                // so the CLI distinguishes it from `$finish`.
+                if name == "$stop" {
+                    self.saw_stop = true;
+                    if self.vpi_cb_mask != 0 {
+                        self.vpi_note_stop();
+                    }
                 }
                 if std::env::var("XEZIM_TRACE_FINISH").is_ok() {
                     let bt = std::backtrace::Backtrace::force_capture();
@@ -2179,13 +2183,16 @@ impl Simulator {
             // (including a string collection, for `%s` diagnostics, and the
             // element-index case in expr_is_string_valued) reached from
             // module scope via `h.q` was invisible to string_classification.
-            ExprKind::Ident(hier) if hier.path.len() == 2 => {
+            ExprKind::Ident(hier) if hier.path.len() == 2 && hier.path[0].selects.is_empty() => {
                 let h = self.peek_local_handle(&hier.path[0].name.name);
                 (h, hier.path[1].name.name.clone())
             }
-            // §8.5: `a.b.<prop>` flattened into one identifier.
-            ExprKind::Ident(hier) if hier.path.iter().all(|s| s.selects.is_empty()) => {
-                let prefix = Expression::new(ExprKind::Ident(hier_prefix(hier)), expr.span);
+            // §8.5: `a.b.<prop>` or `ha[1].<prop>` flattened into one identifier.
+            ExprKind::Ident(hier)
+                if hier.path.len() >= 2
+                    && hier.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                let prefix = Self::hier_receiver_expr(hier, expr.span);
                 (
                     self.eval_handle_expr(&prefix),
                     hier.path.last().unwrap().name.name.clone(),
@@ -2204,13 +2211,23 @@ impl Simulator {
                     None => return false,
                 }
             }
+            // Static class property `C::prop` (no object handle).
+            None if matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty() && self.module.classes.contains_key(&h.path[0].name.name)) =>
+            {
+                let ExprKind::Ident(h) = &expr.kind else {
+                    unreachable!()
+                };
+                &h.path[0].name.name
+            }
             None => return false,
         };
         // Does a class on the inheritance chain declare `prop` as a string
-        // property?
+        // property (directly, through a typedef, or via a type parameter bound
+        // to `string` on this object, #1793)?
         self.class_string_props_of(class_name)
             .iter()
             .any(|p| *p == prop)
+            || handle_opt.is_some_and(|h| self.class_prop_param_is_string(h, &prop))
     }
 
     /// §6.16 / §7.4: is `expr`, the receiver of a select `expr[i]`, a SCALAR
@@ -2320,7 +2337,13 @@ impl Simulator {
                         None => self.class_context_stack.last().cloned().flatten(),
                     };
                     if let Some(c) = cls {
-                        if let Some((s, d)) = self.class_prop_string_shape(&c, name) {
+                        if let Some((mut s, d)) = self.class_prop_string_shape(&c, name) {
+                            if !s
+                                && let Some(hd) = self.this_stack.last().copied().flatten()
+                                && self.class_prop_param_is_string(hd, name)
+                            {
+                                s = true;
+                            }
                             return Some((s, d, false));
                         }
                     }
@@ -2380,7 +2403,11 @@ impl Simulator {
     ) -> Option<(bool, usize)> {
         if let Some(hd) = self.eval_handle_expr(recv).filter(|&hd| hd != 0) {
             let cls = self.heap.get(hd)?.as_ref()?.class_name.as_str();
-            return self.class_prop_string_shape(cls, prop);
+            let (mut is_str, dims) = self.class_prop_string_shape(cls, prop)?;
+            if !is_str && self.class_prop_param_is_string(hd, prop) {
+                is_str = true;
+            }
+            return Some((is_str, dims));
         }
         match &recv.kind {
             ExprKind::Ident(rh)
@@ -2423,7 +2450,11 @@ impl Simulator {
                 } else {
                     0
                 };
-                return Some((cd.string_properties.contains(prop), dims));
+                return Some((
+                    cd.string_properties.contains(prop)
+                        || self.class_prop_typedef_is_string(cd, prop),
+                    dims,
+                ));
             }
             cur = cd.extends.as_deref();
         }
@@ -2903,18 +2934,25 @@ impl Simulator {
                                             let v = self.eval_expr(arg);
                                             // A packed-struct or enum formal or
                                             // local renders from its declared type.
-                                            if let Some(dt) = self.p_decl_type(arg)
-                                                && (matches!(self.resolve_dt(&dt), DataType::Struct(su) if su.packed)
+                                            if let Some(dt) = self.p_decl_type(arg) {
+                                                if let Some(core) =
+                                                    self.render_p_class_sized_struct(&dt, &v)
+                                                {
+                                                    result.push_str(&core);
+                                                    continue;
+                                                }
+                                                if (matches!(self.resolve_dt(&dt), DataType::Struct(su) if su.packed)
                                                     || self.p_enum_label(&Value::zero(1), &dt).is_some())
-                                                && super::elaborate::resolve_type_width(
-                                                    &dt,
-                                                    Some(&self.module.parameters),
-                                                    Some(&self.module.typedefs),
-                                                ) == v.width
-                                            {
-                                                let core = self.render_p_value_typed(&v, &dt);
-                                                result.push_str(&core);
-                                                continue;
+                                                    && super::elaborate::resolve_type_width(
+                                                        &dt,
+                                                        Some(&self.module.parameters),
+                                                        Some(&self.module.typedefs),
+                                                    ) == v.width
+                                                {
+                                                    let core = self.render_p_value_typed(&v, &dt);
+                                                    result.push_str(&core);
+                                                    continue;
+                                                }
                                             }
                                             let core = Self::render_p_value(&v, is_str);
                                             result.push_str(&core);
@@ -3194,6 +3232,16 @@ impl Simulator {
                                         continue;
                                     }
                                 }
+                                // §21.2.1.7, §8.25, §6.18 (#1764): a packed
+                                // struct/union class property sized by a class
+                                // parameter or constant renders under the
+                                // owning object's specialization values.
+                                if !self.p_operand_is_collection(arg)
+                                    && let Some(s) = self.render_p_class_prop_sized_struct(arg)
+                                {
+                                    result.push_str(&s);
+                                    continue;
+                                }
                                 // §21.2.1.7: a PACKED struct, union or enum
                                 // operand the name-based paths do not type —
                                 // a class property (handle, `this`, bare,
@@ -3206,7 +3254,27 @@ impl Simulator {
                                 if !self.p_operand_is_collection(arg)
                                     && let Some(dt) = self.p_decl_type(arg)
                                     && let resolved = self.resolve_dt(&dt)
-                                    && (matches!(&resolved, DataType::Struct(su) if su.packed)
+                                    && let in_class_packed = (matches!(
+                                        self.class_context_stack.last(),
+                                        Some(Some(_))
+                                    ) && match &dt {
+                                        DataType::TypeReference {
+                                            name, dimensions, ..
+                                        } if dimensions.is_empty() && !name.has_scope() => self
+                                            .class_context_stack
+                                            .last()
+                                            .and_then(|c| c.as_deref())
+                                            .and_then(|c| {
+                                                self.class_typedef_target_chain(c, &name.name.name)
+                                            })
+                                            .is_some_and(
+                                                |(_, t)| matches!(t, DataType::Struct(su) if su.packed),
+                                            ),
+                                        DataType::Struct(su) => su.packed,
+                                        _ => false,
+                                    })
+                                    && (in_class_packed
+                                        || matches!(&resolved, DataType::Struct(su) if su.packed)
                                         || self.p_enum_label(&Value::zero(1), &dt).is_some()
                                         || matches!(&dt, DataType::TypeReference { name, .. }
                                             if self.module.enum_members.contains_key(&name.qualified())
@@ -3230,6 +3298,10 @@ impl Simulator {
                                         continue;
                                     }
                                     let v = self.eval_expr(arg);
+                                    if let Some(s) = self.render_p_class_sized_struct(&dt, &v) {
+                                        result.push_str(&s);
+                                        continue;
+                                    }
                                     if v.width == w || w == 0 {
                                         let s = self.render_p_value_typed(&v, &dt);
                                         result.push_str(&s);

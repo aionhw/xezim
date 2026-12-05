@@ -174,7 +174,16 @@ impl Simulator {
                 // without blocking (that is what makes it nonblocking).
                 if let ExprKind::SystemCall { name, args } = &rvalue.kind {
                     if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                        let n_val = self.eval_expr(&args[0]).to_u64().unwrap_or(1) as i64;
+                        // §9.4.5 (#1717): repeat count <= 0, X, or Z acts as
+                        // if there is no repeat construct (signed i64, never
+                        // zero-extending negative 32-bit values to ~4.29B).
+                        let nv = self.eval_expr(&args[0]);
+                        let n_val = if nv.has_xz() {
+                            0
+                        } else {
+                            nv.to_i64().unwrap_or(0)
+                        };
+                        let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
                         let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
                         let (saved, release) =
                             self.capture_intra_rhs(packed_lvalue, &args[3], rvalue.span);
@@ -202,7 +211,7 @@ impl Simulator {
                         }
                         cont.push(Statement::new(
                             StatementKind::NonblockingAssign {
-                                lvalue: lvalue.clone(),
+                                lvalue: frozen_lvalue,
                                 delay: None,
                                 rvalue: saved,
                             },
@@ -262,6 +271,7 @@ impl Simulator {
                             static_key: None,
                             static_slice: None,
                             this_handle: self.this_stack.last().copied().flatten(),
+                            class_context: self.class_context_stack.last().cloned().flatten(),
                             root_frame,
                         },
                         d,
@@ -646,6 +656,7 @@ impl Simulator {
                             static_key: Some(key),
                             static_slice: None,
                             this_handle: None,
+                            class_context: None,
                             root_frame: self.nba_root_frame(lvalue),
                         },
                         d,
@@ -670,6 +681,7 @@ impl Simulator {
                             static_key: None,
                             static_slice: None,
                             this_handle: None,
+                            class_context: None,
                             root_frame: None,
                         });
                     } else if let Some(id) = id_opt {
@@ -704,6 +716,7 @@ impl Simulator {
                         };
                         let static_key = self.nba_static_key_for_lvalue(lvalue);
                         let this_handle = self.this_stack.last().copied().flatten();
+                        let class_context = self.class_context_stack.last().cloned().flatten();
                         self.nba_queue.push(NbaEntry {
                             elements: None,
                             lhs: Some(frozen),
@@ -712,6 +725,7 @@ impl Simulator {
                             static_key,
                             static_slice: None,
                             this_handle,
+                            class_context,
                             root_frame: self.nba_root_frame(lvalue),
                         });
                     }
@@ -733,6 +747,7 @@ impl Simulator {
                     };
                     let static_key = self.nba_static_key_for_lvalue(lvalue);
                     let this_handle = self.this_stack.last().copied().flatten();
+                    let class_context = self.class_context_stack.last().cloned().flatten();
                     self.enqueue_context_nba(
                         NbaEntry {
                             elements: None,
@@ -742,6 +757,7 @@ impl Simulator {
                             static_key,
                             static_slice: None,
                             this_handle,
+                            class_context,
                             root_frame: self.nba_root_frame(lvalue),
                         },
                         d,
@@ -1953,30 +1969,11 @@ impl Simulator {
                     }
                 }
                 // A label naming ANOTHER process's top-level block terminates
-                // that process; the disabling process carries on.
+                // that process and all of its fork descendants (§9.6.2, #1718);
+                // the disabling process carries on.
                 if let Some(pid) = self.disable_label_pid(target) {
                     if pid != self.current_pid {
-                        self.killed_pids.insert(pid);
-                        self.release_killed_process_state(pid);
-                        self.vc_cancel_process(pid);
-                        self.process_parents.remove(&pid);
-                        self.process_contexts.remove(&pid);
-                        self.event_queue.remove_pid(pid);
-                        self.event_waiters.remove_pid(pid);
-                        self.instance_event_waiters.remove_pid(pid);
-                        for q in self.mailbox_get_waiters.values_mut() {
-                            q.retain(|w| w.pid != pid);
-                        }
-                        for q in self.semaphore_get_waiters.values_mut() {
-                            q.retain(|w| w.pid != pid);
-                        }
-                        self.await_waiters.retain(|w| w.waiter_pid != pid);
-                        let mut tset = HashSet::default();
-                        tset.insert(pid);
-                        self.wake_await_waiters(&tset);
-                        let mut killed: HashSet<usize> = HashSet::default();
-                        killed.insert(pid);
-                        self.release_killed_from_join_waiters(&killed);
+                        self.proc_kill(pid);
                         return;
                     }
                 }

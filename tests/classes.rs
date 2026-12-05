@@ -13,6 +13,10 @@
 
 #[path = "classes/array_equality_class.rs"]
 mod array_equality_class;
+#[path = "classes/class_struct_percent_p.rs"]
+mod class_struct_percent_p;
+#[path = "classes/solve_before_modulo_distribution.rs"]
+mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
 mod assoc_typedef_element_class;
 #[path = "classes/bit_class_property_signedness.rs"]
@@ -1510,3 +1514,23 @@ mod class_struct_prop_string_member_text;
 mod compiled_method_struct_property_copy;
 #[path = "classes/compiled_method_string_local_shadowed_name.rs"]
 mod compiled_method_string_local_shadowed_name;
+#[path = "classes/class_typedef_struct_member_width.rs"]
+mod class_typedef_struct_member_width;
+#[path = "classes/class_own_scope_spec_args.rs"]
+mod class_own_scope_spec_args;
+#[path = "classes/class_local_collection_struct_member.rs"]
+mod class_local_collection_struct_member;
+#[path = "classes/foreach_string_property.rs"]
+mod foreach_string_property;
+#[path = "classes/typedef_string_prop.rs"]
+mod typedef_string_prop;
+#[path = "classes/class_struct_element_nba.rs"]
+mod class_struct_element_nba;
+#[path = "classes/static_fixed_array_struct_push.rs"]
+mod static_fixed_array_struct_push;
+#[path = "classes/class_struct_element_array_member_copy.rs"]
+mod class_struct_element_array_member_copy;
+#[path = "classes/typed_value_param_declared_type.rs"]
+mod typed_value_param_declared_type;
+#[path = "classes/struct_class_param_member_1704.rs"]
+mod struct_class_param_member_1704;

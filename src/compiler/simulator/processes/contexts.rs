@@ -385,6 +385,104 @@ impl Simulator {
         }
     }
 
+    /// Zero-allocation lookup matching `overlay_fork_local_scopes` (#1778).
+    #[inline]
+    pub(super) fn lookup_fork_local_scope(
+        base_scopes: Option<&HashMap<u64, HashMap<String, u64>>>,
+        blocks: &[BlockScopeSave],
+        f_gen: u64,
+        key: &str,
+    ) -> Option<u64> {
+        for block in blocks.iter().rev() {
+            if block.frame_gen == f_gen && block.declared_names.iter().any(|n| n == key) {
+                return Some(block.scope_gen);
+            }
+        }
+        base_scopes
+            .and_then(|sc| sc.get(&f_gen))
+            .and_then(|m| m.get(key))
+            .copied()
+    }
+
+    /// Single-pass diff of `child_frames` against `baseline` (#1778).
+    /// Returns `(parent_writes, sibling_writes)` where each entry is
+    /// `(frame_idx, key, new_value)`. Uses lockstep zip iteration when frame
+    /// lengths match (the common case) so unchanged keys incur zero hashes and
+    /// zero `block_declares` scans.
+    pub(super) fn diff_fork_writes(
+        child_frames: &[HashMap<String, Value>],
+        child_gens: &[u64],
+        baseline: &[HashMap<String, Value>],
+        private: &dyn Fn(u64, &str) -> bool,
+    ) -> (Vec<(usize, String, Value)>, Vec<(usize, String, Value)>) {
+        let mut parent_writes = Vec::new();
+        let mut sibling_writes = Vec::new();
+        for (i, cf) in child_frames.iter().enumerate() {
+            let g = child_gens.get(i).copied().unwrap_or(0);
+            let bf = baseline.get(i);
+            if let Some(bf) = bf.filter(|f| f.len() == cf.len()) {
+                let mut paired = true;
+                for ((k, v), (bk, bv)) in cf.iter().zip(bf.iter()) {
+                    if k != bk {
+                        paired = false;
+                        break;
+                    }
+                    if v != bv && !private(g, k) {
+                        parent_writes.push((i, k.clone(), v.clone()));
+                        sibling_writes.push((i, k.clone(), v.clone()));
+                    }
+                }
+                if paired {
+                    continue;
+                }
+                // Key order diverged; truncate partial entries from this frame
+                // and fall through to the keyed scan below.
+                parent_writes.retain(|(fi, _, _)| *fi != i);
+                sibling_writes.retain(|(fi, _, _)| *fi != i);
+            }
+            for (k, v) in cf {
+                match bf.and_then(|f| f.get(k)) {
+                    Some(old) => {
+                        if old != v && !private(g, k) {
+                            parent_writes.push((i, k.clone(), v.clone()));
+                            sibling_writes.push((i, k.clone(), v.clone()));
+                        }
+                    }
+                    None => {
+                        if !private(g, k) {
+                            parent_writes.push((i, k.clone(), v.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        (parent_writes, sibling_writes)
+    }
+
+    /// Apply a sparse list of `(frame_idx, key, val)` updates to `parent_frames`
+    /// where activations match (#1778).
+    pub(super) fn apply_fork_writes_sparse(
+        parent_frames: &mut [HashMap<String, Value>],
+        parent_gens: &[u64],
+        child_gens: &[u64],
+        writes: &[(usize, String, Value)],
+    ) -> Vec<String> {
+        let mut propagated = Vec::new();
+        for (i, k, v) in writes {
+            if parent_gens.get(*i).copied() != child_gens.get(*i).copied() {
+                continue;
+            }
+            if let Some(slot) = parent_frames.get_mut(*i).and_then(|f| f.get_mut(k))
+                && slot != v
+            {
+                *slot = v.clone();
+                note_store_write(name_bit(k));
+                propagated.push(k.clone());
+            }
+        }
+        propagated
+    }
+
     /// Merge a fork child's local-frame writes into a parent's `local_stack`.
     ///
     /// §9.3.2 baseline: only the keys the child WROTE (its value now differs
@@ -480,77 +578,6 @@ impl Simulator {
             }
         }
         propagated
-    }
-
-    /// Move a fork child's baseline to the values its frames now hold, for
-    /// every key it inherited. Copied on write: the snapshot is shared until
-    /// a value actually differs. A key one of the child's open `blocks`
-    /// declared holds the block's own variable, not the inherited one, so
-    /// its baseline stays (see `block_declares`).
-    pub(in crate::compiler::simulator) fn sync_fork_baseline(
-        base: &mut Arc<Vec<HashMap<String, Value>>>,
-        frames: &[HashMap<String, Value>],
-        gens: &[u64],
-        blocks: &[BlockScopeSave],
-    ) {
-        let moved = |i: usize, k: &str, bv: &Value, cf: &HashMap<String, Value>| {
-            cf.get(k).is_some_and(|v| v != bv)
-                && !Self::block_declares(blocks, gens.get(i).copied().unwrap_or(0), k)
-        };
-        let differs = |b: &[HashMap<String, Value>]| {
-            b.iter()
-                .zip(frames)
-                .enumerate()
-                .any(|(i, (bf, cf))| bf.iter().any(|(k, bv)| moved(i, k, bv, cf)))
-        };
-        if !differs(base) {
-            return;
-        }
-        for (i, (bf, cf)) in Arc::make_mut(base).iter_mut().zip(frames).enumerate() {
-            for (k, bv) in bf.iter_mut() {
-                if moved(i, k, bv, cf) {
-                    if let Some(v) = cf.get(k) {
-                        *bv = v.clone();
-                    }
-                }
-            }
-        }
-    }
-
-    /// Store a fork sibling's writes (`frames`, under activations `gens`)
-    /// of `shared` variables that the receiver's open `blocks` hide into the
-    /// hidden variables' saved values, the outermost hiding block's (§6.21).
-    /// Returns them by frame index, key and value.
-    pub(super) fn deliver_to_hidden(
-        blocks: &mut [BlockScopeSave],
-        receiver_gens: &[u64],
-        frames: &[HashMap<String, Value>],
-        gens: &[u64],
-        shared: &dyn Fn(u64, &str) -> bool,
-    ) -> Vec<(usize, String, Value)> {
-        let mut out = Vec::new();
-        for (i, frame) in frames.iter().enumerate() {
-            let Some(&g) = gens.get(i) else {
-                continue;
-            };
-            if receiver_gens.get(i) != Some(&g) {
-                continue;
-            }
-            for (k, v) in frame {
-                if !shared(g, k) {
-                    continue;
-                }
-                let slot = blocks
-                    .iter_mut()
-                    .filter(|b| b.frame_gen == g)
-                    .find_map(|b| b.shadowed.iter_mut().find(|(n, _)| n == k));
-                if let Some(slot) = slot {
-                    slot.1 = v.clone();
-                    out.push((i, k.clone(), v.clone()));
-                }
-            }
-        }
-        out
     }
 
     /// Whether one of the open `blocks` declared the variable of frame entry

@@ -2393,13 +2393,18 @@ impl Simulator {
         if let Some(index) = definition.param_order.iter().position(|n| n == name)
             && let Some(argument) = arguments.get(index).filter(|a| !a.trim().is_empty())
         {
-            return number(argument);
+            return number(argument).map(|v| self.fit_class_value_param(definition, name, v, None));
         }
         if let Some((_, Some(initializer))) =
             definition.param_defaults.iter().find(|(n, _)| n == name)
             && let ExprKind::Number(number) = &initializer.kind
         {
-            return Some(self.eval_number(number));
+            return Some(self.fit_class_value_param(
+                definition,
+                name,
+                self.eval_number(number),
+                None,
+            ));
         }
 
         // A body localparam uses its declaring class's values, including the
@@ -2447,7 +2452,7 @@ impl Simulator {
                         // need only the small overlay above. Copy the module
                         // table only when a default actually needs its scope.
                         let class_values = std::mem::take(&mut parameters);
-                        parameters = self.module.parameters.clone();
+                        parameters = self.copy_param_table();
                         for scope in self.class_parameter_scopes(class) {
                             let definition = self.module.classes.get(scope)?;
                             for parameter in &definition.type_param_names {
@@ -2476,7 +2481,10 @@ impl Simulator {
                 }
             }
         }
-        parameters.get(name).cloned()
+        parameters
+            .get(name)
+            .cloned()
+            .map(|v| self.fit_class_value_param(definition, name, v, Some(&parameters)))
     }
 
     /// §8.25: specializations match when their value arguments have the SAME

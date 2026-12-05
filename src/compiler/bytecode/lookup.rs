@@ -185,7 +185,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// interpreter's `resolve_hier_name` order): its qualified key. Inside
     /// an inlined callee P is the callee's package, and a callee declared
     /// outside a package resolves as before.
-    fn own_pkg_key(&self, hier: &HierarchicalIdentifier) -> Option<String> {
+    pub(super) fn own_pkg_key(&self, hier: &HierarchicalIdentifier) -> Option<String> {
         let (method_pkg, params) = self.method_pkg.as_ref()?;
         let pkg = match self.inline_pkg_stack.last() {
             Some(callee_pkg) => callee_pkg.as_deref()?,

@@ -597,4 +597,99 @@ impl<'a> BytecodeCompiler<'a> {
             _ => false,
         }
     }
+
+    /// §6.16, §6.16.3 (#1792): resolve `hier` the same way `lookup_signal_id`
+    /// does and report `(signal_id, exact_in_string_signals)`.
+    fn resolve_string_signal_id(&self, hier: &HierarchicalIdentifier) -> Option<(usize, bool)> {
+        let set = self.string_signals?;
+        if let Some(key) = self.own_pkg_key(hier) {
+            let id = self.signal_name_to_id.get(key.as_str()).copied()?;
+            return Some((id, set.contains(key.as_str())));
+        }
+        let raw = Self::hier_raw_cow(hier);
+        let raw: &str = &raw;
+        if !self.for_loop_var_ids.is_empty() && hier.path.len() == 1 && !raw.contains('.') {
+            if let Some(&id) = self.for_loop_var_ids.get(raw) {
+                return Some((id, set.contains(raw)));
+            }
+        }
+        let rooted = hier.root.is_some();
+        if !raw.contains('.') && !rooted {
+            if let Some(scope) = &self.scope_hint {
+                let q = format!("{}.{}", scope, raw);
+                if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
+                    return Some((id, set.contains(q.as_str())));
+                }
+            }
+        }
+        if let Some(&id) = self.signal_name_to_id.get(raw) {
+            return Some((id, set.contains(raw)));
+        }
+        if !rooted {
+            if let Some(scope) = &self.scope_hint {
+                let q = format!("{}.{}", scope, raw);
+                if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
+                    return Some((id, set.contains(q.as_str())));
+                }
+            }
+        }
+        if let Some(top) = &self.top_module_name {
+            if let Some(stripped) = raw
+                .strip_prefix(top.as_str())
+                .and_then(|rest| rest.strip_prefix('.'))
+            {
+                if let Some(&id) = self.signal_name_to_id.get(stripped) {
+                    return Some((id, set.contains(stripped)));
+                }
+            }
+        }
+        None
+    }
+
+    /// §6.16, §6.16.3 (#1792): classify the base of `base[index]` when it
+    /// resolves to a design `string` variable:
+    /// - `Some(true)`: the resolved signal itself is in `string_signals` and
+    ///   uses a 1024-bit string container (safe to emit `StrOpKind::GetC`).
+    /// - `Some(false)`: a 1024-bit signal whose last segment matches
+    ///   `string_signals` (may be a string or a colliding 1024-bit vector;
+    ///   fall back to the interpreter for this select).
+    /// - `None`: not a design string variable (ordinary bit/element select).
+    pub(super) fn module_string_select_base(&self, base: &Expression) -> Option<bool> {
+        let ExprKind::Ident(hier) = &base.kind else {
+            return None;
+        };
+        if !hier.path.iter().all(|s| s.selects.is_empty()) {
+            return None;
+        }
+        if hier.path.len() == 1 {
+            let nm = hier.path[0].name.name.as_str();
+            if self.local_var_regs.contains_key(nm)
+                || (self.method_mode && self.bare_member_names.contains(nm))
+            {
+                return None;
+            }
+        }
+        if self.is_assoc_target(hier)
+            || self.lookup_array_name(hier).is_some()
+            || self.packed_elem_width_of(hier).is_some()
+        {
+            return None;
+        }
+        let set = self.string_signals?;
+        let (sig_id, exact) = self.resolve_string_signal_id(hier)?;
+        if self.signal_widths.get(sig_id).copied() != Some(1024) {
+            return None;
+        }
+        if exact {
+            return Some(true);
+        }
+        if hier
+            .path
+            .last()
+            .is_some_and(|s| set.contains(s.name.name.as_str()))
+        {
+            return Some(false);
+        }
+        None
+    }
 }

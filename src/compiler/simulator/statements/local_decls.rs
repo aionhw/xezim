@@ -88,7 +88,9 @@ impl Simulator {
         // members bound: `w.inner` had no width in its layout.
         let bound_typedef = match tp_concrete.as_deref() {
             Some(c) => self.bound_typedef_dt(c),
-            None => self.struct_with_bound_members(data_type),
+            None => self
+                .struct_with_bound_members(data_type)
+                .or_else(|| self.scope_args_bound_in_ctx(data_type)),
         };
         let resolved_dt: std::borrow::Cow<'a, DataType> = match bound_typedef {
             Some(dt) => std::borrow::Cow::Owned(dt),
@@ -104,10 +106,14 @@ impl Simulator {
             } if name.has_scope() => {
                 let width = self
                     .scoped_inherited_typedef(name)
-                    .map(|(target, params)| {
-                        super::elaborate::resolve_type_width(
+                    .map(|(target, top)| {
+                        let env = super::elaborate::ParamEnv::Overlay {
+                            base: &self.module.parameters,
+                            top: &top,
+                        };
+                        super::elaborate::resolve_type_width_env(
                             &target,
-                            Some(&params),
+                            Some(&env),
                             Some(&self.module.typedefs),
                         )
                     })
@@ -765,7 +771,7 @@ impl Simulator {
             // DUT paths (pixel-conversion battery).
             if d.dimensions.is_empty() && !plain {
                 if let Some(ew) = self.ast_decl_elem_width(data_type) {
-                    if ew > 0 && w > ew && w % ew == 0 {
+                    if ew > 0 && w >= ew && w % ew == 0 {
                         class_metadata!(
                             self.module.packed_signal_elem_widths,
                             insert(d.name.name.clone(), ew)

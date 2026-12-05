@@ -438,9 +438,18 @@ impl Simulator {
         match &e.kind {
             ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
             // A package-scoped name (`pk::pkt_t`, `pkg::MyClass`) parses as a
-            // MemberAccess, not a multi-segment Ident. Types and classes are
-            // registered under their bare name, so the member IS the leaf.
-            ExprKind::MemberAccess { member, .. } => Some(member.name.clone()),
+            // MemberAccess, not a multi-segment Ident. A class-specialization
+            // scoped type (`box#(PX)::item_t`, #1771) must retain its canonical
+            // specialization prefix rather than collapsing to `item_t`.
+            ExprKind::MemberAccess { expr, member } => {
+                if matches!(&expr.kind, ExprKind::Specialization { .. })
+                    && let Some(scope_frag) = Self::leaf_ident_name(expr)
+                {
+                    Some(format!("{}::{}", scope_frag, member.name))
+                } else {
+                    Some(member.name.clone())
+                }
+            }
             // A NAMED type connection carries its argument as a TypeLiteral
             // (`.T(int)`, `.T(logic [63:0])`). Render it to the same textual
             // form a type-parameter DEFAULT uses, so both routes name the type
@@ -502,12 +511,23 @@ impl Simulator {
             return self.is_known_type_leaf(n);
         }
         // `pk::pkt_t` parses as a MemberAccess over the package name, so the
-        // multi-segment Ident arm above never sees it.
+        // multi-segment Ident arm above never sees it. `box#(PX)::item_t`
+        // (#1771) parses as a MemberAccess over a Specialization.
         if let ExprKind::MemberAccess { expr, member } = &e.kind {
             if matches!(&expr.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].selects.is_empty())
             {
                 return self.is_known_type_leaf(&member.name);
+            }
+            if let ExprKind::Specialization { base, .. } = &expr.kind {
+                let cls_leaf = match &base.kind {
+                    ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+                    ExprKind::MemberAccess { member: m, .. } => Some(m.name.as_str()),
+                    _ => None,
+                };
+                if cls_leaf.is_some_and(|c| self.module.classes.contains_key(c)) {
+                    return self.is_known_type_leaf(&member.name);
+                }
             }
         }
         // A SPECIALIZED class name used as a type argument — `C#(int)` in
@@ -891,6 +911,145 @@ impl Simulator {
         None
     }
 
+    /// §6.20.2, §8.25 (#1788): convert a class header value parameter's value
+    /// to its declared data type's width, two-state/four-state value set, and
+    /// signing, leaving untyped (`parameter P = ...`), string, real, class,
+    /// and unpacked-array parameters unchanged.
+    pub(super) fn fit_class_value_param(
+        &self,
+        cd: &super::elaborate::ElaboratedClass,
+        pname: &str,
+        v: Value,
+        extra_params: Option<&HashMap<String, Value>>,
+    ) -> Value {
+        use crate::ast::types::{DataType, Signing, SimpleType};
+        if cd.array_properties.contains_key(pname)
+            || cd.array_prop_decl_dims.contains_key(pname)
+            || cd.string_properties.contains(pname)
+        {
+            return v;
+        }
+        let Some(raw_dt) = cd.property_types.get(pname) else {
+            return v;
+        };
+        let mut resolved = raw_dt.clone();
+        for _ in 0..16 {
+            let DataType::TypeReference { name: tn, dimensions, .. } = &resolved else {
+                break;
+            };
+            if !dimensions.is_empty() {
+                break;
+            }
+            let next = if tn.scopes.is_empty() {
+                let mut found = None;
+                let mut c_opt = Some(cd);
+                for _ in 0..32 {
+                    let Some(c) = c_opt else { break };
+                    if let Some(t) = c.typedef_targets.get(&tn.name.name) {
+                        found = Some(t);
+                        break;
+                    }
+                    c_opt = c
+                        .extends
+                        .as_deref()
+                        .and_then(|e| self.module.classes.get(e).map(|x| x.as_ref()));
+                }
+                found
+            } else {
+                None
+            }
+            .or_else(|| super::elaborate::lookup_scoped_type(tn, &self.module.typedef_types));
+            match next {
+                Some(n) => resolved = n.clone(),
+                None => break,
+            }
+        }
+        match &resolved {
+            // §6.20.2: untyped parameter with no range keeps the override's
+            // width; `parameter signed P = ...` forces signedness only.
+            DataType::Implicit {
+                signing,
+                dimensions,
+                ..
+            } if dimensions.is_empty() => {
+                if matches!(signing, Some(Signing::Signed)) && !v.is_real {
+                    let mut out = v;
+                    out.is_signed = true;
+                    return out;
+                }
+                return v;
+            }
+            DataType::Simple {
+                kind: SimpleType::String | SimpleType::Chandle | SimpleType::Event,
+                ..
+            }
+            | DataType::Real { .. }
+            | DataType::Void(_) => return v,
+            DataType::Struct(su) if !su.packed => return v,
+            DataType::TypeReference { name: tn, .. }
+                if self.module.classes.contains_key(&tn.name.name)
+                    || cd.type_param_names.iter().any(|tp| tp == &tn.name.name) =>
+            {
+                return v;
+            }
+            _ => {}
+        }
+        let width = extra_params
+            .filter(|m| !m.is_empty())
+            .map(|m| resolve_type_width(&resolved, Some(m), Some(&self.module.typedefs)))
+            .filter(|&w| w > 0)
+            .or_else(|| {
+                let w = resolve_type_width(
+                    &resolved,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                (w > 0).then_some(w)
+            })
+            .or_else(|| {
+                let extra = extra_params.filter(|m| !m.is_empty())?;
+                let mut combined = self.copy_param_table();
+                for (k, val) in extra {
+                    combined.insert(k.clone(), val.clone());
+                }
+                let w = resolve_type_width(&resolved, Some(&combined), Some(&self.module.typedefs));
+                (w > 0).then_some(w)
+            });
+        let Some(width) = width else {
+            return v;
+        };
+        let two_state = super::elaborate::is_type_two_state_resolved(
+            &resolved,
+            &self.module.typedef_types,
+        );
+        let is_signed =
+            super::elaborate::is_type_signed_resolved(&resolved, &self.module.typedef_types);
+        let mut out = if v.is_real {
+            Value::from_u64((v.to_f64().round() as i64) as u64, width)
+        } else {
+            v.resize_for_assign(width)
+        };
+        if two_state {
+            out = out.to_two_state();
+        }
+        out.is_signed = is_signed;
+        out
+    }
+
+    /// Convert a class value parameter `pname` declared on `class_name` to its
+    /// declared type (§6.20.2, §8.25, #1788).
+    pub(super) fn fit_named_class_value_param(
+        &self,
+        class_name: &str,
+        pname: &str,
+        v: Value,
+    ) -> Value {
+        match self.module.classes.get(class_name) {
+            Some(cd) => self.fit_class_value_param(cd, pname, v, None),
+            None => v,
+        }
+    }
+
     pub(super) fn resolve_value_param_in_current(&mut self, name: &str) -> Option<Value> {
         // Cycle guard: a value param's specialization argument can itself
         // be a bare name that resolves back into value-param resolution for
@@ -981,8 +1140,8 @@ impl Simulator {
                             self.current_spec = Some((anc.clone(), asig.clone()));
                             let v = self.eval_spec_arg_fragment(&frag, Some((anc.as_str(), name)));
                             self.current_spec = saved;
-                            if v.is_some() {
-                                return v;
+                            if let Some(val) = v {
+                                return Some(self.fit_named_class_value_param(&anc, name, val));
                             }
                         }
                     }
@@ -991,7 +1150,7 @@ impl Simulator {
                         self.current_spec = Some((anc.clone(), asig));
                         let v = self.eval_expr(&init);
                         self.current_spec = saved;
-                        return Some(v);
+                        return Some(self.fit_named_class_value_param(&anc, name, v));
                     }
                     break;
                 }
@@ -1006,7 +1165,9 @@ impl Simulator {
         // A slot spelled as the parameter's own name is one a named list
         // left at its default (see `canonicalize_spec_sig`).
         if let Some(frag) = frags.get(idx).filter(|f| f.trim() != name) {
-            return self.eval_spec_arg_fragment(frag, Some((base.as_str(), name)));
+            return self
+                .eval_spec_arg_fragment(frag, Some((base.as_str(), name)))
+                .map(|v| self.fit_named_class_value_param(&base, name, v));
         }
         // §6.20.2: the specialization leaves `name` at a default that could
         // not be folded into its signature (`int W = $bits(U)`) — evaluate
@@ -1030,7 +1191,7 @@ impl Simulator {
         self.pop_local_frame();
         self.this_stack.pop();
         self.class_context_stack.pop();
-        Some(v)
+        Some(self.fit_named_class_value_param(&base, name, v))
     }
 
     /// Fragment `idx` of `split_spec_args(sig)`, borrowed: the same
@@ -1693,11 +1854,39 @@ impl Simulator {
         Some((name, args, modport))
     }
 
+    /// §6.20.2, §6.22.1, §25.9 (#1767): default fragment for interface
+    /// parameter `i`, evaluating dependent default expressions (`B = A + 1`,
+    /// `D = $clog2(B) + 2`) with earlier interface parameters bound.
+    fn vif_param_default(
+        &self,
+        iface: &str,
+        i: usize,
+        defs: &[(String, Option<String>)],
+        earlier_names: &[String],
+        bound: &[String],
+    ) -> Option<String> {
+        if let Some(d) = defs.get(i).and_then(|(_, d)| d.clone()) {
+            return Some(d);
+        }
+        let init = self
+            .module
+            .interface_param_default_exprs
+            .get(iface)?
+            .get(i)?
+            .1
+            .as_ref()?;
+        let mut ptab: HashMap<String, Value> = HashMap::default();
+        if !self.bind_default_operands(init, earlier_names, bound, &mut ptab) {
+            return None;
+        }
+        super::elaborate::const_eval_i64_with_params(init, Some(&ptab)).map(|n| n.to_string())
+    }
+
     /// The canonical (`normalize_spec_ws`) key of `virtual name#(args).modport`
-    /// (§6.22.1): named arguments moved to their slots and omitted trailing
-    /// parameters filled with the interface's defaults, so `virtual I`,
-    /// `virtual interface I#(int)` and `virtual I#(.T(int), .N(4))` key one
-    /// specialization.
+    /// (§6.22.1): named arguments moved to their slots and omitted parameters
+    /// filled with the interface's defaults (including dependent defaults that
+    /// read earlier parameters, #1767), so `virtual I`, `virtual interface
+    /// I#(int)` and `virtual I#(.T(int), .N(4))` key one specialization.
     pub(super) fn canonical_vif_frag(
         &self,
         name: &str,
@@ -1705,28 +1894,49 @@ impl Simulator {
         modport: Option<String>,
     ) -> String {
         if let Some(defs) = self.module.interface_param_defaults.get(name) {
-            if args.iter().any(|a| Self::named_spec_arg(a).is_some()) {
-                let mut slots: Vec<Option<String>> = vec![None; defs.len().max(args.len())];
-                for (k, a) in args.iter().enumerate() {
-                    match Self::named_spec_arg(a) {
-                        Some((n, v)) => {
-                            if let Some(i) = defs.iter().position(|(p, _)| p == n) {
-                                slots[i] = (!v.is_empty()).then(|| v.to_string());
-                            }
+            let mut slots: Vec<Option<String>> = vec![None; defs.len().max(args.len())];
+            for (k, a) in args.iter().enumerate() {
+                match Self::named_spec_arg(a) {
+                    Some((n, v)) => {
+                        if let Some(i) = defs.iter().position(|(p, _)| p == n) {
+                            slots[i] = (!v.is_empty()).then(|| v.to_string());
                         }
-                        None => slots[k] = Some(a.clone()),
                     }
-                }
-                args.clear();
-                for (i, s) in slots.into_iter().enumerate() {
-                    match s.or_else(|| defs.get(i).and_then(|(_, d)| d.clone())) {
-                        Some(v) => args.push(v),
-                        None => break,
+                    None => {
+                        if let Some(slot) = slots.get_mut(k) {
+                            *slot = Some(a.clone());
+                        }
                     }
                 }
             }
-            while let Some(Some(d)) = defs.get(args.len()).map(|(_, d)| d.clone()) {
-                args.push(d);
+            args.clear();
+            let mut earlier_names: Vec<String> = Vec::with_capacity(defs.len());
+            let mut hole_at: Option<usize> = None;
+            for (i, s) in slots.iter().enumerate() {
+                let val = s
+                    .clone()
+                    .or_else(|| self.vif_param_default(name, i, defs, &earlier_names, &args));
+                match val {
+                    Some(v) => {
+                        args.push(v);
+                        if let Some((pname, _)) = defs.get(i) {
+                            earlier_names.push(pname.clone());
+                        }
+                    }
+                    None => {
+                        hole_at = Some(i);
+                        break;
+                    }
+                }
+            }
+            // Keep explicit arguments that appear after an unresolvable default
+            // by name instead of silently dropping them (#1767).
+            if let Some(start) = hole_at {
+                for (j, s) in slots.iter().enumerate().skip(start + 1) {
+                    if let (Some(v), Some((pname, _))) = (s, defs.get(j)) {
+                        args.push(format!(".{}({})", pname, v));
+                    }
+                }
             }
         }
         let mut out = format!("virtual {}", name);
@@ -3142,6 +3352,12 @@ impl Simulator {
                     && arg_map.get(pname).is_none()
                     && let Some(v) = self.resolve_value_param_from_spec(pname)
                 {
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
                     instance.insert_unslotted_prop(pname.clone(), v);
                     continue;
                 }
@@ -3152,12 +3368,24 @@ impl Simulator {
                         .get(&cdef.name)
                         .and_then(|m| m.get(pname))
                     {
-                        instance.insert_unslotted_prop(pname.clone(), v.clone());
+                        let v = self.fit_class_value_param(
+                            cdef,
+                            pname,
+                            v.clone(),
+                            instance.unslotted_props_map(),
+                        );
+                        instance.insert_unslotted_prop(pname.clone(), v);
                         continue;
                     }
                 }
                 if let Some(a) = arg_map.get(pname).filter(|_| is_leaf) {
                     let v = self.eval_expr(a);
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
                     instance.insert_unslotted_prop(pname.clone(), v);
                 } else if let Some(e) = pdefault {
                     let v = if matches!(e.kind, ExprKind::Number(_) | ExprKind::StringLiteral(_)) {
@@ -3170,6 +3398,12 @@ impl Simulator {
                             &computed_spec,
                         )
                     };
+                    let v = self.fit_class_value_param(
+                        cdef,
+                        pname,
+                        v,
+                        instance.unslotted_props_map(),
+                    );
                     instance.insert_unslotted_prop(pname.clone(), v);
                 }
             }

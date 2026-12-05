@@ -872,7 +872,9 @@ impl Simulator {
                 {
                     return None;
                 }
-                if cd.string_properties.contains(prop) {
+                if cd.string_properties.contains(prop)
+                    || self.class_prop_typedef_is_string(cd, prop)
+                {
                     return None;
                 }
                 // A property whose type is a TYPE PARAMETER (`class C#(type T);
@@ -962,6 +964,7 @@ impl Simulator {
                 .as_ref()
                 .is_some_and(|t| self.module.classes.contains_key(t.as_str()))
             || cd.string_properties.contains(prop)
+            || self.class_prop_typedef_is_string(cd, prop)
         {
             return Some(None);
         }

@@ -119,9 +119,9 @@ impl Simulator {
             Some(false) => true,
             // Another struct declares the name with another type: only a
             // declaration that resolves through the path decides.
-            Some(true) => self.flat_path_type(cell).is_some_and(|(dt, _)| {
+            Some(true) => self.flat_path_type_ref(cell).is_some_and(|dt| {
                 matches!(
-                    self.resolve_dt_ref(&dt),
+                    self.resolve_dt_ref(dt),
                     DataType::Simple {
                         kind: crate::ast::types::SimpleType::String,
                         ..

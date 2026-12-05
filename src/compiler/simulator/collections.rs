@@ -725,7 +725,7 @@ impl Simulator {
     /// dynamic member's.
     pub(super) fn coll_elem_decl_type(&self, arr: &str) -> Option<DataType> {
         if let Some(dt) = self.p_elem_type_ref(arr) {
-            Some(dt.into_owned())
+            Some(dt.clone())
         } else if let Some((h, prop)) = arr.split_once('#')
             && let Ok(handle) = h.parse::<usize>()
         {
@@ -1788,13 +1788,14 @@ impl Simulator {
                 let (b_name, b_sig) = self
                     .resolve_call_spec_params(Self::extract_call_spec(e), &self.current_spec)
                     .unwrap_or_else(|| {
-                        let name = if let ExprKind::Ident(h) = &base.kind {
-                            h.path
+                        let name = match &base.kind {
+                            ExprKind::Ident(h) => h
+                                .path
                                 .last()
                                 .map(|s| s.name.name.clone())
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
+                                .unwrap_or_default(),
+                            ExprKind::MemberAccess { member, .. } => member.name.clone(),
+                            _ => String::new(),
                         };
                         (name, type_args_text.clone())
                     });
@@ -1804,6 +1805,15 @@ impl Simulator {
                 } else {
                     None
                 }
+            }
+            // §8.25.1 (#1771): a type named through a class specialization
+            // (`box#(PX)::item_t`) folds its specialization arguments so
+            // `box#(PX)::item_t` and `box#(5)::item_t` key one specialization.
+            ExprKind::MemberAccess { expr, member }
+                if matches!(&expr.kind, ExprKind::Specialization { .. }) =>
+            {
+                let scope = self.expr_to_spec_fragment(expr)?;
+                Some(format!("{}::{}", scope, member.name))
             }
             // §8.25: a value argument matches by value. A constant expression
             // of literals and package parameters (`pkg::N + pkg::K`) is
@@ -3983,7 +3993,8 @@ impl Simulator {
     pub(super) fn fixed_array_operand(&mut self, expr: &Expression) -> Option<(String, i64, i64)> {
         // Class-property fixed array via any collection-resolvable shape
         // (bare `member`, `this.member`, `obj.member`, flattened `obj.member`).
-        if let Some(scoped) = self.expr_assoc_name(expr) {
+        let scoped = self.expr_assoc_name(expr);
+        if let Some(scoped) = scoped.as_ref() {
             if let Some((hstr, member)) = scoped.split_once('#') {
                 if let Ok(h) = hstr.parse::<usize>() {
                     let cn = self
@@ -3997,7 +4008,7 @@ impl Simulator {
                             if let Some(cd) = self.module.classes.get(&c) {
                                 if let Some(&(lo, hi, _)) = cd.array_properties.get(member) {
                                     let (lo, hi) = self.inst_fixed_bounds(cd, h, member, (lo, hi));
-                                    return Some((scoped, lo, hi));
+                                    return Some((scoped.clone(), lo, hi));
                                 }
                                 cur = cd.extends.clone();
                             } else {
@@ -4014,15 +4025,24 @@ impl Simulator {
         // compared element-wise as the empty 0:-1 range: UVM's `val == t` on
         // two `T`-typed queues would otherwise both resolve to (0,-1) and the
         // guard falsely reported them equal (skipping the update).
-        if let ExprKind::Ident(h) = &expr.kind
-            && !self.ident_shadowed_by_non_collection(h)
-        {
-            let name = self.resolve_hier_name(h);
-            if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
-                if !self.has_dynamic_array(&*name) && !(hi < lo) {
-                    return Some((name.to_string(), lo, hi));
-                }
+        // Procedural scopes retain a package-qualified operand as MemberAccess.
+        // Use the collection resolver there, including its receiver-shadowing
+        // check and its selection of a qualified or hoisted package key.
+        let name = match &expr.kind {
+            ExprKind::Ident(h) if !self.ident_shadowed_by_non_collection(h) => {
+                self.resolve_hier_name(h)
             }
+            ExprKind::MemberAccess { .. } => {
+                // A class-static array also has a qualified storage name.
+                // Preserve its declared bounds without calling the getter again.
+                self.package_collection_storage(expr).or(scoped)?.into()
+            }
+            _ => return None,
+        };
+        let (lo, hi, _) = self.array_bounds_opt(name.as_ref())?;
+        // Dynamic arrays and queues use (0, -1) as a sentinel in this table.
+        if hi >= lo && !self.has_dynamic_array(name.as_ref()) {
+            return Some((name.into_owned(), lo, hi));
         }
         None
     }
@@ -4825,6 +4845,13 @@ impl Simulator {
         if vars.len() != 1 {
             return None;
         }
+        // §12.7.3, §6.16 (#1794): a scalar `string` class property iterates
+        // its character indices `0 .. len-1` even when the body suspends.
+        if self.foreach_array_is_string_property(array) {
+            let len = self.string_property_text(array).sv_string_bytes().len();
+            let keys: Vec<String> = (0..len).map(|i| i.to_string()).collect();
+            return Some((keys, false, None, None, (32, true)));
+        }
         // §12.7.3: a selected collection row has its own iteration keys.
         if let Some(an) = self
             .foreach_selected_collection(array)
@@ -4869,6 +4896,11 @@ impl Simulator {
             let var_scope: Option<String> = name.rsplit_once('.').map(|(p, _)| p.to_string());
             // Dispatch by storage type, mirroring the synchronous foreach
             // (exec_statement's Ident arm).
+            if self.string_signals.contains(&*name) && !self.is_collection_store(&name) {
+                let len = self.eval_expr(array).sv_string_bytes().len();
+                let keys: Vec<String> = (0..len).map(|i| i.to_string()).collect();
+                return Some((keys, false, var_scope, None, (32, true)));
+            }
             if self.is_associative_array(&name) {
                 let (keys, is_str) = self.array_iter_keys(&name);
                 let kw = self.assoc_index_width_for(&name).unwrap_or((32, false));

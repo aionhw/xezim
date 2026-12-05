@@ -132,3 +132,6 @@ mod delayed_slice_ownership_1215;
 mod parameter_wave_scope_1213;
 #[path = "gates/package_param_array_wave_scope_1213.rs"]
 mod package_param_array_wave_scope_1213;
+
+#[path = "gates/sdf_escaped_names.rs"]
+mod sdf_escaped_names;

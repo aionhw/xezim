@@ -174,20 +174,24 @@ impl Simulator {
 
     /// §9.7 `kill()`: forcibly terminate the process and all its descendant
     /// subprocesses. All such processes shall be terminated before kill()
-    /// returns.
+    /// returns. A process that has already `FINISHED` stays `FINISHED`, while
+    /// its still-live descendants are killed (§9.7 p. 246, #1718).
     pub(super) fn proc_kill(&mut self, pid: usize) {
-        // Collect the process + all descendants.
+        // Collect the process + all descendants (including live descendants of
+        // an already-finished process via `finished_process_children`).
         let mut to_kill: HashSet<usize> = HashSet::default();
         to_kill.insert(pid);
         to_kill.extend(self.collect_fork_descendants(pid));
         for &p in &to_kill {
-            self.killed_pids.insert(p);
+            if !self.finished_pids.contains(&p) {
+                self.killed_pids.insert(p);
+            }
             self.release_killed_process_state(p);
             self.vc_cancel_process(p);
-            self.finished_pids.remove(&p);
             self.suspended_pids.remove(&p);
             self.suspended_proc_info.remove(&p);
             self.process_parents.remove(&p);
+            self.finished_process_children.remove(&p);
             self.process_contexts.remove(&p);
         }
         // Purge from every scheduling structure — every DESCENDANT's
@@ -412,6 +416,16 @@ impl Simulator {
             for (&child, &parent) in self.process_parents.iter() {
                 if parent == p && out.insert(child) {
                     stack.push(child);
+                }
+            }
+            if let Some(children) = self.finished_process_children.get(&p) {
+                for &child in children {
+                    if !self.finished_pids.contains(&child)
+                        && !self.killed_pids.contains(&child)
+                        && out.insert(child)
+                    {
+                        stack.push(child);
+                    }
                 }
             }
         }
@@ -680,6 +694,13 @@ impl Simulator {
                     .filter(|&(_, &p)| p == child_pid)
                     .map(|(&c, _)| c)
                     .collect();
+                // Retain the original parent link so `p_child.kill()` on this
+                // already-finished process still reaches its live descendants
+                // (§9.7 p. 246, #1718).
+                self.finished_process_children
+                    .entry(child_pid)
+                    .or_default()
+                    .extend(regrandkids.iter().copied());
                 for c in regrandkids {
                     self.process_parents.insert(c, grandparent);
                     self.adopted_pids.insert(c);

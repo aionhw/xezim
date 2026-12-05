@@ -106,3 +106,5 @@ mod queue_capture_loop;
 mod sva_idle_sites;
 #[path = "perf/class_spec_caching.rs"]
 mod class_spec_caching;
+#[path = "perf/struct_operand_type_probe.rs"]
+mod struct_operand_type_probe;

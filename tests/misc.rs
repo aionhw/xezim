@@ -13,6 +13,8 @@
 
 #[path = "misc/always_timing_lint_forms.rs"]
 mod always_timing_lint_forms;
+#[path = "misc/stop_batch_exit_and_message.rs"]
+mod stop_batch_exit_and_message;
 #[path = "misc/cache_scope_regressions.rs"]
 mod cache_scope_regressions;
 #[path = "misc/ansi_net_port_procedural_assign.rs"]
@@ -709,9 +711,11 @@ mod ferror_status;
 
 #[path = "misc/power_negative_exp.rs"]
 mod power_negative_exp;
-
 #[path = "misc/string_line_cont.rs"]
 mod string_line_cont;
 
 #[path = "misc/string_line_cont_macros.rs"]
 mod string_line_cont_macros;
+
+#[path = "misc/ifdef_boolean_expr_1758.rs"]
+mod ifdef_boolean_expr_1758;

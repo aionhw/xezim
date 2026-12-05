@@ -523,6 +523,38 @@ impl Simulator {
                 }
                 return;
             }
+            // §12.7.3, §6.16 (#1794): `foreach (h.s[i])` over a scalar
+            // `string` class property reached through a handle, handle chain,
+            // element of a handle collection, or class scope (`C::st`) walks
+            // its characters `0 .. len-1`.
+            if self.foreach_array_is_string_property(array) {
+                let iv = vars[0].as_ref().map(|v| v.name.clone());
+                if let Some(n) = &iv {
+                    self.widths.insert(n.clone(), 32);
+                }
+                let len = self.string_property_text(array).sv_string_bytes().len() as u64;
+                for i in 0..len {
+                    if self.finished {
+                        break;
+                    }
+                    if let Some(n) = &iv {
+                        self.set_loop_var(n, Self::signed_loop_val(i as i64));
+                    }
+                    self.continue_flag = false;
+                    *iterations = iterations.saturating_add(1);
+                    self.exec_statement(body);
+                    if self.break_flag {
+                        break;
+                    }
+                    self.continue_flag = false;
+                }
+                self.auto_loop_vars.truncate(fe_auto_len);
+                self.restore_loop_vars(&fe_saved);
+                if !self.return_flag && self.disable_target.is_none() {
+                    self.break_flag = false;
+                }
+                return;
+            }
         }
         // §12.7.3/§7.4.5: `foreach (a[i, j])` over a fixed array of queues
         // walks each row's own size.
@@ -1816,5 +1848,63 @@ impl Simulator {
         if !self.return_flag && self.disable_target.is_none() {
             self.break_flag = false;
         }
+    }
+
+    /// §12.7.3, §6.16 (#1794): whether `array` designates a scalar `string`
+    /// class property (instance, inherited, chained, element-receiver, or
+    /// static `C::st`), excluding string collections (`string q[$]`) which
+    /// iterate their elements.
+    pub(in crate::compiler::simulator) fn foreach_array_is_string_property(
+        &mut self,
+        array: &Expression,
+    ) -> bool {
+        let leaf: &str = match &array.kind {
+            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::Ident(h)
+                if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                h.path.last().unwrap().name.name.as_str()
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && (self.this_stack.last().copied().flatten().is_some()
+                        || self.class_context_stack.last().is_some_and(Option::is_some)) =>
+            {
+                h.path[0].name.name.as_str()
+            }
+            _ => return false,
+        };
+        if !self.class_member_names().string_props.contains(leaf) {
+            return false;
+        }
+        self.string_char_receiver_is_scalar(array)
+    }
+
+    /// §12.7.3, §6.16 (#1794): read the value of a scalar `string` class
+    /// property expression. A dotted path with an earlier select (`ha[1].s`,
+    /// `hq[0].s`, `hm["a"].s`, `hh.ca[1].s`) is evaluated as a `MemberAccess`
+    /// on the selected receiver element rather than as a flat signal name.
+    pub(in crate::compiler::simulator) fn string_property_text(
+        &mut self,
+        array: &Expression,
+    ) -> Value {
+        if let ExprKind::Ident(h) = &array.kind
+            && h.path.len() >= 2
+            && h.path[..h.path.len() - 1]
+                .iter()
+                .any(|seg| !seg.selects.is_empty())
+        {
+            let recv = Self::hier_receiver_expr(h, array.span);
+            let ma = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(recv),
+                    member: h.path.last().unwrap().name.clone(),
+                },
+                array.span,
+            );
+            return self.eval_expr(&ma);
+        }
+        self.eval_expr(array)
     }
 }

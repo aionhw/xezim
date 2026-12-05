@@ -241,7 +241,7 @@ impl Simulator {
             }
             Some(value)
         };
-        let mut params = self.module.parameters.clone();
+        let mut params = self.copy_param_table();
         let mut scopes = self.class_parameter_scopes(class);
         scopes.reverse();
         for scope in scopes {
@@ -1901,13 +1901,37 @@ impl Simulator {
                         }
                     }
                 }
+                let scope = self.decl_param_scope(&name);
+                let class_td_key = if scope.is_none()
+                    && let Some(Some(ctx)) = self.class_context_stack.last()
+                    && let Some(DataType::TypeReference {
+                        name: tn,
+                        dimensions: tdims,
+                        type_args,
+                        ..
+                    }) = self.module.var_decl_types.get(&name)
+                    && !tn.has_scope()
+                    && type_args.is_empty()
+                    && self.class_chain_has_params_or_consts(ctx)
+                    && self.class_local_typedef_decl(ctx, &tn.name.name).is_some()
+                {
+                    Some((tn.name.name.clone(), tdims.clone()))
+                } else {
+                    None
+                };
+                let specialized_dt = class_td_key
+                    .as_ref()
+                    .and_then(|(tn, dims)| self.class_local_specialized_decl_type(tn, dims));
                 let recorded_type;
-                let dt = match self.module.var_decl_types.get(&name) {
-                    Some(dt) => dt,
-                    None => {
-                        recorded_type = self.recorded_vector_type(&name)?;
-                        &recorded_type
-                    }
+                let dt: &DataType = match specialized_dt.as_deref() {
+                    Some(sdt) => sdt,
+                    None => match self.module.var_decl_types.get(&name) {
+                        Some(dt) => dt,
+                        None => {
+                            recorded_type = self.recorded_vector_type(&name)?;
+                            &recorded_type
+                        }
+                    },
                 };
                 // §23.10: a declaration inside an instantiated module sizes its
                 // dimensions with THAT instance's parameters, which the
@@ -1916,7 +1940,6 @@ impl Simulator {
                 // `s_t [N-1:0] par` collapsed to a 1-bit element, so
                 // `par[i].a` (1-bit first member) read and wrote bit `i` of
                 // the array (#816). Size the declaration in its own scope.
-                let scope = self.decl_param_scope(&name);
                 let (element_type, mut dimensions, mut width) = match &scope {
                     Some(scope) => {
                         self.declared_packed_type_in(dt, &self.decl_scope_params(scope))?

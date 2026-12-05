@@ -1863,6 +1863,7 @@ pub extern "C" fn xezim_vpi_control(operation: c_int, _arg: c_int, handle: *mut 
             sim.flush_file_writes();
             sim.finished = true;
             if operation == vpi::STOP {
+                sim.saw_stop = true;
                 sim.vpi_note_stop();
             }
             1

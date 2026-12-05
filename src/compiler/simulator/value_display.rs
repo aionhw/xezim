@@ -270,6 +270,235 @@ impl Simulator {
         Some(format!("'{{{}}}", parts.join(", ")))
     }
 
+    /// Fold packed dimension expressions in `dims` to integer literals under
+    /// `env` when they cannot be evaluated without class parameters.
+    fn fold_packed_dims_env(
+        dims: &[crate::ast::types::PackedDimension],
+        env: &super::elaborate::ParamEnv,
+        changed: &mut bool,
+    ) -> Vec<crate::ast::types::PackedDimension> {
+        let num = |v: i64, span: crate::ast::Span| {
+            let lit = Expression::new(
+                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                    size: None,
+                    signed: false,
+                    base: crate::ast::expr::NumberBase::Decimal,
+                    value: v.unsigned_abs().to_string(),
+                    cached_val: crate::ast::cache::LiteralCache::new(None),
+                }),
+                span,
+            );
+            if v < 0 {
+                Box::new(Expression::new(
+                    ExprKind::Unary {
+                        op: crate::ast::expr::UnaryOp::Minus,
+                        operand: Box::new(lit),
+                    },
+                    span,
+                ))
+            } else {
+                Box::new(lit)
+            }
+        };
+        dims.iter()
+            .map(|d| match d {
+                crate::ast::types::PackedDimension::Range { left, right, span } => {
+                    if crate::elaborate::const_eval_i64_with_params(left, None).is_some()
+                        && crate::elaborate::const_eval_i64_with_params(right, None).is_some()
+                    {
+                        return d.clone();
+                    }
+                    if let (Some(l), Some(r)) = (
+                        crate::elaborate::const_eval_i64_with_params_env(left, Some(env)),
+                        crate::elaborate::const_eval_i64_with_params_env(right, Some(env)),
+                    ) {
+                        *changed = true;
+                        crate::ast::types::PackedDimension::Range {
+                            left: num(l, *span),
+                            right: num(r, *span),
+                            span: *span,
+                        }
+                    } else {
+                        d.clone()
+                    }
+                }
+                _ => d.clone(),
+            })
+            .collect()
+    }
+
+    /// Recursively rewrite packed ranges (and class type-parameter members) of
+    /// `su` under `env`, returning the folded struct/union and whether any
+    /// member type or dimension changed.
+    fn fold_struct_dims(
+        &self,
+        su: &crate::ast::types::StructUnionType,
+        env: &super::elaborate::ParamEnv,
+    ) -> (crate::ast::types::StructUnionType, bool) {
+        let mut changed = false;
+        let mut out = su.clone();
+        out.dimensions = Self::fold_packed_dims_env(&su.dimensions, env, &mut changed);
+        for m in &mut out.members {
+            m.data_type = self.fold_member_dt_env(&m.data_type, env, &mut changed);
+        }
+        (out, changed)
+    }
+
+    pub(super) fn fold_member_dt_env(
+        &self,
+        dt: &DataType,
+        env: &super::elaborate::ParamEnv,
+        changed: &mut bool,
+    ) -> DataType {
+        match dt {
+            DataType::IntegerVector {
+                kind,
+                signing,
+                dimensions,
+                span,
+            } => DataType::IntegerVector {
+                kind: *kind,
+                signing: *signing,
+                dimensions: Self::fold_packed_dims_env(dimensions, env, changed),
+                span: *span,
+            },
+            DataType::Implicit {
+                signing,
+                dimensions,
+                span,
+            } => DataType::Implicit {
+                signing: *signing,
+                dimensions: Self::fold_packed_dims_env(dimensions, env, changed),
+                span: *span,
+            },
+            DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                span,
+            } => {
+                if dimensions.is_empty()
+                    && type_args.is_empty()
+                    && !name.has_scope()
+                    && let Some(concrete) = self.local_type_param_concrete(dt)
+                    && let Some(bound) = self
+                        .bound_typedef_dt(&concrete)
+                        .or_else(|| self.bound_type_dt(&concrete))
+                {
+                    *changed = true;
+                    return self.fold_member_dt_env(&bound, env, changed);
+                }
+                DataType::TypeReference {
+                    name: name.clone(),
+                    dimensions: Self::fold_packed_dims_env(dimensions, env, changed),
+                    type_args: type_args.clone(),
+                    span: *span,
+                }
+            }
+            DataType::Struct(inner) if inner.packed => {
+                let (folded, inner_changed) = self.fold_struct_dims(inner, env);
+                if inner_changed {
+                    *changed = true;
+                }
+                DataType::Struct(folded)
+            }
+            _ => dt.clone(),
+        }
+    }
+
+    /// §21.2.1.7, §8.25, §6.18 (#1764): render a packed struct/union value
+    /// whose declared type comes from a class typedef or contains ranges sized
+    /// by a class parameter or constant, using the executing specialization's
+    /// bound parameter values.
+    pub(super) fn render_p_class_sized_struct(&mut self, dt: &DataType, v: &Value) -> Option<String> {
+        let ctx = self.class_context_stack.last().cloned().flatten()?;
+        let (declaring_class, resolved_dt, from_class_typedef) = match dt {
+            DataType::TypeReference {
+                name, dimensions, ..
+            } if dimensions.is_empty() && !name.has_scope() => {
+                if let Some((owner, target)) =
+                    self.class_typedef_target_chain(&ctx, &name.name.name)
+                {
+                    (owner.to_string(), target.clone(), true)
+                } else {
+                    (ctx, self.resolve_dt(dt), false)
+                }
+            }
+            _ => (ctx, dt.clone(), false),
+        };
+        let DataType::Struct(su) = resolved_dt else {
+            return None;
+        };
+        if !su.packed {
+            return None;
+        }
+        let top = self.class_param_overlay(&declaring_class);
+        let env = super::elaborate::ParamEnv::Overlay {
+            base: &self.module.parameters,
+            top: &top,
+        };
+        let (folded_su, changed) = self.fold_struct_dims(&su, &env);
+        if !from_class_typedef && !changed {
+            return None;
+        }
+        let folded_dt = DataType::Struct(folded_su.clone());
+        let w = super::elaborate::resolve_type_width(
+            &folded_dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        if w > 0 && w == v.width {
+            return Some(self.render_p_packed(v, &folded_su));
+        }
+        None
+    }
+
+    /// §21.2.1.7, §8.25, §6.18 (#1764): render a packed struct/union CLASS
+    /// property (read bare, through `this`, or through a handle from any scope)
+    /// under the owning object's specialization values.
+    pub(super) fn render_p_class_prop_sized_struct(&mut self, arg: &Expression) -> Option<String> {
+        if self.no_class_objects() {
+            return None;
+        }
+        let (handle, prop) = self.class_prop_receiver(arg)?;
+        let (inst_class, inst_spec, prop_val) = {
+            let inst = self.heap.get(handle)?.as_ref()?;
+            (
+                inst.class_name.to_string(),
+                inst.spec().cloned(),
+                inst.read_prop(&prop).cloned()?,
+            )
+        };
+        // Walk the instance's class hierarchy to find the declaring class and
+        // declared type of `prop`.
+        let mut cur = Some(inst_class.as_str());
+        let mut found: Option<(String, DataType)> = None;
+        let mut guard = 0;
+        while let Some(cn) = cur {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            if let Some(dt) = cd.property_types.get(&prop) {
+                found = Some((cn.to_string(), dt.clone()));
+                break;
+            }
+            cur = cd.extends.as_deref();
+        }
+        let (_decl_cn, prop_dt) = found?;
+        let saved_spec = std::mem::replace(&mut self.current_spec, inst_spec);
+        self.class_context_stack.push(Some(inst_class));
+        self.this_stack.push(Some(handle));
+        let rendered = self.render_p_class_sized_struct(&prop_dt, &prop_val);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        self.current_spec = saved_spec;
+        rendered
+    }
+
     /// Render a packed struct's members by slicing `v`. The FIRST declared
     /// member occupies the most-significant bits (LRM §7.2.1), so offsets are
     /// assigned from the last member up.
@@ -1325,7 +1554,9 @@ impl Simulator {
             if let Some(k) = self.module.classes.get(c) {
                 for p in &k.property_order {
                     if seen.insert(p.clone()) {
-                        let is_str = k.string_properties.contains(p);
+                        let is_str = k.string_properties.contains(p)
+                            || self.class_prop_typedef_is_string(k, p)
+                            || self.class_prop_param_is_string(handle, p);
                         if let Some(v) = inst.read_prop(p) {
                             out.push((p.clone(), Some(v.clone()), is_str));
                         } else if k.queue_properties.contains_key(p)

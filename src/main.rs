@@ -39,9 +39,12 @@ macro_rules! chatter_out {
 const RUN_ALL_NS: u64 = 9_000_000_000_000;
 
 /// The one line every simulating run ends with. Scripts grep its
-/// `Simulation finished at time N` prefix.
-fn print_finish_line(time: u64, finished: bool) {
-    if finished {
+/// `Simulation finished at time N` prefix; a batch run ended by `$stop`
+/// (§20.2) prints `Simulation stopped at time N ($stop called)` instead.
+fn print_finish_line(time: u64, finished: bool, stopped: bool) {
+    if stopped {
+        println!("Simulation stopped at time {} ($stop called)", time);
+    } else if finished {
         println!("Simulation finished at time {} ($finish called)", time);
     } else {
         println!("Simulation finished at time {}", time);
@@ -3854,7 +3857,7 @@ suppressed but the explicit SDF annotation still applies."
                                 );
                             }
                         }
-                        print_finish_line(sim.time, sim.finished);
+                        print_finish_line(sim.time, sim.finished, sim.saw_stop);
                         // Footer before the exit-status checks so it also
                         // appears for runs that end with a nonzero status.
                         emit_run_stats(report_mode, compile_wall_start, Some(sim.time));
@@ -4352,7 +4355,7 @@ suppressed but the explicit SDF annotation still applies."
                     );
                 }
             }
-            print_finish_line(sim.time, sim.finished);
+            print_finish_line(sim.time, sim.finished, sim.saw_stop);
             // Footer before the exit-status checks so it also appears for
             // runs that end with a nonzero status.
             emit_run_stats(report_mode, compile_wall_start, Some(sim.time));
@@ -4394,7 +4397,7 @@ fn exit_status_for_severities(sim: &xezim::compiler::Simulator, error_exit: bool
     if let Some(code) = xezim::compiler::interrupted_exit_status() {
         return code;
     }
-    if sim.saw_fatal {
+    if sim.saw_fatal || sim.saw_stop {
         return 1;
     }
     if error_exit && sim.error_count > 0 {

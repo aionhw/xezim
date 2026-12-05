@@ -1707,6 +1707,67 @@ impl Simulator {
         !decls.is_empty()
     }
 
+    /// Does `e` reference `process::self()` or `std::process::self()`, which
+    /// requires a running process handle (§9.7)?
+    fn expr_uses_process_self(e: &Expression) -> bool {
+        fn ends_with_process(expr: &Expression) -> bool {
+            match &expr.kind {
+                ExprKind::Ident(h) => h.path.last().is_some_and(|s| s.name.name == "process"),
+                ExprKind::MemberAccess { member, .. } => member.name == "process",
+                _ => false,
+            }
+        }
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                h.path
+                    .windows(2)
+                    .any(|w| w[0].name.name == "process" && w[1].name.name == "self")
+                    || h.path
+                        .iter()
+                        .any(|seg| seg.selects.iter().any(Self::expr_uses_process_self))
+            }
+            ExprKind::MemberAccess { expr, member } => {
+                (member.name == "self" && ends_with_process(expr))
+                    || Self::expr_uses_process_self(expr)
+            }
+            ExprKind::Call { func, args } => {
+                Self::expr_uses_process_self(func)
+                    || args.iter().any(Self::expr_uses_process_self)
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                Self::expr_uses_process_self(x)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::expr_uses_process_self(left) || Self::expr_uses_process_self(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::expr_uses_process_self(condition)
+                    || Self::expr_uses_process_self(then_expr)
+                    || Self::expr_uses_process_self(else_expr)
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(Self::expr_uses_process_self),
+            ExprKind::Replication { count, exprs } => {
+                Self::expr_uses_process_self(count)
+                    || exprs.iter().any(Self::expr_uses_process_self)
+            }
+            ExprKind::Index { expr, index } => {
+                Self::expr_uses_process_self(expr) || Self::expr_uses_process_self(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::expr_uses_process_self(expr)
+                    || Self::expr_uses_process_self(left)
+                    || Self::expr_uses_process_self(right)
+            }
+            _ => false,
+        }
+    }
+
     /// Is `e` built from literals and variable reads alone (no call)?
     pub(super) fn init_is_plain(e: &Expression) -> bool {
         match &e.kind {
@@ -1779,13 +1840,15 @@ impl Simulator {
                 // `static`.
                 let explicit = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
                 if !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
-                    // An initializer that calls something (`process::self()`,
-                    // `new`) runs where the block first reaches it.
+                    // §6.21 (#1760): hoist explicit static initializers
+                    // (including function calls and `new`) to run before any
+                    // `initial` or `always` procedure starts; only
+                    // `process::self()` requires an active process handle.
                     let ds: Vec<VarDeclarator> = declarators
                         .iter()
                         .filter(|d| match &d.init {
                             None => true,
-                            Some(e) => explicit && Self::init_is_plain(e),
+                            Some(e) => explicit && !Self::expr_uses_process_self(e),
                         })
                         .cloned()
                         .collect();
@@ -2068,6 +2131,23 @@ impl Simulator {
             }
             _ => self.blocking_cont_frame(owner, body, 8, std::slice::from_ref(body)),
         }
+    }
+
+    /// Cached `Arc<[Statement]>` form of `pc.pushed_body(body, resume_at)`
+    /// (`#delay body` / `@(ev) body` / `wait(cond) body`): shares a single
+    /// 1-element continuation frame in `blocking_cont_cache` instead of
+    /// deep-cloning `body` on every suspension (#1719).
+    pub(super) fn pushed_body_cached(
+        &mut self,
+        pc: &ProcCont,
+        body: &Statement,
+        resume_at: usize,
+    ) -> ProcCont {
+        if matches!(body.kind, StatementKind::Null) {
+            return pc.pushed_body(body, resume_at);
+        }
+        let frame = self.blocking_cont_frame(&pc.stmts, body, 11, std::slice::from_ref(body));
+        pc.pushed_frame(frame, resume_at)
     }
 
     /// §6.21: open the scope of a block whose statements are `stmts`. Its
@@ -4387,6 +4467,7 @@ impl Simulator {
                 static_key: key,
                 static_slice: Some((dst as u32, src as u32, len as u32)),
                 this_handle: None,
+                class_context: None,
             },
             delay,
         );
@@ -4498,7 +4579,13 @@ impl Simulator {
                 if let Some(h) = entry.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                if let Some(ref cls) = entry.class_context {
+                    self.class_context_stack.push(Some(cls.clone()));
+                }
                 self.partial_nba_signal_ids(lhs, &mut ids);
+                if entry.class_context.is_some() {
+                    self.class_context_stack.pop();
+                }
                 if entry.this_handle.is_some() {
                     self.this_stack.pop();
                 }
@@ -4865,6 +4952,9 @@ impl Simulator {
                 if let Some(h) = entry.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                if let Some(ref cls) = entry.class_context {
+                    self.class_context_stack.push(Some(cls.clone()));
+                }
                 // The frame declares the root's class (its declared one, else
                 // the object's own), so a member write resolves without
                 // whichever call frame the event loop still holds (#613).
@@ -4904,6 +4994,9 @@ impl Simulator {
                 }
                 if pushed_root {
                     self.pop_local_frame();
+                }
+                if entry.class_context.is_some() {
+                    self.class_context_stack.pop();
                 }
                 if entry.this_handle.is_some() {
                     self.this_stack.pop();

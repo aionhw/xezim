@@ -378,20 +378,19 @@ impl Simulator {
                     }
                 );
             }
-            let compiled = ok.then(|| compiler.finish());
+            let compiled = ok.then(|| Arc::new(compiler.finish()));
             self.exec_cache_pids.insert(key.0);
             self.process_loop_bytecode.insert(key, compiled);
         }
-        let Some(Some(compiled)) = self.process_loop_bytecode.remove(&key) else {
-            self.process_loop_bytecode.entry(key).or_insert(None);
+        let Some(Some(compiled)) = self.process_loop_bytecode.get(&key) else {
             return false;
         };
+        let compiled = Arc::clone(compiled);
         if self.vm_regs.len() < compiled.num_regs as usize {
             self.vm_regs
                 .resize(compiled.num_regs as usize, Value::zero(1));
         }
         self.exec_insns(&compiled.instructions);
-        self.process_loop_bytecode.insert(key, Some(compiled));
         true
     }
 
@@ -642,7 +641,7 @@ impl Simulator {
                     }
                 );
             }
-            let compiled = result.map(|reg| (compiler.finish(), reg, COND_AUDIT_EVALS));
+            let compiled = result.map(|reg| (Arc::new(compiler.finish()), reg, COND_AUDIT_EVALS));
             if std::env::var_os("XEZIM_PROC_LOOP_STATS").is_some() {
                 if let Some((cb, _, _)) = &compiled {
                     eprintln!(
@@ -656,10 +655,12 @@ impl Simulator {
             }
             self.process_cond_bytecode.insert(key, compiled);
         }
-        let Some(Some((compiled, reg, audits))) = self.process_cond_bytecode.remove(&key) else {
-            self.process_cond_bytecode.entry(key).or_insert(None);
+        let Some(Some((compiled, reg, audits))) = self.process_cond_bytecode.get(&key) else {
             return None;
         };
+        let compiled = Arc::clone(compiled);
+        let reg = *reg;
+        let audits = *audits;
         if self.vm_regs.len() < compiled.num_regs as usize {
             self.vm_regs
                 .resize(compiled.num_regs as usize, Value::zero(1));
@@ -687,12 +688,13 @@ impl Simulator {
                 self.process_cond_bytecode.insert(key, None);
                 return Some(ast);
             }
-            self.process_cond_bytecode
-                .insert(key, Some((compiled, reg, audits.saturating_sub(1))));
+            if audits > 0
+                && let Some(Some((_, _, rem))) = self.process_cond_bytecode.get_mut(&key)
+            {
+                *rem = audits.saturating_sub(1);
+            }
             return Some(truth);
         }
-        self.process_cond_bytecode
-            .insert(key, Some((compiled, reg, 0)));
         Some(truth)
     }
 }
