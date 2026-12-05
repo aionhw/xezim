@@ -194,6 +194,85 @@ impl Simulator {
         }
     }
 
+    /// §8.25.1 (#1844): an `extends` argument naming a type through a class
+    /// specialization (`extends holder #(box#(PX)::item_t)`) is spelled with
+    /// that specialization's arguments folded (`box#(5)::item_t`), as a
+    /// declaration of the same type is (`expr_to_spec_fragment`), so the
+    /// base's type parameter binds to that type. An argument that names one
+    /// of the class's own parameters is left for each specialization to bind.
+    pub(super) fn fold_scoped_type_extends_args(&mut self, cname: &str) {
+        let Some(cd) = self.module.classes.get(cname) else {
+            return;
+        };
+        if !cd
+            .extends_type_args
+            .iter()
+            .any(|a| a.contains("#(") && a.contains("::"))
+        {
+            return;
+        }
+        let texts: Vec<Option<String>> = cd
+            .extends_type_args
+            .iter()
+            .map(|a| {
+                let (name, value) = match Self::named_spec_arg(a) {
+                    Some((n, v)) => (Some(n), v),
+                    None => (None, a.as_str()),
+                };
+                let folded = self.fold_scoped_type_text(value, &cd.param_order)?;
+                Some(match name {
+                    Some(n) => format!(".{}({})", n, folded),
+                    None => folded,
+                })
+            })
+            .collect();
+        if texts.iter().all(Option::is_none) {
+            return;
+        }
+        if let Some(cd) = self
+            .module
+            .classes
+            .get_mut(cname)
+            .map(std::sync::Arc::make_mut)
+        {
+            for (a, t) in cd.extends_type_args.iter_mut().zip(texts) {
+                if let Some(t) = t {
+                    *a = t;
+                }
+            }
+        }
+    }
+
+    /// `C#(args)::m` with `args` resolved in the design's scope; None for
+    /// any other text or one naming a parameter in `own`.
+    pub(super) fn fold_scoped_type_text(&self, text: &str, own: &[String]) -> Option<String> {
+        let t = text.trim();
+        let close = t.rfind(')')?;
+        let member = t[close + 1..].trim_start().strip_prefix("::")?.trim();
+        if member.is_empty()
+            || !member
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return None;
+        }
+        let scope = &t[..=close];
+        if own
+            .iter()
+            .any(|p| Self::replace_ident_token(scope, p, "\u{1}") != scope)
+        {
+            return None;
+        }
+        let (b, sig) = self.extract_spec_from_string(scope)?;
+        let r_sig = Self::split_spec_args(&sig)
+            .iter()
+            .map(|f| self.resolve_spec_arg(f, &None))
+            .collect::<Vec<_>>()
+            .join(",");
+        let r_sig = self.canonicalize_spec_sig(&b, &r_sig);
+        Some(format!("{}#({})::{}", b, r_sig, member))
+    }
+
     /// §8.25 / A.4.1.1: `class d extends base #(.W(X));` names the parameters it
     /// sets. Every walk over `extends_type_args` / `extends_args` reads them
     /// by POSITION in the base's `param_order`, so place each named value at
@@ -1082,6 +1161,7 @@ impl Simulator {
             self.fold_constant_extends_args(c);
             self.place_named_extends_args(c);
             self.place_nested_named_spec_args(c);
+            self.fold_scoped_type_extends_args(c);
         }
         for c in &names {
             let Some(cd) = self.module.classes.get(c) else {
@@ -1321,6 +1401,7 @@ impl Simulator {
             self.fold_constant_extends_args(cname);
             self.place_named_extends_args(cname);
             self.place_nested_named_spec_args(cname);
+            self.fold_scoped_type_extends_args(cname);
         }
         // §25.9: a property typed by a TYPEDEF of a virtual interface
         // (`typedef virtual bus_if vif_t; vif_t vif;`) is a virtual-interface

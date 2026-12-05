@@ -565,6 +565,35 @@ impl Simulator {
         verdict
     }
 
+    /// §8.25.1 (#1844): a type named through a class specialization in the
+    /// object's own class's `extends` clause, written with that class's value
+    /// parameters (`class d #(int Q) extends h1 #(box#(Q)::item_t)`), with
+    /// this object's values in their place (`box#(7)::item_t`).
+    fn own_params_in_scoped_type(
+        &self,
+        handle: usize,
+        leaf: &super::elaborate::ElaboratedClass,
+        b: String,
+    ) -> String {
+        if !(b.contains('#') && b.contains("::")) || leaf.param_order.is_empty() {
+            return b;
+        }
+        let mut out = b.clone();
+        for (name, v) in self.instance_value_params(handle) {
+            if v.has_xz() || v.is_real || !leaf.param_order.contains(&name) {
+                continue;
+            }
+            let Some(n) = v.to_i64() else {
+                continue;
+            };
+            out = Self::replace_ident_token(&out, &name, &n.to_string());
+        }
+        if out == b {
+            return b;
+        }
+        self.fold_scoped_type_text(&out, &[]).unwrap_or(out)
+    }
+
     /// The CONCRETE type name a property's declared type denotes on this
     /// instance.
     ///
@@ -615,7 +644,7 @@ impl Simulator {
                             {
                                 return None;
                             }
-                            return Some(b);
+                            return Some(self.own_params_in_scoped_type(handle, chain[0], b));
                         }
                         // `extends comp_base` with the argument left out:
                         // the parameter's declared default (§6.20.2).
