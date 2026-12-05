@@ -1753,6 +1753,13 @@ impl Simulator {
                     .and_then(|dims| self.eval_static_nd_shape(&dims))
                     .filter(|sh| sh.len() == default_shape.len())
                     .unwrap_or(default_shape);
+                // §8.25: so does an element width that names one
+                // (`logic [W-1:0]`, a type parameter `T`).
+                let width = self
+                    .class_array_layout(&cname, &prop)
+                    .map(|l| l.width)
+                    .filter(|&w| w > 0)
+                    .unwrap_or(width);
                 self.register_static_nd_store(&cname, &prop, &spec_key, &shape, width);
                 if let Some(init) = init {
                     self.store_static_nd_init(&spec_key, &init, &shape, width);
