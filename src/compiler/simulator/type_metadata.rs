@@ -1959,7 +1959,14 @@ impl Simulator {
         let mut cur = dt;
         for _ in 0..16 {
             if let DataType::TypeReference { name, .. } = cur {
-                if let Some(next) = self.module.typedef_types.get(&name.name.name) {
+                // §26.3 (#1842): `pkg::t` names the package's typedef even when
+                // a block-local typedef has since taken the bare name `t`.
+                let next = if name.has_scope() {
+                    super::elaborate::lookup_scoped_type(name, &self.module.typedef_types)
+                } else {
+                    self.module.typedef_types.get(&name.name.name)
+                };
+                if let Some(next) = next {
                     // §8.27: `typedef class C;` leaves a void placeholder
                     // under C. The class itself is the type.
                     if matches!(next, DataType::Void(_))
@@ -1996,7 +2003,11 @@ impl Simulator {
                     name, dimensions, ..
                 } => {
                     outer.extend(dimensions.iter().cloned());
-                    let next = self.module.typedef_types.get(&name.name.name)?;
+                    let next = if name.has_scope() {
+                        super::elaborate::lookup_scoped_type(name, &self.module.typedef_types)?
+                    } else {
+                        self.module.typedef_types.get(&name.name.name)?
+                    };
                     if matches!(next, DataType::Void(_)) {
                         return None;
                     }
