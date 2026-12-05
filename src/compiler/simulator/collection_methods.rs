@@ -4967,6 +4967,14 @@ impl Simulator {
                 self.handle_collection_name(handle, &leaf)?
             }
             ExprKind::MemberAccess { expr, member } => {
+                // Only a name some class declares as a collection can name
+                // one here; anything else is answered before the receiver is
+                // evaluated, which for a struct receiver (`s.m0`, a
+                // method-local or a property) packed the whole struct to
+                // learn it was no handle (§7.2, §8.4).
+                if !self.coll_member_possible(&member.name) {
+                    return None;
+                }
                 // Actuals are evaluated in the caller, including selected
                 // handles in local/formal collections (`q[i].data`).
                 let handle = self.eval_live_object_receiver(expr)?;
