@@ -795,7 +795,14 @@ impl Simulator {
         handle: usize,
         su: crate::ast::types::StructUnionType,
     ) -> crate::ast::types::StructUnionType {
-        if !Self::packed_struct_reads_unbound(&su) {
+        // A class with no value parameter (the common case) answers from
+        // the cached parameter-name list, before any range is evaluated.
+        let has_value_params = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .is_some_and(|inst| !self.instance_value_param_names(&inst.class_name).is_empty());
+        if !has_value_params || !Self::packed_struct_reads_unbound(&su) {
             return su;
         }
         let values: HashMap<String, Value> =

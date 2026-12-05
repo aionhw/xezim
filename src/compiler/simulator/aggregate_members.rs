@@ -5343,7 +5343,7 @@ impl Simulator {
     }
 
     /// The class value parameters bound on object `handle`, leaf class first
-    fn instance_value_param_names(&self, class_name: &str) -> Rc<Vec<String>> {
+    pub(super) fn instance_value_param_names(&self, class_name: &str) -> Rc<Vec<String>> {
         if let Some(cached) = self
             .class_value_param_names
             .borrow()
