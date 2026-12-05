@@ -2448,6 +2448,16 @@ impl<'a> BytecodeCompiler<'a> {
                                 && h.path[0].selects.is_empty() =>
                         {
                             let nm = &h.path[0].name.name;
+                            // §8.5, §20.6.2: in a method a bare name of the
+                            // class's own members is that property, not a
+                            // design variable of the same name; its size is
+                            // read at run time.
+                            if self.method_mode
+                                && (self.bare_member_names.contains(nm.as_str())
+                                    || self.class_shadow_names.contains(nm.as_str()))
+                            {
+                                return None;
+                            }
                             // §20.6.2: an associative array or a collection
                             // of collections (or a property a method names
                             // like one) is sized by its current contents at
