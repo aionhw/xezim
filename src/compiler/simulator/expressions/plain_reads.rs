@@ -467,11 +467,16 @@ impl Simulator {
         // struct, a module signal, or a typedef name.
         match self.var_typedef_types.get(n) {
             Some(tn) => {
-                if let Some(dt) = self.module.typedef_types.get(tn.as_str()) {
-                    let resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
-                    if self.struct_field_layout(&resolved).is_some() {
-                        return None;
-                    }
+                // An unpacked struct (the types `struct_field_layout` lays
+                // out), judged by borrow: a copy and a layout of the whole
+                // type cost a member read time in its size (§7.2).
+                if let Some(dt) = self.module.typedef_types.get(tn.as_str())
+                    && matches!(
+                        Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types),
+                        DataType::Struct(su) if !su.packed
+                    )
+                {
+                    return None;
                 }
             }
             None => {
