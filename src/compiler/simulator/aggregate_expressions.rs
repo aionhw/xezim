@@ -482,7 +482,10 @@ impl Simulator {
                     .local_stack
                     .last()
                     .is_some_and(|f| f.contains_key(name))
-                    || self.signal_name_to_id.contains_key(name.as_str())
+                    // §8.4, §23.9: a property of `this` hides a same-named
+                    // design variable.
+                    || (self.signal_name_to_id.contains_key(name.as_str())
+                        && !self.this_prop_hides(name))
                 {
                     return None;
                 }

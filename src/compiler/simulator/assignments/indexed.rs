@@ -125,7 +125,10 @@ impl Simulator {
         // flat `y[i]` entry disconnected from the packed value (the
         // pixel-conversion battery's silent-agreement bug).
         if let ExprKind::Ident(h) = &expr.kind {
-            if h.path.len() == 1 && h.path[0].selects.is_empty() {
+            if h.path.len() == 1
+                && h.path[0].selects.is_empty()
+                && !self.bare_packed_prop_hidden_by_this(h)
+            {
                 let base = self.resolve_hier_name(h);
                 let bare = &h.path[0].name.name;
                 let elem_key = if self.module.packed_signal_elem_widths.contains_key(&*base) {
@@ -1348,7 +1351,9 @@ impl Simulator {
             index: outer_idx,
         } = &expr.kind
         {
-            if let ExprKind::Ident(hier) = &inner_expr.kind {
+            if let ExprKind::Ident(hier) = &inner_expr.kind
+                && !self.bare_packed_prop_hidden_by_this(hier)
+            {
                 let base = self.resolve_hier_name(hier);
                 if let Some(&elem_w) = self.module.packed_signal_elem_widths.get(&*base) {
                     if let Some(&id) = self.signal_name_to_id.get(base.as_ref()) {

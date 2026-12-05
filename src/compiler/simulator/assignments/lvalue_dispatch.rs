@@ -1593,6 +1593,8 @@ impl Simulator {
                     expr: array_expr,
                     index,
                 } = &expr.kind
+                    && !matches!(&array_expr.kind, ExprKind::Ident(h)
+                        if self.bare_packed_prop_hidden_by_this(h))
                 {
                     let is_struct_aa_key = self.assoc_struct_key_type_for_expr(array_expr).is_some();
                     let index_value = if is_struct_aa_key {

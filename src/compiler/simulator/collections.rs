@@ -3051,6 +3051,15 @@ impl Simulator {
         h.root.is_none() && h.path.len() == 1 && self.this_prop_hides(&h.path[0].name.name)
     }
 
+    /// §8.4, §23.9: a bare name that a PACKED property of `this` hides (one
+    /// with no per-object array store). Its selects write the property; the
+    /// write arms keyed by the bare name would reach a same-named design
+    /// variable instead.
+    pub(super) fn bare_packed_prop_hidden_by_this(&self, h: &HierarchicalIdentifier) -> bool {
+        self.bare_name_hidden_by_this(h)
+            && self.instance_assoc_member(&h.path[0].name.name).is_none()
+    }
+
     pub(super) fn packed_nested_select(
         &mut self,
         base_expr: &Expression,
