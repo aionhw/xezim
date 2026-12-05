@@ -33,6 +33,26 @@ impl Simulator {
         }
     }
 
+    /// Resolve the storage key a `ClassMemberRef` addressed at a possibly
+    /// shadowed member of its lexical class reads/writes. No-op (returns
+    /// `mref.field`) unless the field is shadowed and carries a lexical
+    /// declaring class; then it applies the interpreter's
+    /// `shadowed_prop_key_in` rule against the object's runtime leaf class
+    /// (§8.14), so a compiled `base` method reads the copy `base` declares
+    /// even when the receiver is a subclass that re-declares the name.
+    fn member_resolved_key(&self, mref: &super::bytecode::ClassMemberRef, handle: usize) -> String {
+        let field = mref.field.as_ref();
+        if self.shadowed_prop_names.is_empty() || !self.shadowed_prop_names.contains(field) {
+            return field.to_string();
+        }
+        if let Some(lex) = mref.lexical_class.as_deref() {
+            return self
+                .shadowed_prop_key_in(lex, handle, field)
+                .unwrap_or_else(|| field.to_string());
+        }
+        field.to_string()
+    }
+
     pub(in crate::compiler::simulator) fn negate_value(v: &Value) -> Value {
         let mut r = if v.is_real {
             // §6.12, §11.4.3: real unary minus flips the sign, including for zero.
@@ -3401,13 +3421,32 @@ impl Simulator {
                         self.vm_regs[*dest as usize] = Value::new(32);
                         break;
                     }
-                    let value = self
-                        .heap
-                        .get(h)
-                        .and_then(|o| o.as_ref())
-                        .and_then(|inst| inst.read_prop_hinted(mref.field.as_ref(), mref.slot_hint))
-                        .cloned()
-                        .unwrap_or_else(|| Value::zero(1));
+                    let value = if mref.lexical_class.is_some() {
+                        // A shadowed member of the method's lexical class
+                        // resolves at runtime against the object's leaf class
+                        // (§8.14): the copy `base` declares when a descendant
+                        // re-declares it (key `base::m`), else bare `m`. The
+                        // interpreter applies the identical
+                        // `shadowed_prop_key_in` rule. The slot hint points at
+                        // the compile-class layout, which may differ from the
+                        // resolved key's slot, so read un-hinted.
+                        let key = self.member_resolved_key(mref, h);
+                        self.heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| inst.read_prop(&key))
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(1))
+                    } else {
+                        self.heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| {
+                                inst.read_prop_hinted(mref.field.as_ref(), mref.slot_hint)
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| Value::zero(1))
+                    };
                     self.vm_regs[*dest as usize] = value;
                 }
                 Insn::StoreClassMember(handle, value, mref) => {
@@ -3416,6 +3455,15 @@ impl Simulator {
                     if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
                         break;
                     }
+                    // A shadowed member of the method's lexical class
+                    // resolves at runtime against the object's leaf class,
+                    // exactly as the load path does (un-hinted: the resolved
+                    // key's slot may differ from the compile-class hint).
+                    let key = if mref.lexical_class.is_some() {
+                        Some(self.member_resolved_key(mref, h))
+                    } else {
+                        None
+                    };
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`
                     // write does (`fit_class_prop`) — otherwise a compiled
@@ -3427,12 +3475,24 @@ impl Simulator {
                         .get_mut(h)
                         .and_then(|o| o.as_mut())
                         .is_some_and(|o| {
-                            o.fit_and_write_slotted_hinted(mref.field.as_ref(), mref.slot_hint, v)
+                            if let Some(ref key) = key {
+                                o.fit_and_write_slotted_hinted(key, u16::MAX, v)
+                            } else {
+                                o.fit_and_write_slotted_hinted(mref.field.as_ref(), mref.slot_hint, v)
+                            }
                         });
                     if !wrote_slotted {
-                        let fitted = self.fit_class_prop(h, &mref.field, v);
+                        let fitted = if let Some(ref key) = key {
+                            self.fit_class_prop(h, key, v)
+                        } else {
+                            self.fit_class_prop(h, &mref.field, v)
+                        };
                         if let Some(o) = self.heap.get_mut(h).and_then(|o| o.as_mut()) {
-                            o.write_prop(mref.field.as_ref(), fitted);
+                            if let Some(key) = key {
+                                o.write_prop(&key, fitted);
+                            } else {
+                                o.write_prop(mref.field.as_ref(), fitted);
+                            }
                         }
                     }
                 }

@@ -2174,10 +2174,30 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     // Any other class-scope name (a collection member,
                     // static or not) must not fall through to a same-named
-                    // module signal, as on the bare read path.
+                    // module signal, as on the bare read path — unless it is
+                    // a plain loadable instance property, which lowers to a
+                    // runtime-resolved StoreClassMember (mirror of the read
+                    // admission above).
                     if !self.local_var_regs.contains_key(bare)
                         && self.class_shadow_names.contains(bare)
                     {
+                        if self.member_safe_names.contains(bare) {
+                            self.emit(Insn::StoreClassMember(
+                                self.method_this_reg.expect("this in method_mode"),
+                                val_reg,
+                                Box::new(ClassMemberRef::lexical(
+                                    bare,
+                                    self.member_slot_hint(
+                                        self.method_class.as_deref(),
+                                        bare,
+                                    ),
+                                    self.method_class
+                                        .clone()
+                                        .expect("method_class in method_mode"),
+                                )),
+                            ));
+                            return true;
+                        }
                         self.bail("method_class_shadow");
                         return false;
                     }

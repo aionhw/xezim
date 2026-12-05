@@ -436,11 +436,42 @@ impl<'a> BytecodeCompiler<'a> {
                             return Some(dest);
                         }
                         if self.class_shadow_names.contains(bare) {
+                            // A shadowed member of the method's lexical
+                            // class that is a plain loadable instance
+                            // property (`member_safe_names`, the simulator's
+                            // loadable chain-instance set) lowers to a
+                            // runtime-resolved LoadClassMember: the executor
+                            // applies `shadowed_prop_key_in(lexical_class,
+                            // this, bare)` so a base method reads the copy the
+                            // base declares even when the receiver is a
+                            // subclass that re-declares it (§8.14). This
+                            // replaces the per-statement AST fallback for the
+                            // dominant hot case D.5 measured.
+                            if self.member_safe_names.contains(bare) {
+                                let dest = self.alloc_reg();
+                                let hint =
+                                    self.member_slot_hint(self.method_class.as_deref(), bare);
+                                let mref = ClassMemberRef::lexical(
+                                    bare,
+                                    hint,
+                                    self.method_class
+                                        .clone()
+                                        .expect("method_class in method_mode"),
+                                );
+                                self.emit(Insn::LoadClassMember(
+                                    dest,
+                                    self.method_this_reg.expect("this in method_mode"),
+                                    Box::new(mref),
+                                ));
+                                return Some(dest);
+                            }
                             // A class-scope name the compiled path cannot
-                            // model: shadowed members, statics/localparams,
-                            // arrays (also as `g[i][j]` element selects —
-                            // those reach HERE, selects non-empty, and used
-                            // to fall through to a bogus module-signal read).
+                            // model: non-loadable shadowed members (arrays,
+                            // queues, assoc, structs, reals), statics/locals,
+                            // enclosing-class members. Including arrays as
+                            // `g[i][j]` element selects — those reach HERE,
+                            // selects non-empty, and used to fall through to a
+                            // bogus module-signal read.
                             self.bail("method_class_shadow");
                         }
                         // Step 9g: a bare `new` Ident that reached here is

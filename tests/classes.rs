@@ -1326,6 +1326,8 @@ mod typed_constructor_scope;
 mod gc_large_payload_reclamation_1054;
 #[path = "classes/gc_handle_reuse_churn.rs"]
 mod gc_handle_reuse_churn;
+#[path = "classes/shadowed_prop_compiled_access.rs"]
+mod shadowed_prop_compiled_access;
 #[path = "classes/class_property_nba_real_targets.rs"]
 mod class_property_nba_real_targets;
 #[path = "classes/static_packed_member_reads.rs"]

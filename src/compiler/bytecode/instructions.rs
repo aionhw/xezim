@@ -4,10 +4,22 @@ use super::*;
 /// Class-member operand for `LoadClassMember` / `StoreClassMember`: carries
 /// the field name plus an optional static `ClassLayout` slot hint (`u16::MAX`
 /// when unknown) for O(1) indexed access into `ClassInstance::fields`.
+///
+/// `lexical_class` resolves a SHADOWED field against a fixed lexical (method
+/// declaring) class at runtime: a bare `m` inside a `base` method reads the
+/// copy `base` declares (`properties["base::m"]` when the object's leaf class
+/// also declares `m`, else the bare `"m"`) — the `shadowed_prop_key_in` rule
+/// the interpreter applies, which a compile-time-fixed key cannot express
+/// because the object's runtime leaf class varies.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ClassMemberRef {
     pub field: Box<str>,
     pub slot_hint: u16,
+    /// When set, resolve `field` as a possibly-shadowed member of a method
+    /// declared in `lexical_class` at runtime before reading/writing, instead
+    /// of reading/writing the exact `field` key. `None` keeps the old exact-
+    /// key behaviour.
+    pub lexical_class: Option<Box<str>>,
 }
 
 impl ClassMemberRef {
@@ -16,6 +28,20 @@ impl ClassMemberRef {
         Self {
             field: field.into(),
             slot_hint,
+            lexical_class: None,
+        }
+    }
+
+    #[inline]
+    pub fn lexical(
+        field: impl Into<Box<str>>,
+        slot_hint: u16,
+        lexical_class: impl Into<Box<str>>,
+    ) -> Self {
+        Self {
+            field: field.into(),
+            slot_hint,
+            lexical_class: Some(lexical_class.into()),
         }
     }
 }
