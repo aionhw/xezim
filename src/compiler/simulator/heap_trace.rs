@@ -175,19 +175,19 @@ impl HandleTrace {
             self.candidate(handle);
         }
 
-        // Captured handle literals are decimal strings. Other radices remain
-        // conservative too; an AST integer carries its base in another field.
-        // A parse in any radix needs every byte to be a hex digit, `_` or a
-        // sign, which rejects nearly every identifier without allocating.
+        // Captured handle literals are decimal strings (see the owners built
+        // from `format!("{}#{}", handle, member)` and `\u{2}inst<dec>#<event>`.
+        // A handle index is never stored in hex; the radix-2/8/16 parses below
+        // were pure false-positive surface (a hex-only identifier string such
+        // as `dead` would otherwise claim a handle it does not hold). Only the
+        // decimal parse is kept, so no live handle is ever dropped.
         if text
             .bytes()
             .all(|b| b.is_ascii_hexdigit() || b == b'_' || b == b'+')
         {
             let digits = text.replace('_', "");
-            for radix in [2, 8, 10, 16] {
-                if let Ok(n) = u64::from_str_radix(&digits, radix) {
-                    self.candidate(n);
-                }
+            if let Ok(n) = u64::from_str_radix(&digits, 10) {
+                self.candidate(n);
             }
         }
         // Object-owned storage and class-handle associative keys can be the
@@ -692,6 +692,37 @@ mod tests {
         for h in [123, 456, 789, 321, 654, 655, 656] {
             assert!(trace.candidates.get(h));
         }
+    }
+
+    /// Only the DECIMAL parse of a handle string may claim a candidate.
+    /// Hex-digit-only strings must not grab a handle index they do not hold
+    /// (a retained false positive); a decimal index must always be traced so
+    /// no live handle is ever dropped.
+    #[test]
+    fn hex_only_strings_do_not_create_candidates_but_decimal_ones_do() {
+        let mut trace = HandleTrace::new(1000);
+        // Under the old radix-2/8/16 parses, `dead` claimed 0xDEAD = 57005 and
+        // `1234` also claimed binaries/octals; a user object stored at those
+        // indexes would have been falsely pinned.
+        assert!(!trace.candidates.get(57_005));
+        for s in ["dead", "1e3", "777", "0b11", "_ff_"] {
+            trace.trace(s).unwrap();
+        }
+        // Hex-digit-only strings must not become root candidates.
+        assert!(!trace.candidates.get(0xdead));
+        assert!(!trace.candidates.get(0x1e3));
+        assert!(!trace.candidates.get(0o777));
+        assert!(!trace.candidates.get(0b11));
+        assert!(!trace.candidates.get(0xff));
+        // A plain decimal handle key is still a root.
+        let trace2 = {
+            let mut t = HandleTrace::new(1000);
+            t.trace("987#member").unwrap();
+            t
+        };
+        assert!(trace2.candidates.get(987));
+        // Handle 0 is never a root: it is the null reference, not an object.
+        assert!(!trace2.candidates.get(0));
     }
 }
 
