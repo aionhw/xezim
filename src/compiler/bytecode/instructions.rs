@@ -20,6 +20,14 @@ pub struct ClassMemberRef {
     /// of reading/writing the exact `field` key. `None` keeps the old exact-
     /// key behaviour.
     pub lexical_class: Option<Box<str>>,
+    /// When set, `field` names an UNPACKED-STRUCT instance-property member
+    /// cell (`p.<member>`) of declared width `agg_width`. The runtime then
+    /// reads/writes that unslotted cell with the aggregate member semantics
+    /// (`get_unslotted_prop` / `fit_member_cell`) instead of the plain
+    /// slotted class-property path, matching the interpreter's
+    /// `ClassAggRef::Unpacked` read/write byte-for-byte. `None` keeps the
+    /// existing class-property behaviour.
+    pub agg_width: Option<u32>,
 }
 
 impl ClassMemberRef {
@@ -29,6 +37,7 @@ impl ClassMemberRef {
             field: field.into(),
             slot_hint,
             lexical_class: None,
+            agg_width: None,
         }
     }
 
@@ -42,6 +51,20 @@ impl ClassMemberRef {
             field: field.into(),
             slot_hint,
             lexical_class: Some(lexical_class.into()),
+            agg_width: None,
+        }
+    }
+
+    /// An unpacked-struct instance-property member cell (`<prop>.<member>`)
+    /// of declared width `w`: the -runtime reads/writes that unslotted cell
+    /// with aggregate-member semantics (`agg_width = Some(w)`).
+    #[inline]
+    pub fn struct_cell(field: impl Into<Box<str>>, w: u32) -> Self {
+        Self {
+            field: field.into(),
+            slot_hint: u16::MAX,
+            lexical_class: None,
+            agg_width: Some(w),
         }
     }
 }
