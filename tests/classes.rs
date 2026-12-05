@@ -1534,3 +1534,5 @@ mod class_struct_element_array_member_copy;
 mod typed_value_param_declared_type;
 #[path = "classes/struct_class_param_member_1704.rs"]
 mod struct_class_param_member_1704;
+#[path = "classes/weak_reference.rs"]
+mod weak_reference;
