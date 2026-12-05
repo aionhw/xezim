@@ -17,3 +17,6 @@ mod isolation_root_domain;
 
 #[path = "upf/retention_variable_exempt.rs"]
 mod retention_variable_exempt;
+
+#[path = "upf/retention_write_while_off.rs"]
+mod retention_write_while_off;
