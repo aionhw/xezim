@@ -470,6 +470,32 @@ impl Simulator {
                 return changed;
             }
         }
+        // §7.8.2: element write into the row of a class-held STRUCT member
+        // whose element type is itself an associative array (`h.st.d[0]["x"]`
+        // on `struct { int d[][string]; } st;`). `class_array_of_coll_key`
+        // above only sees DIRECT class properties, not struct-nested members,
+        // and `indexed_assoc_base` builds a module-style `h.st.d[0]` name that
+        // has no handle, so without this arm the write is silently dropped
+        // (reads then come back x). Mirror the read path (`coll_elem_expr_key`
+        // + `is_associative_array`): resolve the row to `<h>#st.d[0]` and store
+        // via `assoc_set_scalar` (which materializes the row's AssocTable).
+        if matches!(expr.kind, ExprKind::Index { .. })
+            && !self.no_class_objects()
+            && let Some(row) = self.coll_elem_expr_key(expr)
+            && row.contains('#')
+            && self.is_associative_array(&row)
+        {
+            let Some(key) = self.eval_assoc_key(&row, index) else {
+                self.warn_invalid_assoc_index(&row);
+                return false;
+            };
+            let fitted = self.fit_assoc_elem_val(&row, val.clone());
+            let changed = self.assoc_set_scalar(&row, key, fitted);
+            if changed {
+                self.touch_queue(&row);
+            }
+            return changed;
+        }
         if let Some(qn) = self.indexed_queue_base(expr) {
             // `$` is the last valid index of THIS queue.
             self.dollar_bound.push(self.get_queue_size(&qn) as i64 - 1);
