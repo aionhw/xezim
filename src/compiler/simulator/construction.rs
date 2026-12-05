@@ -4,6 +4,15 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// §6.20.2, §25.9: what an interface header parameter holds, which decides
+/// how its value is spelled in a virtual-interface type key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VifParamKind {
+    Type,
+    Real,
+    Value,
+}
+
 impl Simulator {
     /// Register the object-scoped dynamic or queue member `scoped` in the
     /// array tables with the shape a module-scope declaration of the same
@@ -2017,14 +2026,16 @@ impl Simulator {
         Some((name, args, modport))
     }
 
-    /// §6.20.2, §6.22.1, §25.9 (#1767): default fragment for interface
-    /// parameter `i`, evaluating dependent default expressions (`B = A + 1`,
-    /// `D = $clog2(B) + 2`) with earlier interface parameters bound.
+    /// §6.20.2, §6.22.1, §25.9 (#1767, #1843): default fragment for
+    /// interface parameter `i`, evaluating dependent default expressions
+    /// (`B = A + 1`, `D = $clog2(B) + 2`, `W = $bits(T) + A`, a real
+    /// `S = R * 2.0`) with earlier interface parameters bound.
     fn vif_param_default(
         &self,
         iface: &str,
         i: usize,
         defs: &[(String, Option<String>)],
+        kinds: &[VifParamKind],
         earlier_names: &[String],
         bound: &[String],
     ) -> Option<String> {
@@ -2039,10 +2050,187 @@ impl Simulator {
             .1
             .as_ref()?;
         let mut ptab: HashMap<String, Value> = HashMap::default();
-        if !self.bind_default_operands(init, earlier_names, bound, &mut ptab) {
+        if !self.bind_vif_default_operands(init, earlier_names, bound, kinds, &mut ptab) {
             return None;
         }
+        if kinds.get(i) == Some(&VifParamKind::Real) {
+            let v = super::elaborate::eval_const_expr_val_env(init, &ptab);
+            if v.has_xz() {
+                return None;
+            }
+            return Some(Self::vif_real_text(v.to_f64()));
+        }
         super::elaborate::const_eval_i64_with_params(init, Some(&ptab)).map(|n| n.to_string())
+    }
+
+    /// §6.20.2, §25.9: the kind of each header parameter of interface
+    /// `iface`. A type parameter has a rendered default and no default
+    /// expression; a real one's default expression converts to `real`.
+    fn vif_param_kinds(&self, iface: &str, defs: &[(String, Option<String>)]) -> Vec<VifParamKind> {
+        let exprs = self.module.interface_param_default_exprs.get(iface);
+        defs.iter()
+            .enumerate()
+            .map(
+                |(i, (_, d))| match exprs.and_then(|v| v.get(i)).and_then(|(_, e)| e.as_ref()) {
+                    Some(Expression {
+                        kind: ExprKind::SystemCall { name, args },
+                        ..
+                    }) if name == "$__xz_type_cast"
+                        && matches!(
+                            args.first().map(|a| &a.kind),
+                            Some(ExprKind::TypeLiteral(dt))
+                                if matches!(**dt, DataType::Real { .. })
+                        ) =>
+                    {
+                        VifParamKind::Real
+                    }
+                    None if d.is_some() => VifParamKind::Type,
+                    _ => VifParamKind::Value,
+                },
+            )
+            .collect()
+    }
+
+    /// §5.7.2: a real parameter's value as a key fragment.
+    fn vif_real_text(f: f64) -> String {
+        format!("{}", f)
+    }
+
+    /// §6.20.2, §25.9 (#1843): a value written for an interface parameter,
+    /// spelled by value: `32'd4`, `4'b0100` and `'h4` are `4`; `3`, `3.0`
+    /// and `30e-1` for a real parameter are one real. Anything else (a type,
+    /// a name, a value with x or z bits) is kept as written.
+    fn vif_value_text(&self, kind: Option<VifParamKind>, text: &str) -> Option<String> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b.trim_start()),
+            None => (false, t),
+        };
+        let int = || {
+            let lit = Self::parse_spec_number(body)?;
+            let e = Expression::new(ExprKind::Number(lit), crate::ast::Span::dummy());
+            super::elaborate::const_eval_i64_with_params(&e, None)
+                .map(|n| if neg { n.wrapping_neg() } else { n })
+        };
+        match kind? {
+            VifParamKind::Value => int().map(|n| n.to_string()),
+            VifParamKind::Real => {
+                let f = match int() {
+                    Some(n) => n as f64,
+                    None => {
+                        let digits: String = body.chars().filter(|c| *c != '_').collect();
+                        if !digits.starts_with(|c: char| c.is_ascii_digit()) {
+                            return None;
+                        }
+                        let f = digits.parse::<f64>().ok()?;
+                        if neg { -f } else { f }
+                    }
+                };
+                Some(Self::vif_real_text(f))
+            }
+            VifParamKind::Type => None,
+        }
+    }
+
+    /// `bind_default_operands` for an interface parameter's default: an
+    /// earlier real parameter binds as a real, and `$bits(T)` of an earlier
+    /// type parameter as that type's width (§20.6.2).
+    fn bind_vif_default_operands(
+        &self,
+        e: &Expression,
+        earlier: &[String],
+        bound: &[String],
+        kinds: &[VifParamKind],
+        ptab: &mut HashMap<String, Value>,
+    ) -> bool {
+        let earlier_at = |nm: &str| earlier.iter().position(|p| p == nm);
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.bind_vif_default_operands(x, earlier, bound, kinds, ptab)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.bind_vif_default_operands(left, earlier, bound, kinds, ptab)
+                    && self.bind_vif_default_operands(right, earlier, bound, kinds, ptab)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.bind_vif_default_operands(condition, earlier, bound, kinds, ptab)
+                    && self.bind_vif_default_operands(then_expr, earlier, bound, kinds, ptab)
+                    && self.bind_vif_default_operands(else_expr, earlier, bound, kinds, ptab)
+            }
+            ExprKind::SystemCall { name, args } if name == "$clog2" => args
+                .iter()
+                .all(|a| self.bind_vif_default_operands(a, earlier, bound, kinds, ptab)),
+            // The conversion of a real parameter's default (see
+            // `vif_param_kinds`).
+            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
+                self.bind_vif_default_operands(&args[1], earlier, bound, kinds, ptab)
+            }
+            ExprKind::SystemCall { name, args } if name == "$bits" && args.len() == 1 => {
+                let ExprKind::Ident(h) = &args[0].kind else {
+                    return false;
+                };
+                let [seg] = h.path.as_slice() else {
+                    return false;
+                };
+                let nm = &seg.name.name;
+                if !seg.selects.is_empty() {
+                    return false;
+                }
+                let Some(j) = earlier_at(nm) else {
+                    // A built-in type keyword (`$bits(int)`) needs no binding.
+                    return atom_type_keyword_width(nm).is_some();
+                };
+                if kinds.get(j) != Some(&VifParamKind::Type) {
+                    return false;
+                }
+                let Some(w) = self.spec_type_text_bits(&bound[j]) else {
+                    return false;
+                };
+                ptab.insert(nm.clone(), Value::zero(w));
+                true
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && earlier_at(&h.path[0].name.name)
+                        .is_some_and(|j| kinds.get(j) == Some(&VifParamKind::Real)) =>
+            {
+                let nm = &h.path[0].name.name;
+                let Some(j) = earlier_at(nm) else {
+                    return false;
+                };
+                let Ok(f) = bound[j].trim().parse::<f64>() else {
+                    return false;
+                };
+                ptab.insert(nm.clone(), Value::from_f64(f));
+                true
+            }
+            _ => self.bind_default_operands(e, earlier, bound, ptab),
+        }
+    }
+
+    /// §20.6.2: the width of the type a key fragment spells (`int`,
+    /// `logic[7:0]`, a typedef name, `box#(5)::item_t`).
+    fn spec_type_text_bits(&self, text: &str) -> Option<u32> {
+        let t = text.trim();
+        match t {
+            "bit" | "logic" | "reg" => return Some(1),
+            "real" | "realtime" => return Some(64),
+            "shortreal" => return Some(32),
+            _ => {}
+        }
+        atom_type_keyword_width(t.split_whitespace().next()?)
+            .filter(|_| {
+                t.split_whitespace()
+                    .skip(1)
+                    .all(|w| w == "signed" || w == "unsigned")
+            })
+            .or_else(|| vector_fragment_width(t))
+            .or_else(|| self.concrete_type_width(t))
     }
 
     /// The canonical (`normalize_spec_ws`) key of `virtual name#(args).modport`
@@ -2057,6 +2245,7 @@ impl Simulator {
         modport: Option<String>,
     ) -> String {
         if let Some(defs) = self.module.interface_param_defaults.get(name) {
+            let kinds = self.vif_param_kinds(name, defs);
             let mut slots: Vec<Option<String>> = vec![None; defs.len().max(args.len())];
             for (k, a) in args.iter().enumerate() {
                 match Self::named_spec_arg(a) {
@@ -2072,13 +2261,21 @@ impl Simulator {
                     }
                 }
             }
+            // §6.20.2 (#1843): a value matches by value, not by spelling.
+            for (i, slot) in slots.iter_mut().enumerate() {
+                if let Some(v) = slot
+                    && let Some(t) = self.vif_value_text(kinds.get(i).copied(), v)
+                {
+                    *v = t;
+                }
+            }
             args.clear();
             let mut earlier_names: Vec<String> = Vec::with_capacity(defs.len());
             let mut hole_at: Option<usize> = None;
             for (i, s) in slots.iter().enumerate() {
-                let val = s
-                    .clone()
-                    .or_else(|| self.vif_param_default(name, i, defs, &earlier_names, &args));
+                let val = s.clone().or_else(|| {
+                    self.vif_param_default(name, i, defs, &kinds, &earlier_names, &args)
+                });
                 match val {
                     Some(v) => {
                         args.push(v);
