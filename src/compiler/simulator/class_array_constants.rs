@@ -642,6 +642,136 @@ impl Simulator {
         true
     }
 
+    /// §6.11.1, §8.25: `(signed, two_state)` of the declared element type of
+    /// the static class array `member` of `cd`, when that type is integral
+    /// (an integer atom or vector, an enum or a packed struct), including a
+    /// type parameter bound to one in the active specialization. None for
+    /// any other element type (string, real, handle, unpacked aggregate) or
+    /// a member that is no static array.
+    fn static_array_integral_elem(
+        &self,
+        cd: &super::elaborate::ElaboratedClass,
+        member: &str,
+    ) -> Option<(bool, bool)> {
+        if !cd.static_nd_arrays.contains_key(member)
+            && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == member)
+        {
+            return None;
+        }
+        let dt = cd.property_types.get(member)?;
+        let tds = &self.module.typedef_types;
+        let integral = |dt: &DataType| match dt {
+            DataType::IntegerVector { .. } | DataType::IntegerAtom { .. } | DataType::Enum(_) => {
+                true
+            }
+            DataType::Struct(su) => su.packed,
+            _ => false,
+        };
+        let resolved = super::elaborate::resolve_typedef_chain(dt, tds);
+        if integral(resolved) {
+            return Some((
+                super::elaborate::is_type_signed_resolved(dt, tds),
+                super::elaborate::is_type_two_state_resolved(dt, tds),
+            ));
+        }
+        // §8.25: an element typed by a type parameter (`static T S[2][2]`)
+        // takes the binding of the active specialization.
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = resolved
+        else {
+            return None;
+        };
+        if name.has_scope() || !dimensions.is_empty() || !type_args.is_empty() {
+            return None;
+        }
+        let bound = self.resolve_type_param_binding(&name.name.name)?;
+        if let Some(bdt) = tds.get(bound.as_str())
+            && !integral(super::elaborate::resolve_typedef_chain(bdt, tds))
+        {
+            return None;
+        }
+        Some((
+            self.concrete_type_signed(&bound)?,
+            self.concrete_type_two_state(&bound),
+        ))
+    }
+
+    /// The class that declares the static class array store `key` (`Cls::S`,
+    /// or a specialization's `Cls#sig::S`), and the member's name.
+    fn static_array_store_class<'k>(
+        &self,
+        key: &'k str,
+    ) -> Option<(&super::elaborate::ElaboratedClass, &'k str)> {
+        let (cls, member) = key.rsplit_once("::")?;
+        let cd = self
+            .module
+            .classes
+            .get(cls)
+            .or_else(|| self.module.classes.get(cls.split('#').next()?))?;
+        Some((cd, member))
+    }
+
+    /// §8.9, §10.7, §6.11.1: a value stored into the element cell `elem` of
+    /// the static class array store `key` (`Cls::S`), fitted to the declared
+    /// element type: its width, its signedness and, for a two-state type,
+    /// x/z bits as 0 (§6.12.2: a real rounds). The cells of these shared
+    /// stores live in the dynamic signal map, where no typed slot fits them,
+    /// so `S[1][0] = -3` of a `byte` element held a 32-bit signed value and
+    /// `S[1][0] + u` sign-extended it in an unsigned expression (§11.8.1).
+    /// None for any other store or a non-integral element type.
+    pub(super) fn fit_static_class_array_elem(
+        &self,
+        key: &str,
+        elem: &str,
+        val: &Value,
+    ) -> Option<Value> {
+        if !key.contains("::") {
+            return None;
+        }
+        let (cd, member) = self.static_array_store_class(key)?;
+        let (signed, two_state) = self.static_array_integral_elem(cd, member)?;
+        let w = self.widths.get(elem).copied().filter(|&w| w > 0)?;
+        let mut fitted = if val.is_real {
+            Self::real_to_int(val.to_f64(), w)
+        } else if val.width != w || val.is_fill {
+            val.resize_for_assign(w)
+        } else {
+            val.clone()
+        };
+        if two_state {
+            fitted = fitted.to_two_state();
+        }
+        fitted.is_signed = signed;
+        Some(fitted)
+    }
+
+    /// §6.8, §6.11.1: the default cell of the static class array `prop` of
+    /// `class` (§8.9): x for a four-state element, 0 for a two-state one, at
+    /// `width`, signed when the declared integral element type is.
+    pub(super) fn static_class_array_default(&self, class: &str, prop: &str, width: u32) -> Value {
+        let cd = self.module.classes.get(class);
+        let kind = cd.and_then(|cd| self.static_array_integral_elem(cd, prop));
+        let two_state = match kind {
+            Some((_, ts)) => ts,
+            None => cd
+                .and_then(|c| c.property_types.get(prop))
+                .is_some_and(|dt| {
+                    super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
+                }),
+        };
+        let mut v = if two_state {
+            Value::zero(width)
+        } else {
+            Value::all_x(width)
+        };
+        v.is_signed = kind.is_some_and(|(signed, _)| signed);
+        v
+    }
+
     /// §8.9 / §10.9.1: fixed static arrays share their initialized cells;
     /// patterns use the same keys, directions and conversions as constants.
     /// §7.4.5, §8.9: does `class`'s static `prop` get a multi-dimensional
@@ -671,19 +801,7 @@ impl Simulator {
         shape: &[(i64, i64)],
         width: u32,
     ) {
-        let two_state = self
-            .module
-            .classes
-            .get(class)
-            .and_then(|c| c.property_types.get(prop))
-            .is_some_and(|dt| {
-                super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
-            });
-        let default = if two_state {
-            Value::zero(width)
-        } else {
-            Value::all_x(width)
-        };
+        let default = self.static_class_array_default(class, prop, width);
         // §7.2.1: a packed-struct element's members select from the element
         // cell by the struct layout, keyed like a module array's.
         let fields = self

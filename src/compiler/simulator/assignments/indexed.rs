@@ -847,7 +847,10 @@ impl Simulator {
                     }
                     None => val.clone(),
                 },
-                _ => self.fit_block_local_array_elem(&an, &elem_name, val.clone()),
+                _ => match self.fit_static_class_array_elem(&an, &elem_name, val) {
+                    Some(v) => v,
+                    None => self.fit_block_local_array_elem(&an, &elem_name, val.clone()),
+                },
             };
             // §7.10/§10.7: a queue or dynamic-array element takes the
             // element type (an `int unsigned` element of -1 is 2**32-1).
@@ -913,6 +916,15 @@ impl Simulator {
                             }
                             return changed;
                         }
+                        // §8.9, §10.7: a static class array's cell takes its element type.
+                        let fitted;
+                        let val = match self.fit_static_class_array_elem(&base_name, &name, val) {
+                            Some(v) => {
+                                fitted = v;
+                                &fitted
+                            }
+                            None => val,
+                        };
                         let changed = self.sig_get(&name).is_none_or(|p| *p != *val);
                         if changed {
                             self.sig_insert(name.clone(), val.clone());
@@ -1286,14 +1298,21 @@ impl Simulator {
                         }
                         return changed;
                     }
-                    let mut fitted = if self.name_is_shortreal(&name) {
-                        Value::from_f64(val.to_f64() as f32 as f64)
-                    } else {
-                        val.clone()
+                    // §8.9, §10.7: a static class array's cell takes its element type.
+                    let fitted = match self.fit_static_class_array_elem(&name, &elem_name, val) {
+                        Some(v) => v,
+                        None => {
+                            let mut fitted = if self.name_is_shortreal(&name) {
+                                Value::from_f64(val.to_f64() as f32 as f64)
+                            } else {
+                                val.clone()
+                            };
+                            if self.name_is_two_state(&name) && fitted.has_xz() {
+                                fitted = fitted.to_two_state();
+                            }
+                            fitted
+                        }
                     };
-                    if self.name_is_two_state(&name) && fitted.has_xz() {
-                        fitted = fitted.to_two_state();
-                    }
                     let changed = self.sig_get(&elem_name).is_none_or(|p| *p != fitted);
                     if changed {
                         self.sig_insert(elem_name.clone(), fitted);

@@ -619,19 +619,7 @@ impl Simulator {
             // §6.8: a 4-STATE element type defaults to x, not 0 — only
             // two-state elements (int/byte/bit...) start at zero. The
             // declared type is on the owning class's property table.
-            let two_state = self
-                .module
-                .classes
-                .get(&cls)
-                .and_then(|c| c.property_types.get(&name))
-                .is_some_and(|dt| {
-                    super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types)
-                });
-            let default = if two_state {
-                Value::zero(width)
-            } else {
-                Value::all_x(width)
-            };
+            let default = self.static_class_array_default(&cls, &name, width);
             class_metadata!(self.module.arrays, entry(key.clone())).or_insert((lo, hi, width));
             for i in lo..=hi {
                 let elem = format!("{}[{}]", key, i);
