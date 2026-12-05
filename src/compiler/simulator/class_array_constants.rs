@@ -644,6 +644,21 @@ impl Simulator {
 
     /// §8.9 / §10.9.1: fixed static arrays share their initialized cells;
     /// patterns use the same keys, directions and conversions as constants.
+    /// §7.4.5, §8.9: does `class`'s static `prop` get a multi-dimensional
+    /// store of elements? Not for an unpacked struct element: its members
+    /// keep their own cells (`C::s[i][j].m`), which the member paths read and
+    /// write.
+    pub(super) fn static_nd_store_applies(&self, class: &str, prop: &str) -> bool {
+        let Some(cd) = self.module.classes.get(class) else {
+            return false;
+        };
+        cd.static_nd_arrays.contains_key(prop)
+            && !cd
+                .property_types
+                .get(prop)
+                .is_some_and(|dt| self.unpacked_struct_of(dt).is_some())
+    }
+
     /// §7.4.5, §8.9: one shared store for a multi-dimensional static array
     /// (`static int S[2][2]`) under `key`: a 2-D or N-D shape with a cell per
     /// element (`C::S[1][0]`), each at its type's default (§6.8: x for a

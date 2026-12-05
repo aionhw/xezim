@@ -612,12 +612,7 @@ impl Simulator {
             // §7.4.5: a multi-dimensional static array is registered below
             // with its full shape; a 1-D shape here would take its element
             // selects as bit selects of first-dimension cells.
-            if self
-                .module
-                .classes
-                .get(&cls)
-                .is_some_and(|c| c.static_nd_arrays.contains_key(&name))
-            {
+            if self.static_nd_store_applies(&cls, &name) {
                 continue;
             }
             let key = format!("{}::{}", cls, name);
@@ -664,6 +659,9 @@ impl Simulator {
             })
             .collect();
         for (cls, name, shape, width) in static_nd {
+            if !self.static_nd_store_applies(&cls, &name) {
+                continue;
+            }
             let key = format!("{}::{}", cls, name);
             self.register_static_nd_store(&cls, &name, &key, &shape, width);
         }
@@ -701,6 +699,7 @@ impl Simulator {
                 .get(&cn)
                 .and_then(|c| c.static_nd_arrays.get(&prop))
                 .cloned()
+                .filter(|_| self.static_nd_store_applies(&cn, &prop))
             {
                 let key = format!("{}::{}", cn, prop);
                 self.class_context_stack.push(Some(cn.clone()));

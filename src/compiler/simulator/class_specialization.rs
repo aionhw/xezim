@@ -1635,7 +1635,8 @@ impl Simulator {
                 .classes
                 .get(&cname)
                 .and_then(|c| c.static_nd_arrays.get(&prop))
-                .cloned();
+                .cloned()
+                .filter(|_| self.static_nd_store_applies(&cname, &prop));
             if let Some((shape, width)) = nd {
                 self.register_static_nd_store(&cname, &prop, &spec_key, &shape, width);
                 if let Some(init) = init {

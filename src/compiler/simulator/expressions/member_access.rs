@@ -1152,7 +1152,10 @@ impl Simulator {
                     ExprKind::Ident(h) => {
                         // §8.9: an element of a multi-dimensional static
                         // class array lives in the declaring class's store.
-                        if let Some(key) = self.static_nd_store_key(h) {
+                        if let Some(key) = self
+                            .static_nd_store_key(h)
+                            .filter(|k| self.module.packed_struct_fields.contains_key(k))
+                        {
                             break Some(key);
                         }
                         let scoped = self.resolve_hier_name(h);
