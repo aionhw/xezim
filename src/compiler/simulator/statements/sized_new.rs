@@ -268,6 +268,17 @@ impl Simulator {
         Some(format!("{}[{}]", key, i))
     }
 
+    /// Declared element type stored per-object on a struct-member collection
+    /// (`{h}#st.d`, its rows), mirroring `module.var_decl_types`.
+    fn extra_elem_dt(&self, name: &str) -> Option<crate::ast::types::DataType> {
+        let (h, rel) = self.parse_owned_class_rel(name)?;
+        self.heap
+            .get(h)
+            .and_then(Option::as_deref)
+            .and_then(|i| i.extra_coll(rel))
+            .and_then(|ec| ec.elem_dt.clone())
+    }
+
     /// The declared associative tail below a dynamic outer array, scoped to
     /// a local, object property, or unpacked-struct member (§7.4.5).
     #[cold]
@@ -281,6 +292,7 @@ impl Simulator {
                 .var_decl_types
                 .get(name)
                 .cloned()
+                .or_else(|| self.extra_elem_dt(name))
                 .or_else(|| self.class_member_coll_type(name).cloned())?;
             return Some((dt, tail.clone()));
         }
@@ -350,6 +362,20 @@ impl Simulator {
                 insert(name.to_string(), key_type)
             );
         }
+        // A struct-member owned dynamic-of-assoc row (`{h}#st.d[i]`) stores its
+        // element type per-object (so `dynamic_assoc_decl` re-derivation on
+        // resize works) instead of landing an owned key in global `var_decl_types`.
+        let owned = self
+            .parse_owned_class_rel(name)
+            .map_or(false, |(_, rel)| !rel.ends_with(']') || self.parse_class_extra_assoc_row(name));
+        if owned
+            && let Some((h, rel)) = self.parse_owned_class_rel(name)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(ec) = inst.extra_coll_mut(rel)
+        {
+            ec.elem_dt = Some(dt.clone());
+            return;
+        }
         class_metadata!(
             self.module.var_decl_types,
             insert(name.to_string(), dt.clone())
@@ -376,6 +402,33 @@ impl Simulator {
                 .is_some_and(|i| i >= keep)
         };
         use crate::compiler::simulator::heap_gc::{ClassMetadataField, StorageOwner};
+        // A per-object `rows_external && rows_assoc` Dynamic parent (`{h}#st.d`)
+        // keeps its element rows as per-object Assoc collections in the same
+        // instance `extra` map (`st.d[i]`), so a shrink must reset those rows
+        // directly; they never landed in the global signals/metadata tables.
+        if let Some((h, rel)) = self.parse_owned_class_rel(root)
+            && !rel.ends_with(']')
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(p) = inst.extra_coll(rel)
+            && p.rows_external
+            && p.rows_assoc
+        {
+            let prefix = format!("{rel}[");
+            let keep_keys: Vec<String> = inst
+                .extra_colls()
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .filter(|k| {
+                    k.strip_prefix(&prefix)
+                        .and_then(|rest| rest.strip_suffix(']'))
+                        .and_then(|i| i.parse::<u64>().ok())
+                        .is_some_and(|i| i < keep)
+                })
+                .cloned()
+                .collect();
+            inst.extra_retain(|k| k.starts_with(&prefix) && !keep_keys.iter().any(|s| s == k));
+            return;
+        }
         if let Some(owner) = StorageOwner::of(root) {
             self.release_owned_collection_rows(owner, discard);
             return;
@@ -638,14 +691,29 @@ impl Simulator {
         }
         let src = resolved_dyn_src;
         if let Some((dt, tail)) = self.dynamic_assoc_decl(name) {
-            class_metadata!(
-                self.module.var_decl_types,
-                insert(name.to_string(), dt.clone())
-            );
-            class_metadata!(
-                self.dynamic_assoc_dims,
-                insert(name.to_string(), tail.clone())
-            );
+            // Owned struct-member dynamic-of-assoc parent (`{h}#st.d`): keep
+            // the element type per-object (mirrors `register_dynamic_assoc_tail`)
+            // so no owned key reaches `var_decl_types`/`dynamic_assoc_dims`;
+            // `dynamic_assoc_decl` re-derives the tail via `struct_member_path_decl`
+            // on later resize.
+            let owned = self.parse_owned_class_rel(name).is_some()
+                && !name.as_bytes().contains(&b']');
+            if owned
+                && let Some((h, rel)) = self.parse_owned_class_rel(name)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+                && let Some(ec) = inst.extra_coll_mut(rel)
+            {
+                ec.elem_dt = Some(dt.clone());
+            } else {
+                class_metadata!(
+                    self.module.var_decl_types,
+                    insert(name.to_string(), dt.clone())
+                );
+                class_metadata!(
+                    self.dynamic_assoc_dims,
+                    insert(name.to_string(), tail.clone())
+                );
+            }
             let keep = src
                 .as_deref()
                 .map_or(0, |sn| self.get_queue_size(sn).min(n));

@@ -807,7 +807,56 @@ impl Simulator {
         let (h_str, rel) = name.split_once('#')?;
         let handle = h_str.parse::<usize>().ok()?;
         let inst = self.heap.get(handle)?.as_deref()?;
-        inst.extra_coll(rel).is_some().then_some((handle, rel))
+        // A materialized extra collection (or a plain non-row owned member).
+        if inst.extra_coll(rel).is_some() {
+            return Some((handle, rel));
+        }
+        // An as-yet-unmaterialized element ROW of a per-object dynamic-of-assoc
+        // parent (`{h}#st.d[0]` where `st.d` is `rows_external && rows_assoc`):
+        // the row lives in `extra` once written, but reads/index-checking call
+        // here before any write, so recognize it from the parent metadata.
+        if let Some(_parent_rel) = Self::extra_dyn_assoc_row_parent(inst, rel) {
+            return Some((handle, rel));
+        }
+        None
+    }
+
+    /// When instance-relative `rel` is an element row (`st.d[0]`, trailing
+    /// `]`) whose parent `st.d` is a per-object dynamic-of-assoc collection, the
+    /// parent rel (`st.d`). `None` otherwise.
+    fn extra_dyn_assoc_row_parent<'a>(
+        inst: &crate::compiler::simulator::class_state::ClassInstance,
+        rel: &'a str,
+    ) -> Option<&'a str> {
+        let rel = rel.strip_suffix(']')?;
+        let open = rel.rfind('[')?;
+        let idx = &rel[open + 1..];
+        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let parent_rel = &rel[..open];
+        inst.extra_coll(parent_rel).is_some_and(|p| p.rows_external && p.rows_assoc)
+            .then_some(parent_rel)
+    }
+
+    /// True when `name` (`<handle>#<rel>`) is an element ROW of a per-object
+    /// dynamic-of-assoc parent (used by `register_coll_name` to route Assoc rows
+    /// per-object). `rel` ends in `]` and its parent is `rows_external &&
+    /// rows_assoc`.
+    pub(super) fn parse_class_extra_assoc_row(&self, name: &str) -> bool {
+        if !self.has_extra_class_colls || !name.as_bytes().contains(&b'#') || !name.ends_with(']') {
+            return false;
+        }
+        let Some((h_str, rel)) = name.split_once('#') else {
+            return false;
+        };
+        let Ok(handle) = h_str.parse::<usize>() else {
+            return false;
+        };
+        let Some(inst) = self.heap.get(handle).and_then(Option::as_deref) else {
+            return false;
+        };
+        Self::extra_dyn_assoc_row_parent(inst, rel).is_some()
     }
 
     /// Resolve `<handle>#<rel_path>[<idx>]` to `(handle, rel_path, idx)` for

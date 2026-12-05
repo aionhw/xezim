@@ -431,6 +431,20 @@ pub(super) struct ExtraCollection {
     /// keep `{h}#d[0]` / `{h}#q[0].f` element rows global so dynamic row
     /// resize/delete can find them.
     pub(super) rows_external: bool,
+    /// True on a `rows_external` DYNAMIC parent whose element rows are each an
+    /// associative array (`int d[][key]`): the rows `d[i]` are stored as
+    /// per-object Assoc collections in the same `extra` map keyed `d[i]`, so no
+    /// `{h}#d[i]` key reaches the global metadata tables. GC drops the whole
+    /// `extra` map with the object.
+    pub(super) rows_assoc: bool,
+    /// Assoc key width `(bits, is_signed)` cached on the parent (and copied to
+    /// each row) so `assoc_index_width_for` never needs `module.assoc_index_widths`.
+    pub(super) assoc_index_width: Option<(u32, bool)>,
+    /// Declared element type of the collection (mirrors `module.var_decl_types`),
+    /// stored per-object for struct-member collections so dynamic-of-assoc
+    /// resize (`dynamic_assoc_decl` re-derivation of row width/key) resolves
+    /// without landing an owned `{h}#...` key in the global `var_decl_types`.
+    pub(super) elem_dt: Option<crate::ast::types::DataType>,
 }
 
 /// Per-instance collection storage: the dense `u16`-slotted top-level members
@@ -958,13 +972,62 @@ impl ClassInstance {
 
     #[inline]
     pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
-        self.collections
-            .get_or_insert_with(|| Box::new(ClassCollections::default()))
-            .extra
-            .entry(rel.to_string())
-            .or_default()
+        if !self.collections.as_deref().is_some_and(|c| c.extra.contains_key(rel)) {
+            // Lazy materialization of an element ROW of a per-object
+            // dynamic-of-assoc parent (`st.d[0]` under `st.d` with
+            // `rows_external && rows_assoc`): inherit the parent's assoc key
+            // metadata so GC key tracing and assoc index widths resolve for the
+            // row without the global class-metadata tables.
+            let seed: Option<(u32, bool, bool, Option<(u32, bool)>)> =
+                match Self::dyn_assoc_parent_rel(rel).and_then(|parent| self.extra_coll(parent)) {
+                    Some(p) if p.rows_external && p.rows_assoc => Some((
+                        p.elem_width,
+                        p.string_key,
+                        p.key_is_class,
+                        p.assoc_index_width,
+                    )),
+                    _ => None,
+                };
+            let (elem_width, string_key, key_is_class, assoc_index_width) = match seed {
+                Some(s) => s,
+                None => (0, false, false, None),
+            };
+            let row = self
+                .collections
+                .get_or_insert_with(|| Box::new(ClassCollections::default()))
+                .extra
+                .entry(rel.to_string())
+                .or_default();
+            if row.elem_width == 0 {
+                row.elem_width = elem_width;
+            }
+            row.string_key = string_key;
+            row.key_is_class = key_is_class;
+            row.assoc_index_width = assoc_index_width;
+            row.kind = Some(StructCollKind::Assoc);
+            row
+        } else {
+            self.collections
+                .as_deref_mut()
+                .expect("just checked")
+                .extra
+                .get_mut(rel)
+                .expect("present")
+        }
     }
 
+    /// Instance-relative parent of a row path (`st.d[0]` -> `st.d`) when the
+    /// bracket contents are a bare unsigned integer index.
+    fn dyn_assoc_parent_rel(rel: &str) -> Option<&str> {
+        let rel = rel.strip_suffix(']')?;
+        let open = rel.rfind('[')?;
+        let idx = &rel[open + 1..];
+        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(&rel[..open])
+    }
+    
     #[inline]
     pub(super) fn extra_colls(&self) -> &std::collections::HashMap<String, ExtraCollection> {
         static EMPTY: std::sync::OnceLock<std::collections::HashMap<String, ExtraCollection>> =
@@ -972,6 +1035,14 @@ impl ClassInstance {
         self.collections
             .as_ref()
             .map_or(EMPTY.get_or_init(std::collections::HashMap::new), |c| &c.extra)
+    }
+
+    /// Drop the per-object `extra` entries satisfying `pred` (used to reset
+    /// discarded dynamic-of-assoc element rows on shrink).
+    pub(super) fn extra_retain(&mut self, pred: impl Fn(&str) -> bool) {
+        if let Some(c) = self.collections.as_deref_mut() {
+            c.extra.retain(|k, _| !pred(k));
+        }
     }
 
     #[inline]
