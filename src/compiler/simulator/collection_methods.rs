@@ -5345,6 +5345,9 @@ impl Simulator {
             || self
                 .parse_class_seq_slot(coll)
                 .is_some_and(|(_, _, _, _, is_signed, _)| is_signed)
+            || self
+                .parse_class_extra_seq(coll)
+                .is_some_and(|(_, _, _, _, is_signed, _)| is_signed)
     }
 
     /// §6.11.1: an element stored into a signed-element class collection
@@ -6109,6 +6112,10 @@ impl Simulator {
         if bm == BuiltinM::Size || bm == BuiltinM::Len {
             if let Some((h, slot, ..)) = self.parse_class_seq_slot(obj_name) {
                 let len = self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
+                return Some(Self::int_count(len));
+            }
+            if let Some((h, rel, ..)) = self.parse_class_extra_seq(obj_name) {
+                let len = self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64);
                 return Some(Self::int_count(len));
             }
             // An associative array's size() == num(): count populated keys.

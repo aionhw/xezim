@@ -3885,6 +3885,9 @@ impl Simulator {
         if let Some((h, slot, ..)) = self.parse_class_seq_slot(obj_name) {
             return self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
         }
+        if let Some((h, rel, ..)) = self.parse_class_extra_seq(obj_name) {
+            return self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64);
+        }
         let raw = if let Some(v) = self.sig_get(&Self::name_with_suffix(obj_name, ".size")) {
             v.to_u64().unwrap_or(0)
         } else if self.has_dynamic_array(obj_name) {
@@ -3926,6 +3929,9 @@ impl Simulator {
             return Some(max);
         }
         if let Some((_, _, _, max, _, _)) = self.parse_class_seq_slot(name) {
+            return max;
+        }
+        if let Some((_, _, _, max, _, _)) = self.parse_class_extra_seq(name) {
             return max;
         }
         if !name.ends_with(']') {
@@ -4013,6 +4019,24 @@ impl Simulator {
                 } else {
                     let target = size as usize;
                     let seq = inst.seq_coll_or_default(slot);
+                    if seq.len() > target {
+                        seq.truncate(target);
+                    } else if seq.len() < target {
+                        seq.resize(target, Value::zero(elem_width.max(1)));
+                    }
+                }
+            }
+            return;
+        }
+        if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj_name) {
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                if size == 0 {
+                    if let Some(seq) = inst.extra_seq_coll_mut(rel) {
+                        seq.clear();
+                    }
+                } else {
+                    let target = size as usize;
+                    let seq = inst.extra_seq_coll_or_default(rel);
                     if seq.len() > target {
                         seq.truncate(target);
                     } else if seq.len() < target {

@@ -827,6 +827,72 @@ impl Simulator {
         Some((handle, rel, idx))
     }
 
+    /// Resolve `<handle>#<rel>` to a struct/aggregate-nested 1-D QUEUE or
+    /// DYNAMIC collection backed by `ExtraCollection::Seq`, returning
+    /// `(handle, rel, elem_width, max_size, is_signed, is_queue)`.
+    #[inline]
+    pub(super) fn parse_class_extra_seq<'a>(
+        &self,
+        name: &'a str,
+    ) -> Option<(usize, &'a str, u32, Option<u32>, bool, bool)> {
+        let (handle, rel) = self.parse_class_extra_coll(name)?;
+        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
+        match ec.kind {
+            Some(super::class_state::StructCollKind::Queue) => {
+                Some((handle, rel, ec.elem_width, ec.max_size, ec.is_signed, true))
+            }
+            Some(super::class_state::StructCollKind::Dynamic) => {
+                Some((handle, rel, ec.elem_width, None, ec.is_signed, false))
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolve `<handle>#<rel>.size` for a struct/aggregate-nested 1-D sequence.
+    #[inline]
+    pub(super) fn parse_class_extra_seq_size<'a>(
+        &self,
+        name: &'a str,
+    ) -> Option<(usize, &'a str)> {
+        let base = name.strip_suffix(".size")?;
+        let (handle, rel, ..) = self.parse_class_extra_seq(base)?;
+        Some((handle, rel))
+    }
+
+    /// Parse `<handle>#<rel>[<idx>]` for a struct/aggregate-nested 1-D sequence
+    /// whose cells live in the per-object `Seq` (only when `rows_external` is
+    /// false — nested-dynamic and unpacked-struct-element sequences keep their
+    /// element rows/leaves in the global tables).
+    #[inline]
+    pub(super) fn parse_class_extra_seq_elem<'a>(
+        &self,
+        name: &'a str,
+    ) -> Option<(usize, &'a str, i64, u32)> {
+        if !name.ends_with(']') || !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let open = name.rfind('[')?;
+        let idx_str = &name[open + 1..name.len() - 1];
+        if idx_str.is_empty() || !idx_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let idx = idx_str.parse::<i64>().ok()?;
+        if idx < 0 {
+            return None;
+        }
+        let (handle, rel) = self.parse_class_extra_coll(&name[..open])?;
+        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
+        if ec.rows_external {
+            return None;
+        }
+        match ec.kind {
+            Some(super::class_state::StructCollKind::Queue | super::class_state::StructCollKind::Dynamic) => {
+                Some((handle, rel, idx, ec.elem_width))
+            }
+            _ => None,
+        }
+    }
+
     /// Parse a top-level slotted class associative array `<handle>#<member>`
     /// into `(handle, coll_slot, is_string_key)`.
     #[inline]
@@ -1039,6 +1105,9 @@ impl Simulator {
         if let Some((h, slot, ..)) = self.parse_class_seq_slot(name) {
             return Some(self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64));
         }
+        if let Some((h, rel, ..)) = self.parse_class_extra_seq(name) {
+            return Some(self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64));
+        }
         self.signals
             .get(&Self::name_with_suffix(name, ".size"))
             .and_then(|v| v.to_u64())
@@ -1098,12 +1167,17 @@ impl Simulator {
             || self
                 .parse_class_seq_slot(name)
                 .is_some_and(|(_, _, _, _, _, is_q)| is_q)
+            || self
+                .parse_class_extra_seq(name)
+                .is_some_and(|(_, _, _, _, _, is_q)| is_q)
     }
 
     /// Drop-in replacement for `self.module.dynamic_arrays.contains(name)`.
     #[inline]
     pub(super) fn has_dynamic_array(&self, name: &str) -> bool {
-        self.module.dynamic_arrays.contains(name) || self.parse_class_seq_slot(name).is_some()
+        self.module.dynamic_arrays.contains(name)
+            || self.parse_class_seq_slot(name).is_some()
+            || self.parse_class_extra_seq(name).is_some()
     }
 
     #[inline]
@@ -1124,10 +1198,20 @@ impl Simulator {
         }
     }
 
+    /// Per-object `(lo, hi, elem_width)` for a struct/aggregate-nested 1-D
+    /// queue/dynamic array, mirroring `slotted_array_bounds`.
+    #[inline]
+    pub(super) fn extra_array_bounds(&self, name: &str) -> Option<(i64, i64, u32)> {
+        let (_, _, elem_width, _, _, _) = self.parse_class_extra_seq(name)?;
+        Some((0, 63, elem_width))
+    }
+
     /// Drop-in replacement for `self.module.arrays.contains_key(name)`.
     #[inline]
     pub(super) fn has_array_entry(&self, name: &str) -> bool {
-        self.module.arrays.contains_key(name) || self.slotted_array_bounds(name).is_some()
+        self.module.arrays.contains_key(name)
+            || self.slotted_array_bounds(name).is_some()
+            || self.extra_array_bounds(name).is_some()
     }
 
     /// Drop-in replacement for `self.module.arrays.get(name).copied()`.
@@ -1138,6 +1222,7 @@ impl Simulator {
             .get(name)
             .copied()
             .or_else(|| self.slotted_array_bounds(name))
+            .or_else(|| self.extra_array_bounds(name))
     }
 
     /// Width of a slotted class 1-D fixed-array element (`<handle>#<member>[i]`).
@@ -1185,6 +1270,12 @@ impl Simulator {
             }
             return inst.seq_coll(slot)?.get(idx as usize);
         }
+        if let Some((handle, rel, idx, _)) = self.parse_class_extra_seq_elem(name) {
+            return self.heap[handle]
+                .as_deref()?
+                .extra_seq_coll(rel)?
+                .get(idx as usize);
+        }
         self.signals.get(name)
     }
 
@@ -1212,6 +1303,12 @@ impl Simulator {
             }
             return inst.seq_coll_mut(slot)?.get_mut(idx as usize);
         }
+        if let Some((handle, rel, idx, _)) = self.parse_class_extra_seq_elem(name) {
+            return self.heap[handle]
+                .as_deref_mut()?
+                .extra_seq_coll_mut(rel)?
+                .get_mut(idx as usize);
+        }
         self.signals.get_mut(name)
     }
 
@@ -1222,6 +1319,14 @@ impl Simulator {
         }
         if let Some(base) = name.strip_suffix(".size")
             && self.parse_class_seq_slot(base).is_some()
+        {
+            let base = base.to_string();
+            let sz = val.to_u64().unwrap_or(0);
+            self.set_queue_size(&base, sz);
+            return None;
+        }
+        if let Some(base) = name.strip_suffix(".size")
+            && self.parse_class_extra_seq(base).is_some()
         {
             let base = base.to_string();
             let sz = val.to_u64().unwrap_or(0);
@@ -1262,6 +1367,20 @@ impl Simulator {
             seq.push_back(val);
             return None;
         }
+        if let Some((handle, rel, idx, elem_width)) = self.parse_class_extra_seq_elem(&name) {
+            if let Some(inst) = self.heap[handle].as_deref_mut() {
+                let seq = inst.extra_seq_coll_or_default(rel);
+                let i = idx as usize;
+                if i < seq.len() {
+                    return Some(std::mem::replace(&mut seq[i], val));
+                }
+                if i > seq.len() {
+                    seq.resize(i, Value::zero(elem_width.max(1)));
+                }
+                seq.push_back(val);
+                return None;
+            }
+        }
         self.signals.insert(name, val)
     }
 
@@ -1274,6 +1393,15 @@ impl Simulator {
             if let Some(seq) = self.heap[handle]
                 .as_deref_mut()
                 .and_then(|i| i.seq_coll_mut(slot))
+            {
+                seq.clear();
+            }
+            return None;
+        }
+        if let Some((handle, rel)) = self.parse_class_extra_seq_size(name) {
+            if let Some(seq) = self.heap[handle]
+                .as_deref_mut()
+                .and_then(|i| i.extra_seq_coll_mut(rel))
             {
                 seq.clear();
             }
@@ -1295,6 +1423,22 @@ impl Simulator {
             }
             return None;
         }
+        if let Some((handle, rel, idx, elem_width)) = self.parse_class_extra_seq_elem(name) {
+            if let Some(seq) = self.heap[handle]
+                .as_deref_mut()
+                .and_then(|i| i.extra_seq_coll_mut(rel))
+            {
+                let i = idx as usize;
+                if i + 1 == seq.len() {
+                    return seq.pop_back();
+                }
+                if i < seq.len() {
+                    return Some(std::mem::replace(&mut seq[i], Value::zero(elem_width.max(1))));
+                }
+                return None;
+            }
+            return None;
+        }
         self.signals.remove(name)
     }
 
@@ -1306,6 +1450,9 @@ impl Simulator {
         if self.parse_class_seq_size(name).is_some() {
             return true;
         }
+        if self.parse_class_extra_seq_size(name).is_some() {
+            return true;
+        }
         if let Some((handle, slot, is_fixed, _, _, idx, _)) =
             self.parse_class_seq_or_fixed_elem(name)
         {
@@ -1315,6 +1462,11 @@ impl Simulator {
             return self.heap[handle]
                 .as_deref()
                 .is_some_and(|i| (idx as usize) < i.seq_len(slot));
+        }
+        if let Some((handle, rel, idx, _)) = self.parse_class_extra_seq_elem(name) {
+            return self.heap[handle]
+                .as_deref()
+                .is_some_and(|i| (idx as usize) < i.extra_seq_len(rel));
         }
         self.signals.contains_key(name)
     }
@@ -1328,6 +1480,12 @@ impl Simulator {
             }
             if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
                 return (lo..=hi).map(|i| format!("{base}[{i}]")).collect();
+            }
+            if let Some((handle, rel, ..)) = self.parse_class_extra_seq(base)
+                && !self.extra_seq_rows_external(handle, rel)
+            {
+                let n = self.heap[handle].as_deref().map_or(0, |i| i.extra_seq_len(rel));
+                return (0..n).map(|i| format!("{base}[{i}]")).collect();
             }
         }
         self.signals.keys_with_elem_prefix(prefix)
@@ -1344,6 +1502,13 @@ impl Simulator {
             if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
                 return lo <= hi;
             }
+            if let Some((handle, rel, ..)) = self.parse_class_extra_seq(base)
+                && !self.extra_seq_rows_external(handle, rel)
+            {
+                return self.heap[handle]
+                    .as_deref()
+                    .is_some_and(|i| i.extra_seq_len(rel) > 0);
+            }
         }
         self.signals.any_key_with_prefix(prefix)
     }
@@ -1354,6 +1519,17 @@ impl Simulator {
             if let Some(seq) = self.heap[handle]
                 .as_deref_mut()
                 .and_then(|i| i.seq_coll_mut(slot))
+            {
+                seq.truncate(new_len as usize);
+            }
+            return;
+        }
+        if let Some((handle, rel, ..)) = self.parse_class_extra_seq(base)
+            && !self.extra_seq_rows_external(handle, rel)
+        {
+            if let Some(seq) = self.heap[handle]
+                .as_deref_mut()
+                .and_then(|i| i.extra_seq_coll_mut(rel))
             {
                 seq.truncate(new_len as usize);
             }
@@ -1371,7 +1547,22 @@ impl Simulator {
         if let Some((_, _, lo, hi, _)) = self.parse_class_fixed_slot(base) {
             return (lo..=hi).map(|i| format!("{base}[{i}]")).collect();
         }
+        if let Some((handle, rel, ..)) = self.parse_class_extra_seq(base)
+            && !self.extra_seq_rows_external(handle, rel)
+        {
+            let n = self.heap[handle].as_deref().map_or(0, |i| i.extra_seq_len(rel));
+            return (0..n).map(|i| format!("{base}[{i}]")).collect();
+        }
         self.signals.elem_keys(base)
+    }
+
+    /// True when the 1-D struct/aggregate-nested sequence `rel` keeps its
+    /// element cells in the global tables (multi-dim / unpacked-struct-element).
+    fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
+        self.heap[handle]
+            .as_deref()
+            .and_then(|i| i.extra_coll(rel))
+            .is_some_and(|ec| ec.rows_external)
     }
 
     /// Read a scalar element from `name`'s associative table.

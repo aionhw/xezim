@@ -421,6 +421,16 @@ pub(super) struct ExtraCollection {
     pub(super) string_key: bool,
     /// Associative member keyed by a class type (so GC traces the keys).
     pub(super) key_is_class: bool,
+    /// Queue bound (`[$:k]`), evaluated capacity, for a queue struct member
+    /// (mirrors `module.queue_max_sizes`).
+    pub(super) max_size: Option<u32>,
+    /// Whether the Sequence values are signed (mirrors `signed_class_colls`).
+    pub(super) is_signed: bool,
+    /// True when the 1-D sequence owns only its length, not its element cells:
+    /// multi-dim / unpacked-struct-element collections (`d[][string]`, `S q[$]`)
+    /// keep `{h}#d[0]` / `{h}#q[0].f` element rows global so dynamic row
+    /// resize/delete can find them.
+    pub(super) rows_external: bool,
 }
 
 /// Per-instance collection storage: the dense `u16`-slotted top-level members
@@ -962,6 +972,43 @@ impl ClassInstance {
         self.collections
             .as_ref()
             .map_or(EMPTY.get_or_init(std::collections::HashMap::new), |c| &c.extra)
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll(&self, rel: &str) -> Option<&VecDeque<Value>> {
+        let ec = self.extra_coll(rel)?;
+        if let ObjectCollection::Seq(q) = &ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_mut(&mut self, rel: &str) -> Option<&mut VecDeque<Value>> {
+        let ec = self.extra_coll_mut(rel)?;
+        if let ObjectCollection::Seq(q) = &mut ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_or_default(&mut self, rel: &str) -> &mut VecDeque<Value> {
+        let ec = self.extra_collection_mut_or_insert(rel);
+        if !matches!(ec.data, ObjectCollection::Seq(_)) {
+            ec.data = ObjectCollection::Seq(VecDeque::new());
+        }
+        match &mut ec.data {
+            ObjectCollection::Seq(q) => q,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_len(&self, rel: &str) -> usize {
+        self.extra_seq_coll(rel).map_or(0, VecDeque::len)
     }
 
     #[inline]
