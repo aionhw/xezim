@@ -748,6 +748,37 @@ impl Simulator {
         }
     }
 
+    /// §8.25: the shape of a multi-dimensional static array whose bounds name
+    /// class parameters, evaluated in the active specialization. None when a
+    /// bound is not a known positive constant.
+    pub(super) fn eval_static_nd_shape(
+        &mut self,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> Option<Vec<(i64, i64)>> {
+        use crate::ast::types::UnpackedDimension as UD;
+        dims.iter()
+            .map(|d| match d {
+                UD::Range { left, right, .. } => {
+                    let l = self.eval_expr(left);
+                    let r = self.eval_expr(right);
+                    if l.has_xz() || r.has_xz() {
+                        return None;
+                    }
+                    let (l, r) = (l.to_i64()?, r.to_i64()?);
+                    Some((l.min(r), l.max(r)))
+                }
+                UD::Expression { expr, .. } => {
+                    let n = self.eval_expr(expr);
+                    if n.has_xz() {
+                        return None;
+                    }
+                    n.to_i64().filter(|&v| v > 0).map(|n| (0, n - 1))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// §10.9.1: a nested positional pattern initializing a multi-dimensional
     /// static array stores each leaf in its element cell, from the left
     /// bound of every dimension.

@@ -1637,7 +1637,18 @@ impl Simulator {
                 .and_then(|c| c.static_nd_arrays.get(&prop))
                 .cloned()
                 .filter(|_| self.static_nd_store_applies(&cname, &prop));
-            if let Some((shape, width)) = nd {
+            if let Some((default_shape, width)) = nd {
+                // §8.25: a bound that names a class parameter takes this
+                // specialization's value.
+                let shape = self
+                    .module
+                    .classes
+                    .get(&cname)
+                    .and_then(|c| c.param_sized_props.get(&prop))
+                    .cloned()
+                    .and_then(|dims| self.eval_static_nd_shape(&dims))
+                    .filter(|sh| sh.len() == default_shape.len())
+                    .unwrap_or(default_shape);
                 self.register_static_nd_store(&cname, &prop, &spec_key, &shape, width);
                 if let Some(init) = init {
                     self.store_static_nd_init(&spec_key, &init, &shape, width);
