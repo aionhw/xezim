@@ -5275,6 +5275,7 @@ impl Simulator {
             struct_root_names_built: false,
             multidim_members: None,
             struct_capable_prop_names: std::cell::OnceCell::new(),
+            struct_typed_member_names: std::cell::OnceCell::new(),
             struct_coll_member_prop_names: std::cell::OnceCell::new(),
             indexed_coll_roots: std::cell::OnceCell::new(),
             indexed_coll_mask: std::cell::Cell::new(0),

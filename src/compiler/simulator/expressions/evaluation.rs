@@ -1303,6 +1303,30 @@ impl Simulator {
                             return v;
                         }
                     }
+                    // §8.25 / §10.9: a member of a struct-typed class VALUE
+                    // PARAMETER or class `localparam` that the elaborator
+                    // flattened into a single Ident — `LpClass::LP.Member`,
+                    // `alias1_t::Cfg.Member`, `Derived::Cfg.Member`,
+                    // `pkgF::LpCls::LP.Member`, `OuterLp::InnerLp::LP.Member`.
+                    // The whole-value read of the same shape (`LpClass::LP`)
+                    // already works; without this the projection falls through
+                    // to the object-handle fallback and reads 0 or x.
+                    if hier.path.len() >= 3
+                        && !self.module.classes.is_empty()
+                        && hier.path.iter().all(|s| s.selects.is_empty())
+                    {
+                        let n = hier.path.len();
+                        let mut h2 = hier.clone();
+                        h2.path.truncate(n - 1);
+                        h2.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                        h2.cached_resolved_name = crate::ast::cache::NameCache::new();
+                        let base = Expression::new(ExprKind::Ident(h2), hier.span);
+                        if let Some(v) =
+                            self.class_param_struct_member(&base, &hier.path[n - 1].name)
+                        {
+                            return v;
+                        }
+                    }
                     if hier.path.len() == 2 {
                         let prop = &hier.path[1].name.name;
                         // §8.25: the leading segment may be a class TYPE
@@ -1368,6 +1392,9 @@ impl Simulator {
                                 }
                             }
                             if let Some(v) = self.active_spec_param_value(cls, prop) {
+                                return v;
+                            }
+                            if let Some(v) = self.class_qualified_instance_value(cls, prop) {
                                 return v;
                             }
                             if let Some(v) = self.class_static_get(cls, prop) {
@@ -2926,6 +2953,22 @@ impl Simulator {
                 {
                     return v;
                 }
+                // §8.23: an element of a class-qualified property
+                // (`storage::arr[1]`) reads it through the current object.
+                if matches!(
+                    expr.kind,
+                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                ) && let Some(this_rel) = self.class_qualified_canon(expr)
+                {
+                    let folded = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(this_rel),
+                            index: index.clone(),
+                        },
+                        expr.span,
+                    );
+                    return self.eval_expr_ctx(&folded, ctx_width);
+                }
                 // #1108: an element of an array member of an instance-array
                 // element (`lane[0].nest[1][j]`).
                 if let Some(base) = self.inst_array_member_canon(expr) {
@@ -2947,6 +2990,13 @@ impl Simulator {
                         expr.span,
                     );
                     return self.eval_expr_ctx(&selected, ctx_width);
+                }
+                // §6.16: `p.name[i]` on a `string` member of an unpacked struct
+                // (one held in a class property too) reads a character.
+                if self.string_member_char_base(expr) {
+                    let text = self.eval_expr(expr).sv_string_bytes();
+                    let i = self.eval_expr(index).to_u64().unwrap_or(0) as usize;
+                    return Self::sv_byte(text.get(i).copied().unwrap_or(0));
                 }
 
                 if self.any_events_possible() && !matches!(&expr.kind, ExprKind::Call { .. }) {

@@ -5,7 +5,6 @@ use crate::harness::{Order, check};
 // §5.4, §5.6, §5.6.1, §5.7.1, §5.7.2, §5.8, ...: comments, identifiers, integer/real/time/string literals, attributes
 #[test]
 fn c5_lexical_conventions() {
-    // Known gap (§5.9): `5.9b` reference `abcdef`, xezim `abc`
     check(
         "c05_lex",
         include_str!("sv/c05_lex.sv"),
@@ -52,6 +51,7 @@ fn c5_lexical_conventions() {
             "T|5.7.2h|4",
             "T|5.8|1 3",
             "T|5.9a|a\u{9}b\\c\"dAA",
+            "T|5.9b|abcdef",
             "T|5.9c|6162",
             "T|5.9d|0061",
             "T|5.9e|   hello|00000068656c6c6f",
@@ -62,6 +62,6 @@ fn c5_lexical_conventions() {
             "T|5.11|'{1, 2, 3} '{a:5, b:6}",
             "T|5.4|comments ok",
         ],
-        &["T|5.9b|"],
+        &[],
     );
 }

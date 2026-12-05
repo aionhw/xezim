@@ -1773,7 +1773,32 @@ impl Simulator {
             ExprKind::AssignmentPattern(_) | ExprKind::TypedPattern { .. } => {
                 self.class_array_arg_fragment(e)
             }
-            ExprKind::Number(NumberLiteral::Integer { value, .. }) => Some(value.clone()),
+            // A based literal must round-trip: the fragment is re-read by
+            // `parse_spec_number`/`fold_const_spec_frag`, and a bare digit
+            // string re-parses as DECIMAL — `parameter bit [3:0] M = 4'b1011`
+            // rendered as "1011" read back as one-thousand-eleven, and `4'hA`
+            // read back as the name `A` (x). Decimal keeps its old spelling:
+            // the digits already carry the value.
+            ExprKind::Number(NumberLiteral::Integer {
+                size,
+                signed,
+                base,
+                value,
+                ..
+            }) => match base {
+                NumberBase::Decimal => Some(value.clone()),
+                _ => {
+                    let b = match base {
+                        NumberBase::Binary => 'b',
+                        NumberBase::Octal => 'o',
+                        NumberBase::Hex => 'h',
+                        NumberBase::Decimal => unreachable!(),
+                    };
+                    let sz = size.map(|s| s.to_string()).unwrap_or_default();
+                    let sgn = if *signed { "s" } else { "" };
+                    Some(format!("{sz}'{sgn}{b}{value}"))
+                }
+            },
             ExprKind::Number(NumberLiteral::Real(r)) => Some(format!("{}", r)),
             ExprKind::Number(NumberLiteral::UnbasedUnsized(c)) => Some(c.to_string()),
             ExprKind::Specialization {

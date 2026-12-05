@@ -1070,6 +1070,103 @@ impl Simulator {
         owners
     }
 
+    /// An explicitly class-qualified property in an instance method uses the
+    /// current receiver, with property hiding resolved from the named class.
+    pub(super) fn class_qualified_instance_value(
+        &mut self,
+        scope: &str,
+        name: &str,
+    ) -> Option<Value> {
+        let (handle, key) = self.class_qualified_instance_key(scope, name)?;
+        self.read_whole_struct_class_prop(handle, &key).or_else(|| {
+            self.heap
+                .get(handle)?
+                .as_ref()?
+                .properties
+                .get(&key)
+                .cloned()
+        })
+    }
+
+    /// §8.23: the object and the property key that `scope::name` names in an
+    /// instance method when `scope` is the method's class or one of its
+    /// bases and `name` an instance property: the current object, and the
+    /// declaration `scope` sees (§8.14).
+    pub(super) fn class_qualified_instance_key(
+        &self,
+        scope: &str,
+        name: &str,
+    ) -> Option<(usize, String)> {
+        // A static method runs with a null `this`: no instance to read.
+        let handle = self.this_stack.last().copied().flatten().filter(|&h| h != 0)?;
+        let lexical_class = self.class_context_stack.last()?.as_deref()?;
+        // The parser also uses member access for a dotted object reference.
+        // A visible value declaration supplies that receiver in the usual way.
+        if !self.class_is_a(lexical_class, scope)
+            || self.method_local_shadows(scope)
+            || self.prop_owners(lexical_class).contains_key(scope)
+        {
+            return None;
+        }
+        let owners = self.prop_owners(scope);
+        let (_, decl) = owners.get(name)?;
+        // A static property or a class constant has one cell for the class.
+        if decl.static_properties.contains(name)
+            || decl.param_defaults.iter().any(|(p, _)| p == name)
+        {
+            return None;
+        }
+        let key = self
+            .shadowed_prop_key_in(scope, handle, name)
+            .unwrap_or_else(|| name.to_string());
+        Some((handle, key))
+    }
+
+    /// §8.23: `expr` with its class-qualified root (`storage::arr` of
+    /// `storage::arr[1]`, `storage::s` of `storage::s.f`, or `storage::depth`
+    /// itself) written as a member of `this` under the key
+    /// `class_qualified_instance_key` resolves, so the select, member, call
+    /// and assignment paths of `this.<member>` reach that declaration.
+    pub(super) fn class_qualified_canon(&self, expr: &Expression) -> Option<Expression> {
+        let rebuilt = match &expr.kind {
+            ExprKind::MemberAccess {
+                expr: inner,
+                member,
+            } => {
+                if let ExprKind::Ident(h) = &inner.kind {
+                    if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                        return None;
+                    }
+                    let scope = &h.path[0].name.name;
+                    if !matches!(self.this_stack.last(), Some(Some(_)))
+                        || !self.module.classes.contains_key(scope)
+                    {
+                        return None;
+                    }
+                    let (_, key) = self.class_qualified_instance_key(scope, &member.name)?;
+                    ExprKind::MemberAccess {
+                        expr: Box::new(Expression::new(ExprKind::This, inner.span)),
+                        member: crate::ast::Identifier {
+                            name: key,
+                            span: member.span,
+                        },
+                    }
+                } else {
+                    ExprKind::MemberAccess {
+                        expr: Box::new(self.class_qualified_canon(inner)?),
+                        member: member.clone(),
+                    }
+                }
+            }
+            ExprKind::Index { expr: inner, index } => ExprKind::Index {
+                expr: Box::new(self.class_qualified_canon(inner)?),
+                index: index.clone(),
+            },
+            _ => return None,
+        };
+        Some(Expression::new(rebuilt, expr.span))
+    }
+
     /// Declared width of `prop` on the object `handle` points at, resolved
     /// against the parameters bound on that instance so `box#(16)` and
     /// `box#(8)` each report their own width.

@@ -313,6 +313,19 @@ impl Simulator {
                 return true;
             }
         }
+        // §7.2.2, §11.4.11: an element of a class property's collection of
+        // structs (`q[2]`, `this.arr[k]`, `arr[k].inner`) is a whole
+        // structure; its members live in the object (`<handle>#q[2].<m>`),
+        // not under its spelling.
+        if (matches!(e.kind, ExprKind::Index { .. })
+            || matches!(&e.kind, ExprKind::MemberAccess { member, .. }
+                if self.struct_member_name_possible(&member.name)))
+            && !self.no_class_objects()
+            && self.chain_may_name_struct_prop(e)
+            && self.struct_elem_type(e).is_some()
+        {
+            return true;
+        }
         self.class_prop_struct_of(e).is_some()
     }
 

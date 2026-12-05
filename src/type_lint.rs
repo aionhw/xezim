@@ -90,6 +90,13 @@ enum Ty {
     Null,
     Void,
     Struct(Rc<StructTy>),
+    /// §7.4.1: a packed array of enums or packed structs. As a whole it is
+    /// an integral vector (`flat`); selecting one element (§7.4.4) gives the
+    /// element type, here one dimension in.
+    PackedArray {
+        bits: Option<u64>,
+        elem: Box<Ty>,
+    },
     /// Unpacked dimensions, outermost first, around a non-unpacked element.
     Unpacked {
         dims: Vec<Dim>,
@@ -168,14 +175,25 @@ impl Ty {
     /// array can never take implicitly.
     fn is_packed_value(&self) -> bool {
         match self {
-            Ty::Int { .. } | Ty::Enum { .. } => true,
+            Ty::Int { .. } | Ty::Enum { .. } | Ty::PackedArray { .. } => true,
             Ty::Struct(s) => s.packed,
             _ => false,
         }
     }
 
+    /// The type as a whole value: a packed array of enums or structs is a
+    /// 4-state integral vector (§7.4.1); only an element select keeps the
+    /// element type (`index_ty`).
+    fn flat(&self) -> std::borrow::Cow<'_, Ty> {
+        match self {
+            Ty::PackedArray { bits, .. } => std::borrow::Cow::Owned(Ty::int(*bits, false, true)),
+            t => std::borrow::Cow::Borrowed(t),
+        }
+    }
+
     fn describe(&self) -> String {
         match self {
+            Ty::PackedArray { .. } => self.flat().describe(),
             Ty::Int {
                 bits, signed, four, ..
             } => {
@@ -313,6 +331,20 @@ fn packed_bits(dims: &[PackedDimension]) -> Option<u64> {
         }
     }
     Some(bits)
+}
+
+/// `elem` wrapped in packed `dims` (outermost first), one `PackedArray`
+/// level per dimension.
+fn packed_array(elem: Ty, dims: &[PackedDimension]) -> Ty {
+    let mut t = elem;
+    for d in dims.iter().rev() {
+        let bits = ty_packed_bits(&t).zip(packed_bits(std::slice::from_ref(d)));
+        t = Ty::PackedArray {
+            bits: bits.and_then(|(a, b)| a.checked_mul(b)),
+            elem: Box::new(t),
+        };
+    }
+    t
 }
 
 struct Sig {
@@ -720,16 +752,10 @@ impl<'a> Ck<'a> {
                 let bits = inner_bits.zip(mult).and_then(|(a, b)| a.checked_mul(b));
                 Ty::int(bits, *signed, *four)
             }
-            Ty::Struct(s) if s.packed => {
-                let mult = packed_bits(dimensions);
-                let bits = s.packed_bits.zip(mult).and_then(|(a, b)| a.checked_mul(b));
-                Ty::int(bits, false, true)
-            }
-            Ty::Enum { bits, .. } => {
-                let mult = packed_bits(dimensions);
-                let bits = bits.zip(mult).and_then(|(a, b)| a.checked_mul(b));
-                Ty::int(bits, false, true)
-            }
+            // §7.4.1, §7.4.4: an element of a packed array of enums or
+            // packed structs keeps its type; the array itself is integral.
+            Ty::Struct(s) if s.packed => packed_array(base.clone(), dimensions),
+            Ty::Enum { .. } | Ty::PackedArray { .. } => packed_array(base.clone(), dimensions),
             Ty::Unknown => Ty::Unknown,
             other => {
                 if self.seen.insert(span.start as usize) {
@@ -804,7 +830,7 @@ impl<'a> Ck<'a> {
                         };
                     }
                 }
-                let kty = self.resolve(dt);
+                let kty = self.resolve(dt).flat().into_owned();
                 let key = match kty {
                     Ty::Str => Some(AssocKey::Str),
                     Ty::Int {
@@ -1990,6 +2016,7 @@ impl<'a> Ck<'a> {
                     Ty::Unpacked { dims, elem }
                 }
             }
+            Ty::PackedArray { elem, .. } => *elem,
             t if t.is_packed_value() => Ty::int(None, false, four_state(&t)),
             _ => Ty::Unknown,
         }
@@ -2025,10 +2052,8 @@ impl<'a> Ck<'a> {
                     return;
                 }
                 ExprKind::MemberAccess { expr, member } => (self.ty_of(expr), vec![member]),
-                ExprKind::Ident(h)
-                    if h.root.is_none() && h.path.len() > 1 && h.path[0].selects.is_empty() =>
-                {
-                    let base = if h.path[0].name.name == "this" {
+                ExprKind::Ident(h) if h.root.is_none() && h.path.len() > 1 => {
+                    let mut base = if h.path[0].name.name == "this" {
                         match &self.cur_class {
                             Some(c) if !self.scoped_body => Ty::Class(c.as_str().into()),
                             _ => return,
@@ -2039,6 +2064,14 @@ impl<'a> Ck<'a> {
                             None => return,
                         }
                     };
+                    // §7.2, §7.4.4: a member of an element of a packed or
+                    // unpacked struct array (`tickets[0].m`).
+                    for sel in &h.path[0].selects {
+                        base = self.index_ty(base, sel);
+                    }
+                    if !h.path[0].selects.is_empty() && !matches!(base, Ty::Struct(_)) {
+                        return;
+                    }
                     (base, h.path[1..].iter().map(|s| &s.name).collect())
                 }
                 _ => return,
@@ -2162,6 +2195,8 @@ impl<'a> Ck<'a> {
     /// `target = rhs` where `target` has type `lt`; `what` names the target
     /// (built only for a report).
     fn check_value(&mut self, lt: &Ty, rhs: &Expression, what: impl FnOnce() -> String) {
+        let lt = lt.flat();
+        let lt = &*lt;
         if is_new_call(rhs)
             && let Ty::Class(c) = lt
         {
@@ -2242,6 +2277,16 @@ impl<'a> Ck<'a> {
             Some(_) => return,
             // §7.6: `(x + 1)` is as scalar as `x + 1` to an unpacked array.
             None if matches!(lt, Ty::Unpacked { .. }) => self.ty_of(peel_parens(rhs)),
+            // §11.4.12, §6.19.3: a concatenation is an unsigned integral
+            // value, never of an enum type, whatever its operands are.
+            None if matches!(lt, Ty::Enum { .. })
+                && matches!(
+                    peel_parens(rhs).kind,
+                    ExprKind::Concatenation(_) | ExprKind::Replication { .. }
+                ) =>
+            {
+                Ty::int(None, false, true)
+            }
             None => self.ty_of(rhs),
         };
         if let Some(why) = self.incompatible(lt, &rt) {
@@ -2260,6 +2305,8 @@ impl<'a> Ck<'a> {
     /// Why a value of type `rt` cannot be assigned to type `lt` (None when it
     /// can, or when that is not certain).
     fn incompatible(&self, lt: &Ty, rt: &Ty) -> Option<String> {
+        let (lt, rt) = (lt.flat(), rt.flat());
+        let (lt, rt) = (&*lt, &*rt);
         if lt.is_packed_value() && matches!(rt, Ty::Unpacked { .. }) {
             return Some(
                 "a packed variable cannot be assigned an unpacked array (IEEE 1800-2023 §7.6)"
@@ -2273,7 +2320,7 @@ impl<'a> Ck<'a> {
                      cast (IEEE 1800-2017 §6.19.3)"
                         .into(),
                 ),
-                Ty::Int { .. } | Ty::Real { .. } => Some(
+                Ty::Int { .. } | Ty::Real { .. } | Ty::Struct(_) => Some(
                     "an enum takes only its own members, values of its own type, or an explicit \
                      cast (IEEE 1800-2017 §6.19.3)"
                         .into(),
@@ -4378,14 +4425,14 @@ fn inherits_port_type(ports: &[FunctionPort], i: usize) -> bool {
 }
 
 fn four_state(t: &Ty) -> bool {
-    match t {
+    match &*t.flat() {
         Ty::Int { four, .. } => *four,
         _ => true,
     }
 }
 
 fn int_shape(t: &Ty) -> (Option<u64>, bool) {
-    match t {
+    match &*t.flat() {
         Ty::Int { bits, signed, .. } => (*bits, *signed),
         _ => (None, false),
     }
@@ -4397,7 +4444,7 @@ fn equivalent(a: &Ty, b: &Ty) -> Option<bool> {
     if matches!(a, Ty::Unknown) || matches!(b, Ty::Unknown) {
         return None;
     }
-    match (a, b) {
+    match (&*a.flat(), &*b.flat()) {
         (
             Ty::Int {
                 bits: ab,
@@ -4502,7 +4549,11 @@ impl Ck<'_> {
                 }
             }
             AssocKey::Str => {
-                if !is_str_lit && matches!(idx_ty, Ty::Int { .. } | Ty::Real { .. } | Ty::Enum { .. })
+                if !is_str_lit
+                    && matches!(
+                        idx_ty,
+                        Ty::Int { .. } | Ty::PackedArray { .. } | Ty::Real { .. } | Ty::Enum { .. }
+                    )
                 {
                     out.push((
                         index.span,
@@ -4534,7 +4585,7 @@ fn ty_has_dynamic_or_handle(t: &Ty) -> bool {
 
 fn ty_packed_bits(t: &Ty) -> Option<u64> {
     match t {
-        Ty::Int { bits, .. } => *bits,
+        Ty::Int { bits, .. } | Ty::PackedArray { bits, .. } => *bits,
         Ty::Enum { bits, .. } => *bits,
         Ty::Struct(s) if s.packed => s.packed_bits,
         Ty::Void => Some(0),
@@ -4686,9 +4737,23 @@ pub(crate) fn check_with_selection(
         };
         let mut ck = Ck::new(env, elab, "");
         ck.push();
-        for d in defs {
-            if let SourceDefinition::Typedef(td) = d {
+        // The definitions come in no particular order, so a typedef can
+        // precede one it is built from (`typedef struct packed { e_t m; }
+        // s_t;` before `e_t`): declare them again until nothing changes.
+        let typedefs: Vec<&TypedefDeclaration> = defs
+            .iter()
+            .filter_map(|d| match d {
+                SourceDefinition::Typedef(td) => Some(&**td),
+                _ => None,
+            })
+            .collect();
+        for _ in 0..=typedefs.len() {
+            let before = ck.top().types.clone();
+            for td in &typedefs {
                 ck.declare_typedef(td);
+            }
+            if ck.top().types == before {
+                break;
             }
         }
         ck.pop()

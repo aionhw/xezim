@@ -4290,6 +4290,7 @@ impl Simulator {
                         self.class_context_stack.pop();
                         Some(v)
                     } else if let Some((pd, spec)) = pd_expr
+                        .clone()
                         .filter(|e| {
                             !matches!(e.kind, ExprKind::Number(_) | ExprKind::StringLiteral(_))
                         })
@@ -4313,6 +4314,30 @@ impl Simulator {
                         self.this_stack.pop();
                         self.class_context_stack.pop();
                         self.current_spec = saved_spec;
+                        Some(v)
+                    } else if pd_expr
+                        .as_ref()
+                        .is_some_and(|e| matches!(e.kind, ExprKind::AssignmentPattern(_)))
+                        && self.class_param_decl_is_struct(decl_class, prop)
+                    {
+                        // §6.20.2 / §7.2: a class-body `localparam` of a packed
+                        // struct type (`localparam cfg_t LP = '{Member: 45};`).
+                        // The elaborator seeds such a constant through its
+                        // const evaluator, which has no assignment-pattern
+                        // support, so the seeded `sig.value` is all-zero — and
+                        // `property_inits` records only the ARRAY form of a
+                        // class localparam, so the re-evaluation branch above
+                        // never fires for the scalar one. Evaluate the
+                        // declaration HERE, where the full evaluator builds
+                        // the packed value member by member.
+                        let pd = pd_expr.clone().unwrap();
+                        self.class_statics
+                            .insert(key.clone(), sig_val.clone().unwrap());
+                        self.class_context_stack.push(Some(decl_class.to_string()));
+                        self.this_stack.push(None);
+                        let v = self.eval_expr(&pd);
+                        self.this_stack.pop();
+                        self.class_context_stack.pop();
                         Some(v)
                     } else {
                         sig_val
