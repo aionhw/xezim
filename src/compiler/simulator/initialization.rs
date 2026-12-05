@@ -249,7 +249,9 @@ impl Simulator {
                     dimensions,
                     type_args,
                     ..
-                } if !name.has_scope() && type_args.is_empty() => {
+                } if type_args.is_empty()
+                    && (!name.has_scope() || names_own_specialization(classes, owner, name)) =>
+                {
                     resolve_class_typedef_inlined(classes, owner, &name.name.name, dimensions, depth)
                 }
                 DataType::Struct(su) if su.packed => {
@@ -260,8 +262,96 @@ impl Simulator {
             }
         }
 
+        /// §8.25.1: `box#(W)::item_t` written in `box #(W)` names the type of
+        /// the class's own specialization: every value parameter of `owner`
+        /// passed by its own name, positionally or by name, and nothing else.
+        fn names_own_specialization(
+            classes: &HashMap<String, std::sync::Arc<crate::elaborate::ElaboratedClass>>,
+            owner: &str,
+            name: &crate::ast::types::TypeName,
+        ) -> bool {
+            let [scope] = name.scopes.as_slice() else {
+                return false;
+            };
+            if scope.name.name != owner {
+                return false;
+            }
+            let Some(cd) = classes.get(owner) else {
+                return false;
+            };
+            if cd.param_order.is_empty()
+                || cd.param_order.len() != scope.type_args.len()
+                || cd
+                    .param_order
+                    .iter()
+                    .any(|p| cd.type_param_names.contains(p))
+            {
+                return false;
+            }
+            let reads = |e: &Expression, p: &str| {
+                matches!(&e.kind, ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
+                        && h.path[0].name.name == p)
+            };
+            let named = scope
+                .type_args
+                .iter()
+                .all(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+            scope
+                .type_args
+                .iter()
+                .enumerate()
+                .all(|(i, a)| match &a.kind {
+                    ExprKind::NamedArg {
+                        name: pn,
+                        expr: Some(inner),
+                    } => named && cd.param_order.contains(&pn.name) && reads(inner, &pn.name),
+                    ExprKind::NamedArg { .. } => false,
+                    _ => !named && reads(a, &cd.param_order[i]),
+                })
+        }
+
         let mut classes: Vec<String> = module.classes.keys().cloned().collect();
         classes.sort();
+        // §8.25.1: a property declared with the class's own specialization
+        // (`box#(W)::item_t q[$];` in `box #(W)`) has the type the bare name
+        // does; every property path follows the bare name through the class's
+        // typedefs, and a scoped one stopped at the default specialization's.
+        let mut prop_updates: Vec<(String, Vec<(String, DataType)>)> = Vec::new();
+        for cn in &classes {
+            let Some(cd) = module.classes.get(cn) else {
+                continue;
+            };
+            let mut per_class: Vec<(String, DataType)> = Vec::new();
+            for (prop, dt) in &cd.property_types {
+                if let DataType::TypeReference {
+                    name, type_args, ..
+                } = dt
+                    && type_args.is_empty()
+                    && name.has_scope()
+                    && names_own_specialization(&module.classes, cn, name)
+                    && lookup_class_typedef(&module.classes, cn, &name.name.name).is_some()
+                {
+                    let mut bare = dt.clone();
+                    if let DataType::TypeReference { name, .. } = &mut bare {
+                        name.scopes.clear();
+                    }
+                    per_class.push((prop.clone(), bare));
+                }
+            }
+            if !per_class.is_empty() {
+                per_class.sort_by(|a, b| a.0.cmp(&b.0));
+                prop_updates.push((cn.clone(), per_class));
+            }
+        }
+        for (cn, per_class) in prop_updates {
+            if let Some(cd) = module.classes.get_mut(&cn) {
+                let cd_mut = std::sync::Arc::make_mut(cd);
+                for (prop, dt) in per_class {
+                    cd_mut.property_types.insert(prop, dt);
+                }
+            }
+        }
         let mut updates: Vec<(String, Vec<(String, DataType)>)> = Vec::new();
         for cn in &classes {
             let Some(cd) = module.classes.get(cn) else {
