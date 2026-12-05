@@ -2416,14 +2416,17 @@ impl Simulator {
     }
 
     fn sync_instance_event_prop(&mut self, slot: &(usize, String), non_null: bool) {
-        if let Some(Some(inst)) = self.heap.get_mut(slot.0)
-            && let Some(prop) = inst.properties.get_mut(&slot.1)
-        {
-            *prop = if non_null {
+        if let Some(Some(inst)) = self.heap.get_mut(slot.0) {
+            let v = if non_null {
                 Value::ones(1)
             } else {
                 Value::zero(1)
             };
+            if let Some(s) = inst.slot_for_key(&slot.1) {
+                inst.fields[s as usize] = v;
+            } else if let Some(prop) = inst.get_unslotted_prop_mut(&slot.1) {
+                *prop = v;
+            }
         }
     }
 

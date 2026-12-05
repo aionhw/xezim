@@ -4257,7 +4257,7 @@ impl Simulator {
     /// have cast-compatible declared class types (§8.16). Permissive when types
     /// are unknown so only a definite type mismatch fails (IEEE 1800-2023 §8.16).
     pub(super) fn cast_type_ok(
-        &self,
+        &mut self,
         dest: &Expression,
         src_expr: Option<&Expression>,
         src: &Value,

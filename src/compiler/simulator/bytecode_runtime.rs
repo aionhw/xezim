@@ -2953,7 +2953,7 @@ impl Simulator {
                             && !dc.contains('#')
                             && !self.dep_typedefs.contains(dc)
                             && !self.is_current_class_type_param(dc)
-                            && matches!(&dest_expr.kind, ExprKind::Ident(hh) if hh.path.len() == 1 && self.enum_typename_of_var(&hh.path[0].name.name).is_none())
+                            && matches!(&dest_expr.kind, ExprKind::Ident(hh) if hh.path.len() == 1 && self.enum_receiver_type(dest_expr).is_none())
                             && let Some(sup_id) = self.resolve_class_meta_id(dc)
                         {
                             let (has_params, is_dep) = self.class_meta_flags(sup_id);
@@ -2972,16 +2972,20 @@ impl Simulator {
                             .and_then(|inst| self.instance_meta_id(inst))
                     {
                         let fast_ok = self.class_meta.borrow().is_a_ids(sub_id, cached - 1);
-                        debug_assert_eq!(
-                            fast_ok,
-                            self.cast_type_ok_ex(
-                                dest_expr,
-                                Some(&ci.src_expr),
-                                &self.vm_regs[*src_reg as usize],
-                                ci.decl_class.as_deref(),
-                                ci.src_decl_class.as_deref(),
-                            )
-                        );
+                        #[cfg(debug_assertions)]
+                        {
+                            let src_v = self.vm_regs[*src_reg as usize].clone();
+                            debug_assert_eq!(
+                                fast_ok,
+                                self.cast_type_ok_ex(
+                                    dest_expr,
+                                    Some(&ci.src_expr),
+                                    &src_v,
+                                    ci.decl_class.as_deref(),
+                                    ci.src_decl_class.as_deref(),
+                                )
+                            );
+                        }
                         fast_ok
                     } else {
                         let v = self.vm_regs[*src_reg as usize].clone();

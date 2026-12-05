@@ -2164,7 +2164,7 @@ impl Simulator {
                 .heap
                 .get(hd)
                 .and_then(|o| o.as_ref())
-                .map(|i| i.class_name.clone());
+                .map(|i| i.class_name.to_string());
             cur_class.as_ref()?;
         } else {
             let r = root_name.as_deref()?;
@@ -2233,7 +2233,7 @@ impl Simulator {
                         .heap
                         .get(hd)
                         .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.clone()),
+                        .map(|i| i.class_name.to_string()),
                     None => self.class_context_stack.last().cloned().flatten(),
                 };
                 if let Some(cn) = this_cls
@@ -2292,7 +2292,7 @@ impl Simulator {
                 if let Some(hd) = self.eval_ident_handle(r).filter(|&hd| hd != 0)
                     && let Some(inst) = self.heap.get(hd).and_then(|o| o.as_ref())
                 {
-                    cur_class = Some(inst.class_name.clone());
+                    cur_class = Some(inst.class_name.to_string());
                     resolved_root = true;
                 } else if self.module.classes.contains_key(r) {
                     cur_class = Some(r.to_string());
