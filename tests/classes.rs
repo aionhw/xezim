@@ -1538,3 +1538,5 @@ mod method_bits_property;
 mod class_packed_member_write_namesake;
 #[path = "classes/static_multidim_struct_member.rs"]
 mod static_multidim_struct_member;
+#[path = "classes/static_multidim_param_sized.rs"]
+mod static_multidim_param_sized;
