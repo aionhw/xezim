@@ -517,7 +517,9 @@ impl Simulator {
                             &self.module.typedef_types,
                         );
                     }
-                    class_metadata!(self.class_assoc_defaults, insert(scoped.to_string(), v.clone()));
+                    // §7.9.11: the decoded `default:` rides the AssocTable's
+                    // evaluated_default (per-object), never an owned `{h}#...`
+                    // key in a global metadata table (#1714 E.6).
                     self.assoc_table_or_default(scoped).evaluated_default = Some(v);
                 }
                 continue;
@@ -1382,9 +1384,6 @@ impl Simulator {
         }
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
             class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
-        }
-        if let Some(d) = self.class_assoc_defaults.get(src).cloned() {
-            class_metadata!(self.class_assoc_defaults, insert(dst.to_string(), d));
         }
         let mut table_any = false;
         if let Some(src_table) = self.assoc_table(src).cloned() {

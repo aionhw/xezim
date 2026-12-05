@@ -322,8 +322,11 @@ impl Simulator {
                                 .any(|e| matches!(e, super::assoc_store::AssocEntry::Compound(_)))
                         });
                     let has_legacy_rows = self.sig_any_key_with_prefix(&s_pre);
-                    let has_ext_default = self.class_assoc_defaults.contains_key(&s_name)
-                        || self.module.assoc_defaults.contains_key(&s_name);
+                    // §7.9.11: a runtime `default:` rides the per-object
+                    // AssocTable's evaluated_default (copied by src_inst.clone()),
+                    // so only a declaration-level default expression forces the
+                    // slow copy path.
+                    let has_ext_default = self.module.assoc_defaults.contains_key(&s_name);
                     if !has_compound && !has_legacy_rows && !has_ext_default {
                         // Fast path: `src_inst.clone()` already copied the per-object
                         // `AssocTable` (including `evaluated_default`) in place.
