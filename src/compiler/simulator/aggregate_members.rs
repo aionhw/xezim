@@ -677,14 +677,24 @@ impl Simulator {
         {
             return Some(w).filter(|w| *w > 0);
         }
+        if let Some(dt) = self.module.typedef_types.get(name) {
+            let dt = Self::resolve_type_ref(dt, &self.module.typedef_types);
+            if matches!(
+                dt,
+                DataType::Real { .. }
+                    | DataType::Simple {
+                        kind: crate::ast::types::SimpleType::String,
+                        ..
+                    }
+            ) {
+                return None;
+            }
+        }
         if let Some(&w) = self.module.typedefs.get(name) {
             return Some(w).filter(|w| *w > 0);
         }
         if let Some(dt) = self.module.typedef_types.get(name) {
             let dt = Self::resolve_type_ref(dt, &self.module.typedef_types);
-            if matches!(dt, DataType::Real { .. }) {
-                return None;
-            }
             let w = resolve_type_width(
                 &dt,
                 Some(&self.module.parameters),
@@ -3151,6 +3161,51 @@ impl Simulator {
         self.heap.get(handle)?.as_ref()?.read_prop(member).cloned()
     }
 
+    fn class_agg_key_shortreal(&self, handle: usize, key: &str) -> bool {
+        let suffix_path = key.split_once('#').map_or(key, |(_, rest)| rest);
+        let Some((head, rest)) = suffix_path.split_once('.') else {
+            return false;
+        };
+        let prop = head.split('[').next().unwrap_or(head);
+        let Some(Some(inst)) = self.heap.get(handle) else {
+            return false;
+        };
+        let mut cur_cls = Some(inst.class_name.as_str());
+        let mut prop_dt: Option<&DataType> = None;
+        while let Some(cn) = cur_cls {
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            if let Some(dt) = cd.property_types.get(prop) {
+                prop_dt = Some(match dt {
+                    DataType::TypeReference { name, .. } => {
+                        cd.typedef_targets.get(&name.name.name).unwrap_or(dt)
+                    }
+                    _ => dt,
+                });
+                break;
+            }
+            cur_cls = cd.extends.as_deref();
+        }
+        let Some(mut cur_dt) = prop_dt.cloned() else {
+            return false;
+        };
+        for seg in rest.split('.') {
+            let m = seg.split('[').next().unwrap_or(seg);
+            let next = match self.resolve_dt_ref(&cur_dt) {
+                DataType::Struct(su) => {
+                    Self::struct_member_decl_ref(su, m).map(|(mdt, _)| mdt.clone())
+                }
+                _ => None,
+            };
+            let Some(n) = next else {
+                return false;
+            };
+            cur_dt = n;
+        }
+        super::elaborate::is_type_shortreal_resolved(&cur_dt, &self.module.typedef_types)
+    }
+
     /// One candidate split: `base` names the property, `suffix` addresses a
     /// leaf beneath it. `None` when the property is not an unpacked struct or
     /// the suffix names no leaf of it — which is what lets the caller try
@@ -3956,7 +4011,7 @@ impl Simulator {
         Self::struct_member_decl_ref(su, name).map(|(dt, dims)| (dt.clone(), dims.to_vec()))
     }
 
-    fn struct_member_decl_ref<'a>(
+    pub(super) fn struct_member_decl_ref<'a>(
         su: &'a crate::ast::types::StructUnionType,
         name: &str,
     ) -> Option<(&'a DataType, &'a [crate::ast::types::UnpackedDimension])> {
@@ -4886,13 +4941,14 @@ impl Simulator {
         if off.checked_add(elem_w)? > total {
             return None;
         }
+        let two_state = self.class_prop_two_state(handle, &prop);
         Some(ClassAggRef::Packed {
             handle,
             prop,
             off,
             w: elem_w,
             total,
-            two_state: false,
+            two_state,
             signed: false,
         })
     }
@@ -6203,7 +6259,7 @@ impl Simulator {
         let aggregate =
             |dt: &DataType| matches!(dt, DataType::TypeReference { .. } | DataType::Struct(_));
         let may = match self.fn_ret_frames.last()? {
-            ReturnPatternType::NotPacked => false,
+            ReturnPatternType::NotPacked | ReturnPatternType::Event => false,
             ReturnPatternType::Func(dt) => aggregate(dt),
             ReturnPatternType::Method(m) => match &m.kind {
                 crate::ast::decl::ClassMethodKind::Function(f) => aggregate(&f.return_type),
@@ -6521,14 +6577,22 @@ impl Simulator {
             ClassAggRef::Flat { handle, key, w } => {
                 let before = self.get_signal_value_by_name(key);
                 let prior = before.clone().or_else(|| self.class_array_heap_leaf(*handle, key));
+                let is_sr = self.class_agg_key_shortreal(*handle, key);
                 let fitted = match prior {
-                    Some(p) if p.is_real => Value::from_f64(val.to_f64()),
+                    Some(p) if p.is_real => {
+                        if is_sr {
+                            Value::from_f64(val.to_f64() as f32 as f64)
+                        } else {
+                            Value::from_f64(val.to_f64())
+                        }
+                    }
                     Some(p) if val.is_real => Self::real_into_slot(&p, val.to_f64()),
                     Some(p) => {
                         let mut v = self.fit_member_cell(key, *w, val);
                         v.is_signed = p.is_signed;
                         v
                     }
+                    None if is_sr => Value::from_f64(val.to_f64() as f32 as f64),
                     None => self.fit_member_cell(key, *w, val),
                 };
                 self.write_leaf_by_name(key, fitted);
@@ -6537,12 +6601,22 @@ impl Simulator {
             ClassAggRef::Unpacked { handle, key, w } => {
                 // §6.16: a `string` member keeps a longer text whole.
                 // §6.11.1, §10.7 (#1812): preserve the member cell's declared
-                // signedness (and realness) when overwriting an existing cell.
-                let mut nv = self.fit_member_cell(key, (*w).max(1), val);
+                // signedness (and realness / shortreal f32 rounding) when
+                // overwriting an existing cell.
+                let is_shortreal = self.class_agg_key_shortreal(*handle, key);
+                let mut nv = if is_shortreal {
+                    Value::from_f64(val.to_f64() as f32 as f64)
+                } else {
+                    self.fit_member_cell(key, (*w).max(1), val)
+                };
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
                     if let Some(prior) = inst.get_unslotted_prop(key) {
                         if prior.is_real {
-                            nv = Value::from_f64(val.to_f64());
+                            nv = if is_shortreal {
+                                Value::from_f64(val.to_f64() as f32 as f64)
+                            } else {
+                                Value::from_f64(val.to_f64())
+                            };
                         } else if val.is_real {
                             nv = Self::real_into_slot(prior, val.to_f64());
                         } else {

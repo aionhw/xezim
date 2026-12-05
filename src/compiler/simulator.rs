@@ -200,6 +200,7 @@ thread_local! {}
 // Dotted collection methods take the owning object's handle (§7.10, §8.10).
 // Lower flattened collection calls with the receiver class's collection types.
 // Collection counts carry their int result width into compiled expressions.
+// Chapter 6 data-type lowering (enums, shortreal, strings, events, typedefs, parameterized types, UDNs).
 // §7.2-§7.11: unpacked-structure calls, patterns and equality, folded array queries and 2-D
 // packed-memory elements compile to new instruction sequences.
 // §7.5, §7.10, §11.4.2, §11.5.1: dynamic-array and queue element stores lower to
@@ -239,9 +240,10 @@ thread_local! {}
 // decline to the interpreter; type-parameter locals/formals bound to string/real keep their bound
 // type; character selects on string class properties emit GetC at 8 bits and string-collection
 // elements decline to the interpreter.
-// §7.12, §8.3-§8.30 (PR #1724, #1776): array manip bytecode/JIT coverage, slot-indexed ClassObject,
-// VTables, shadowed bare member admission, `this` reg reservation, and std::weak_reference.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319a;
+// §7.12, §8.3-§8.30, Ch6 (PR #1724, #1776, #1648): array manip bytecode/JIT coverage, slot-indexed
+// ClassObject, VTables, shadowed bare member admission, `this` reg reservation, std::weak_reference,
+// and Ch6 data types (enums, 2-state/shortreal/lifetimes, strings, events, typedefs, UDNs).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319b;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -3113,9 +3115,10 @@ pub struct Simulator {
     #[serde(skip)]
     typed_pattern_seq: u64,
     /// §6.19.5: the enumeration a type name denotes, for method receivers
-    /// (`enum_receivers`), valid for `type_tables_gen` of the second field.
+    /// (`enum_receivers`), keyed by enclosing class context (`""` outside any
+    /// class), valid for `type_tables_gen` of the second field.
     #[serde(skip)]
-    enum_recv_cache: HashMap<String, Option<std::rc::Rc<enum_receivers::EnumRecvType>>>,
+    enum_recv_cache: HashMap<String, HashMap<String, Option<std::rc::Rc<enum_receivers::EnumRecvType>>>>,
     #[serde(skip)]
     enum_recv_cache_gen: u64,
     /// §7.2.1, §7.4, §8.25 (#1756): memo of specialized declared types for

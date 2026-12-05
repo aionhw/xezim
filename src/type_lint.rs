@@ -515,6 +515,9 @@ struct Ck<'a> {
     with_head: Option<usize>,
     /// Pointer to the `func` expression of an enclosing `ExprKind::Call`.
     call_func: Option<usize>,
+    /// Packages a check actually read (`self.env.packages`), so Phase 1 can skip
+    /// re-running packages that never depend on other packages.
+    read_packages: std::cell::Cell<bool>,
     errs: Vec<String>,
 }
 
@@ -543,6 +546,7 @@ impl<'a> Ck<'a> {
             unpacked_concat: None,
             with_head: None,
             call_func: None,
+            read_packages: std::cell::Cell::new(false),
             errs: Vec::new(),
         }
     }
@@ -998,6 +1002,11 @@ impl<'a> Ck<'a> {
         };
     }
 
+    fn declare_nettype(&mut self, nt: &xezim_core::ast::decl::NettypeDeclaration) {
+        let t = self.resolve(&nt.data_type);
+        self.top().types.insert(nt.name.name.clone(), t);
+    }
+
     fn base_kind(&self, td: &TypedefDeclaration) -> Option<BaseKind> {
         if let Some(d) = td.dimensions.first() {
             return Some(BaseKind::Illegal(match d {
@@ -1270,6 +1279,7 @@ impl<'a> Ck<'a> {
     }
 
     fn declare_import(&mut self, imp: &ImportDeclaration) {
+        self.read_packages.set(true);
         let packages = self.env.packages;
         for it in &imp.items {
             let Some(p) = packages.get(&it.package.name) else {
@@ -1375,6 +1385,7 @@ impl<'a> Ck<'a> {
         for it in items {
             match it {
                 ModuleItem::TypedefDeclaration(td) => self.declare_typedef(td),
+                ModuleItem::NettypeDeclaration(nt) => self.declare_nettype(nt),
                 ModuleItem::ParameterDeclaration(pd) | ModuleItem::LocalparamDeclaration(pd) => {
                     self.declare_param(pd)
                 }
@@ -1492,6 +1503,7 @@ impl<'a> Ck<'a> {
         for it in &c.items {
             match it {
                 ClassItem::Typedef(td) => self.declare_typedef(td),
+                ClassItem::Nettype(nt) => self.declare_nettype(nt),
                 ClassItem::Parameter(pd) => self.declare_param(pd),
                 ClassItem::Import(imp) => self.declare_import(imp),
                 _ => {}
@@ -2037,7 +2049,10 @@ impl<'a> Ck<'a> {
                 // SourceDefinition omits compilation-unit imports. A type
                 // provided by a package may be visible through one, so its
                 // visibility is uncertain here; only reject unknown names.
-                && !self.env.packages.values().any(|p| p.types.contains_key(n))
+                && !{
+                    self.read_packages.set(true);
+                    self.env.packages.values().any(|p| p.types.contains_key(n))
+                }
                 && self.seen.insert(actual.span.start as usize)
             {
                 self.report(
@@ -2485,6 +2500,10 @@ impl<'a> Ck<'a> {
             return self.lookup_type(leaf);
         }
         if scopes.len() == 1
+            && {
+                self.read_packages.set(true);
+                true
+            }
             && let Some(p) = self.env.packages.get(&scopes[0])
         {
             return p.types.get(leaf).cloned().or_else(|| {
@@ -3322,6 +3341,7 @@ impl<'a> Ck<'a> {
                             self.call_func = saved_cf;
                             return;
                         }
+                        self.read_packages.set(true);
                         let scope = self.env.packages.get(pkg);
                         match scope.and_then(|p| p.subs.get(&member.name)) {
                             Some(Some(sig)) => {
@@ -3357,7 +3377,23 @@ impl<'a> Ck<'a> {
                 self.walk_value(rvalue, true);
                 self.check_assign(lvalue, rvalue);
             }
-            ExprKind::Unary { operand, .. } => self.walk_value(operand, true),
+            ExprKind::Unary { op, operand } => {
+                // §6.19.4: an enum variable shall not have `++`/`--` applied
+                // without first casting or operating in an integral type.
+                if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) && let Ty::Enum { name, .. } = self.ty_of(operand)
+                {
+                    self.report(
+                        operand.span,
+                        format!(
+                            "increment/decrement operator cannot be applied to enum variable of type '{name}' (IEEE 1800-2023 §6.19.4)"
+                        ),
+                    );
+                }
+                self.walk_value(operand, true);
+            }
             ExprKind::Binary { left, right, .. } => {
                 self.walk_value(left, true);
                 self.walk_value(right, true);
@@ -4545,6 +4581,14 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Unary { op, operand } => {
                 let ot = self.ty_of(operand);
+                if matches!(op, UnaryOp::LogNot) && matches!(ot, Ty::Event) {
+                    out.push((
+                        operand.span,
+                        "an event cannot be used as an operand of '!' \
+                         (IEEE 1800-2023 §6.17, §11.4.7)"
+                            .into(),
+                    ));
+                }
                 if matches!(ot, Ty::Unpacked { .. }) {
                     out.push((
                         e.span,
@@ -4564,6 +4608,30 @@ impl<'a> Ck<'a> {
             }
             ExprKind::Binary { op, left, right } => {
                 let (lt, rt) = (self.ty_of(left), self.ty_of(right));
+                if matches!(
+                    op,
+                    BinaryOp::LogAnd
+                        | BinaryOp::LogOr
+                        | BinaryOp::LogImplies
+                        | BinaryOp::LogEquiv
+                ) {
+                    if matches!(lt, Ty::Event) {
+                        out.push((
+                            left.span,
+                            "an event cannot be used as an operand of a logical operator \
+                             (IEEE 1800-2023 §6.17, §11.4.7)"
+                                .into(),
+                        ));
+                    }
+                    if matches!(rt, Ty::Event) {
+                        out.push((
+                            right.span,
+                            "an event cannot be used as an operand of a logical operator \
+                             (IEEE 1800-2023 §6.17, §11.4.7)"
+                                .into(),
+                        ));
+                    }
+                }
                 if matches!(
                     op,
                     BinaryOp::Eq
@@ -5183,6 +5251,7 @@ impl<'a> Ck<'a> {
         for it in &c.items {
             match it {
                 ClassItem::Typedef(td) => self.declare_typedef(td),
+                ClassItem::Nettype(nt) => self.declare_nettype(nt),
                 ClassItem::Parameter(pd) => self.declare_param(pd),
                 ClassItem::Import(imp) => self.declare_import(imp),
                 _ => {}
@@ -5723,7 +5792,8 @@ pub(crate) fn check_with_selection(
         ck.pop()
     };
     let mut packages: HashMap<String, Scope> = HashMap::default();
-    for _pass in 0..2 {
+    let mut need_second_pass: HashSet<&str> = HashSet::default();
+    {
         let mut next: HashMap<String, Scope> = HashMap::default();
         for d in defs {
             if let SourceDefinition::Package(p) = d {
@@ -5737,15 +5807,51 @@ pub(crate) fn check_with_selection(
                 let mut ck = Ck::new(env, elab, &p.name.name);
                 ck.push();
                 declare_package_items(&mut ck, &p.items);
+                if ck.read_packages.get() {
+                    need_second_pass.insert(p.name.name.as_str());
+                }
                 next.insert(p.name.name.clone(), ck.pop());
             }
         }
         packages = next;
     }
+    if !need_second_pass.is_empty() {
+        let mut updated: Vec<(String, Scope)> = Vec::with_capacity(need_second_pass.len());
+        for d in defs {
+            if let SourceDefinition::Package(p) = d
+                && need_second_pass.contains(p.name.name.as_str())
+            {
+                let env = Env {
+                    class_names: &class_names,
+                    packages: &packages,
+                    unit: Some(&unit),
+                    classes: &no_classes,
+                    pkg_members: &pkg_members,
+                };
+                let mut ck = Ck::new(env, elab, &p.name.name);
+                ck.push();
+                declare_package_items(&mut ck, &p.items);
+                updated.push((p.name.name.clone(), ck.pop()));
+            }
+        }
+        for (name, scope) in updated {
+            packages.insert(name, scope);
+        }
+    }
 
     // Phase 2: class declarations, resolved in the scope that declares them.
     let mut classes: HashMap<String, Option<Rc<ClassInfo>>> = HashMap::default();
-    {
+    if !class_names.is_empty() {
+        fn items_have_class(items: &[ModuleItem]) -> bool {
+            items.iter().any(|it| match it {
+                ModuleItem::ClassDeclaration(_) => true,
+                ModuleItem::GenerateRegion(g) => items_have_class(&g.items),
+                ModuleItem::GenerateIf(g) => g.branches.iter().any(|(_, i)| items_have_class(i)),
+                ModuleItem::GenerateFor(g) => items_have_class(&g.items),
+                ModuleItem::GenerateCase(g) => g.arms.iter().any(|a| items_have_class(&a.items)),
+                _ => false,
+            })
+        }
         let env = || Env {
             class_names: &class_names,
             packages: &packages,
@@ -5757,6 +5863,9 @@ pub(crate) fn check_with_selection(
         for d in defs {
             match d {
                 SourceDefinition::Module(m) => {
+                    if !items_have_class(&m.items) {
+                        continue;
+                    }
                     let mut ck = Ck::new(env(), elab, &m.name.name);
                     ck.push();
                     for p in &m.params {
@@ -5766,6 +5875,9 @@ pub(crate) fn check_with_selection(
                     class_infos_items(&mut ck, &m.items, &mut found);
                 }
                 SourceDefinition::Interface(m) => {
+                    if !items_have_class(&m.items) {
+                        continue;
+                    }
                     let mut ck = Ck::new(env(), elab, &m.name.name);
                     ck.push();
                     for p in &m.params {
@@ -5775,6 +5887,9 @@ pub(crate) fn check_with_selection(
                     class_infos_items(&mut ck, &m.items, &mut found);
                 }
                 SourceDefinition::Program(m) => {
+                    if !items_have_class(&m.items) {
+                        continue;
+                    }
                     let mut ck = Ck::new(env(), elab, &m.name.name);
                     ck.push();
                     for p in &m.params {
@@ -5784,9 +5899,17 @@ pub(crate) fn check_with_selection(
                     class_infos_items(&mut ck, &m.items, &mut found);
                 }
                 SourceDefinition::Package(p) => {
+                    if !p.items.iter().any(|it| matches!(it, PackageItem::Class(_))) {
+                        continue;
+                    }
                     let mut ck = Ck::new(env(), elab, &p.name.name);
-                    ck.push();
-                    declare_package_items(&mut ck, &p.items);
+                    let has_imports = p.items.iter().any(|it| matches!(it, PackageItem::Import(_)));
+                    if !has_imports && let Some(ps) = packages.get(&p.name.name) {
+                        ck.stack.push(Layer::Shared(ps));
+                    } else {
+                        ck.push();
+                        declare_package_items(&mut ck, &p.items);
+                    }
                     for it in &p.items {
                         if let PackageItem::Class(c) = it {
                             let first = found.len();
@@ -5981,6 +6104,7 @@ fn declare_package_items(ck: &mut Ck<'_>, items: &[PackageItem]) {
     for it in items {
         match it {
             PackageItem::Typedef(td) => ck.declare_typedef(td),
+            PackageItem::Nettype(nt) => ck.declare_nettype(nt),
             PackageItem::Parameter(pd) => ck.declare_param(pd),
             PackageItem::Import(imp) => ck.declare_import(imp),
             PackageItem::Data(d) => {
