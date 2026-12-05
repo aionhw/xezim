@@ -323,7 +323,7 @@ impl Simulator {
             // and the local stayed null.
             if produced.is_none() && !self.module.classes.contains_key(cn) {
                 if let (Some(kind), Some(call_args)) =
-                    (Self::container_base(cn), is_new.as_ref())
+                    (self.builtin_container_kind(cn), is_new.as_ref())
                 {
                     let handle = self.alloc_builtin_container(kind, call_args);
                     produced = Some(Value::from_u64(handle as u64, 32));

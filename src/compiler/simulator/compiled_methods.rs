@@ -5171,7 +5171,10 @@ impl Simulator {
         ) {
             return None;
         }
-        if self.mailboxes.contains_key(&handle) || self.semaphores.contains_key(&handle) {
+        if self.mailboxes.contains_key(&handle)
+            || self.semaphores.contains_key(&handle)
+            || self.weak_references.contains_key(&handle)
+        {
             return None;
         }
         // §8.25 ctor-time binding: while `new` of this handle runs, calls on
@@ -5627,6 +5630,7 @@ impl Simulator {
             )
             || self.mailboxes.contains_key(&handle)
             || self.semaphores.contains_key(&handle)
+            || self.weak_references.contains_key(&handle)
             || Self::proc_handle_to_pid(handle as u64).is_some()
         {
             return false;
@@ -5940,13 +5944,15 @@ impl Simulator {
     }
 
     /// Strip parameterization/whitespace from a declared type string and
-    /// return "mailbox"/"semaphore" if that is the base type, else None.
-    /// `"mailbox #(REQ)"`, `"mailbox#(T)"`, `"mailbox"` -> Some("mailbox").
+    /// return "mailbox"/"semaphore"/"weak_reference" if that is the base type,
+    /// else None. `"mailbox #(REQ)"`, `"std::weak_reference#(T)"` -> Some(...).
     pub(super) fn container_base(t: &str) -> Option<&'static str> {
+        let t = t.strip_prefix("std::").unwrap_or(t);
         let base = t.split(['#', ' ', '(']).next().unwrap_or("").trim();
         match base {
             "mailbox" => Some("mailbox"),
             "semaphore" => Some("semaphore"),
+            "weak_reference" => Some("weak_reference"),
             _ => None,
         }
     }
@@ -6447,20 +6453,17 @@ impl Simulator {
         })
     }
 
-    /// True when `expr`'s DECLARED type is a mailbox, whatever its current
-    /// value is. Used to tell "null mailbox" apart from "not a mailbox at
-    /// all": only the former is a fault worth reporting, and a wrong guess
-    /// would abort a run over an ordinary user method named `get`.
-    /// Deliberately conservative — an undeterminable type answers false.
-    pub(super) fn is_declared_mailbox(&self, expr: &Expression) -> bool {
-        // §6.18: a typedef of a mailbox type is one too.
-        let says_mailbox = |t: &str| self.builtin_container_kind(t) == Some("mailbox");
+    /// True when `expr`'s DECLARED type is the given built-in class (`"mailbox"`,
+    /// `"semaphore"`, `"weak_reference"`), whatever its current value is.
+    pub(super) fn is_declared_builtin_container(&self, expr: &Expression, kind: &str) -> bool {
+        // §6.18: a typedef of a built-in class type is one too.
+        let matches_kind = |t: &str| self.builtin_container_kind(t) == Some(kind);
         if let ExprKind::Ident(hier) = &expr.kind {
             let name = self.resolve_hier_name(hier);
             if self
                 .var_container_types
                 .get(&*name)
-                .is_some_and(|k| says_mailbox(k))
+                .is_some_and(|k| matches_kind(k))
             {
                 return true;
             }
@@ -6477,7 +6480,7 @@ impl Simulator {
                             DataType::TypeReference { name, .. } => Some(name.name.name.clone()),
                             _ => None,
                         })
-                        .is_some_and(|t| says_mailbox(&t))
+                        .is_some_and(|t| matches_kind(&t))
                     {
                         return true;
                     }
@@ -6485,7 +6488,15 @@ impl Simulator {
             }
         }
         self.get_expr_type_name(expr)
-            .is_some_and(|t| says_mailbox(&t))
+            .is_some_and(|t| matches_kind(&t))
+    }
+
+    pub(super) fn is_declared_mailbox(&self, expr: &Expression) -> bool {
+        self.is_declared_builtin_container(expr, "mailbox")
+    }
+
+    pub(super) fn is_declared_weak_reference(&self, expr: &Expression) -> bool {
+        self.is_declared_builtin_container(expr, "weak_reference")
     }
 
     /// Element class of a bare module-scoped / package-scoped unpacked

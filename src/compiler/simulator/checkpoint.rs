@@ -60,7 +60,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.3–§8.12: ClassInstance serializes slotted fields and per-object collections directly.
 // §23.6 (#1745): FormalMetaParts::struct_members saves a procedure's ordered struct-member names.
 // §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2c";
+// §8.30: Simulator::weak_references, ::weak_ref_by_referent, ::weak_ref_ids, ::next_weak_ref_id.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2d";
 
 #[derive(Default)]
 struct Session {
@@ -1594,6 +1595,7 @@ checkpoint_state!(
     next_event_obj_id,
     next_pid,
     next_sync_wake,
+    next_weak_ref_id,
     nonstatic_scope_reported,
     nonvirtual_target_cache,
     null_call_reported,
@@ -1839,6 +1841,9 @@ checkpoint_state!(
     warned_assoc_index,
     warned_delay_spikes,
     warned_system_tasks,
+    weak_ref_by_referent,
+    weak_ref_ids,
+    weak_references,
     widths,
     module.array_elem_class,
     module.arrays,

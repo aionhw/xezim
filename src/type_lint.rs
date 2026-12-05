@@ -735,6 +735,25 @@ impl<'a> Ck<'a> {
                 span,
             } => {
                 let n = name.name.name.as_str();
+                if n == "weak_reference"
+                    && (name.scopes.is_empty()
+                        || (name.scopes.len() == 1 && name.scopes[0].name.name == "std"))
+                {
+                    self.check_weak_reference_type_args(*span, type_args);
+                    let ty = if type_args.is_empty() {
+                        Ty::Class("weak_reference".into())
+                    } else {
+                        Ty::Class(
+                            format!("weak_reference{SPEC_TAG}{}>", self.spec_sig(type_args))
+                                .into(),
+                        )
+                    };
+                    return if dimensions.is_empty() {
+                        ty
+                    } else {
+                        self.resolve_packed_dims_on_ref(n, &ty, dimensions, *span)
+                    };
+                }
                 let lookup = if name.has_scope() {
                     let mut path: Vec<String> =
                         name.scopes.iter().map(|s| s.name.name.clone()).collect();
@@ -1564,6 +1583,75 @@ impl<'a> Ck<'a> {
     /// §6.20.2/§8.3/§8.25: a type actual must denote a declared type, and a
     /// non-parameterized class (including one with only class-body `parameter`
     /// localparams) cannot be overridden with `#(...)`.
+    /// §8.30.1: `std::weak_reference#(type T)` requires `T` to be a class type.
+    fn check_weak_reference_type_args(&mut self, span: Span, args: &[Expression]) {
+        if args.is_empty() {
+            if self.seen.insert(span.start as usize) {
+                self.report(
+                    span,
+                    "weak_reference requires a class type parameter (IEEE 1800-2023 §8.30.1)"
+                        .to_string(),
+                );
+            }
+            return;
+        }
+        if args.len() != 1 {
+            if self.seen.insert(args[1].span.start as usize) {
+                self.report(
+                    args[1].span,
+                    "weak_reference takes exactly one type parameter (IEEE 1800-2023 §8.30.1)"
+                        .to_string(),
+                );
+            }
+            return;
+        }
+        let actual = match &args[0].kind {
+            ExprKind::NamedArg {
+                expr: Some(value), ..
+            } => value.as_ref(),
+            ExprKind::NamedArg { .. } => return,
+            _ => &args[0],
+        };
+        self.check_type_actual(actual);
+        let bad = match &actual.kind {
+            ExprKind::TypeLiteral(dt) => match dt.as_ref() {
+                DataType::TypeReference { name, .. } => {
+                    let leaf = &name.name.name;
+                    if name.scopes.is_empty() && self.enclosing_type_param(leaf) {
+                        false
+                    } else if leaf.starts_with("virtual ") {
+                        true
+                    } else {
+                        let resolved = self.resolve(dt);
+                        !matches!(resolved, Ty::Class(_) | Ty::Unknown)
+                    }
+                }
+                _ => true,
+            },
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                let leaf = &h.path[0].name.name;
+                if self.enclosing_type_param(leaf) {
+                    false
+                } else {
+                    self.is_definite_nonclass_type(leaf) || leaf.starts_with("virtual ")
+                }
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                let names: Vec<String> = h.path.iter().map(|s| s.name.name.clone()).collect();
+                self.scoped_type(&names)
+                    .is_some_and(|t| !matches!(t, Ty::Class(_) | Ty::Unknown))
+            }
+            _ => true,
+        };
+        if bad && self.seen.insert(actual.span.start as usize) {
+            self.report(
+                actual.span,
+                "type parameter T of std::weak_reference#(T) must be a class type (IEEE 1800-2023 §8.30.1)"
+                    .to_string(),
+            );
+        }
+    }
+
     fn check_class_type_args(&mut self, name: &str, args: &[Expression], reject_nonparam: bool) {
         if args.is_empty() {
             // §8.25: a bare `D` with a REQUIRED header parameter (no default,
@@ -1936,6 +2024,7 @@ impl<'a> Ck<'a> {
                         | "mailbox"
                         | "semaphore"
                         | "process"
+                        | "weak_reference"
                 )
                 && self.lookup_type(n).is_none()
                 && !self.env.class_names.contains_key(n)
@@ -2064,6 +2153,9 @@ impl<'a> Ck<'a> {
         ];
         if BUILTIN.contains(&member) {
             return false;
+        }
+        if class_base(class) == "weak_reference" {
+            return !matches!(member, "get" | "clear" | "get_id");
         }
         let Some(chain) = self.chain(class) else {
             return false;
@@ -2435,7 +2527,31 @@ impl<'a> Ck<'a> {
     /// member of the class of handle `h`.
     fn check_struct_members(&mut self, e: &Expression) {
         let mut missing: Vec<(String, Option<Rc<str>>, Span)> = Vec::new();
+        let mut wr_specs: Vec<(Span, String)> = Vec::new();
         visit_expr(e, &mut |x| {
+            if let ExprKind::Specialization {
+                base,
+                type_args_text,
+                ..
+            } = &x.kind
+            {
+                let is_wr = match &base.kind {
+                    ExprKind::Ident(h) => {
+                        (h.path.len() == 1 && h.path[0].name.name == "weak_reference")
+                            || (h.path.len() == 2
+                                && h.path[0].name.name == "std"
+                                && h.path[1].name.name == "weak_reference")
+                    }
+                    ExprKind::MemberAccess { expr, member } => {
+                        member.name == "weak_reference"
+                            && matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "std")
+                    }
+                    _ => false,
+                };
+                if is_wr {
+                    wr_specs.push((x.span, type_args_text.trim().to_string()));
+                }
+            }
             if self.check_parenthesized_field(x) {
                 return;
             }
@@ -2490,6 +2606,22 @@ impl<'a> Ck<'a> {
                 t = self.member_ty(t, &m.name);
             }
         });
+        for (span, arg) in wr_specs {
+            let nonclass = !self.enclosing_type_param(&arg)
+                && (self.is_definite_nonclass_type(&arg)
+                    || arg.starts_with("virtual ")
+                    || arg
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit() || c == '\''));
+            if nonclass && self.seen.insert(span.start as usize) {
+                self.report(
+                    span,
+                    "type parameter T of std::weak_reference#(T) must be a class type (IEEE 1800-2023 §8.30.1)"
+                        .to_string(),
+                );
+            }
+        }
         for (m, class, span) in missing {
             let msg = match class {
                 Some(c) => format!(

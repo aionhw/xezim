@@ -2669,11 +2669,12 @@ fn is_builtin_type(n: &str) -> bool {
             | "enum"
             | "struct"
             | "union"
-            // §15.3, §15.4, §9.7: the built-in classes of package `std`,
+            // §15.3, §15.4, §9.7, §8.30: the built-in classes of package `std`,
             // visible in every scope.
             | "process"
             | "mailbox"
             | "semaphore"
+            | "weak_reference"
             | "supply0"
             | "supply1"
     )
@@ -4609,6 +4610,7 @@ fn reserved_type_arg_name(n: &str) -> bool {
             | "mailbox"
             | "semaphore"
             | "process"
+            | "weak_reference"
             | "rand"
             | "randc"
             | "void"

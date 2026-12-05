@@ -5236,6 +5236,10 @@ impl Simulator {
         {
             return None;
         }
+        if let Some(kind) = self.builtin_container_kind(prefix) {
+            let h = self.alloc_builtin_container(kind, args);
+            return Some(Value::from_u64(h as u64, 32));
+        }
         let (cls, spec) = self.resolve_class_scope_prefix(prefix)?;
         let class_def = self.module.classes.get(&cls).cloned()?;
         let saved = self.current_spec.clone();
@@ -5273,9 +5277,16 @@ impl Simulator {
         }
         // Type-parameter used as a class name: `Tregistry::get()`.
 
+        if mname == "get_id" && self.builtin_container_kind(name) == Some("weak_reference") {
+            return Some(self.weak_ref_get_id(args.first()));
+        }
         // Resolve the type param to a concrete class/specialization
         // from the active spec before dispatching.
         if let Some(resolved) = self.resolve_type_param_binding(name) {
+            if mname == "get_id" && self.builtin_container_kind(&resolved) == Some("weak_reference")
+            {
+                return Some(self.weak_ref_get_id(args.first()));
+            }
             if let Some((base, sig)) = self.extract_spec_from_string(&resolved) {
                 self.ensure_spec_statics(&base, &sig);
                 let saved = self.current_spec.take();

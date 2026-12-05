@@ -1261,7 +1261,28 @@ impl Simulator {
             prop_vif_bindings
         );
         let mut affected_event_ids = HashSet::default();
+        let mut cleared_weak_refs = false;
         for &owner in dead_list {
+            // §8.30: if a weak_reference instance itself is swept, unlink it from its referent.
+            if let Some(referent) = self.weak_references.remove(&owner)
+                && referent != 0
+                && let Some(list) = self.weak_ref_by_referent.get_mut(&referent)
+            {
+                list.retain(|&h| h != owner);
+                if list.is_empty() {
+                    self.weak_ref_by_referent.remove(&referent);
+                }
+            }
+            // §8.29 / §8.30: if a referent object is swept, clear all weak_references pointing to it.
+            if let Some(wr_handles) = self.weak_ref_by_referent.remove(&owner) {
+                for wr_h in wr_handles {
+                    if let Some(slot) = self.weak_references.get_mut(&wr_h) {
+                        *slot = 0;
+                        cleared_weak_refs = true;
+                    }
+                }
+            }
+            self.weak_ref_ids.remove(&owner);
             self.virtual_iface_bindings.remove_owner(owner, |_, _| {});
             self.randc_used.remove_owner(owner, |_, _| {});
             self.randc_pending.remove_owner(owner, |_, _| {});
@@ -1285,6 +1306,9 @@ impl Simulator {
             }
         }
         self.heap.release_empty_pages(dead_list);
+        if cleared_weak_refs && !self.condition_waiters.is_empty() {
+            self.promote_true_ungated_waiters();
+        }
         released
     }
 }

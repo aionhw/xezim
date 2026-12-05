@@ -2128,6 +2128,14 @@ pub struct Simulator {
     dist_decks: heap_gc::ClassSlotMap<Vec<(u64, Vec<usize>, usize)>>,
     /// Built-in semaphores (handle -> current count)
     semaphores: HashMap<usize, i64>,
+    /// §8.30: Built-in `std::weak_reference#(T)` instances (wr_handle -> referent_handle; 0 = cleared/null).
+    weak_references: HashMap<usize, usize>,
+    /// §8.30: Reverse index from referent_handle -> weak_reference instance handles.
+    weak_ref_by_referent: HashMap<usize, Vec<usize>>,
+    /// §8.30.5: Per-referent deterministic unique nonzero `longint` id (referent_handle -> id).
+    weak_ref_ids: HashMap<usize, i64>,
+    /// §8.30.5: Monotonic counter for `weak_ref_ids` (starts at 1).
+    next_weak_ref_id: i64,
     /// Covergroup instance heap (index 0 is null).
     cg_heap: Vec<Option<CovergroupInstance>>,
     /// Running tallies for every distinct `assert`/`assume`/`cover` source

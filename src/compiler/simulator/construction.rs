@@ -4313,6 +4313,27 @@ impl Simulator {
             return r;
         }
 
+        // Built-in weak_reference#(T) methods (§8.30)
+        if self.weak_references.contains_key(&handle) {
+            match method_name {
+                "get" => return self.weak_ref_get(handle),
+                "clear" => {
+                    self.weak_ref_clear(handle);
+                    return Value::zero(32);
+                }
+                "get_id" => return self.weak_ref_get_id(args.first()),
+                _ => {}
+            }
+        }
+        if handle == 0
+            && method_name == "get_id"
+            && call_static_class
+                .as_deref()
+                .is_some_and(|c| self.builtin_container_kind(c) == Some("weak_reference"))
+        {
+            return self.weak_ref_get_id(args.first());
+        }
+
         // Built-in mailbox / semaphore methods
         if self.mailboxes.contains_key(&handle) {
             match method_name {

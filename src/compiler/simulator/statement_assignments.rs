@@ -2917,26 +2917,11 @@ impl Simulator {
                 // with nothing behind it, so every put vanished.
                 // Allocate here, before the class walk.
                 if let Some(kind) = self.lvalue_container_kind(lvalue) {
-                    let handle = self.heap.len();
-                    self.heap.push(Some(Box::new(ClassInstance::shell(
-                        kind.to_string(),
-                        self.active_instance_scope(),
-                    ))));
                     let cargs: &[Expression] = match &rvalue.kind {
                         ExprKind::Call { args, .. } => args,
                         _ => &[],
                     };
-                    if kind == "semaphore" {
-                        let n = cargs
-                            .first()
-                            .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
-                            .unwrap_or(0);
-                        self.semaphores.insert(handle, n);
-                    } else {
-                        self.mailboxes
-                            .insert(handle, std::collections::VecDeque::new());
-                        self.record_mailbox_bound(handle, cargs);
-                    }
+                    let handle = self.alloc_builtin_container(kind, cargs);
                     self.assign_value(lvalue, &Value::from_u64(handle as u64, 32));
                     self.settle_after_proc_write();
                     return;
@@ -4838,27 +4823,8 @@ impl Simulator {
                             .unwrap_or(tn)
                     });
                     if let Some(tname) = type_name {
-                        if tname == "semaphore" {
-                            let handle = self.heap.len();
-                            self.heap.push(Some(Box::new(ClassInstance::shell(
-                                tname.clone(),
-                                self.active_instance_scope(),
-                            ))));
-                            let initial_count = args
-                                .first()
-                                .map(|a| self.eval_expr(a).to_u64().unwrap_or(0) as i64)
-                                .unwrap_or(0);
-                            self.semaphores.insert(handle, initial_count);
-                            Value::from_u64(handle as u64, 32)
-                        } else if tname == "mailbox" {
-                            let handle = self.heap.len();
-                            self.heap.push(Some(Box::new(ClassInstance::shell(
-                                tname.clone(),
-                                self.active_instance_scope(),
-                            ))));
-                            self.mailboxes
-                                .insert(handle, std::collections::VecDeque::new());
-                            self.record_mailbox_bound(handle, args);
+                        if matches!(tname.as_str(), "semaphore" | "mailbox" | "weak_reference") {
+                            let handle = self.alloc_builtin_container(&tname, args);
                             Value::from_u64(handle as u64, 32)
                         } else if let Some(class_def) = self.module.classes.get(&tname).cloned() {
                             let lname_opt = if let ExprKind::Ident(lh) = &lvalue.kind {

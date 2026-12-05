@@ -1532,6 +1532,17 @@ impl Simulator {
                     let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                     return Value::from_u64(h, 64);
                 }
+                // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)` /
+                // `std::weak_reference#(T)::get_id(obj)` / `wr_t::get_id(obj)`.
+                let is_weak_ref_get_id = mname == "get_id"
+                    && (name == "weak_reference"
+                        || (hier.path.len() == 2
+                            && hier.path[0].name.name == "std"
+                            && hier.path[1].name.name == "weak_reference")
+                        || self.builtin_container_kind(name.as_ref()) == Some("weak_reference"));
+                if is_weak_ref_get_id {
+                    return self.weak_ref_get_id(args.first());
+                }
                 // Static method call: `ClassName::method(args)`. The LHS
                 // names a class and is not a variable holding a handle.
                 if hier.path.len() == 1
@@ -1545,6 +1556,21 @@ impl Simulator {
                     if let Some(v) = self.exec_class_scope_static_call(name.as_ref(), mname, args) {
                         return v;
                     }
+                }
+            }
+
+            // IEEE 1800-2023 §8.30.5: `std::weak_reference::get_id(obj)` via
+            // nested MemberAccess `{ expr: MemberAccess { Ident("std"), "weak_reference" }, member: "get_id" }`,
+            // or `wr.get_id(obj)` on a `weak_reference`-typed variable (even if null).
+            if mname == "get_id" {
+                let is_std_wr = matches!(
+                    &expr.kind,
+                    ExprKind::MemberAccess { expr: pkg, member: cls }
+                        if cls.name == "weak_reference"
+                            && matches!(&pkg.kind, ExprKind::Ident(ph) if ph.path.len() == 1 && ph.path[0].name.name == "std")
+                );
+                if is_std_wr || self.is_declared_weak_reference(expr) {
+                    return self.weak_ref_get_id(args.first());
                 }
             }
 
@@ -1654,6 +1680,8 @@ impl Simulator {
                         // BLOCKING: simplified
                         return Value::zero(32);
                     }
+                } else if self.weak_references.contains_key(&handle) {
+                    return self.weak_ref_get(handle);
                 }
                 // Not a mailbox/semaphore: if the receiver is a class instance
                 // whose class defines a user `get` method (e.g. `queue#(T)::
@@ -2281,6 +2309,27 @@ impl Simulator {
             {
                 let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                 return Value::from_u64(h, 64);
+            }
+
+            // IEEE 1800-2023 §8.30.5: `weak_reference#(T)::get_id(obj)`,
+            // `std::weak_reference#(T)::get_id(obj)`, `wr_t::get_id(obj)`, or
+            // `wr.get_id(obj)` (even when `wr == null`).
+            if len >= 2 && path[len - 1].name.name == "get_id" {
+                let is_static_wr = (len == 2
+                    && (path[0].name.name == "weak_reference"
+                        || self.builtin_container_kind(&path[0].name.name)
+                            == Some("weak_reference")))
+                    || (len == 3
+                        && path[0].name.name == "std"
+                        && path[1].name.name == "weak_reference");
+                if is_static_wr {
+                    return self.weak_ref_get_id(args.first());
+                }
+                let head = hier_prefix(hier);
+                let recv = Expression::new(ExprKind::Ident(head), func.span);
+                if self.is_declared_weak_reference(&recv) {
+                    return self.weak_ref_get_id(args.first());
+                }
             }
 
             // `std::randomize(vars)` where the scope qualifier flattened into
@@ -3069,7 +3118,15 @@ impl Simulator {
                 if hier.path.len() >= 3
                     && matches!(
                         method_name.as_str(),
-                        "num" | "put" | "get" | "peek" | "try_put" | "try_get" | "try_peek"
+                        "num"
+                            | "put"
+                            | "get"
+                            | "peek"
+                            | "try_put"
+                            | "try_get"
+                            | "try_peek"
+                            | "clear"
+                            | "get_id"
                     )
                 {
                     let head = hier_prefix(hier);
@@ -3077,7 +3134,8 @@ impl Simulator {
                     let handle = self.eval_expr(&recv).to_u64().unwrap_or(0) as usize;
                     if handle != 0
                         && (self.mailboxes.contains_key(&handle)
-                            || self.semaphores.contains_key(&handle))
+                            || self.semaphores.contains_key(&handle)
+                            || self.weak_references.contains_key(&handle))
                     {
                         return self.exec_method_call(handle, method_name, args);
                     }
