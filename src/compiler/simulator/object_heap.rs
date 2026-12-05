@@ -16,6 +16,11 @@ pub(super) struct ObjectHeap {
     len: usize,
     /// What a read of a dropped page's slot refers to. Never written.
     empty: Slot,
+    /// Recycled handle indexes (LIFO). A handle is pushed here when its
+    /// object is released by the class-heap sweep; the next allocation
+    /// reuses it, so `len` stays bounded by the peak live-object count
+    /// instead of growing with every object ever allocated.
+    free: Vec<usize>,
 }
 
 impl Default for ObjectHeap {
@@ -24,6 +29,7 @@ impl Default for ObjectHeap {
             pages: Vec::new(),
             len: 0,
             empty: None,
+            free: Vec::new(),
         }
     }
 }
@@ -57,15 +63,45 @@ impl ObjectHeap {
         page.get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)))
     }
 
-    pub(super) fn push(&mut self, slot: Slot) {
-        if self.len % PAGE == 0 {
+    /// Reserve the next handle without placing an object yet. Reuses a
+    /// recycled handle from the free-list when one is available, else grows
+    /// `len`. Callers that register handle-keyed state before the object
+    /// streams in use this up front, then `place` the object at the end.
+    pub(super) fn reserve(&mut self) -> usize {
+        match self.free.pop() {
+            Some(handle) => handle,
+            None => {
+                let handle = self.len;
+                if self.len % PAGE == 0 {
+                    self.pages.push(None);
+                }
+                self.len += 1;
+                handle
+            }
+        }
+    }
+
+    /// Write `slot` into a handle previously returned by `reserve()` (or any
+    /// in-range empty handle). Materializes the containing page on demand.
+    pub(super) fn place(&mut self, handle: usize, slot: Slot) {
+        debug_assert!(handle < self.len || handle == self.len);
+        if handle >= self.len {
+            self.len = handle + 1;
+        }
+        while self.pages.len() <= handle / PAGE {
             self.pages.push(None);
         }
-        // An empty slot needs no page.
         if slot.is_some() {
-            Self::page_mut(&mut self.pages[self.len / PAGE])[self.len % PAGE] = slot;
+            Self::page_mut(&mut self.pages[handle / PAGE])[handle % PAGE] = slot;
         }
-        self.len += 1;
+    }
+
+    /// Append `slot` and return its handle. Equivalent to `reserve` + `place`;
+    /// prefer this when nothing is registered between the two.
+    pub(super) fn push(&mut self, slot: Slot) -> usize {
+        let handle = self.reserve();
+        self.place(handle, slot);
+        handle
     }
 
     /// Every slot in handle order, the empty ones included.
@@ -74,6 +110,20 @@ impl ObjectHeap {
             Some(page) => &page[handle % PAGE],
             None => &self.empty,
         })
+    }
+
+    /// Handles dropped by the sweep are returned here so the next allocation
+    /// reuses them instead of growing `len`. A pushed handle is always empty.
+    pub(super) fn reclaim(&mut self, handle: usize) {
+        debug_assert!(handle < self.len);
+        debug_assert!(self.get(handle).is_some_and(Option::is_none));
+        self.free.push(handle);
+    }
+
+    /// How many handles were recycled into the free-list.
+    #[cfg(test)]
+    pub(super) fn free_len(&self) -> usize {
+        self.free.len()
     }
 
     /// Drop the pages of `handles` that hold no object any more. Call after
@@ -134,6 +184,14 @@ impl<'de> serde::Deserialize<'de> for ObjectHeap {
         let mut heap = Self::default();
         for slot in slots {
             heap.push(slot);
+        }
+        // Rebuild the free-list from the empty slots. The wire format is the
+        // unchanged sequence of slots, so this stays backward compatible.
+        // Skip handle 0: it is the null sentinel and never recycled.
+        for handle in 1..heap.len {
+            if heap[handle].is_none() {
+                heap.free.push(handle);
+            }
         }
         Ok(heap)
     }
@@ -209,5 +267,52 @@ mod tests {
             bincode::serde::encode_to_vec(&back, config).unwrap(),
             bytes
         );
+    }
+
+    #[test]
+    fn handle_low_watermark_recycles_handles_and_bounds_len() {
+        let mut heap = ObjectHeap::default();
+        heap.push(None); // handle 0 = null sentinel, never recycled.
+        // Allocate a handful of objects.
+        let first: Vec<usize> = (0..8).map(|_| heap.push(object("a"))).collect();
+        assert_eq!(first, (1..=8).collect::<Vec<_>>());
+        assert_eq!(heap.len(), 9);
+        // Sweep some (simulate a dead_list pass), recycling the handles.
+        for &h in &[first[1], first[3], first[6]] {
+            assert!(heap.get_mut(h).and_then(Option::take).is_some());
+            heap.reclaim(h);
+        }
+        assert_eq!(heap.free_len(), 3);
+        assert_eq!(heap.len(), 9); // len does not retreat; free-list holds the gap.
+        // Reuse respects the sentinel: handle 0 is never handed out.
+        let recycled: Vec<usize> = (0..3).map(|_| heap.push(object("b"))).collect();
+        assert_eq!(recycled, vec![first[6], first[3], first[1]]); // LIFO pop.
+        assert_eq!(heap.len(), 9);
+        // The recycled slots hold the new objects at their old index.
+        assert!(heap[first[6]].as_ref().is_some_and(|o| o.class_name == "b"));
+        assert_eq!(heap.iter().filter(|s| s.is_some()).count(), 8 + 3 - 3);
+        // Exhausting the free-list grows len again from the watermark.
+        heap.push(object("c"));
+        assert_eq!(heap.len(), 10);
+    }
+
+    #[test]
+    fn reserve_place_streams_state_between_reservation_and_placement() {
+        let mut heap = ObjectHeap::default();
+        heap.push(None);
+        let h = heap.reserve();
+        assert_eq!(h, 1);
+        assert_eq!(heap.len(), 2);
+        // The reserved slot is empty until placed.
+        assert!(heap.get(h).is_some_and(Option::is_none));
+        heap.place(h, object("streamed"));
+        assert!(heap[h].as_ref().is_some_and(|o| o.class_name == "streamed"));
+        // reclaim + reserve reuse keeps place/read consistent.
+        assert!(heap.get_mut(h).and_then(Option::take).is_some());
+        heap.reclaim(h);
+        let h2 = heap.reserve();
+        assert_eq!(h2, h);
+        heap.place(h2, object("again"));
+        assert!(heap[h2].as_ref().is_some_and(|o| o.class_name == "again"));
     }
 }

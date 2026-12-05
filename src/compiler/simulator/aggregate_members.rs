@@ -240,10 +240,9 @@ impl Simulator {
             .split_once("::")
             .and_then(|(head, _)| head.split_once('#'))
             .map(|(b, sig)| (b.to_string(), sig.to_string()));
-        let h = self.heap.len();
         let mut inst = ClassInstance::shell(decl, String::new());
         inst.set_spec(spec);
-        self.heap.push(Some(Box::new(inst)));
+        let h = self.heap.push(Some(Box::new(inst)));
         self.seed_class_struct_cells(h, prop, &su);
         class_metadata!(self.static_struct_holders, insert(key, h));
         Some(h)

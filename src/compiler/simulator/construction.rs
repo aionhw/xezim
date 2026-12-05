@@ -182,8 +182,7 @@ impl Simulator {
             _ => return Value::zero(32),
         };
         let class_name = src_inst.class_name.to_string();
-        let new_handle = self.heap.len();
-        self.heap.push(Some(src_inst));
+        let new_handle = self.heap.push(Some(src_inst));
         // Walk the class hierarchy to clone instance-scoped collections.
         let mut classes = Vec::new();
         let mut cur = Some(class_name);
@@ -3002,7 +3001,7 @@ impl Simulator {
             .as_deref()
             .or(spec_entry.as_deref())
             .unwrap_or(class_def);
-        let handle = self.heap.len();
+        let handle = self.heap.reserve();
         // §8.25: map the specialization's `#(...)` args onto the leaf
         // class's parameters BY NAME (type and value params interleave in
         // `param_order`), so value-parameter overrides land on the right
@@ -3860,7 +3859,7 @@ impl Simulator {
         if caller_spec.is_some() && instance.spec().is_none() {
             instance.set_spec(computed_spec.clone());
         }
-        self.heap.push(Some(Box::new(instance)));
+        self.heap.place(handle, Some(Box::new(instance)));
         // §8.25 / §6.20.2: the ELEMENT width of a fixed-array or queue member
         // follows this specialization too (`bit [W-1:0] a[2]`, `T q[$]`).
         // The per-instance storage registered above used the class table's

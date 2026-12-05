@@ -462,11 +462,7 @@ impl Simulator {
         // at every time advance.
         self.class_gc_live_signals = self.signals.len();
         self.class_gc_coll_elems = 0;
-        let objects: Vec<usize> = self
-            .class_gc_survivors
-            .iter()
-            .copied()
-            .chain(self.class_gc_scan_from.max(1)..self.heap.len())
+        let objects: Vec<usize> = (1..self.heap.len())
             .filter(|&h| self.heap[h].is_some())
             .collect();
         // No object, nothing to release: skip the trace of every root.
@@ -476,7 +472,6 @@ impl Simulator {
         let Ok(marked) = self.class_heap_mark() else {
             return;
         };
-        self.class_gc_scan_from = self.heap.len();
         let (live, dead_list): (Vec<usize>, Vec<usize>) =
             objects.into_iter().partition(|&h| marked.get(h));
         let released = self.release_class_storage(&dead_list);
@@ -1260,6 +1255,18 @@ impl Simulator {
             pending_class_initializers,
             prop_vif_bindings
         );
+        // Registries keyed by `(class handle, name)`: prune the swept handles
+        // so a recycled handle never inherits a dead object's randc counter / dist
+        // state (it is stored by handle, not by name, and is otherwise persistent).
+        if !self.randc_wide.is_empty() {
+            self.randc_wide.retain(|&(h, _), _| !dead_handle(h));
+        }
+        if !self.randc_wide_pending.is_empty() {
+            self.randc_wide_pending.retain(|&(h, _), _| !dead_handle(h));
+        }
+        if !self.dist_picked_once.is_empty() {
+            self.dist_picked_once.retain(|&(h, _)| !dead_handle(h));
+        }
         let mut affected_event_ids = HashSet::default();
         let mut cleared_weak_refs = false;
         for &owner in dead_list {
@@ -1303,6 +1310,7 @@ impl Simulator {
         for &handle in dead_list {
             if self.heap.get_mut(handle).and_then(Option::take).is_some() {
                 released += 1;
+                self.heap.reclaim(handle);
             }
         }
         self.heap.release_empty_pages(dead_list);

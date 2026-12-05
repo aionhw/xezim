@@ -55,8 +55,7 @@ impl Simulator {
     /// (§8.30, §15.3, §15.4) on the class heap and register its state;
     /// `args` are the constructor arguments.
     pub(super) fn alloc_builtin_container(&mut self, kind: &str, args: &[Expression]) -> usize {
-        let handle = self.heap.len();
-        self.heap.push(Some(Box::new(ClassInstance::shell(
+        let handle = self.heap.push(Some(Box::new(ClassInstance::shell(
             kind.to_string(),
             self.active_instance_scope(),
         ))));

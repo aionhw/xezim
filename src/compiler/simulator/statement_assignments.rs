@@ -4878,8 +4878,7 @@ impl Simulator {
                                 // `new`, which for initialization routines
                                 // (`id_actions = new();`) recurses
                                 // new -> initialize -> new … forever.
-                                let h = self.heap.len();
-                                self.heap.push(Some(Box::new(ClassInstance::shell(
+                                let h = self.heap.push(Some(Box::new(ClassInstance::shell(
                                     tname.clone(),
                                     self.active_instance_scope(),
                                 ))));
@@ -4902,8 +4901,7 @@ impl Simulator {
                             // `new()` generically — it re-binds to the
                             // enclosing class's constructor and
                             // recurses.
-                            let h = self.heap.len();
-                            self.heap.push(Some(Box::new(ClassInstance::shell(
+                            let h = self.heap.push(Some(Box::new(ClassInstance::shell(
                                 String::new(),
                                 self.active_instance_scope(),
                             ))));
