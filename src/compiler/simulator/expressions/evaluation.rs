@@ -3751,10 +3751,10 @@ impl Simulator {
                     {
                         return ev;
                     }
-                    // §7.9.11: a `default:` the array was assigned.
-                    if !self.class_assoc_defaults.is_empty()
-                        && let Some(v) = self.class_assoc_defaults.get(&an)
-                    {
+                    // §7.9.11: a `default:` the array was assigned (rides
+                    // the AssociTable's evaluated_default, never a global
+                    // `class_assoc_defaults` key).
+                    if let Some(v) = self.assoc_default_val(&an) {
                         return v.clone();
                     }
                     // §7.8.6: a missing key reads the element type's default

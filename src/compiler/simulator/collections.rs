@@ -214,6 +214,77 @@ impl Simulator {
             return Some(Value::from_f64(0.0));
         }
         let Some(dt) = self.assoc_elem_decl_type(name) else {
+            // §7.8.2: a collection MEMBER OF A STRUCT class property
+            // (`<h>#st.v[k]`, `st.v` of `S { int v[][string]; }`) is not a
+            // direct class property, so `assoc_elem_decl_type` cannot resolve
+            // it. Walk the dotted struct sub-path (`st` property of type `S`
+            // → its collection member `v`) to the element type and compute
+            // the default exactly like the direct-property case so an absent
+            // key reads the element type's default (x for a 4-state int, 0
+            // for a 2-state one).
+            if let Some((handle, rel)) = self.parse_owned_class_rel(name)
+                && rel.contains('.')
+                && let Some((root, tail)) = rel.split_once('.')
+            {
+                // `tail` is the dotted path `v[0]`; the struct-typed root
+                // property `root` resolves via the class hierarchy (the leaf
+                // row index on the final member, if any, is an index, not a
+                // further struct member).
+                let mut su = self
+                    .class_member_coll_type(&format!("{handle}#{root}"))
+                    .and_then(|d| self.unpacked_struct_of(d));
+                for seg in tail.split('.') {
+                    let seg_base = seg.split('[').next().unwrap_or(seg);
+                    let Some(cur_su) = su else {
+                        return None;
+                    };
+                    let Some((leaf_dt, dims)) = Self::struct_member_decl(&cur_su, seg_base)
+                    else {
+                        return None;
+                    };
+                    if seg == tail.split('.').last().unwrap()
+                        || Self::coll_kind_of(&dims).is_some()
+                    {
+                        // The final member (or a nested collection member):
+                        // `leaf_dt` is the element type.
+                        let r = self.resolve_dt_ref(&leaf_dt);
+                        let four_state = match r {
+                            DataType::IntegerVector { kind, .. } => !matches!(kind, IVT::Bit),
+                            DataType::IntegerAtom { kind, .. } => {
+                                matches!(kind, IAT::Integer | IAT::Time)
+                            }
+                            _ => !super::elaborate::is_type_two_state_resolved(
+                                r,
+                                &self.module.typedef_types,
+                            ),
+                        };
+                        let w = self
+                            .assoc_elem_width(name)
+                            .or_else(|| self.width_get(name))
+                            .unwrap_or_else(|| {
+                                super::elaborate::resolve_type_width(
+                                    &leaf_dt,
+                                    Some(&self.module.parameters),
+                                    Some(&self.module.typedefs),
+                                )
+                            })
+                            .max(1);
+                        let mut v = if four_state {
+                            Value::new(w)
+                        } else {
+                            Value::zero(w)
+                        };
+                        v.is_signed = super::elaborate::is_type_signed_resolved(
+                            &leaf_dt,
+                            &self.module.typedef_types,
+                        );
+                        return Some(v);
+                    }
+                    // A plain (non-collection) member: descend into its
+                    // struct to keep resolving the dotted tail.
+                    su = self.unpacked_struct_of(&leaf_dt);
+                }
+            }
             if let Some((w, signed, two_state)) = self.integral_queue_elem(name) {
                 let mut v = if two_state {
                     Value::zero(w.max(1))
@@ -2761,6 +2832,22 @@ impl Simulator {
         if let Some(&iw) = self.module.assoc_index_widths.get(name) {
             return Some(iw);
         }
+        // A per-instance collection routed onto the object's `extra` map
+        // (a struct-member associative member, or an element ROW of a
+        // dynamic-of-assoc member `{h}#st.d[i]`): its key width rides
+        // `ExtraCollection::assoc_index_width` instead of the global
+        // `assoc_index_widths` table.
+        if name.contains('#')
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+            && let Some(&iw) = self
+                .heap
+                .get(handle)
+                .and_then(Option::as_deref)
+                .and_then(|i| i.extra_coll(rel))
+                .and_then(|ec| ec.assoc_index_width.as_ref())
+        {
+            return Some(iw);
+        }
         // A BARE STATIC collection name (`imap`, no `#`) of the CURRENT class
         // context (non-parameterized class, so `spec_static_coll_key` leaves
         // the bare name). Resolve the class via `class_context_stack` and read
@@ -3890,6 +3977,9 @@ impl Simulator {
         if let Some((h, slot, ..)) = self.parse_class_seq_slot(obj_name) {
             return self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
         }
+        if let Some((h, rel, ..)) = self.parse_class_extra_seq(obj_name) {
+            return self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64);
+        }
         let raw = if let Some(v) = self.sig_get(&Self::name_with_suffix(obj_name, ".size")) {
             v.to_u64().unwrap_or(0)
         } else if self.has_dynamic_array(obj_name) {
@@ -3931,6 +4021,9 @@ impl Simulator {
             return Some(max);
         }
         if let Some((_, _, _, max, _, _)) = self.parse_class_seq_slot(name) {
+            return max;
+        }
+        if let Some((_, _, _, max, _, _)) = self.parse_class_extra_seq(name) {
             return max;
         }
         if !name.ends_with(']') {
@@ -4018,6 +4111,24 @@ impl Simulator {
                 } else {
                     let target = size as usize;
                     let seq = inst.seq_coll_or_default(slot);
+                    if seq.len() > target {
+                        seq.truncate(target);
+                    } else if seq.len() < target {
+                        seq.resize(target, Value::zero(elem_width.max(1)));
+                    }
+                }
+            }
+            return;
+        }
+        if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj_name) {
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                if size == 0 {
+                    if let Some(seq) = inst.extra_seq_coll_mut(rel) {
+                        seq.clear();
+                    }
+                } else {
+                    let target = size as usize;
+                    let seq = inst.extra_seq_coll_or_default(rel);
                     if seq.len() > target {
                         seq.truncate(target);
                     } else if seq.len() < target {

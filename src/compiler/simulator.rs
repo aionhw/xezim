@@ -1841,6 +1841,11 @@ pub struct Simulator {
     class_gc_runs: usize,
     #[serde(skip)]
     class_metadata_keys: heap_gc::ClassMetadataKeys,
+    /// Set once any class instance holds a struct/aggregate-nested collection
+    /// in its per-object `extra` map. Cheap guard for the `parse_class_extra_coll`
+    /// fast path so class-only designs with no nested collections pay one
+    /// boolean test. Serialized so the fast path stays correct after restore.
+    has_extra_class_colls: bool,
     /// LRM §25.8 virtual-interface bindings.
     /// Key: `(class_instance_handle, property_name)`.
     /// Value: `(bound_iface_inst_name, modport_opt)`. The modport is

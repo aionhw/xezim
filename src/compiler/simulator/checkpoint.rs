@@ -909,7 +909,7 @@ impl Simulator {
                     (
                         i.class_name.to_string(),
                         i.fields.len(),
-                        i.collections.as_deref().map(Vec::len),
+                        i.collections.as_deref().map(|c| c.slots.len()),
                     )
                 })
             else {
@@ -933,7 +933,7 @@ impl Simulator {
             let tpl = self.inst_template(&chain);
             if tpl.property_seed_keys.is_none()
                 && fields_len == tpl.layout.keys.len()
-                && colls_len.is_none_or(|n| n == tpl.layout.coll_slots.len())
+                && colls_len.is_none_or(|n| n == 0 || n == tpl.layout.coll_slots.len())
                 && let Some(Some(inst)) = self.heap.get_mut(handle)
             {
                 inst.layout = Some(std::rc::Rc::clone(&tpl.layout));
@@ -1541,6 +1541,7 @@ checkpoint_state!(
     growth_trace_next,
     has_method_cache,
     has_coll_rows,
+    has_extra_class_colls,
     has_modclass,
     heap,
     hint_key_scratch,

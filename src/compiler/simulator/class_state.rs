@@ -404,6 +404,59 @@ pub(super) enum ObjectCollection {
     },
 }
 
+/// Metadata for one collection nested at a struct/aggregate path (or an
+/// unslotted top-level collection) inside a class instance, keyed on the
+/// per-instance relative path (e.g. `st.a`, `st.in.q`, `aa[k].q`). The
+/// instance-relative (not `{h}#...`) scoping lets the whole subtree die with
+/// the object instead of polluting the global metadata tables.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ExtraCollection {
+    pub(super) data: ObjectCollection,
+    /// The collection kind of the struct/aggregate member, `None` until
+    /// registered (mirrors `register_coll_name`).
+    pub(super) kind: Option<StructCollKind>,
+    /// Element width in bits (mirrors `module.assoc_elem_widths` / `module.arrays`).
+    pub(super) elem_width: u32,
+    /// Associative member keyed by string (`[]` vs `[string]` assoc index).
+    pub(super) string_key: bool,
+    /// Associative member keyed by a class type (so GC traces the keys).
+    pub(super) key_is_class: bool,
+    /// Queue bound (`[$:k]`), evaluated capacity, for a queue struct member
+    /// (mirrors `module.queue_max_sizes`).
+    pub(super) max_size: Option<u32>,
+    /// Whether the Sequence values are signed (mirrors `signed_class_colls`).
+    pub(super) is_signed: bool,
+    /// True when the 1-D sequence owns only its length, not its element cells:
+    /// multi-dim / unpacked-struct-element collections (`d[][string]`, `S q[$]`)
+    /// keep `{h}#d[0]` / `{h}#q[0].f` element rows global so dynamic row
+    /// resize/delete can find them.
+    pub(super) rows_external: bool,
+    /// True on a `rows_external` DYNAMIC parent whose element rows are each an
+    /// associative array (`int d[][key]`): the rows `d[i]` are stored as
+    /// per-object Assoc collections in the same `extra` map keyed `d[i]`, so no
+    /// `{h}#d[i]` key reaches the global metadata tables. GC drops the whole
+    /// `extra` map with the object.
+    pub(super) rows_assoc: bool,
+    /// Assoc key width `(bits, is_signed)` cached on the parent (and copied to
+    /// each row) so `assoc_index_width_for` never needs `module.assoc_index_widths`.
+    pub(super) assoc_index_width: Option<(u32, bool)>,
+    /// Declared element type of the collection (mirrors `module.var_decl_types`),
+    /// stored per-object for struct-member collections so dynamic-of-assoc
+    /// resize (`dynamic_assoc_decl` re-derivation of row width/key) resolves
+    /// without landing an owned `{h}#...` key in the global `var_decl_types`.
+    pub(super) elem_dt: Option<crate::ast::types::DataType>,
+}
+
+/// Per-instance collection storage: the dense `u16`-slotted top-level members
+/// plus any struct/aggregate-nested collections. Splitting the fast slotted
+/// path from the sparse extra map keeps `new()` free and slotted access a
+/// single deref.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassCollections {
+    pub(super) slots: Vec<ObjectCollection>,
+    pub(super) extra: std::collections::HashMap<String, ExtraCollection>,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: ClassName,
@@ -421,11 +474,12 @@ pub(super) struct ClassInstance {
     /// `properties`. Serialized directly in checkpoints; `layout` is reattached
     /// on restore.
     pub(super) fields: Box<[Value]>,
-    /// Lazily allocated per-object storage for slotted collection members
-    /// (`ClassLayout::coll_slots`). Thin 8-byte pointer keeps `ClassInstance`
-    /// within a single 64-byte cache line and costs zero heap allocations on
-    /// `new()` until a collection is written.
-    pub(super) collections: Option<Box<Vec<ObjectCollection>>>,
+    /// Lazily allocated per-object storage for collection members
+    /// (`ClassLayout::coll_slots` slotted members plus struct/aggregate-nested
+    /// collections). Thin 8-byte pointer keeps `ClassInstance` within a single
+    /// 64-byte cache line and costs zero heap allocations on `new()` until a
+    /// collection is written.
+    pub(super) collections: Option<Box<ClassCollections>>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -847,7 +901,7 @@ pub(super) struct PropSnapshot {
     class: Option<Rc<ClassLayout>>,
     fields: Box<[Value]>,
     properties: Option<Box<PropMap>>,
-    collections: Option<Box<Vec<ObjectCollection>>>,
+    collections: Option<Box<ClassCollections>>,
 }
 
 impl ClassInstance {
@@ -883,12 +937,12 @@ impl ClassInstance {
 
     #[inline]
     pub(super) fn coll_at(&self, slot: u16) -> Option<&ObjectCollection> {
-        self.collections.as_deref()?.get(slot as usize)
+        self.collections.as_deref()?.slots.get(slot as usize)
     }
 
     #[inline]
     pub(super) fn coll_at_mut(&mut self, slot: u16) -> Option<&mut ObjectCollection> {
-        self.collections.as_deref_mut()?.get_mut(slot as usize)
+        self.collections.as_deref_mut()?.slots.get_mut(slot as usize)
     }
 
     #[inline]
@@ -899,11 +953,133 @@ impl ClassInstance {
             .map_or(slot as usize + 1, |l| l.coll_slots.len().max(slot as usize + 1));
         let colls = self
             .collections
-            .get_or_insert_with(|| Box::new(vec![ObjectCollection::Empty; n]));
-        if colls.len() < n {
-            colls.resize_with(n, Default::default);
+            .get_or_insert_with(|| Box::new(ClassCollections::default()));
+        if colls.slots.len() < n {
+            colls.slots.resize_with(n, Default::default);
         }
-        &mut colls[slot as usize]
+        &mut colls.slots[slot as usize]
+    }
+
+    #[inline]
+    pub(super) fn extra_coll(&self, rel: &str) -> Option<&ExtraCollection> {
+        self.collections.as_deref()?.extra.get(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_coll_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
+        self.collections.as_deref_mut()?.extra.get_mut(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
+        if !self.collections.as_deref().is_some_and(|c| c.extra.contains_key(rel)) {
+            // Lazy materialization of an element ROW of a per-object
+            // dynamic-of-assoc parent (`st.d[0]` under `st.d` with
+            // `rows_external && rows_assoc`): inherit the parent's assoc key
+            // metadata so GC key tracing and assoc index widths resolve for the
+            // row without the global class-metadata tables.
+            let seed: Option<(u32, bool, bool, Option<(u32, bool)>)> =
+                match Self::dyn_assoc_parent_rel(rel).and_then(|parent| self.extra_coll(parent)) {
+                    Some(p) if p.rows_external && p.rows_assoc => Some((
+                        p.elem_width,
+                        p.string_key,
+                        p.key_is_class,
+                        p.assoc_index_width,
+                    )),
+                    _ => None,
+                };
+            let (elem_width, string_key, key_is_class, assoc_index_width) = match seed {
+                Some(s) => s,
+                None => (0, false, false, None),
+            };
+            let row = self
+                .collections
+                .get_or_insert_with(|| Box::new(ClassCollections::default()))
+                .extra
+                .entry(rel.to_string())
+                .or_default();
+            if row.elem_width == 0 {
+                row.elem_width = elem_width;
+            }
+            row.string_key = string_key;
+            row.key_is_class = key_is_class;
+            row.assoc_index_width = assoc_index_width;
+            row.kind = Some(StructCollKind::Assoc);
+            row
+        } else {
+            self.collections
+                .as_deref_mut()
+                .expect("just checked")
+                .extra
+                .get_mut(rel)
+                .expect("present")
+        }
+    }
+
+    /// Instance-relative parent of a row path (`st.d[0]` -> `st.d`) when the
+    /// bracket contents are a bare unsigned integer index.
+    fn dyn_assoc_parent_rel(rel: &str) -> Option<&str> {
+        let rel = rel.strip_suffix(']')?;
+        let open = rel.rfind('[')?;
+        let idx = &rel[open + 1..];
+        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(&rel[..open])
+    }
+    
+    #[inline]
+    pub(super) fn extra_colls(&self) -> &std::collections::HashMap<String, ExtraCollection> {
+        static EMPTY: std::sync::OnceLock<std::collections::HashMap<String, ExtraCollection>> =
+            std::sync::OnceLock::new();
+        self.collections
+            .as_ref()
+            .map_or(EMPTY.get_or_init(std::collections::HashMap::new), |c| &c.extra)
+    }
+
+    /// Drop the per-object `extra` entries satisfying `pred` (used to reset
+    /// discarded dynamic-of-assoc element rows on shrink).
+    pub(super) fn extra_retain(&mut self, pred: impl Fn(&str) -> bool) {
+        if let Some(c) = self.collections.as_deref_mut() {
+            c.extra.retain(|k, _| !pred(k));
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll(&self, rel: &str) -> Option<&VecDeque<Value>> {
+        let ec = self.extra_coll(rel)?;
+        if let ObjectCollection::Seq(q) = &ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_mut(&mut self, rel: &str) -> Option<&mut VecDeque<Value>> {
+        let ec = self.extra_coll_mut(rel)?;
+        if let ObjectCollection::Seq(q) = &mut ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_or_default(&mut self, rel: &str) -> &mut VecDeque<Value> {
+        let ec = self.extra_collection_mut_or_insert(rel);
+        if !matches!(ec.data, ObjectCollection::Seq(_)) {
+            ec.data = ObjectCollection::Seq(VecDeque::new());
+        }
+        match &mut ec.data {
+            ObjectCollection::Seq(q) => q,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_len(&self, rel: &str) -> usize {
+        self.extra_seq_coll(rel).map_or(0, VecDeque::len)
     }
 
     #[inline]
@@ -1510,7 +1686,7 @@ pub(super) enum PackedHop {
 /// carries an unsized `[]`, queue `[$]` or associative `[k]` dimension.
 /// (Distinct from the rand-collection [`CollKind`]: this one separates the
 /// queue and dynamic registrations.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum StructCollKind {
     Dynamic,
     Queue,
