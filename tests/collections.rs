@@ -448,3 +448,5 @@ mod dynamic_row_input_foreach;
 
 #[path = "collections/compiled_dyn_elem_store.rs"]
 mod compiled_dyn_elem_store;
+#[path = "collections/collection_stream.rs"]
+mod collection_stream;
