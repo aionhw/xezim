@@ -170,3 +170,52 @@ endmodule
     assert_eq!(s(&sim, "r2"), "next-value");
     assert_eq!(s(&sim, "r3"), "");
 }
+
+/// §8.25 / §8.30: a string-typed member whose type is a CLASS TYPE PARAMETER
+/// (`class resource #(type T); T val;` bound to `string`). The compiled
+/// `function T read()` returns the member; the return type is `T`, so the
+/// compiled result cell was sized to the bare-`T` default width (32) and
+/// `return val;` truncated a multi-byte string to its trailing 4 bytes
+/// (`abcdefgh` -> `efgh`). A type-parameter result bound to `string` must be
+/// a width-0 passthrough (like the `real` case) so the bytes round-trip.
+#[test]
+fn type_param_string_member_roundtrips_any_length() {
+    if !gate_on() {
+        return;
+    }
+    let src = r#"
+class resource #(type T = int);
+  protected T val;
+  function void write1(T t);
+    val = t;
+  endfunction
+  function T read();
+    return val;
+  endfunction
+endclass
+module top;
+  string r1, r2, r3, r4, r5;
+  initial begin
+    resource#(string) r;
+    r = new;
+    r.write1("a");
+    r1 = r.read();
+    r.write1("abcde");
+    r2 = r.read();
+    r.write1("abcdefghijklmnopqrstuvwxyz");
+    r3 = r.read();
+    r.write1("");
+    r4 = r.read();
+    r.write1("0123456789abcdef0123456789abcdef");
+    r5 = r.read();
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100).expect("simulation should run");
+    assert_eq!(s(&sim, "r1"), "a");
+    assert_eq!(s(&sim, "r2"), "abcde");
+    assert_eq!(s(&sim, "r3"), "abcdefghijklmnopqrstuvwxyz");
+    assert_eq!(s(&sim, "r4"), "");
+    assert_eq!(s(&sim, "r5"), "0123456789abcdef0123456789abcdef");
+}
+

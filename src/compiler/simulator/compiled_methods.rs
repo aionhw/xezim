@@ -534,6 +534,39 @@ impl Simulator {
             cur = cd.extends.clone();
         }
         false
+
+    /// §8.25: whether a function's return type is a class TYPE parameter of
+    /// `cname` whose binding on the active specialization is `string`. A
+    /// type parameter bound to a string is a width-0 passthrough (like a
+    /// real or a class handle): its value is a byte vector whose carried
+    /// width is the string length, and clamping it to the bare `T` default
+    /// width (32) would truncate a compiled `return` to the trailing bytes
+    /// (the `resource#(string)::read() -> ell//o` loss).
+    pub(super) fn param_result_is_string(&self, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return false;
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() || !name.scopes.is_empty() {
+            return false;
+        }
+        let tn = name.name.name.as_str();
+        let base = cname.split('#').next().unwrap_or(cname);
+        let Some(cd) = self.module.classes.get(base) else {
+            return false;
+        };
+        if !cd.type_param_names.iter().any(|t| t == tn) {
+            return false;
+        }
+        let Some(binding) = self.resolve_type_param_binding(tn) else {
+            return false;
+        };
+        self.bound_type_name_is_string(binding.trim(), cd)
     }
 
     /// class-perf: does `dt` (a TypeReference, possibly through a typedef
@@ -2512,10 +2545,14 @@ impl Simulator {
         };
         // Effective result width: instance-resolved for param-bounded packed
         // returns, else the static width from the plan. A type parameter bound
-        // to a real is a width-0 passthrough (see `param_result_is_real`) —
-        // resolving the bare `T` through module typedefs would otherwise yield
-        // an int width and the compiled return would truncate the real.
-        let result_width = if self.param_result_is_real(cname, &pre.return_type) {
+        // to a real or a string is a width-0 passthrough (see
+        // `param_result_is_real` / `param_result_is_string`) — resolving the
+        // bare `T` through module typedefs would otherwise yield an int width
+        // and the compiled return would truncate the real, or chop a
+        // multi-byte string to its trailing 4 bytes.
+        let result_width = if self.param_result_is_real(cname, &pre.return_type)
+            || self.param_result_is_string(cname, &pre.return_type)
+        {
             0
         } else if pre.param_able_result
             && let Some(w) = self.method_formal_param_width(handle, cname, &pre.return_type)
