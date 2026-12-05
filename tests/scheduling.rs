@@ -83,6 +83,10 @@ mod clocking_iff_samples_this_edge;
 mod clocking_task_context;
 #[path = "scheduling/comb_collection_element_sensitivity.rs"]
 mod comb_collection_element_sensitivity;
+#[path = "scheduling/comb_cycle_cut_order.rs"]
+mod comb_cycle_cut_order;
+#[path = "scheduling/comb_cycle_driver_before_reader.rs"]
+mod comb_cycle_driver_before_reader;
 #[path = "scheduling/comb_member_write_sensitivity.rs"]
 mod comb_member_write_sensitivity;
 #[path = "scheduling/comb_result_clobbered_by_process.rs"]
@@ -233,6 +237,9 @@ mod preprocessor_github_issues;
 mod procedural_loop_stall;
 #[path = "scheduling/process_block_local_shadowing.rs"]
 mod process_block_local_shadowing;
+
+#[path = "scheduling/generate_block_procedures_1651.rs"]
+mod generate_block_procedures_1651;
 #[path = "scheduling/pure_inline_loop_body.rs"]
 mod pure_inline_loop_body;
 #[path = "scheduling/randcase_blocking_branch.rs"]
@@ -594,6 +601,8 @@ mod review_intra_delay_array_items;
 mod time0_effect_entries_1314;
 #[path = "scheduling/sva_default_actuals_1309.rs"]
 mod sva_default_actuals_1309;
+#[path = "scheduling/sva_repetition_precedence_1692.rs"]
+mod sva_repetition_precedence_1692;
 #[path = "scheduling/indexed_member_event.rs"]
 mod indexed_member_event;
 
@@ -650,3 +659,10 @@ mod intra_delay_signed_exponent;
 
 #[path = "scheduling/delayed_generate_and_compound_lhs.rs"]
 mod delayed_generate_and_compound_lhs;
+
+#[path = "scheduling/suspended_task_local_name_1727.rs"]
+mod suspended_task_local_name_1727;
+#[path = "scheduling/scope_time_positions.rs"]
+mod scope_time_positions;
+#[path = "scheduling/sva_idle_guard_exactness.rs"]
+mod sva_idle_guard_exactness;

@@ -1059,30 +1059,20 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::AShr(dest, l, r));
                         }
                     }
-                    // LRM §11.4.3 power. There is no runtime Pow instruction;
-                    // every `**` seen in RTL has constant operands (`2**level`
-                    // after genvar substitution, `2**N` parameters), so fold
-                    // it to a constant here. Without this arm `**` hit the
-                    // catch-all `bail` below — which, for a `**` inside an
-                    // array-element LHS index like `mem[2**lvl-1+k]`, dropped
-                    // the whole continuous assign to the AST interpreter and
-                    // mis-evaluated the RHS. A genuinely non-constant `a**b`
-                    // still bails (rare; preserves prior behavior).
+                    // LRM §11.4.3 power. A constant `**` (`2**level` after
+                    // genvar substitution, `2**N` parameters) folds to a
+                    // constant here, so an index like `mem[2**lvl-1+k]` stays
+                    // static. The fold computes what the Pow insn below would
+                    // (`Value::power` on the widened base, Table 11-4); the
+                    // u32 fold it replaces read `0 ** -1` as 0 and `(-1) **
+                    // -3` as 1.
                     BinaryOp::Power => {
-                        // Fold `**` to a constant (no runtime Pow insn). Compute
-                        // the result in u64 and load it at the expression's
-                        // natural width: `eval_const_expr` truncates to u32 and
-                        // the old `from_u64(v, 32)` truncated again, so 2**N for
-                        // N>=32 collapsed to 0 (e.g. 2**51 -> 0). (pr2865563)
-                        if let (Some(base), Some(exp)) =
-                            (self.eval_const_expr(left), self.eval_const_expr(right))
+                        let lw = self.expr_max_width(left);
+                        let opw = sub_ctx.max(lw);
+                        if lw > 0
+                            && let Some(v) = self.fold_power(left, right, opw, left_unsigned)
                         {
-                            let mut result: u64 = 1;
-                            for _ in 0..(exp as u64).min(64) {
-                                result = result.wrapping_mul(base as u64);
-                            }
-                            let w = self.expr_max_width(expr).max(ctx_width).max(1);
-                            self.emit(Insn::LoadConst(dest, Box::new(Value::from_u64(result, w))));
+                            self.emit(Insn::LoadConst(dest, Box::new(v)));
                         } else {
                             // Non-constant base: a REAL Pow insn. The left
                             // operand is context-determined (§11.6.1) — a
@@ -1090,8 +1080,6 @@ impl<'a> BytecodeCompiler<'a> {
                             // to the operation width first; `a ** 2` in a
                             // 32-bit context computed at 8 bits (0x90) and
                             // then bailed the whole block to the interpreter.
-                            let lw = self.expr_max_width(left);
-                            let opw = sub_ctx.max(lw);
                             if lw > 0 && opw > 0 {
                                 self.emit(Insn::Resize(l, opw));
                             }

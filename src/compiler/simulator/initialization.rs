@@ -2106,6 +2106,14 @@ impl Simulator {
         for block in &mut module.always_blocks {
             Self::rename_instance_locals(&mut block.stmt, &block.scope);
         }
+        // §9.2.3: so are final procedures.
+        for block in &mut module.final_blocks {
+            Self::rename_instance_locals(&mut block.stmt, &block.scope);
+        }
+        // §24.3: a program's initial blocks are processes of its instance too.
+        for block in &mut module.program_initial_blocks {
+            Self::rename_instance_locals(&mut block.stmt, &block.scope);
+        }
         // Lazy always blocks (see `LazyAlways`) everywhere except where a
         // pass reads every always-block body before classification: code
         // coverage instruments them, and opt-in signal placement walks them.
@@ -2497,13 +2505,22 @@ impl Simulator {
                 DeferredAlways::Lazy { .. } => None,
             }));
             all_proc.extend(module.final_blocks.iter().map(|b| &b.stmt));
+            all_proc.extend(module.program_initial_blocks.iter().map(|b| &b.stmt));
             for st in all_proc.iter() {
                 for nm in frameless_locals(st) {
                     *per_proc_counts.entry(nm).or_insert(0) += 1;
                 }
             }
+            // §6.21, §13.3: the same holds for a local or formal of a task,
+            // which can sit suspended in another process with its type
+            // installed under the shared name (#1727).
+            let task_names = if per_proc_counts.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                Self::task_frame_names(&module, &|nm| per_proc_counts.contains_key(nm))
+            };
             for (nm, c) in per_proc_counts {
-                if c >= 2 || module_claims(&nm) {
+                if c >= 2 || module_claims(&nm) || task_names.contains(&nm) {
                     taken.insert(nm);
                 }
             }
@@ -2520,6 +2537,7 @@ impl Simulator {
                     DeferredAlways::Lazy { .. } => None,
                 }))
                 .chain(module.final_blocks.iter_mut().map(|b| &mut b.stmt))
+                .chain(module.program_initial_blocks.iter_mut().map(|b| &mut b.stmt))
             {
                 Self::rename_nested_shadowed(
                     b,
@@ -2571,6 +2589,15 @@ impl Simulator {
                     &format!("f{}", i),
                 ) {
                     fb.stmt = new_stmt;
+                }
+            }
+            for (i, pb) in module.program_initial_blocks.iter_mut().enumerate() {
+                if let Some(new_stmt) = super::elaborate::rename_process_shadowed_locals(
+                    &pb.stmt,
+                    &taken,
+                    &format!("r{}", i),
+                ) {
+                    pb.stmt = new_stmt;
                 }
             }
         }
@@ -4553,6 +4580,7 @@ impl Simulator {
             signal_signed: signal_signed_vec,
             signal_real: signal_real_vec,
             unpacked_struct_leaves: HashMap::default(),
+            string_member_names: HashMap::default(),
             unpacked_struct_sens: HashMap::default(),
             signal_two_state,
             signal_gate_driven,
@@ -4604,6 +4632,8 @@ impl Simulator {
             sva_preponed: HashMap::default(),
             sva_preponed_names: HashMap::default(),
             sva_preponed_slot: None,
+            sva_preponed_sites: 0,
+            sva_edge_counts: [0; 3],
             sva_owed: false,
             sva_abort_step: false,
             sva_post_nba_busy: false,
@@ -5148,6 +5178,7 @@ impl Simulator {
             struct_root_names_built: false,
             multidim_members: None,
             struct_capable_prop_names: std::cell::OnceCell::new(),
+            struct_typed_member_names: std::cell::OnceCell::new(),
             struct_coll_member_prop_names: std::cell::OnceCell::new(),
             indexed_coll_roots: std::cell::OnceCell::new(),
             indexed_coll_mask: std::cell::Cell::new(0),
@@ -5622,6 +5653,7 @@ impl Simulator {
             comb_eval_counts: Vec::new(),
             comb_eval_last_time: Vec::new(),
             prof_fallback_by_reason: HashMap::default(),
+            vm_store_index: Value::zero(32),
             prof_settle_dc_ns: 0,
             prof_settle_ca_ns: 0,
             prof_settle_ab_ns: 0,
@@ -5670,6 +5702,9 @@ impl Simulator {
             vpi_assert_on: false,
             vpi_cb_mask: 0,
             vpi_slot_started: u64::MAX,
+            vpi_puts: BTreeMap::new(),
+            vpi_put_targets: BTreeSet::new(),
+            vpi_put_seq: 0,
             stdout_unsynced: false,
             vpi_self_ptr: std::ptr::null_mut(),
             file_handles: HashMap::default(),
@@ -5727,6 +5762,7 @@ impl Simulator {
             comb_direct_eval: false,
         };
         sim.unpacked_struct_leaves = sim.build_unpacked_struct_leaves();
+        sim.string_member_names = sim.build_string_member_names();
         sim.has_coll_rows = !sim.module.coll_shapes.is_empty()
             || sim
                 .module

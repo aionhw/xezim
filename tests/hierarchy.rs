@@ -324,6 +324,10 @@ mod library_file_macros;
 mod library_file_shared_guarded_header;
 #[path = "hierarchy/library_file_latin1.rs"]
 mod library_file_latin1;
+#[path = "hierarchy/library_module_colliding_package_typedef.rs"]
+mod library_module_colliding_package_typedef;
+#[path = "hierarchy/library_unit_import_colliding_package.rs"]
+mod library_unit_import_colliding_package;
 #[path = "hierarchy/lrm_package_variable_scoping.rs"]
 mod lrm_package_variable_scoping;
 #[path = "hierarchy/lrm_audit_time0_port_event.rs"]
@@ -591,3 +595,5 @@ mod package_imports_in_instances_1530;
 mod identity_net_time0_update_1532;
 #[path = "hierarchy/struct_array_variable_ports.rs"]
 mod struct_array_variable_ports;
+#[path = "hierarchy/typedef_instance_scope.rs"]
+mod typedef_instance_scope;

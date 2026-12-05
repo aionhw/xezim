@@ -441,7 +441,18 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return Err("fb_inline_scope_name");
         }
-        self.fb_carry(&scan)
+        let locals = self.fb_carry(&scan)?;
+        // §6.21: a static local of a process block declared in the fragment
+        // would be created in the carried frame, afresh at every entry; the
+        // enclosing block then stays with the interpreter whole.
+        if !locals.is_empty()
+            && !self.method_mode
+            && self.inlining_stack.is_empty()
+            && declares_static(stmt)
+        {
+            return Err("fb_static_block_local");
+        }
+        Ok(locals)
     }
 
     /// §6.21, §13.3.1: does a static subroutine body, or any block nested in
@@ -475,58 +486,223 @@ impl<'a> BytecodeCompiler<'a> {
     /// §6.21: does a process block declare a static local whose value can
     /// carry from one activation to the next (see `static_local_carries`)?
     pub(super) fn block_has_carried_static(stmts: &[Statement], caller: Option<&Self>) -> bool {
-        stmts.iter().enumerate().any(|(i, s)| match &s.kind {
-            StatementKind::VarDecl {
+        !Self::carried_static_decls(stmts, caller).is_empty()
+    }
+
+    /// §6.21: the static locals a process block declares whose value can
+    /// carry from one activation to the next, in declaration order.
+    pub(super) fn carried_static_decls<'s>(
+        stmts: &'s [Statement],
+        caller: Option<&Self>,
+    ) -> Vec<&'s crate::ast::stmt::VarDeclarator> {
+        let mut out = Vec::new();
+        for (i, s) in stmts.iter().enumerate() {
+            let StatementKind::VarDecl {
                 lifetime,
                 declarators,
                 data_type,
-            } if !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) => {
-                // An initializer without an explicit `static` runs at every
-                // entry (see the interpreter's VarDecl).
-                let explicit = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
-                declarators.iter().any(|d| match &d.init {
-                    Some(_) => explicit,
-                    None => {
-                        let rest = &stmts[i + 1..];
-                        !caller.is_some_and(|c| c.first_call_copies_output(&d.name.name, rest))
-                            && Self::static_local_carries(&d.name.name, Some(data_type), rest)
-                    }
-                })
+            } = &s.kind
+            else {
+                continue;
+            };
+            if matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
+                continue;
             }
-            _ => false,
+            // An initializer without an explicit `static` runs at every
+            // entry (see the interpreter's VarDecl).
+            let explicit = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
+            out.extend(declarators.iter().filter(|d| match &d.init {
+                Some(_) => explicit,
+                None => {
+                    let rest = &stmts[i + 1..];
+                    !caller.is_some_and(|c| c.first_call_copies_output(&d.name.name, rest))
+                        && Self::static_local_carries(&d.name.name, Some(data_type), rest)
+                }
+            }));
+        }
+        out
+    }
+
+    /// §6.21: whether a block whose static locals `carried` carry from one
+    /// activation to the next can keep them in registers, seeded from each
+    /// variable's cell after its declaration and written back at the block's
+    /// end: plain values without an initializer, outside a process that
+    /// waits, never the target of a nonblocking assignment, in a block every
+    /// path of which ends at its end (no `return`, no `break` or `continue`
+    /// of an enclosing loop, no `disable` of an enclosing block).
+    pub(super) fn static_cells_fit(
+        &self,
+        stmts: &[Statement],
+        label: Option<&crate::ast::Identifier>,
+        carried: &[&crate::ast::stmt::VarDeclarator],
+    ) -> bool {
+        if self.allow_waits
+            || carried
+                .iter()
+                .any(|d| d.init.is_some() || !d.dimensions.is_empty())
+        {
+            return false;
+        }
+        /// The variable an assignment target writes.
+        fn root(e: &Expression, out: &mut Vec<String>) {
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    if let Some(seg) = h.path.first() {
+                        out.push(seg.name.name.clone());
+                    }
+                }
+                ExprKind::Index { expr, .. }
+                | ExprKind::RangeSelect { expr, .. }
+                | ExprKind::MemberAccess { expr, .. } => root(expr, out),
+                ExprKind::Concatenation(parts) => parts.iter().for_each(|p| root(p, out)),
+                _ => {}
+            }
+        }
+        /// Whether some path of `s` leaves the block other than at its end,
+        /// or a nonblocking assignment writes one of `carried`.
+        fn escapes(
+            s: &Statement,
+            in_loop: bool,
+            inside: &[String],
+            carried: &[&crate::ast::stmt::VarDeclarator],
+        ) -> bool {
+            match &s.kind {
+                StatementKind::Return(_) => return true,
+                StatementKind::Break | StatementKind::Continue => return !in_loop,
+                StatementKind::Disable(h) => {
+                    return h
+                        .path
+                        .last()
+                        .is_none_or(|seg| !inside.contains(&seg.name.name));
+                }
+                StatementKind::NonblockingAssign { lvalue, .. } => {
+                    let mut roots = Vec::new();
+                    root(lvalue, &mut roots);
+                    return roots
+                        .iter()
+                        .any(|r| carried.iter().any(|d| &d.name.name == r));
+                }
+                _ => {}
+            }
+            let in_loop = in_loop
+                || matches!(
+                    s.kind,
+                    StatementKind::For { .. }
+                        | StatementKind::Foreach { .. }
+                        | StatementKind::While { .. }
+                        | StatementKind::DoWhile { .. }
+                        | StatementKind::Repeat { .. }
+                        | StatementKind::Forever { .. }
+                );
+            let mut out = false;
+            let known = stmt_children(s, &mut |c| out |= escapes(c, in_loop, inside, carried));
+            out || !known
+        }
+        fn labels(s: &Statement, out: &mut Vec<String>) {
+            if let StatementKind::SeqBlock { name: Some(n), .. }
+            | StatementKind::ParBlock { name: Some(n), .. } = &s.kind
+            {
+                out.push(n.name.clone());
+            }
+            stmt_children(s, &mut |c| labels(c, out));
+        }
+        let mut inside: Vec<String> = label.map(|l| l.name.clone()).into_iter().collect();
+        for s in stmts {
+            labels(s, &mut inside);
+        }
+        if stmts.iter().any(|s| escapes(s, false, &inside, carried)) {
+            return false;
+        }
+        // A path through a block label (`blk.v`) reads the variable itself,
+        // which holds the value of the activation before until the block
+        // ends.
+        let scan = self.fb_scan_with(|sc| stmts.iter().for_each(|s| sc.stmt(s)));
+        !scan.names.iter().any(|(head, flags)| {
+            flags & super::fb_scan::HIER != 0
+                && (inside.iter().any(|l| {
+                    head == l
+                        || head
+                            .strip_suffix(l.as_str())
+                            .is_some_and(|p| p.ends_with('.'))
+                }) || carried.iter().any(|d| {
+                    d.name
+                        .name
+                        .strip_prefix(head.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+                }))
         })
+    }
+
+    /// The register a carried static local's compiled declaration bound,
+    /// with the declared default; None for a local not held in one plain
+    /// register (a string, real, class handle, array or collection).
+    pub(super) fn static_cell_reg(
+        &self,
+        name: &str,
+        dt: &crate::ast::types::DataType,
+    ) -> Option<(RegId, Value)> {
+        if self.local_var_is_real.contains(name)
+            || self.local_var_is_string.contains(name)
+            || self.local_array_regs.contains_key(name)
+            || self.local_coll_names.contains(name)
+            || self.method_handle_names.contains(name)
+        {
+            return None;
+        }
+        let &(reg, w) = self.local_var_regs.get(name)?;
+        Some((reg, self.type_default_value(dt, w)))
     }
 
     /// §13.5.1: a function copies its output back before the next statement.
     /// A whole local used solely as that output cannot carry an old value
     /// into the rest of the block. Only simple positional actuals prove it.
+    /// The block's other declarations, and calls of the same shape that do
+    /// not name the local, may come first.
     fn first_call_copies_output(&self, local: &str, rest: &[Statement]) -> bool {
-        let Some(Statement {
+        for s in rest {
+            match &s.kind {
+                StatementKind::VarDecl { declarators, .. }
+                    if declarators.iter().all(|d| d.init.is_none()) => {}
+                _ => match self.call_writes_output(local, s) {
+                    Some(written) => return written,
+                    None => continue,
+                },
+            }
+        }
+        false
+    }
+
+    /// For a void function call statement with simple positional actuals:
+    /// `Some(true)` when it copies an output back to `local`, `Some(false)`
+    /// when it otherwise names `local`, and `None` when it does not name it.
+    /// `Some(false)` for any other statement.
+    fn call_writes_output(&self, local: &str, s: &Statement) -> Option<bool> {
+        let Statement {
             kind: StatementKind::Expr(call),
             ..
-        }) = rest.first()
+        } = s
         else {
-            return false;
+            return Some(false);
         };
         let ExprKind::Call { func, args } = &call.kind else {
-            return false;
+            return Some(false);
         };
         let ExprKind::Ident(h) = &func.kind else {
-            return false;
+            return Some(false);
         };
         if h.root.is_some() || h.path.iter().any(|seg| !seg.selects.is_empty()) {
-            return false;
+            return Some(false);
         }
         let name = Self::hier_raw_name(h);
         let Some(fd) = self.functions.and_then(|f| f.get(&name)) else {
-            return false;
+            return Some(false);
         };
         if fd.ports.len() != args.len()
             || !matches!(fd.return_type, crate::ast::types::DataType::Void(_))
         {
-            return false;
+            return Some(false);
         }
-        let mut written = false;
+        let mut written = None;
         for (port, actual) in fd.ports.iter().zip(args) {
             match &actual.kind {
                 ExprKind::Ident(h)
@@ -534,13 +710,13 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     if h.path[0].name.name == local {
                         if port.direction != PortDirection::Output {
-                            return false;
+                            return Some(false);
                         }
-                        written = true;
+                        written = Some(true);
                     }
                 }
                 ExprKind::Number(_) => {}
-                _ => return false,
+                _ => return Some(false),
             }
         }
         written
@@ -910,4 +1086,67 @@ impl<'a> BytecodeCompiler<'a> {
         let mut cover = dt.and_then(Cover::of);
         seq(name, rest, cover.as_mut()) == Use::Read
     }
+}
+
+/// The statements directly inside `s`; false for a statement with a
+/// body this walk does not follow.
+fn stmt_children(s: &Statement, f: &mut dyn FnMut(&Statement)) -> bool {
+    match &s.kind {
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            stmts.iter().for_each(f)
+        }
+        StatementKind::If {
+            then_stmt,
+            else_stmt,
+            ..
+        } => {
+            f(then_stmt);
+            if let Some(e) = else_stmt {
+                f(e);
+            }
+        }
+        StatementKind::Case { items, .. } => items.iter().for_each(|it| f(&it.stmt)),
+        StatementKind::For { body, .. }
+        | StatementKind::Foreach { body, .. }
+        | StatementKind::While { body, .. }
+        | StatementKind::DoWhile { body, .. }
+        | StatementKind::Repeat { body, .. }
+        | StatementKind::Forever { body }
+        | StatementKind::TimingControl { stmt: body, .. }
+        | StatementKind::Wait { stmt: body, .. } => f(body),
+        // An immediate assertion runs its action in place.
+        StatementKind::Assertion(a) if !a.is_property && a.deferred.is_none() => {
+            a.action.iter().chain(&a.else_action).for_each(|x| f(x))
+        }
+        StatementKind::ForeachTail(_)
+        | StatementKind::ForeverTail { .. }
+        | StatementKind::RandCase { .. }
+        | StatementKind::Assertion(_)
+        | StatementKind::RsAction { .. }
+        | StatementKind::WaitOrder { .. } => return false,
+        _ => {}
+    }
+    true
+}
+
+/// §6.21: whether `s` declares, in a block at any depth, a variable that is
+/// not `automatic` (a static local of a process block); true for a body
+/// `stmt_children` does not follow.
+fn declares_static(s: &Statement) -> bool {
+    match &s.kind {
+        StatementKind::VarDecl { lifetime, .. } => {
+            return !matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic));
+        }
+        StatementKind::Assertion(a) => {
+            return a
+                .action
+                .iter()
+                .chain(&a.else_action)
+                .any(|x| declares_static(x));
+        }
+        _ => {}
+    }
+    let mut out = false;
+    let known = stmt_children(s, &mut |c| out |= declares_static(c));
+    out || !known
 }

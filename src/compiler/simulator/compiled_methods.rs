@@ -335,7 +335,18 @@ impl Simulator {
                 // This admission set is shared across specializations, so a
                 // type parameter that may carry a vif must keep the AST path.
                 let vif_capable = self.instance_prop_is_vif_capable(handle, cd, &cur, p);
-                if unpacked || vif_capable || !integral_or_handle {
+                // §7.2.2, §8.5: an unpacked struct named through a typedef
+                // (or a type parameter bound to one) is a TypeReference the
+                // arm above admits, but its members are separate cells only
+                // the interpreter gathers and spreads; one heap slot moved
+                // nothing on `dst = src;`.
+                let struct_typed = integral_or_handle
+                    && matches!(
+                        cd.property_types.get(p),
+                        Some(crate::ast::types::DataType::TypeReference { .. })
+                    )
+                    && self.prop_type_is_unpacked_struct(handle, cd, &cur, p);
+                if unpacked || vif_capable || !integral_or_handle || struct_typed {
                     bad.insert(p.clone());
                 }
             }
@@ -345,6 +356,68 @@ impl Simulator {
             }
         }
         bad
+    }
+
+    /// §7.2.2, §8.5: whether property `p` of `cd` (a class of `cur_class`'s
+    /// chain) is an unpacked struct, or a collection of them: its declared
+    /// type through the class's own typedefs, then the design's, and for a
+    /// type parameter the binding of the object `handle` (0: no object, the
+    /// parameter stays unknown and is not claimed).
+    pub(super) fn prop_type_is_unpacked_struct(
+        &self,
+        handle: usize,
+        cd: &xezim_core::elaborate::ElaboratedClass,
+        cur_class: &str,
+        p: &str,
+    ) -> bool {
+        let Some(dt) = self.class_prop_decl_type(cd, p) else {
+            return false;
+        };
+        let is_struct = |dt: &DataType| matches!(self.resolve_dt_ref(dt), DataType::Struct(su) if Self::spreads_member_wise(su));
+        if let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+            && dimensions.is_empty()
+            && !name.has_scope()
+            && cd.type_param_names.contains(&name.name.name)
+        {
+            if handle == 0 {
+                return false;
+            }
+            return self
+                .obj_type_param(handle, cur_class, &name.name.name)
+                .and_then(|b| self.module.typedef_types.get(b.trim()))
+                .is_some_and(is_struct);
+        }
+        is_struct(dt)
+    }
+
+    /// The properties of `cname`'s chain, static or not, scalar or
+    /// collection, whose type is an unpacked struct
+    /// (`prop_type_is_unpacked_struct`).
+    pub(super) fn class_unpacked_struct_member_names(
+        &self,
+        handle: usize,
+        cname: &str,
+    ) -> HashSet<String> {
+        let mut out = HashSet::default();
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            for p in cd.property_types.keys() {
+                if !out.contains(p) && self.prop_type_is_unpacked_struct(handle, cd, &cn, p) {
+                    out.insert(p.clone());
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        out
     }
 
     /// §8.25: when `dt` names a TYPE parameter of `cname` (`KEY`, `T`), what
@@ -1320,7 +1393,11 @@ impl Simulator {
     /// element-select forced a whole-method `method_class_shadow` fallback to
     /// the AST interpreter for every array-member method (measured 83% of a
     /// customer run's wall time).
-    pub(super) fn class_coll_elem_member_names(&self, cname: &str) -> HashSet<String> {
+    pub(super) fn class_coll_elem_member_names(
+        &self,
+        handle: usize,
+        cname: &str,
+    ) -> HashSet<String> {
         let mut out = self.class_coll_member_names(cname);
         out.extend(self.class_static_coll_member_names(cname));
         // Fixed-size instance array members (single dimension, the hist[4]
@@ -1354,6 +1431,11 @@ impl Simulator {
                 && !self.module.associative_arrays.contains_key(n)
                 && !self.module.queue_vars.contains(n)
         });
+        // §7.2.2: an element of a collection of unpacked structs is a set of
+        // member cells, not the one element slot `LoadCollElem` reads.
+        for n in self.class_unpacked_struct_member_names(handle, cname) {
+            out.remove(&n);
+        }
         out
     }
 
@@ -2225,7 +2307,9 @@ impl Simulator {
                 string_formals: std::rc::Rc::new(string_formals),
                 coll_members: std::rc::Rc::new(self.class_coll_member_names(cname)),
                 static_coll_members: std::rc::Rc::new(self.class_static_coll_member_names(cname)),
-                coll_elem_members: std::rc::Rc::new(self.class_coll_elem_member_names(cname)),
+                coll_elem_members: std::rc::Rc::new(
+                    self.class_coll_elem_member_names(handle, cname),
+                ),
                 coll_elem_packed_dims: std::rc::Rc::new(self.class_coll_elem_packed_dims(cname)),
                 coll_elem_widths: std::rc::Rc::new(self.class_coll_elem_widths(cname)),
                 writeback_formals: std::rc::Rc::new(writeback_formals),
@@ -2536,6 +2620,13 @@ impl Simulator {
                             }
                         }
                         cur = cd.extends.clone();
+                    }
+                    // §7.2.2: a static unpacked struct has no scalar cell
+                    // either; its members are separate cells.
+                    for n in self.class_unpacked_struct_member_names(handle, cname) {
+                        if static_members.remove(&n) {
+                            shadow_names.insert(n);
+                        }
                     }
                     // A localparam lives in BOTH sets after the union
                     // walk; it is READ-ONLY — drop it from the writable
@@ -2936,10 +3027,15 @@ impl Simulator {
                             .filter(|(name, (_, cd))| cd.prop_coll_shapes.contains_key(name.as_str()))
                             .map(|(name, _)| name.clone())
                             .collect();
+                        let structs = self.class_unpacked_struct_member_names(0, class);
                         colls.members = self
                             .class_coll_member_names(class)
                             .into_iter()
-                            .filter(|m| !strings.contains(m) && !packed.contains_key(m))
+                            .filter(|m| {
+                                !strings.contains(m)
+                                    && !packed.contains_key(m)
+                                    && !structs.contains(m)
+                            })
                             .collect();
                         let mut cur = Some(class.clone());
                         let mut guard = 0;
@@ -3487,6 +3583,7 @@ impl Simulator {
                             | I::EvalExprFallback(..)
                             | I::LoadDynElem(..)
                             | I::QueuePop(..)
+                            | I::StoreDynElem(..)
                     )
                 };
                 let reentrant_static =
@@ -3970,6 +4067,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )
@@ -4207,6 +4305,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )
@@ -4474,6 +4573,7 @@ impl Simulator {
                 i,
                 Insn::EvalExprFallback(..)
                     | Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
                     | Insn::LoadProcessLocal(..)
                     | Insn::Cast(..)
             )

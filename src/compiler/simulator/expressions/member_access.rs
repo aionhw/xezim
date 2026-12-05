@@ -109,6 +109,22 @@ impl Simulator {
         if let Some(folded) = self.inst_array_member_canon_parts(expr, member) {
             return self.eval_expr_ctx(&folded, ctx_width);
         }
+        // §8.23: a member or select of a class-qualified property
+        // (`storage::s.f`) reads it through the current object.
+        if matches!(
+            expr.kind,
+            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+        ) && let Some(this_rel) = self.class_qualified_canon(expr)
+        {
+            let folded = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(this_rel),
+                    member: member.clone(),
+                },
+                expr.span,
+            );
+            return self.eval_expr_ctx(&folded, ctx_width);
+        }
         // §18.7 — inside `obj.randomize() with { obj.member … }` the
         // receiver `obj` is a caller-scope handle that no longer evals
         // in the randomized frame, so `obj.member` would read 0 and
@@ -313,7 +329,11 @@ impl Simulator {
                 && h.path[0].selects.is_empty()
                 && self.module.classes.contains_key(&h.path[0].name.name)
             {
-                if let Some(v) = self.class_scoped_const(&h.path[0].name.name, &member.name) {
+                let scope = &h.path[0].name.name;
+                if let Some(v) = self
+                    .class_qualified_instance_value(scope, &member.name)
+                    .or_else(|| self.class_scoped_const(scope, &member.name))
+                {
                     return v;
                 }
             }
@@ -326,6 +346,16 @@ impl Simulator {
             && self.module.classes.contains_key(&cls)
             && let Some(v) = self.class_scoped_const(&cls, &member.name)
         {
+            return v;
+        }
+        // §8.25 / §10.9: a member of a struct-typed class VALUE PARAMETER or
+        // class `localparam` read through class-scope resolution
+        // (`C#()::Cfg.Member`, `pkg::C::LP.Member`, bare `Cfg.Member` in a
+        // method, `this.Cfg.Member`). The whole-value read is already exact;
+        // without this arm the projection falls to the terminal fallback,
+        // which reads the packed value's BITS as a heap handle and returns 0
+        // — or an unrelated object's property when one lives at that index.
+        if let Some(v) = self.class_param_struct_member(expr, member) {
             return v;
         }
         if let ExprKind::Ident(h) = &expr.kind {

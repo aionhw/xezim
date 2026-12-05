@@ -129,12 +129,61 @@ impl Simulator {
         {
             return self.assign_value_inner(lhs, &v);
         }
-        if self.lvalue_is_two_state_local(lhs) {
+        if self.lvalue_is_two_state_local(lhs) || self.lvalue_selects_two_state_signal(lhs) {
             let v = val.to_two_state();
             self.assign_value_inner(lhs, &v)
         } else {
             self.assign_value_inner(lhs, val)
         }
+    }
+
+    /// §6.11.2, §10.7: is `lhs` a bit, part or element select of a 2-state
+    /// table signal (`bit [15:0] v; v[7:0] = 1 / 0;`)? A whole-signal write
+    /// drops x/z by the signal's `signal_two_state` mark; the select writes
+    /// splice the bits as given.
+    fn lvalue_selects_two_state_signal(&self, lhs: &Expression) -> bool {
+        let mut root = lhs;
+        let mut selected = false;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                    root = expr;
+                    selected = true;
+                }
+                ExprKind::Paren(inner) => root = inner,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return false;
+        };
+        let Some(last) = h.path.last() else {
+            return false;
+        };
+        if !selected && last.selects.is_empty() {
+            return false;
+        }
+        if h.root.is_none()
+            && h.path.len() == 1
+            && self
+                .local_stack
+                .last()
+                .is_some_and(|f| f.contains_key(last.name.name.as_str()))
+        {
+            return false;
+        }
+        let name = if last.selects.is_empty() {
+            self.resolve_hier_name(h).into_owned()
+        } else {
+            let mut base = h.clone();
+            if let Some(seg) = base.path.last_mut() {
+                seg.selects.clear();
+            }
+            self.resolve_hier_name(&base).into_owned()
+        };
+        self.signal_name_to_id
+            .get(name.as_str())
+            .is_some_and(|&id| self.signal_two_state.get(id).copied().unwrap_or(false))
     }
 
     /// Does `lhs` (a bare local, or a bit/part/element select of one) write

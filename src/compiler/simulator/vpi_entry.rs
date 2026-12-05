@@ -38,8 +38,13 @@ pub(super) mod vpi {
     pub const SCALAR_X: c_int = 3;
 
     // vpi_put_value flags.
+    pub const INERTIAL_DELAY: c_int = 2;
+    pub const TRANSPORT_DELAY: c_int = 3;
+    pub const PURE_TRANSPORT_DELAY: c_int = 4;
     pub const FORCE_FLAG: c_int = 5;
     pub const RELEASE_FLAG: c_int = 6;
+    pub const CANCEL_EVENT: c_int = 7;
+    pub const RETURN_EVENT: c_int = 0x1000;
 
     // vpi_get properties.
     pub const DEF_NET_TYPE: c_int = 13;
@@ -59,6 +64,8 @@ pub(super) mod vpi {
     pub const VECTOR: c_int = 18;
     pub const SIGNED: c_int = 65;
     pub const DIRECTION: c_int = 20;
+    pub const SCHEDULED: c_int = 46;
+    pub const SCHED_EVENT: c_int = 53;
     pub const INPUT: c_int = 1;
     pub const OUTPUT: c_int = 2;
     pub const INOUT: c_int = 3;
@@ -426,6 +433,8 @@ pub(super) enum VpiKind {
     /// A `vpi_register_cb` handle; `signal_id` holds the callback's id in
     /// `Simulator::vpi_cb` (see `vpi_cb.rs`).
     Callback,
+    /// A delayed `vpi_put_value` event's (due tick, sequence ID).
+    SchedEvent((u64, u64)),
     /// A scope of the object model that is not an instance: a package, a
     /// generate scope, a named block, a task or a function. `signal_id` is
     /// its index in the model (see `vpi_model.rs`).
@@ -442,6 +451,8 @@ pub(super) enum VpiKind {
 #[derive(Clone)]
 pub(super) struct VpiHandle {
     pub(super) kind: VpiKind,
+    /// Originates from a value parameter, including its selects (§37.28).
+    pub(super) is_param: bool,
     /// Signal / Slice / Memory: index into the signal table. For Memory this
     /// is the id of element 0.
     pub(super) signal_id: usize,
@@ -474,6 +485,7 @@ impl VpiHandle {
     pub(super) fn signal(id: usize, type_code: libc::c_int, name: &str, full: &str) -> Self {
         VpiHandle {
             kind: VpiKind::Signal,
+            is_param: false,
             signal_id: id,
             type_code,
             direction: vpi::NO_DIRECTION,
@@ -512,6 +524,7 @@ impl VpiHandle {
     pub(super) fn constant(v: Value) -> Self {
         VpiHandle {
             kind: VpiKind::Constant,
+            is_param: false,
             signal_id: 0,
             type_code: vpi::CONSTANT,
             direction: vpi::NO_DIRECTION,
@@ -532,6 +545,7 @@ impl VpiHandle {
     fn systf_call(frame: usize, name: &str, is_func: bool, ret_width: u32) -> Self {
         VpiHandle {
             kind: VpiKind::SysTfCall,
+            is_param: false,
             signal_id: 0,
             type_code: if is_func {
                 vpi::SYS_FUNC_CALL
@@ -864,6 +878,7 @@ fn vpi_module_handle(sim: &Simulator, inst_idx: isize) -> *mut libc::c_void {
     };
     VpiHandle {
         kind: VpiKind::Module,
+        is_param: false,
         signal_id: 0,
         type_code: vpi::MODULE,
         direction: vpi::NO_DIRECTION,
@@ -905,6 +920,7 @@ fn vpi_slice_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
     let &id = sim.signal_name_to_id.get(base)?;
     Some(VpiHandle {
         kind: VpiKind::Slice,
+        is_param: false,
         signal_id: id,
         type_code: vpi::PART_SELECT,
         direction: vpi::NO_DIRECTION,
@@ -932,10 +948,16 @@ pub(super) fn vpi_slice_read(sim: &Simulator, h: &VpiHandle) -> Option<Value> {
 }
 
 /// Write a slice back into its parent signal.
-pub(super) fn vpi_slice_write(sim: &Simulator, h: &VpiHandle, val: &Value) -> Option<Value> {
-    let mut parent = vpi_api::cell_value(sim, h.signal_id)?;
-    for i in 0..h.width as usize {
-        parent.set_bit_code(h.lsb as usize + i, val.get_bit_code(i));
+pub(super) fn vpi_slice_write(
+    sim: &Simulator,
+    id: usize,
+    lsb: u32,
+    width: u32,
+    val: &Value,
+) -> Option<Value> {
+    let mut parent = vpi_api::cell_value(sim, id)?;
+    for i in 0..width as usize {
+        parent.set_bit_code(lsb as usize + i, val.get_bit_code(i));
     }
     Some(parent)
 }
@@ -1041,6 +1063,7 @@ fn vpi_memory_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
         .get(format!("{}[{}]", name, lo).as_str())?;
     Some(VpiHandle {
         kind: VpiKind::Memory,
+        is_param: false,
         signal_id: id,
         type_code: vpi::MEMORY,
         direction: vpi::NO_DIRECTION,
@@ -1090,7 +1113,9 @@ pub extern "C" fn vpi_handle_by_index(
         match sim.signal_name_to_id.get(elem.as_str()) {
             Some(&id) => {
                 let ty = vpi_type_of(sim, &elem, id);
-                VpiHandle::signal(id, ty, &elem, &vpi_full_name(sim, &elem)).into_raw()
+                let mut selected = VpiHandle::signal(id, ty, &elem, &vpi_full_name(sim, &elem));
+                selected.is_param = h.is_param;
+                selected.into_raw()
             }
             None => std::ptr::null_mut(),
         }
@@ -1379,6 +1404,7 @@ pub(super) fn vpi_make_iterator(items: Vec<VpiHandle>) -> *mut libc::c_void {
     }
     VpiHandle {
         kind: VpiKind::Iterator,
+        is_param: false,
         signal_id: 0,
         type_code: vpi::ITERATOR,
         direction: vpi::NO_DIRECTION,
@@ -1825,6 +1851,14 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
     let Some(h) = (unsafe { vpi_deref(handle) }) else {
         return vpi::UNDEFINED;
     };
+    if let VpiKind::SchedEvent(key) = h.kind {
+        return match property {
+            vpi::TYPE => vpi::SCHED_EVENT,
+            vpi::SCHEDULED => try_active_sim("vpi_get", |sim| sim.vpi_puts.contains_key(&key))
+                .unwrap_or(false) as libc::c_int,
+            _ => vpi::UNDEFINED,
+        };
+    }
     // §37.3: this property is available for source and compiled designs.
     if property == vpi::DEF_NET_TYPE && h.kind == VpiKind::Module {
         return try_active_sim("vpi_get", |sim| {
@@ -1931,17 +1965,28 @@ pub(super) fn vpi_str_scratch(s: &str) -> *mut libc::c_char {
 
 /// Read the current simulation time.
 ///
-/// `object` is accepted for IEEE compatibility and currently ignored.
+/// For a pending `vpiSchedEvent`, xezim returns the due time in global
+/// simulation units as an extension consistent with §38.13 time-queue queries.
 /// `time_p->type` chooses the requested representation:
 /// - `vpiSimTime`: fill `high`/`low` and also mirror into `real`
 /// - `vpiScaledRealTime`: fill `real` and also mirror into `high`/`low`
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_time(_object: *mut libc::c_void, time_p: *mut s_vpi_time) {
+pub extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_vpi_time) {
     if time_p.is_null() {
         return;
     }
 
-    let now = try_active_sim("vpi_get_time", |sim| sim.time).unwrap_or(0);
+    let now = try_active_sim("vpi_get_time", |sim| {
+        if !sim.vpi_puts.is_empty()
+            && let Some(h) = unsafe { vpi_deref(object) }
+            && let VpiKind::SchedEvent(key) = h.kind
+            && sim.vpi_puts.contains_key(&key)
+        {
+            return key.0;
+        }
+        sim.time
+    })
+    .unwrap_or(0);
     let tp = unsafe { &mut *time_p };
     match tp.type_ {
         vpi::SCALED_REAL_TIME | vpi::SIM_TIME | vpi::SUPPRESS_TIME => {}

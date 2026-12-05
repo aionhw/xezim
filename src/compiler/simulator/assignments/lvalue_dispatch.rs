@@ -17,6 +17,15 @@ impl Simulator {
         {
             return self.assign_value_inner(&folded, val);
         }
+        // §8.23: `storage::depth = v`, `storage::arr[i] = v` in a method
+        // write the current object's declaration that `storage` sees.
+        if matches!(
+            lhs.kind,
+            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+        ) && let Some(this_rel) = self.class_qualified_canon(lhs)
+        {
+            return self.assign_value_inner(&this_rel, val);
+        }
         // §19.7 `cg.option.<name> = v` on a covergroup instance.
         let cg_opt = match &lhs.kind {
             ExprKind::Ident(h) => match Self::cg_option_ident_field(h) {
@@ -520,7 +529,10 @@ impl Simulator {
                 let prev = self.frame_get(&key).cloned();
                 let fitted = match prev.as_ref() {
                     Some(p) if p.is_real && !val.is_real => Value::from_f64(val.to_f64()),
-                    Some(p) if !p.is_real && !val.is_real && p.width > 0 => val.resize_for_assign(p.width),
+                    // §6.16: a `string` member keeps a longer text whole.
+                    Some(p) if !p.is_real && !val.is_real && p.width > 0 => {
+                        self.fit_member_cell(&key, p.width, val)
+                    }
                     Some(p) if !p.is_real && val.is_real => Self::real_into_slot(p, val.to_f64()),
                     _ => val.clone(),
                 };
@@ -661,7 +673,7 @@ impl Simulator {
                             let fitted = if !val.is_real && !is_str {
                                 if let Some(&target_w) = self.widths.get(&joined) {
                                     if val.width != target_w || val.is_fill {
-                                        val.resize_for_assign(target_w)
+                                        self.fit_member_cell(&joined, target_w, val)
                                     } else {
                                         val.clone()
                                     }
@@ -1211,7 +1223,8 @@ impl Simulator {
                     || hier
                         .path
                         .last()
-                        .is_some_and(|s| self.string_signals.contains(&s.name.name));
+                        .is_some_and(|s| self.string_signals.contains(&s.name.name))
+                    || self.member_text_overflows(&name, width, val);
                 let mut resized = if is_real {
                     if val.is_real {
                         val.clone()
@@ -2467,7 +2480,7 @@ impl Simulator {
                         } else if val.is_real {
                             Self::real_to_int(val.to_f64(), width)
                         } else {
-                            val.resize_for_assign(width)
+                            self.fit_member_cell(&flat, width, val)
                         };
                         resized.is_signed = self.signal_signed[id];
                         let prev = self.get_signal_value_by_name(&flat);
@@ -2607,7 +2620,10 @@ impl Simulator {
                                     Some(p) if p.is_real && !val.is_real => {
                                         Value::from_f64(val.to_f64())
                                     }
-                                    Some(p) if !p.is_real && !val.is_real => val.resize_for_assign(p.width),
+                                    // §6.16: a `string` member keeps a longer text.
+                                    Some(p) if !p.is_real && !val.is_real => {
+                                        self.fit_member_cell(&flat_s, p.width, val)
+                                    }
                                     // §6.12.2: a real into an integral leaf rounds.
                                     Some(p) if !p.is_real && val.is_real => {
                                         Self::real_into_slot(p, val.to_f64())

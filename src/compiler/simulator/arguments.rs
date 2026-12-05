@@ -1412,12 +1412,21 @@ impl Simulator {
         }
         let mut out = Value::new(total);
         let mut any = false;
-        for (key, off, w, _is_real) in fields {
-            let Some(v) = self.get_signal_value_by_name(&key) else {
+        let mut overflow: Vec<(usize, Value)> = Vec::new();
+        for (i, (key, off, w, is_real)) in fields.iter().enumerate() {
+            let Some(v) = self.get_signal_value_by_name(key) else {
                 continue;
             };
             any = true;
-            Self::copy_leaf_bits(&mut out, off, &v, 0, w);
+            Self::copy_leaf_bits(&mut out, *off, &v, 0, *w);
+            if *w == super::string_members::STRING_CELL_WIDTH && v.width > *w && !is_real {
+                overflow.push((i, v));
+            }
+        }
+        // §6.16: a longer `string` member rides in the text tail.
+        if !overflow.is_empty() {
+            let pos = self.struct_string_leaf_positions(su, &fields, base.len());
+            out = Self::append_struct_string_tail(out, total, &pos, &overflow);
         }
         any.then_some(out)
     }
@@ -1476,7 +1485,8 @@ impl Simulator {
         }
         let mut out = Value::new(total);
         let mut any = false;
-        for (key, off, w, _is_real) in fields {
+        let mut overflow: Vec<(usize, Value)> = Vec::new();
+        for (i, (key, off, w, is_real)) in fields.iter().enumerate() {
             let cell = format!("{}{}", prop, &key[1..]);
             let Some(v) = self
                 .heap
@@ -1488,7 +1498,15 @@ impl Simulator {
                 continue;
             };
             any = true;
-            Self::copy_leaf_bits(&mut out, off, &v, 0, w);
+            Self::copy_leaf_bits(&mut out, *off, &v, 0, *w);
+            if *w == super::string_members::STRING_CELL_WIDTH && v.width > *w && !is_real {
+                overflow.push((i, v));
+            }
+        }
+        // §6.16: a longer `string` member rides in the text tail.
+        if !overflow.is_empty() {
+            let pos = self.struct_string_leaf_positions(su, &fields, 1);
+            out = Self::append_struct_string_tail(out, total, &pos, &overflow);
         }
         any.then_some(out)
     }
@@ -1504,7 +1522,13 @@ impl Simulator {
         if fields.is_empty() {
             return false;
         }
-        for (leaf, off, w, is_real) in fields {
+        let texts = self.struct_value_texts(su, &fields, dst.len(), v);
+        for (i, (leaf, off, w, is_real)) in fields.into_iter().enumerate() {
+            // §6.16: a `string` member longer than its cell, from the tail.
+            if let Some(t) = texts.iter().find(|(p, _)| *p == i).map(|(_, t)| t.clone()) {
+                self.write_leaf_by_name(&leaf, t);
+                continue;
+            }
             let mut mv = Value::new(w);
             Self::copy_leaf_bits(&mut mv, 0, v, off, w);
             if is_real {
@@ -1533,8 +1557,14 @@ impl Simulator {
         v: &Value,
     ) -> Vec<(String, Value)> {
         let fields = self.struct_leaf_layout(base, su);
+        let texts = self.struct_value_texts(su, &fields, base.len(), v);
         let mut out = Vec::with_capacity(fields.len());
-        for (leaf, off, w, is_real) in fields {
+        for (i, (leaf, off, w, is_real)) in fields.into_iter().enumerate() {
+            // §6.16: a `string` member longer than its cell, from the tail.
+            if let Some(t) = texts.iter().find(|(p, _)| *p == i).map(|(_, t)| t.clone()) {
+                out.push((leaf, t));
+                continue;
+            }
             let mut mv = Value::new(w);
             Self::copy_leaf_bits(&mut mv, 0, v, off, w);
             if is_real {
@@ -1619,6 +1649,17 @@ impl Simulator {
         locals: &mut HashMap<String, Value>,
     ) -> Option<Vec<(String, Expression)>> {
         let su = self.unpacked_struct_of(dt)?;
+        // §11.4.11, §13.5: a conditional actual is the arm its predicate
+        // selects (or, when ambiguous, both arms merged), evaluated once;
+        // reading `(c ? a : b).m` per member read 0.
+        let selected;
+        let arg = match self.selected_aggregate_formal_rhs(dt, &[], arg) {
+            Some(e) => {
+                selected = e;
+                &selected
+            }
+            None => arg,
+        };
         let copies_in = matches!(
             dir,
             PortDirection::Input | PortDirection::Inout | PortDirection::Ref
@@ -1980,6 +2021,19 @@ impl Simulator {
         if !Self::spreads_member_wise(&su) {
             return None;
         }
+        // §11.4.11, §13.5: a conditional actual, as in
+        // `bind_unpacked_struct_formal`.
+        let selected;
+        let arg = match matches!(Self::unparen(arg).kind, ExprKind::Conditional { .. })
+            .then(|| self.selected_aggregate_formal_rhs(&DataType::Struct(su.clone()), &[], arg))
+            .flatten()
+        {
+            Some(e) => {
+                selected = e;
+                &selected
+            }
+            None => arg,
+        };
         let mut entries = Vec::new();
         // A positional STRUCT pattern literal argument (`'{a, b}`) can't be
         // read member-by-member (`.a` on a pattern returns x), so bind its
@@ -2333,7 +2387,12 @@ impl Simulator {
             }
             return Some((key, String::new(), None));
         }
-        let caller = self.array_actual_storage(arg)?;
+        // §7.9.9, §13.5: a row of a multidimensional associative array
+        // (`f(m[k])`) is an associative actual of its own.
+        let caller = match self.assoc_row_operand(arg) {
+            Some(row) => row,
+            None => self.array_actual_storage(arg)?,
+        };
         let param = port.name.name.clone();
         if matches!(port.direction, PortDirection::Ref) {
             self.map_formal_dyn(&param, &caller);
@@ -2480,6 +2539,11 @@ impl Simulator {
         // alias). There is nothing to copy back, and the clear-then-copy
         // below would delete the caller's data. (§13.5.2 ref aliasing.)
         if param == caller {
+            return;
+        }
+        // §7.8.7: a row actual (`f(m[k])` of `int m[int][int]`) that did not
+        // exist is created by the copy back.
+        if !self.ensure_row(caller) {
             return;
         }
         self.copy_assoc_entries(caller, param);

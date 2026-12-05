@@ -129,6 +129,8 @@ mod duplicate_typedef;
 mod enum_base_and_packed_members;
 #[path = "types/enum_cross_cast_assignment.rs"]
 mod enum_cross_cast_assignment;
+#[path = "types/packed_enum_array_element_type.rs"]
+mod packed_enum_array_element_type;
 #[path = "types/enum_member_per_instance.rs"]
 mod enum_member_per_instance;
 #[path = "types/enum_name_cross_method_local.rs"]
@@ -265,6 +267,8 @@ mod packed_struct_member_width;
 mod param_cb_isolation;
 #[path = "types/param_registry_typeid_identity.rs"]
 mod param_registry_typeid_identity;
+#[path = "types/type_param_typedef_static_call.rs"]
+mod type_param_typedef_static_call;
 #[path = "types/param_range_signedness.rs"]
 mod param_range_signedness;
 #[path = "types/param_signedness_and_generate_scope.rs"]
@@ -307,6 +311,8 @@ mod shift_width_and_scope_hint;
 mod compiled_member_operand_width;
 #[path = "types/shortreal_binary32.rs"]
 mod shortreal_binary32;
+#[path = "types/shortreal_parameters.rs"]
+mod shortreal_parameters;
 #[path = "types/signedness_and_power_context.rs"]
 mod signedness_and_power_context;
 #[path = "types/size_cast_context_and_fn_return_default.rs"]
@@ -509,6 +515,8 @@ mod nettype_struct_variable_driver;
 mod nettype_stateless_resolver;
 #[path = "types/nettype_undriven.rs"]
 mod nettype_undriven;
+#[path = "types/nettype_array_element_drivers.rs"]
+mod nettype_array_element_drivers;
 #[path = "types/package_data_members_in_subroutine.rs"]
 mod package_data_members_in_subroutine;
 #[path = "types/package_param_declared_signedness.rs"]

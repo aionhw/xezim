@@ -4623,7 +4623,7 @@ impl Simulator {
             self.set_queue_size(&key, insts.len() as u64);
             return Some((key, String::new()));
         }
-        let cname = self.queue_actual_storage(arg)?;
+        let cname = self.queue_actual_storage_in(arg, !matches!(dir, PortDirection::Input))?;
         if matches!(dir, PortDirection::Ref) {
             // §13.5.2: alias — the formal resolves to the actual's storage.
             self.map_formal_dyn(pname, &cname);
@@ -4852,6 +4852,19 @@ impl Simulator {
     /// `@q#7`), or a member chain `obj.q` / `a.b.q` mapped to the owning
     /// object's `<handle>#q` storage. `None` when `arg` names no collection.
     pub(super) fn queue_actual_storage(&mut self, arg: &Expression) -> Option<String> {
+        self.queue_actual_storage_in(arg, false)
+    }
+
+    /// [`queue_actual_storage`]; `alloc_row` (an `output`, `inout` or `ref`
+    /// actual) also creates a row of a collection of collections that
+    /// exists but holds no storage yet: a row of a dynamic array of queues
+    /// below its size, or a missing associative entry, which §7.8.7
+    /// allocates for a `ref` actual (§13.5.2).
+    pub(super) fn queue_actual_storage_in(
+        &mut self,
+        arg: &Expression,
+        alloc_row: bool,
+    ) -> Option<String> {
         let arg = Self::unparen(arg);
         if matches!(arg.kind, ExprKind::Call { .. }) {
             return self.collection_call_actual(arg).filter(|name| {
@@ -4864,8 +4877,37 @@ impl Simulator {
         if matches!(&arg.kind, ExprKind::Index { .. }) {
             let name = self.indexed_coll_name_gated(arg)?;
             let is_collection = self.module.arrays.contains_key(&name)
-                || self.module.dynamic_arrays.contains(&name);
+                || self.module.dynamic_arrays.contains(&name)
+                || (alloc_row
+                    && self.declared_dim(&name).is_some()
+                    && self.ensure_row(&name)
+                    && self.module.dynamic_arrays.contains(&name));
             return is_collection.then_some(name);
+        }
+        // §7.8, §13.5.2: a queue or dynamic-array member of an unpacked
+        // struct (`s.q`, `this.s.q`), stored under its flattened name.
+        if matches!(&arg.kind, ExprKind::MemberAccess { .. })
+            || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() >= 2)
+        {
+            if let Some(n) = self.class_struct_coll_name(arg)
+                && self.ensure_struct_member_coll(&n)
+            {
+                return Some(n);
+            }
+            // A dotted name with no selects (`s.q` of a block or module
+            // variable), which `class_struct_coll_name` leaves to the
+            // flattened-name paths.
+            if let ExprKind::Ident(h) = &arg.kind
+                && h.path.iter().all(|seg| seg.selects.is_empty())
+                && h.path
+                    .last()
+                    .is_some_and(|seg| self.struct_coll_member_possible(&seg.name.name))
+                && self.root_may_hold_struct(arg)
+                && let Some(n) = self.flat_member_name(arg)
+                && self.ensure_struct_member_coll(&n)
+            {
+                return Some(n);
+            }
         }
         // An element of a fixed array of queues / dynamic arrays
         // (`sub_program[hart]`).

@@ -654,6 +654,56 @@ impl<'a> BytecodeCompiler<'a> {
     /// §23.8: a frame declaration shadows the design namespace even when
     /// this compiler cannot lower its selected write. Decline that write;
     /// resolving a homonymous module signal would change a different object.
+    /// §6.11.2, §10.7: a bit, part or element select of a 2-state signal
+    /// (`bit [15:0] v; v[7:0] = 1 / 0;`) stores x/z bits as 0. The runtime
+    /// drops x/z on a whole-signal write by the signal's 2-state mark, but its
+    /// range and bit stores splice the bits as given, so the value is made
+    /// 2-state here, as the packed-member stores do. The register returned is
+    /// the one to store.
+    fn two_state_select_value(&mut self, lhs: &Expression, val_reg: RegId) -> RegId {
+        let Some(marks) = self.signal_two_state else {
+            return val_reg;
+        };
+        let mut root = lhs;
+        let mut selected = false;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                    root = expr;
+                    selected = true;
+                }
+                ExprKind::Paren(inner) => root = inner,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return val_reg;
+        };
+        if self.frame_bound_target(root) {
+            return val_reg;
+        }
+        let id = if h.path.last().is_some_and(|seg| !seg.selects.is_empty()) {
+            let mut base = h.clone();
+            if let Some(seg) = base.path.last_mut() {
+                seg.selects.clear();
+            }
+            selected = true;
+            self.lookup_signal_id(&base)
+        } else {
+            self.lookup_signal_id(h)
+        };
+        if !selected
+            || !id.is_some_and(|id| marks.get(id).copied().unwrap_or(false))
+            || self.stored_value_two_state(val_reg)
+        {
+            return val_reg;
+        }
+        let r = self.alloc_reg();
+        self.emit(Insn::Move(r, val_reg));
+        self.emit(Insn::DropXz(r));
+        r
+    }
+
     pub(super) fn frame_bound_target(&self, lhs: &Expression) -> bool {
         let mut base = lhs;
         while let ExprKind::Index { expr, .. }
@@ -689,6 +739,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("nba_frame_target");
             return false;
         }
+        let val_reg = self.two_state_select_value(lhs, val_reg);
         match &lhs.kind {
             ExprKind::Ident(hier) => {
                 if let Some(id) = self.lookup_signal_id(hier) {
@@ -1464,7 +1515,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let signed = self.expr_signedness(ix)?;
                 // A negative part-select base may still overlap the local.
                 if signed && fw != 1 {
-                    return None;
+                    return self.compile_local_signed_part_store(ix, yreg, yw, fw, val_reg);
                 }
                 let Some(lo_reg) = self.compile_expr(ix, 0) else {
                     return Some(false);
@@ -1520,6 +1571,217 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §7.5, §7.10: a blocking store of an element of a design-scope dynamic
+    /// array or queue (`q[i] = v`), or of a member of a packed-struct element
+    /// (`q[i].m = v`). The index and the value are computed here and the
+    /// interpreter's own store of `q[<index>]` runs on them
+    /// (`Insn::StoreDynElem`), so growth at `size()`, ignored writes and the
+    /// element fit stay exactly the interpreter's (see `store_dyn_elem` for
+    /// a member store). None leaves the target to the other arms (which
+    /// bail); Some(false) is a failed compile.
+    fn compile_dyn_elem_store(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        width: u32,
+    ) -> Option<bool> {
+        if self.method_mode || !self.allow_ast_fallback || !self.allow_expr_fallback {
+            return None;
+        }
+        let (elem_expr, member) = match &lhs.kind {
+            ExprKind::Index { .. } => (lhs, None),
+            ExprKind::MemberAccess { expr, member }
+                if matches!(expr.kind, ExprKind::Index { .. }) =>
+            {
+                (expr.as_ref(), Some(member.name.as_str()))
+            }
+            _ => return None,
+        };
+        let ExprKind::Index { expr: base, index } = &elem_expr.kind else {
+            return None;
+        };
+        let ExprKind::Ident(hier) = &base.kind else {
+            return None;
+        };
+        if hier.root.is_some() || hier.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let head = hier.path[0].name.name.as_str();
+        if self.local_var_regs.contains_key(head)
+            || self.process_local_names.contains(head)
+            || self.local_coll_names.contains(head)
+            || self.signal_is_string_name(hier)
+        {
+            return None;
+        }
+        let name = self.lookup_array_name(hier)?;
+        if !self.is_dynamic_collection(&name) {
+            return None;
+        }
+        // §7.10.1: `$` names the queue's last index, which only the
+        // interpreter's own index evaluation binds.
+        fn has_dollar(e: &Expression) -> bool {
+            let mut found = false;
+            crate::type_lint::visit_expr(e, &mut |x| {
+                found |= matches!(x.kind, ExprKind::Dollar);
+            });
+            found
+        }
+        if has_dollar(index) {
+            return None;
+        }
+        // An integral element with placeholder cells: its type is known, and
+        // the value arrives fitted to it (a real or string element keeps the
+        // interpreter's own conversions).
+        let cells = self
+            .array_first_id
+            .and_then(|m| m.get(name.as_str()).copied())?;
+        let elem_w = *self.signal_widths.get(cells.0)?;
+        if elem_w == 0
+            || self
+                .signal_real
+                .is_some_and(|r| r.get(cells.0) == Some(&true))
+        {
+            return None;
+        }
+        let field = match member {
+            None if width == elem_w => None,
+            None => return None,
+            Some(m) => {
+                let (_, layout) = self.packed_struct_layout_for_hier(hier)?;
+                let f = layout.get(m)?;
+                if f.width == 0 || f.width != width || f.offset + f.width > elem_w {
+                    return None;
+                }
+                Some((f.offset, f.width))
+            }
+        };
+        let Some(idx) = self.compile_expr(index, 0) else {
+            self.bail("dyn_elem_store_index");
+            return Some(false);
+        };
+        let marker = Expression::new(
+            ExprKind::SystemCall {
+                name: crate::compiler::simulator::VM_INDEX_MARKER.to_string(),
+                args: Vec::new(),
+            },
+            index.span,
+        );
+        let elem_lvalue = Expression::new(
+            ExprKind::Index {
+                expr: base.clone(),
+                index: Box::new(marker),
+            },
+            elem_expr.span,
+        );
+        let member = match (field, member) {
+            (Some((offset, width)), Some(m)) => Some(Box::new(DynMemberStore {
+                lvalue: Arc::new(Expression::new(
+                    ExprKind::MemberAccess {
+                        expr: Box::new(elem_lvalue.clone()),
+                        member: crate::ast::Identifier {
+                            name: m.to_string(),
+                            span: lhs.span,
+                        },
+                    },
+                    lhs.span,
+                )),
+                elem: DynElemOp {
+                    size_key: format!("{name}.size").into_boxed_str(),
+                    name: name.into_boxed_str(),
+                    cells: Some(cells),
+                    ctx_width: elem_w,
+                },
+                offset,
+                width,
+            })),
+            _ => None,
+        };
+        self.emit(Insn::StoreDynElem(
+            Box::new(DynStoreOp {
+                lvalue: Arc::new(elem_lvalue),
+                member,
+            }),
+            idx,
+            val_reg,
+        ));
+        Some(true)
+    }
+
+    /// `y[b +: fw] = v` on a register-backed integral local with a SIGNED
+    /// run-time base `b` (`tmp[(i*8)+:8]` with `int i`). §11.5.1: the bits of
+    /// the field inside the local are written and the rest dropped, which a
+    /// negative base still overlaps (`y[-4 +: 8]` writes `y[3:0]` from the
+    /// value's high nibble); an x/z base writes nothing. Branch-free: the
+    /// field is placed both by `<< b` and by `>> -b`, and for each sign one of
+    /// the two shift amounts, read as an unsigned 64-bit count, is past every
+    /// width and contributes nothing (for `b == 0` both place it the same).
+    /// Only bases of at most 32 bits, so neither count can wrap to a small
+    /// shift.
+    fn compile_local_signed_part_store(
+        &mut self,
+        ix: &Expression,
+        yreg: RegId,
+        yw: u32,
+        fw: u32,
+        val_reg: RegId,
+    ) -> Option<bool> {
+        if !(1..=32).contains(&self.lrm_self_width(ix)) {
+            return None;
+        }
+        let Some(b) = self.compile_expr(ix, 0) else {
+            return Some(false);
+        };
+        let ones = |w: u32| -> Value {
+            if w >= 64 {
+                Value::from_u64(u64::MAX, 64)
+            } else {
+                Value::from_u64((1u64 << w) - 1, w)
+            }
+        };
+        let known = self.alloc_reg();
+        self.emit(Insn::Eq(known, b, b));
+        let skip = self.insns.len();
+        self.emit(Insn::BranchIfFalse(known, 0));
+        // Both counts as unsigned 64-bit patterns: `up = b`, `down = -b`.
+        let up = self.alloc_reg();
+        self.emit(Insn::MoveResize(up, b, 64));
+        let zero = self.alloc_reg();
+        self.emit(Insn::LoadConst(zero, Box::new(Value::from_u64(0, 64))));
+        let down = self.alloc_reg();
+        self.emit(Insn::Sub(down, zero, up));
+        self.emit(Insn::Resize(down, 64));
+        self.emit(Insn::ClearSigned(down));
+        self.emit(Insn::ClearSigned(up));
+        let mask = self.alloc_reg();
+        self.emit(Insn::LoadConst(mask, Box::new(ones(fw).resize(yw))));
+        let vex = self.alloc_reg();
+        self.emit(Insn::Move(vex, val_reg));
+        self.emit(Insn::Resize(vex, fw));
+        self.emit(Insn::ClearSigned(vex));
+        self.emit(Insn::Resize(vex, yw));
+        let (m_up, m_down, field) = (self.alloc_reg(), self.alloc_reg(), self.alloc_reg());
+        self.emit(Insn::Shl(m_up, mask, up));
+        self.emit(Insn::Shr(m_down, mask, down));
+        self.emit(Insn::BitOr(field, m_up, m_down));
+        let (v_up, v_down, placed) = (self.alloc_reg(), self.alloc_reg(), self.alloc_reg());
+        self.emit(Insn::Shl(v_up, vex, up));
+        self.emit(Insn::Shr(v_down, vex, down));
+        self.emit(Insn::BitOr(placed, v_up, v_down));
+        let inv = self.alloc_reg();
+        self.emit(Insn::BitNot(inv, field));
+        let cleared = self.alloc_reg();
+        self.emit(Insn::BitAnd(cleared, yreg, inv));
+        let merged = self.alloc_reg();
+        self.emit(Insn::BitOr(merged, cleared, placed));
+        self.emit(Insn::Move(yreg, merged));
+        self.emit(Insn::Resize(yreg, yw));
+        self.emit_local_fit(yreg);
+        let end = self.insns.len() as u32;
+        self.insns[skip] = Insn::BranchIfFalse(known, end);
+        Some(true)
+    }
+
     /// Whether `e` selects, through two or more indices, an array member
     /// reached through a select (`lane[0].nest[1][2]`).
     pub(super) fn inst_array_multidim_elem(&self, e: &Expression) -> bool {
@@ -1553,6 +1815,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("inst_array_member");
             return false;
         }
+        let val_reg = self.two_state_select_value(lhs, val_reg);
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode
@@ -1589,6 +1852,9 @@ impl<'a> BytecodeCompiler<'a> {
                 member.name.clone().into_boxed_str(),
             ));
             return true;
+        }
+        if let Some(done) = self.compile_dyn_elem_store(lhs, val_reg, width) {
+            return done;
         }
         // Packed element WRITE on a register-backed local (`y[i] = v` on a
         // `u8_vec16_t y` inside an inlined function): mask-splice with plain

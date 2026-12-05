@@ -6,16 +6,23 @@ impl Simulator {
     /// Drain events in the scheduler whose fire time is at or before `target`.
     /// Used when a task-internal `#delay` needs to yield the simulator so
     /// concurrent processes can advance while this task sleeps.
-    /// §4.4.2.4 postponed region for ONE time slot: `$monitor`, `$strobe`,
+    /// §4.4.2.9 postponed region for ONE time slot: `$monitor`, `$strobe`,
     /// then the waveform dump. Factored out of the main tick so the nested
     /// `run_events_until` loop can service the slots it consumes. Every part
     /// is a no-op when nothing is armed or nothing changed, so calling it once
     /// per slot costs nothing on designs that dump or monitor nothing.
-    pub(in crate::compiler::simulator) fn run_postponed_region(&mut self) {
+    /// Returns false when a synchronization callback reopens Active.
+    pub(in crate::compiler::simulator) fn run_postponed_region(&mut self) -> bool {
         self.fire_vpi_synch_cbs();
-        self.check_monitor();
-        self.drain_pending_strobes();
-        self.dump_write_changes();
+        if self.vpi_put_due() && !self.finished {
+            return false;
+        }
+        if !self.finished {
+            self.check_monitor();
+            self.drain_pending_strobes();
+            self.dump_write_changes();
+        }
+        true
     }
 
     /// A fresh wake marker for a wait made from the nested path: its id, a pid
@@ -214,6 +221,7 @@ impl Simulator {
         // `#50 sig = 1;` inside an edge block landed in the dump and the
         // monitor at the NEXT serviced slot instead of at the write's own time.
         let mut slot_pending = true;
+        let mut put_passes = 0;
         loop {
             // §20.2: `$finish` ends the SIMULATION, not just the process that
             // called it. This nested loop drives whole time slots on its own
@@ -250,7 +258,12 @@ impl Simulator {
                 .min();
             let nt = match nt_opt {
                 Some(t) if t <= target => t,
-                _ => break,
+                _ => {
+                    if slot_pending && !self.run_postponed_region() {
+                        continue;
+                    }
+                    break;
+                }
             };
             let mut vpi_fired = false;
             if nt > self.time {
@@ -272,11 +285,17 @@ impl Simulator {
                 // before the clock moves, so $monitor and the dump report it
                 // at the time it actually happened.
                 if slot_pending {
+                    if !self.run_postponed_region() {
+                        continue;
+                    }
+                    if self.finished {
+                        break;
+                    }
                     slot_pending = false;
-                    self.run_postponed_region();
                 } else {
                     self.dump_slot_end();
                 }
+                put_passes = 0;
                 self.time = nt;
                 publish_sim_time(nt);
                 if let Some(sink) = self.stdout_sink.as_mut() {
@@ -296,6 +315,17 @@ impl Simulator {
             let dly_applied = self.apply_delayed_updates();
             if dly_applied {
                 self.dirty_any = true;
+            }
+            if self.vpi_put_due() {
+                if !self.continue_vpi_put_pass(&mut put_passes) {
+                    break;
+                }
+                // §4.4.3.2: a Pre-Active timer can cancel a put due in Active.
+                vpi_fired |= self.fire_due_after_delay_cbs();
+                if self.apply_due_vpi_puts() {
+                    self.settle_combinatorial();
+                    vpi_fired = true;
+                }
             }
             // Fire any clock generators whose next_toggle_time matches.
             let fired_clock = self
@@ -332,7 +362,7 @@ impl Simulator {
             // and run BEFORE this slot's NBA region — loop again at the same
             // time without applying NBAs yet. Settle first so they observe
             // completed active-region (cont-assign) state.
-            self.drain_active_driver_updates();
+            vpi_fired |= self.drain_active_delayed_updates();
             if self.promote_inactive_to_active() && self.event_queue.next_time() == Some(self.time)
             {
                 if self.dirty_any {
@@ -390,19 +420,18 @@ impl Simulator {
             if self.finished {
                 break;
             }
+            slot_pending = true;
+            // §4.4.2.3: re-enter Active for any current-slot puts made by the
+            // resumed waiters, leaving their #0 continuations in Inactive.
+            if self.vpi_put_due() {
+                continue;
+            }
             // §4.4.2.3: a process resumed above may have parked a `#0`
             // continuation in the Inactive queue. apply_nba for this pass
             // has already run, so promote now — the next loop iteration
             // (next_eq == self.time <= target) resumes it with post-NBA
             // values, same ordering as the run_one_tick path.
-            slot_pending = true;
             self.promote_inactive_to_active();
-        }
-        // Final slot inside the window: its NBA/settle/edge work has already
-        // run above, so service it here rather than letting the caller's tick
-        // attribute it to the delay's target time.
-        if slot_pending && !self.finished {
-            self.run_postponed_region();
         }
         self.current_pid = saved_pid;
         self.break_flag = saved_break;

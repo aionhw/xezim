@@ -1376,6 +1376,132 @@ impl Simulator {
         Some(Cow::Borrowed(sv_name))
     }
 
+    /// The storage an unpacked-struct DPI actual names — a variable, an
+    /// element or member select of one (`s`, `a[i]`, `o.inner`, `q[i]`,
+    /// `obj.arr[i]`) — with every selector evaluated now, once for all of
+    /// its members. None for a value (a pattern, a call, a conditional).
+    fn dpi_struct_storage(&mut self, arg: &Expression) -> Option<Expression> {
+        fn storage(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Ident(_) | ExprKind::This => true,
+                ExprKind::Index { expr, .. } | ExprKind::MemberAccess { expr, .. } => storage(expr),
+                ExprKind::Paren(inner) => storage(inner),
+                _ => false,
+            }
+        }
+        let arg = Self::unparen(arg);
+        (storage(arg) && !matches!(arg.kind, ExprKind::This))
+            .then(|| self.freeze_conditional_path(arg, true))
+    }
+
+    /// The lvalue of the leaf `sfx` (`.a`, `[1].x`, `.inner.arr[2]`, as
+    /// `dpi_store_leaves` spells it) below the storage `base`.
+    fn dpi_leaf_expr(base: &Expression, sfx: &str) -> Option<Expression> {
+        let mut e = base.clone();
+        let mut rest = sfx;
+        while !rest.is_empty() {
+            if let Some(r) = rest.strip_prefix('.') {
+                let end = r.find(['.', '[']).unwrap_or(r.len());
+                e = Self::append_member_expr(&e, &r[..end]);
+                rest = &r[end..];
+            } else {
+                let r = rest.strip_prefix('[')?;
+                let end = r.find(']')?;
+                e = Self::index_expr(&e, r[..end].parse().ok()?);
+                rest = &r[end + 1..];
+            }
+        }
+        Some(e)
+    }
+
+    /// §35.6.1, H.7.8: copy the actual `arg` of the unpacked-struct (or
+    /// struct-array) formal `port` into the C object of `ty` at `p`. A
+    /// variable or a select of one is read member by member with its
+    /// selectors evaluated once; any other actual (an assignment pattern,
+    /// a struct-returning call, a conditional) is evaluated once into
+    /// storage of the formal's type and read from there.
+    ///
+    /// Returns the flat name of a plain-variable actual whose leaves are
+    /// stored under it, for the copy-out.
+    ///
+    /// # Safety
+    /// `p` points at a valid, writable object of type `ty`.
+    unsafe fn dpi_struct_copy_in(
+        &mut self,
+        ty: &dpi_export::DpiCType,
+        port: &crate::ast::decl::FunctionPort,
+        arg: &Expression,
+        p: *mut u8,
+        keep: &mut Vec<CString>,
+    ) -> Option<String> {
+        // A plain variable (`s`, `o.inner`) has its leaves under its flat
+        // name; a leaf found nowhere else (a class property) is read as a
+        // member select.
+        if let Some(flat) = self.dpi_plain_struct_name(arg) {
+            let base = Self::unparen(arg);
+            let mut stored = true;
+            let mut get = |sfx: &str| {
+                self.get_signal_value_by_name(&format!("{flat}{sfx}"))
+                    .or_else(|| {
+                        stored = false;
+                        Self::dpi_leaf_expr(base, sfx).map(|e| self.eval_expr(&e))
+                    })
+            };
+            // SAFETY: as the caller guarantees.
+            unsafe { Self::dpi_store_leaves(ty, p, "", &mut get, keep) };
+            return stored.then_some(flat);
+        }
+        if let Some(base) = self.dpi_struct_storage(arg) {
+            let mut get = |sfx: &str| Self::dpi_leaf_expr(&base, sfx).map(|e| self.eval_expr(&e));
+            // SAFETY: as the caller guarantees.
+            unsafe { Self::dpi_store_leaves(ty, p, "", &mut get, keep) };
+            return None;
+        }
+        self.with_formal_value_storage(arg, &port.data_type, &port.dimensions, |sim, name| {
+            let mut get = |sfx: &str| sim.get_signal_value_by_name(&format!("{name}{sfx}"));
+            // SAFETY: as the caller guarantees.
+            unsafe { Self::dpi_store_leaves(ty, p, "", &mut get, keep) };
+        });
+        None
+    }
+
+    /// The flat storage name of an actual that is a plain variable or
+    /// member path without selects (`s`, `top.s`, `o.inner`).
+    fn dpi_plain_struct_name(&self, arg: &Expression) -> Option<String> {
+        match &Self::unparen(arg).kind {
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                Some(self.resolve_hier_name(h).into_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// §35.6.2: copy an `output`/`inout` struct formal's leaves back to the
+    /// actual, as an assignment to it after the call returns: its selectors
+    /// are evaluated again, once for all of its members.
+    /// `flat` is the name the copy-in found a plain variable's leaves under.
+    fn dpi_struct_copy_out(
+        &mut self,
+        actual: &Expression,
+        flat: Option<&str>,
+        leaves: Vec<(String, Value)>,
+    ) {
+        if let Some(flat) = flat {
+            for (sfx, v) in leaves {
+                self.set_signal_value_by_name(&format!("{flat}{sfx}"), v);
+            }
+            return;
+        }
+        let Some(base) = self.dpi_struct_storage(actual) else {
+            return;
+        };
+        for (sfx, v) in leaves {
+            if let Some(lv) = Self::dpi_leaf_expr(&base, &sfx) {
+                self.assign_value(&lv, &v);
+            }
+        }
+    }
+
     /// `exec_dpi_import_call` for a call reached through a hierarchical
     /// prefix (`u_a.c_fn()`): `via` is that instance path (`u_a`).
     pub(super) fn exec_dpi_import_call_in(
@@ -1468,8 +1594,8 @@ impl Simulator {
         let mut open_arrays: Vec<DpiOpenArrayArg> = Vec::with_capacity(arg_kinds.len());
         let mut cstrings: Vec<CString> = Vec::with_capacity(arg_kinds.len());
         let mut logic_aval: Vec<Vec<u32>> = Vec::with_capacity(arg_kinds.len());
-        // Unpacked-struct arguments: the C object, its type and the actual's
-        // name; strings stored in them stay alive for the call.
+        // Unpacked-struct arguments: the C object and its type; strings
+        // stored in them stay alive for the call.
         let mut struct_bufs: Vec<(Vec<u64>, Option<dpi_export::DpiCType>, Option<String>)> =
             Vec::new();
         let mut struct_keep: Vec<CString> = Vec::new();
@@ -1730,28 +1856,22 @@ impl Simulator {
                     };
                     let ty =
                         port.and_then(|p| self.dpi_c_type(&p.data_type, &p.dimensions, false).ok());
-                    // The actual's members are its leaves (`s.a`, `s.arr[1]`).
-                    let base = args.get(i).and_then(|e| match &e.kind {
-                        ExprKind::Ident(h) => Some(self.resolve_hier_name(h).into_owned()),
-                        _ => None,
-                    });
                     let size = ty.as_ref().map_or(8, |t| t.size_align().0);
                     let mut buf = vec![0u64; size.div_ceil(8).max(1)];
-                    if let (Some(t), Some(b)) = (&ty, &base) {
-                        let mut get =
-                            |sfx: &str| self.get_signal_value_by_name(&format!("{b}{sfx}"));
+                    let mut flat = None;
+                    if let (Some(t), Some(p), Some(arg)) = (&ty, port, args.get(i)) {
                         // SAFETY: `buf` holds `size` bytes, the C object of `t`.
-                        unsafe {
-                            Self::dpi_store_leaves(
+                        flat = unsafe {
+                            self.dpi_struct_copy_in(
                                 t,
+                                p,
+                                arg,
                                 buf.as_mut_ptr().cast::<u8>(),
-                                "",
-                                &mut get,
                                 &mut struct_keep,
                             )
                         };
                     }
-                    struct_bufs.push((buf, ty, base));
+                    struct_bufs.push((buf, ty, flat));
                     let p = struct_bufs
                         .last_mut()
                         .unwrap()
@@ -1969,15 +2089,13 @@ impl Simulator {
                     }
                 }
                 DpiArgKind::StructOut => {
-                    if let Some((buf, Some(t), Some(b))) = struct_bufs.get(idx) {
+                    if let Some((buf, Some(t), flat)) = struct_bufs.get(idx) {
                         let mut leaves = Vec::new();
                         // SAFETY: `buf` is the C object of `t` the call filled.
                         unsafe {
                             Self::dpi_load_leaves(t, buf.as_ptr().cast::<u8>(), "", &mut leaves)
                         };
-                        for (sfx, v) in leaves {
-                            self.set_signal_value_by_name(&format!("{b}{sfx}"), v);
-                        }
+                        self.dpi_struct_copy_out(&expr, flat.as_deref(), leaves);
                     }
                 }
                 DpiArgKind::LogicOut => {

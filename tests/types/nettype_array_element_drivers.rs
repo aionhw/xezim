@@ -1,0 +1,115 @@
+//! IEEE 1800-2023 §6.6.7, §7.6, §23.3.3: a whole-array driver of an unpacked
+//! array of a resolved nettype contributes one driver per element, and each
+//! element resolves its own drivers. A child module's output port driven by
+//! a copy of another unpacked array (`assign o = r;`) was kept whole on the
+//! array's container key by the bulk-copy lowering, so every element of the
+//! parent's net resolved with no driver (§6.7.3). Issue #1655 (reported by
+//! ds54e); the expected lines are the reference simulator's.
+
+fn check_output(source: &str, expected: &[&str]) {
+    let sim = xezim::simulate(source, 10_000).expect("simulate resolved nettype array");
+    let output: Vec<_> = sim.output.iter().map(|line| line.message.trim()).collect();
+    assert_eq!(output, expected);
+}
+
+const PKG: &str = r#"`timescale 1ns/1ps
+package p;
+  function automatic real fold(input real d[]);
+    fold = 10.0;
+    foreach (d[i]) fold += d[i];
+  endfunction
+  nettype real N with fold;
+  function automatic int ifold(input int d[]);
+    ifold = 100;
+    foreach (d[i]) ifold += d[i];
+  endfunction
+  nettype int NI with ifold;
+endpackage
+"#;
+
+/// The issue's reproducer: a pattern driver in the child, one element.
+#[test]
+fn child_pattern_driver_through_output_port() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module source import p::*; (output N o[1]);
+  assign o = '{1.0};
+endmodule
+module top;
+  import p::*;
+  N a[1];
+  source s(a);
+  initial begin
+    #1;
+    if (a[0] == 11.0) $display("PASS a=%g", a[0]);
+    else $display("FAIL a=%g (expected 11)", a[0]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(&source, &["PASS a=11"]);
+}
+
+/// A copy of a variable array, of an array of the same nettype, and of an
+/// integral array drives each element of the parent's net once.
+#[test]
+fn child_array_copy_drives_each_element() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module src_var import p::*; (output N o[2]);
+  real r[2] = '{3.0, 4.0};
+  assign o = r;
+endmodule
+module src_net import p::*; (output N o[2]);
+  N c[2];
+  assign c = '{5.0, 6.0};
+  assign o = c;
+endmodule
+module src_int import p::*; (output NI o[2]);
+  int r[2] = '{7, 8};
+  assign o = r;
+endmodule
+module top;
+  import p::*;
+  N a[2], b[2];
+  NI ia[2];
+  src_var sv(a);
+  src_net sn(b);
+  src_int si(ia);
+  initial begin
+    #1;
+    $display("var %g %g", a[0], a[1]);
+    $display("net %g %g", b[0], b[1]);
+    $display("int %0d %0d", ia[0], ia[1]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(&source, &["var 13 14", "net 25 26", "int 107 108"]);
+}
+
+/// A pattern driver of an array private to the child.
+#[test]
+fn child_private_array_pattern_driver() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module child import p::*; ;
+  N b[2];
+  assign b = '{1.0, 2.0};
+  NI ib[2];
+  assign ib = '{5, 6};
+  initial begin #1 $display("child %g %g int %0d %0d", b[0], b[1], ib[0], ib[1]); end
+endmodule
+module top;
+  child ch();
+  initial #2 $finish;
+endmodule
+"#
+    );
+    check_output(&source, &["child 11 12 int 105 106"]);
+}

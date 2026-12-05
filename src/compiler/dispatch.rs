@@ -100,6 +100,8 @@ pub enum Opcode {
     CallScopedMethod,
     LoadClassStatic,
     StoreClassStatic,
+    LoadStaticLocal,
+    StoreStaticLocal,
     ConstructObject,
     CallStaticScoped,
     CallFreeFunction,
@@ -186,7 +188,9 @@ impl Opcode {
             Insn::Move(_, _) => Self::Move,
             Insn::StmtFallback(_) => Self::StmtFallback,
             Insn::InitLocalColl(_) => Self::StmtFallback,
-            Insn::EvalExprFallback(..) | Insn::QueuePop(..) => Self::StmtFallback,
+            Insn::EvalExprFallback(..) | Insn::QueuePop(..) | Insn::StoreDynElem(..) => {
+                Self::StmtFallback
+            }
             Insn::SetSigned(_) => Self::SetSigned,
             Insn::ClearSigned(_) => Self::ClearSigned,
             Insn::DropXz(_) => Self::DropXz,
@@ -224,6 +228,8 @@ impl Opcode {
             Insn::CallScopedMethod(..) => Self::CallScopedMethod,
             Insn::LoadClassStatic(..) => Self::LoadClassStatic,
             Insn::StoreClassStatic(..) => Self::StoreClassStatic,
+            Insn::LoadStaticLocal(..) => Self::LoadStaticLocal,
+            Insn::StoreStaticLocal(..) => Self::StoreStaticLocal,
             Insn::ConstructObject(..) => Self::ConstructObject,
             Insn::CallStaticScoped(..) => Self::CallStaticScoped,
             Insn::CallFreeFunction(..) => Self::CallFreeFunction,
@@ -244,7 +250,7 @@ impl Opcode {
     }
 }
 
-pub const NUM_OPCODES: usize = 101;
+pub const NUM_OPCODES: usize = 103;
 
 /// Sizes the opcode-census arrays, which are indexed by `Opcode as usize`. A
 /// stale value panics at run time under `XEZIM_OPCODE_CENSUS=1`, so pin it to

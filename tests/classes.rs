@@ -23,6 +23,8 @@ mod byte_array_elem_signed_bytecode_store;
 mod block_local_shadows_enclosing;
 #[path = "classes/blocking_task_super_dispatch.rs"]
 mod blocking_task_super_dispatch;
+#[path = "classes/forward_class_dyn_array_element_new.rs"]
+mod forward_class_dyn_array_element_new;
 #[path = "classes/global_class_assert_else_block_local.rs"]
 mod global_class_assert_else_block_local;
 #[path = "classes/assert_action_block_local_visibility.rs"]
@@ -233,6 +235,8 @@ mod compiled_method_ref_formals;
 mod class_member_ref_alias;
 #[path = "classes/ref_formal_array_of_collections_row.rs"]
 mod ref_formal_array_of_collections_row;
+#[path = "classes/ref_formal_local_collection_row.rs"]
+mod ref_formal_local_collection_row;
 #[path = "classes/compiled_method_string_members.rs"]
 mod compiled_method_string_members;
 
@@ -564,6 +568,8 @@ mod struct_with_class_handle;
 mod subroutine_local_unpacked_structs;
 #[path = "classes/super_property_access.rs"]
 mod super_property_access;
+#[path = "classes/class_qualified_property_access.rs"]
+mod class_qualified_property_access;
 #[path = "classes/this_chain_edge_sensitivity.rs"]
 mod this_chain_edge_sensitivity;
 #[path = "classes/type_param_struct_formal.rs"]
@@ -1168,6 +1174,8 @@ mod review_pr720_followups;
 mod class_param_local_width_681;
 #[path = "classes/class_param_sized_method_widths.rs"]
 mod class_param_sized_method_widths;
+#[path = "classes/class_param_struct_member.rs"]
+mod class_param_struct_member;
 #[path = "classes/class_param_formal_width_per_spec.rs"]
 mod class_param_formal_width_per_spec;
 #[path = "classes/class_param_typedef_chain.rs"]
@@ -1436,3 +1444,21 @@ mod static_collection_member_scope;
 mod undeclared_class_member;
 #[path = "classes/review_undeclared_class_member.rs"]
 mod review_undeclared_class_member;
+#[path = "classes/spec_width_paths.rs"]
+mod spec_width_paths;
+#[path = "classes/class_scope_arg_design_params.rs"]
+mod class_scope_arg_design_params;
+#[path = "classes/class_scope_typedef_alias.rs"]
+mod class_scope_typedef_alias;
+#[path = "classes/class_scope_arg_use_site.rs"]
+mod class_scope_arg_use_site;
+#[path = "classes/class_scope_typedef_property.rs"]
+mod class_scope_typedef_property;
+#[path = "classes/class_struct_element_push_conditional.rs"]
+mod class_struct_element_push_conditional;
+#[path = "classes/class_struct_prop_string_member_text.rs"]
+mod class_struct_prop_string_member_text;
+#[path = "classes/compiled_method_struct_property_copy.rs"]
+mod compiled_method_struct_property_copy;
+#[path = "classes/compiled_method_string_local_shadowed_name.rs"]
+mod compiled_method_string_local_shadowed_name;

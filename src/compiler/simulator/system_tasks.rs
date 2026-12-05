@@ -1498,6 +1498,35 @@ impl Simulator {
         )
     }
 
+    /// The declaring scope's unit exponent of a `$time` or `$stime` read
+    /// rewritten for a package, class or compilation-unit subroutine
+    /// (`$__xz_time_at(u)`, §3.14.2.3) that `e` computes from.
+    fn scoped_time_unit(e: &Expression) -> Option<i32> {
+        match &e.kind {
+            ExprKind::SystemCall { name, args }
+                if matches!(name.as_str(), "$__xz_time_at" | "$__xz_stime_at")
+                    && args.len() == 1 =>
+            {
+                match &args[0].kind {
+                    ExprKind::Number(NumberLiteral::Real(u)) => Some(*u as i32),
+                    _ => None,
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                Self::scoped_time_unit(inner)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::scoped_time_unit(left).or_else(|| Self::scoped_time_unit(right))
+            }
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => Self::scoped_time_unit(then_expr).or_else(|| Self::scoped_time_unit(else_expr)),
+            _ => None,
+        }
+    }
+
     pub(super) fn format_args(&mut self, args: &[Expression], tn: &str) -> String {
         if args.is_empty() {
             return String::new();
@@ -1804,7 +1833,29 @@ impl Simulator {
                 }
             }
         };
-        if !through_select && (self.module.classes.is_empty() || !class_rooted()) {
+        // §6.16, §7.2: a dotted chain whose leaf some struct declares
+        // `string` (`h.p.name`, `this.p.name`, a bare `p.name` in a method)
+        // may run through a class property that holds the struct; only the
+        // walk below reads a property's declared type.
+        let leaf_string_member = || {
+            !self.string_member_names.is_empty()
+                && match &e.kind {
+                    ExprKind::MemberAccess { member, .. } => {
+                        self.string_member_names.contains_key(member.name.as_str())
+                    }
+                    ExprKind::Ident(h) => {
+                        h.path.len() >= 2
+                            && h.path.last().is_some_and(|s| {
+                                s.selects.is_empty()
+                                    && self.string_member_names.contains_key(s.name.name.as_str())
+                            })
+                    }
+                    _ => false,
+                }
+        };
+        if !through_select
+            && (self.module.classes.is_empty() || !(leaf_string_member() || class_rooted()))
+        {
             return false;
         }
         // Steps outermost first: `Some(member)` or `None` for a select.
@@ -1843,28 +1894,38 @@ impl Simulator {
             }
         };
         steps.reverse();
+        // A class step carries the live object when one is known, so a
+        // property typed by a class type parameter (`T p;`) takes that
+        // object's binding (§8.25).
         enum Ty {
             Dt(DataType),
-            Class(String),
+            Class(String, Option<usize>),
         }
-        let this_class = self
-            .this_stack
-            .last()
-            .copied()
-            .flatten()
+        let this_handle = self.this_stack.last().copied().flatten();
+        let this_class = this_handle
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
             .map(|i| i.class_name.clone());
-        let class_prop = |cn: &str, prop: &str| -> Option<Ty> {
+        let class_prop = |cn: &str, obj: Option<usize>, prop: &str| -> Option<Ty> {
             let mut cur = Some(cn.to_string());
             while let Some(c) = cur {
                 let cd = self.module.classes.get(&c)?;
                 if let Some(dt) = cd.property_types.get(prop) {
                     let dt = match dt {
-                        DataType::TypeReference { name, .. } => cd
-                            .typedef_targets
-                            .get(&name.name.name)
-                            .cloned()
-                            .unwrap_or_else(|| dt.clone()),
+                        DataType::TypeReference { name, .. } => {
+                            match cd.typedef_targets.get(&name.name.name) {
+                                Some(t) => t.clone(),
+                                None if cd.type_param_names.contains(&name.name.name) => {
+                                    let bound = obj
+                                        .and_then(|h| self.class_prop_type_name(h, prop))
+                                        .and_then(|t| self.module.typedef_types.get(t.as_str()));
+                                    match bound {
+                                        Some(t) => t.clone(),
+                                        None => dt.clone(),
+                                    }
+                                }
+                                None => dt.clone(),
+                            }
+                        }
                         other => other.clone(),
                     };
                     return Some(Ty::Dt(self.resolve_dt(&dt)));
@@ -1873,22 +1934,36 @@ impl Simulator {
             }
             None
         };
-        let as_class = |t: Ty| -> Ty {
+        let as_class = |t: Ty, obj: Option<usize>| -> Ty {
             match t {
                 Ty::Dt(DataType::TypeReference { ref name, .. })
                     if self.module.classes.contains_key(&name.name.name) =>
                 {
-                    Ty::Class(name.name.name.clone())
+                    Ty::Class(name.name.name.clone(), obj)
                 }
                 t => t,
             }
         };
+        let live_class = |h: Option<usize>, declared: &str| -> (String, Option<usize>) {
+            match h.and_then(|h| {
+                self.heap
+                    .get(h)?
+                    .as_ref()
+                    .map(|i| (i.class_name.clone(), h))
+            }) {
+                Some((cn, h)) => (cn, Some(h)),
+                None => (declared.to_string(), None),
+            }
+        };
         let mut ty = match root {
-            None if spec_root.is_some() => Ty::Class(spec_root.unwrap_or_default()),
-            None | Some("this") => Ty::Class(match &this_class {
-                Some(c) => c.clone(),
-                None => return false,
-            }),
+            None if spec_root.is_some() => Ty::Class(spec_root.unwrap_or_default(), None),
+            None | Some("this") => Ty::Class(
+                match &this_class {
+                    Some(c) => c.clone(),
+                    None => return false,
+                },
+                this_handle,
+            ),
             Some(n) => {
                 let is_local = self.local_stack.last().is_some_and(|f| {
                     f.keys().any(|k| {
@@ -1899,7 +1974,13 @@ impl Simulator {
                 let prop = if is_local {
                     None
                 } else {
-                    this_class.as_deref().and_then(|c| class_prop(c, n))
+                    this_class
+                        .as_deref()
+                        .and_then(|c| class_prop(c, this_handle, n))
+                        .map(|t| {
+                            let obj = this_handle.and_then(|h| self.member_handle(h, n));
+                            as_class(t, obj)
+                        })
                 };
                 match prop {
                     Some(t) => t,
@@ -1907,15 +1988,16 @@ impl Simulator {
                         if let Some(dt) = self.module.var_decl_types.get(n) {
                             Ty::Dt(self.resolve_dt(dt))
                         } else if let Some(cn) = self.var_class_types.get(n) {
-                            Ty::Class(cn.clone())
+                            let (cn, h) = live_class(self.peek_local_handle(n), cn);
+                            Ty::Class(cn, h)
                         } else if self.module.classes.contains_key(n) {
                             // §8.9: `Cls::q[i].name`.
-                            Ty::Class(n.to_string())
+                            Ty::Class(n.to_string(), None)
                         } else if self.class_member_names().scope_prefixes.contains(n)
                             && let Some((base, _)) = self.resolve_class_scope_prefix(n)
                         {
                             // §8.25: `alias_t::q[i].name`.
-                            Ty::Class(base)
+                            Ty::Class(base, None)
                         } else {
                             return false;
                         }
@@ -1923,7 +2005,15 @@ impl Simulator {
                 }
             }
         };
-        ty = as_class(ty);
+        ty = as_class(ty, None);
+        // A handle variable declared with a class type (`PT#(st_t) hp;`)
+        // follows its live object, whose bindings type its properties.
+        if let (Ty::Class(cn, None), Some(n)) = (&ty, root)
+            && !self.module.classes.contains_key(n)
+            && let (cn, Some(h)) = live_class(self.peek_local_handle(n), cn)
+        {
+            ty = Ty::Class(cn, Some(h));
+        }
         // Unpacked dimensions of the member just stepped into, still to be
         // consumed by selects. A root's dimensions are not recorded, so a
         // select on it is an element select unless the root is a string.
@@ -1933,7 +2023,7 @@ impl Simulator {
                 None => {
                     if dims_left > 0 {
                         dims_left -= 1;
-                    } else if !matches!(ty, Ty::Class(_) | Ty::Dt(DataType::Struct(_))) {
+                    } else if !matches!(ty, Ty::Class(..) | Ty::Dt(DataType::Struct(_))) {
                         return false;
                     }
                 }
@@ -1941,9 +2031,13 @@ impl Simulator {
                     if dims_left > 0 {
                         return false;
                     }
+                    let mut obj = None;
                     ty = match ty {
-                        Ty::Class(cn) => match class_prop(&cn, m) {
-                            Some(t) => t,
+                        Ty::Class(cn, h) => match class_prop(&cn, h, m) {
+                            Some(t) => {
+                                obj = h.and_then(|h| self.member_handle(h, m));
+                                t
+                            }
                             None => return false,
                         },
                         Ty::Dt(DataType::Struct(su)) => {
@@ -1960,7 +2054,11 @@ impl Simulator {
                         }
                         _ => return false,
                     };
-                    ty = as_class(ty);
+                    ty = as_class(ty, obj);
+                    if let Ty::Class(cn, Some(h)) = ty {
+                        let (cn, h) = live_class(Some(h), &cn);
+                        ty = Ty::Class(cn, h);
+                    }
                 }
             }
         }
@@ -2709,14 +2807,11 @@ impl Simulator {
                                     // §3.14.2.3: a read in a package, class
                                     // or compilation-unit subroutine is in
                                     // the declaring scope's unit, which the
-                                    // display then scales from.
-                                    ExprKind::SystemCall { name, args: unit }
-                                        if matches!(
-                                            name.as_str(),
-                                            "$__xz_time_at" | "$__xz_stime_at"
-                                        ) && unit.len() == 1 =>
-                                    {
-                                        let unit_exp = self.eval_expr(&unit[0]).to_f64() as i32;
+                                    // display then scales from, also inside
+                                    // parentheses or arithmetic (#1689).
+                                    _ if Self::scoped_time_unit(&args[ai]).is_some() => {
+                                        let unit_exp =
+                                            Self::scoped_time_unit(&args[ai]).unwrap_or(0);
                                         let value = self.eval_expr(&args[ai]);
                                         self.format_time_parts_in(&value, unit_exp)
                                     }

@@ -1001,8 +1001,11 @@ impl Simulator {
                             Insn::StmtFallback(..)
                             | Insn::CovHit(..)
                             | Insn::EvalExprFallback(..)
+                            | Insn::LoadStaticLocal(..)
+                            | Insn::StoreStaticLocal(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
+                            | Insn::StoreDynElem(..)
                             | Insn::BlockingAssignArray(..)
                             | Insn::BlockingAssignArrayRange(..)
                             | Insn::BlockingAssignRangeDyn(..) => unsupported = true,
@@ -2909,6 +2912,7 @@ impl Simulator {
                             | Insn::NbaAssignArrayRange(..)
                             | Insn::NbaAssignArrayRead(..)
                             | Insn::StmtFallback(..)
+                            | Insn::StoreDynElem(..)
                             | Insn::EvalExprFallback(..)
                             | Insn::CallMethod(..)
                             | Insn::CallScopedMethod(..)
@@ -3359,6 +3363,7 @@ impl Simulator {
                             }
                         },
                         Insn::StmtFallback(..)
+                        | Insn::StoreDynElem(..)
                         | Insn::CallMethod(..)
                         | Insn::CallScopedMethod(..)
                         | Insn::CallFreeFunction(..)
@@ -4750,6 +4755,8 @@ impl Simulator {
             Insn::CallScopedMethod(..) => "CallScopedMethod",
             Insn::LoadClassStatic(..) => "LoadClassStatic",
             Insn::StoreClassStatic(..) => "StoreClassStatic",
+            Insn::LoadStaticLocal(..) => "LoadStaticLocal",
+            Insn::StoreStaticLocal(..) => "StoreStaticLocal",
             Insn::ConstructObject(..) => "ConstructObject",
             Insn::CallStaticScoped(..) => "CallStaticScoped",
             Insn::CallFreeFunction(..) => "CallFreeFunction",
@@ -4828,6 +4835,7 @@ impl Simulator {
             Insn::EvalExprFallback(..) => "EvalExprFallback",
             Insn::LoadDynElem(..) => "LoadDynElem",
             Insn::QueuePop(..) => "QueuePop",
+            Insn::StoreDynElem(..) => "StoreDynElem",
             Insn::ClearSigned(..) => "ClearSigned",
             Insn::Pow(..) => "Pow",
             Insn::SetSigned(..) => "SetSigned",

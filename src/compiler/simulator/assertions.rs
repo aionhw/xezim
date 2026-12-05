@@ -992,9 +992,22 @@ impl Simulator {
     /// §16.12: `disable iff` uses the current value in the assertion's
     /// scope, independently of its sampling clock.
     pub(super) fn sva_site_disabled(&mut self, i: usize) -> bool {
+        // A guard of signal reads and operators gives the same result while
+        // none of its cells moves (#1654).
+        if let Some(memo) = &self.sva_sites[i].guard_memo
+            && let Some(last) = memo.last
+            && memo
+                .ids
+                .iter()
+                .zip(&memo.seen)
+                .all(|(&id, seen)| self.signal_table[id] == *seen)
+        {
+            return last;
+        }
         let Some(guard) = self.sva_sites[i].disable.take() else {
             return false;
         };
+        self.sva_edge_counts[2] += 1;
         let prev_active = self.active_sva_site.replace(i);
         let prev_scope = self.activation_scope.borrow().clone();
         *self.activation_scope.borrow_mut() = Some(self.sva_sites[i].scope.clone());
@@ -1002,7 +1015,53 @@ impl Simulator {
         self.sva_sites[i].disable = Some(guard);
         self.active_sva_site = prev_active;
         *self.activation_scope.borrow_mut() = prev_scope;
+        if let Some(mut memo) = self.sva_sites[i].guard_memo.take() {
+            memo.seen.clear();
+            memo.seen
+                .extend(memo.ids.iter().map(|&id| self.signal_table[id].clone()));
+            memo.last = Some(disabled);
+            self.sva_sites[i].guard_memo = Some(memo);
+        }
         disabled
+    }
+
+    /// The cells a quiet guard reads, when they are all in the signal table
+    /// (`SvaClockedSite::guard_memo`).
+    pub(super) fn sva_guard_memo(&self, guard: &Expression) -> Option<SvaGuardMemo> {
+        fn cells(e: &Expression, out: &mut Vec<usize>) -> bool {
+            match &e.kind {
+                ExprKind::Number(_) => true,
+                ExprKind::SystemCall { name, args } if name == SVA_SIG_MARKER => {
+                    match Simulator::sva_signal_marker_id(args) {
+                        Some(id) if args.len() == 1 => {
+                            out.push(id);
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                ExprKind::Paren(inner) => cells(inner, out),
+                ExprKind::Unary { operand, .. } => cells(operand, out),
+                ExprKind::Binary { left, right, .. } => cells(left, out) && cells(right, out),
+                _ => false,
+            }
+        }
+        if !Self::sva_quiet_disable(guard) {
+            return None;
+        }
+        let mut ids = Vec::new();
+        if !cells(guard, &mut ids) {
+            return None;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.iter().any(|&id| id >= self.signal_table.len()) {
+            return None;
+        }
+        Some(SvaGuardMemo {
+            ids,
+            ..Default::default()
+        })
     }
 
     /// A guard made of reads and operators has nothing to do when there
@@ -2271,6 +2330,7 @@ impl Simulator {
             async_abort,
             settled: Vec::new(),
             quiet_disable: disable.as_ref().is_some_and(Self::sva_quiet_disable),
+            guard_memo: disable.as_ref().and_then(|g| self.sva_guard_memo(g)),
             disable,
             fired: false,
             attempts: Vec::new(),
@@ -3247,18 +3307,43 @@ impl Simulator {
             return;
         }
         self.sva_preponed_slot = Some(self.time);
-        self.sva_preponed.clear();
+        // §16.5.1: every cell a site samples keeps its entry from slot to
+        // slot and is refreshed in place, so a slot costs a comparison per
+        // distinct cell, not a hash insert and a copy per cell of each site
+        // (#1654). A cell no site samples any more keeps an entry that
+        // nothing reads.
+        let table = &self.signal_table;
+        for (&id, v) in self.sva_preponed.iter_mut() {
+            if let Some(cur) = table.get(id) {
+                if cur != v {
+                    v.clone_from(cur);
+                }
+            } else if is_packed_id(id) {
+                *v = self.packed.read(id);
+            }
+        }
+        // Sites registered since the last slot add their cells; the cells of
+        // a variable select move with its index and are taken again.
+        let resync = self.sva_preponed_sites != self.sva_sites.len();
+        self.sva_preponed_sites = self.sva_sites.len();
         self.sva_preponed_names.clear();
         for i in 0..self.sva_sites.len() {
-            if !self.sva_sites[i].sels.is_empty() {
+            let site = &self.sva_sites[i];
+            let sels = !site.sels.is_empty();
+            if !resync && !sels && site.sampled_names.is_empty() {
+                continue;
+            }
+            if sels {
                 self.sva_sel_cells(i);
             }
-            for j in 0..self.sva_sites[i].sampled_ids.len() {
-                let id = self.sva_sites[i].sampled_ids[j];
-                if id < self.signal_table.len() {
-                    self.sva_preponed.insert(id, self.signal_table[id].clone());
-                } else if is_packed_id(id) {
-                    self.sva_preponed.insert(id, self.packed.read(id));
+            if resync || sels {
+                for j in 0..self.sva_sites[i].sampled_ids.len() {
+                    let id = self.sva_sites[i].sampled_ids[j];
+                    if let Some(cur) = self.signal_table.get(id) {
+                        self.sva_preponed.insert(id, cur.clone());
+                    } else if is_packed_id(id) {
+                        self.sva_preponed.insert(id, self.packed.read(id));
+                    }
                 }
             }
             for j in 0..self.sva_sites[i].sampled_names.len() {
@@ -3464,7 +3549,23 @@ impl Simulator {
     /// Mark each site whose clock event happened since the last call, with
     /// its `iff` guard checked then.
     pub(super) fn sva_note_edges(&mut self) {
+        self.sva_edge_counts[0] += self.sva_sites.len() as u64;
         for i in 0..self.sva_sites.len() {
+            // §16.5: no clock event without a clock that moved. A scalar
+            // clock cell whose bit is the one the site saw last cannot have
+            // an edge or a change, and its `iff` is not looked at (#1654).
+            let site = &self.sva_sites[i];
+            if site.events.iter().all(|e| {
+                e.scalar_clock_id.is_some_and(|id| {
+                    self.signal_table[id].get_bit_code(0) == e.previous.get_bit_code(0)
+                })
+            }) {
+                if !site.quiet_disable || !site.attempts.is_empty() || !site.matured.is_empty() {
+                    self.sva_cancel_disabled(i);
+                }
+                continue;
+            }
+            self.sva_edge_counts[1] += 1;
             let mut events = std::mem::take(&mut self.sva_sites[i].events);
             let fired = self.sva_events_fired(&mut events);
             self.sva_sites[i].events = events;

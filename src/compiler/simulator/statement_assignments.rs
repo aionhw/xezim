@@ -2232,6 +2232,17 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.9.9: a whole row of a multidimensional associative array.
+        if self.has_coll_rows
+            && row_sized_new.is_none()
+            && (matches!(lvalue.kind, ExprKind::Index { .. })
+                || matches!(rvalue.kind, ExprKind::Index { .. }))
+            && !Self::lvalue_has_incdec_index(lvalue)
+            && self.try_assoc_row_assign(lvalue, rvalue)
+        {
+            self.settle_after_proc_write();
+            return;
+        }
         // LRM §25.8 virtual-interface binding. When the LHS is a
         // class-property write whose property is declared
         // `virtual <iface_t>`, the assignment isn't a value copy:
@@ -2669,6 +2680,29 @@ impl Simulator {
             .try_decompose_struct_class_prop_read_assign(lvalue, rvalue)
             .is_some()
         {
+            self.settle_after_proc_write();
+            return;
+        }
+        // §7.2.2: a nested unpacked-struct MEMBER of an element of a class
+        // property's collection (`arr[0].inner = arr[2].inner`,
+        // `s.inner = q[1].inner`) is a whole structure whose leaves live in
+        // the object (`<handle>#arr[0].inner.<m>`); copy it member by member.
+        if !self.no_class_objects()
+            && matches!(
+                rvalue.kind,
+                ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+            )
+            && Self::cond_expr_is_effect_free(rvalue, false)
+            && let Some(su) = [lvalue, rvalue].into_iter().find_map(|e| {
+                (matches!(&e.kind, ExprKind::MemberAccess { member, .. }
+                    if self.struct_member_name_possible(&member.name))
+                    && Self::is_struct_elem_ref(e)
+                    && self.chain_may_name_struct_prop(e))
+                .then(|| self.struct_elem_type(e))
+                .flatten()
+            })
+        {
+            self.assign_struct_memberwise(lvalue, rvalue, &su, 0);
             self.settle_after_proc_write();
             return;
         }

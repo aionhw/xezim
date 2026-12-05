@@ -862,7 +862,7 @@ impl Simulator {
                         if let Some(frag) = frags.get(aidx).cloned() {
                             let saved = self.current_spec.clone();
                             self.current_spec = Some((anc.clone(), asig.clone()));
-                            let v = self.eval_spec_arg_fragment(&frag);
+                            let v = self.eval_spec_arg_fragment(&frag, Some((anc.as_str(), name)));
                             self.current_spec = saved;
                             if v.is_some() {
                                 return v;
@@ -889,7 +889,7 @@ impl Simulator {
         // A slot spelled as the parameter's own name is one a named list
         // left at its default (see `canonicalize_spec_sig`).
         if let Some(frag) = frags.get(idx).filter(|f| f.trim() != name) {
-            return self.eval_spec_arg_fragment(frag);
+            return self.eval_spec_arg_fragment(frag, Some((base.as_str(), name)));
         }
         // §6.20.2: the specialization leaves `name` at a default that could
         // not be folded into its signature (`int W = $bits(U)`) — evaluate
@@ -998,7 +998,11 @@ impl Simulator {
     /// literals, and bare name references (enum members / parameters), the
     /// last by constructing an identifier expression and deferring to the
     /// normal evaluator.
-    pub(super) fn eval_spec_arg_fragment(&mut self, frag: &str) -> Option<Value> {
+    pub(super) fn eval_spec_arg_fragment(
+        &mut self,
+        frag: &str,
+        ctx: Option<(&str, &str)>,
+    ) -> Option<Value> {
         let t = frag.trim();
         if t.is_empty() {
             return None;
@@ -1022,6 +1026,45 @@ impl Simulator {
         // `NumberLiteral` from the text and evaluate via `eval_number`.
         if let Some(nl) = Self::parse_spec_number(t) {
             return Some(self.eval_number(&nl));
+        }
+        // §6.20.2, §10.9: an assignment-pattern argument (`C#('{Member: 55})`).
+        // Neither path above spells it and the bare-name fallback below reads
+        // the whole text as an identifier (x), so an overridden struct-valued
+        // parameter read x while its DEFAULT — kept as a real AST node — read
+        // fine. Re-parse the pattern and evaluate it under the parameter's
+        // DECLARED type, which is what puts each keyed item at its member's
+        // bit offset (`'{B: 2, A: 1}` is not the concatenation `'{1, 2}`).
+        if t.starts_with("'{") {
+            if let Some(pat) = Self::parse_spec_arg_expr(t) {
+                let pat = match pat.kind {
+                    ExprKind::TypedPattern { pattern, .. } => *pattern,
+                    _ => pat,
+                };
+                let e = ctx
+                    .and_then(|(cls, param)| self.class_param_decl_type(cls, param))
+                    .map(|dt| {
+                        Expression::new(
+                            ExprKind::TypedPattern {
+                                ty: Box::new(dt),
+                                pattern: Box::new(pat.clone()),
+                            },
+                            crate::ast::Span::dummy(),
+                        )
+                    })
+                    .unwrap_or_else(|| pat.clone());
+                let v = self.eval_expr(&e);
+                if !v.has_unknown() {
+                    return Some(v);
+                }
+                // A keyed pattern the typed path could not place (an unknown
+                // member name, a type the table lacks) still reads better
+                // than x through the plain evaluator.
+                let v = self.eval_expr(&pat);
+                if !v.has_unknown() {
+                    return Some(v);
+                }
+                return Some(v);
+            }
         }
         // Bare name reference — delegate to the normal identifier evaluator
         // (resolves enum members, parameters, static constants).
@@ -1055,6 +1098,12 @@ impl Simulator {
         if let Some(pos) = s.find('\'') {
             let size_part = &s[..pos];
             let rest = &s[pos + 1..];
+            // `[size]'s[base]<digits>` — the signed marker (`4'sb1011`) is
+            // rendered by `expr_to_spec_fragment` and must read back.
+            let (signed, rest) = match rest.chars().next() {
+                Some(c) if c == 's' || c == 'S' => (true, &rest[1..]),
+                _ => (false, rest),
+            };
             let (base, val_str) = match rest.chars().next() {
                 Some('b') => (NumberBase::Binary, &rest[1..]),
                 Some('d') => (NumberBase::Decimal, &rest[1..]),
@@ -1065,11 +1114,11 @@ impl Simulator {
             let size = if size_part.is_empty() {
                 None
             } else {
-                size_part.parse::<u32>().ok()
+                size_part.trim().parse::<u32>().ok()
             };
             return Some(NumberLiteral::Integer {
                 size,
-                signed: false,
+                signed,
                 base,
                 value: val_str.trim().to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
