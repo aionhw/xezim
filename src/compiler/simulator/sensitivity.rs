@@ -11,6 +11,11 @@ thread_local! {
     /// While a function body's reads are collected: the reads of the
     /// functions it calls, kept apart from its own (`collect_callee_reads`).
     static CALLEE_READS: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+    /// §9.2.2.2.1(b): while collecting `always_comb`/`always_latch` sensitivity,
+    /// non-frame variables written inside called functions or bound to `output`
+    /// formals of called tasks/functions, so they are excluded from the caller's
+    /// implicit sensitivity list (#1716).
+    static CALLEE_WRITES: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
     /// While a function body's reads are collected: every name its frame
     /// declares (formals, the return variable, locals at any depth, loop
     /// variables). An index naming one is frame state, not the module
@@ -961,6 +966,32 @@ impl Simulator {
             .unwrap_or_default()
     }
 
+    fn collect_fn_local_names<'a>(
+        items: &'a [Statement],
+        module: &ElaboratedModule,
+        out: &mut HashSet<&'a str>,
+        keep: &mut HashSet<String>,
+    ) {
+        for st in items {
+            match &st.kind {
+                StatementKind::VarDecl { declarators, .. }
+                | StatementKind::ParamDecl { declarators, .. } => {
+                    for d in declarators {
+                        if let Some(init) = &d.init {
+                            let mut got: HashSet<String> = HashSet::default();
+                            let skip = SKIP_FN_BODY_READS.with(|c| c.replace(true));
+                            Self::collect_expr_reads(init, module, &mut got);
+                            SKIP_FN_BODY_READS.with(|c| c.set(skip));
+                            keep.extend(got.into_iter().filter(|r| !out.contains(r.as_str())));
+                        }
+                        out.insert(d.name.name.as_str());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn collect_function_reads(
         name: &str,
         module: &ElaboratedModule,
@@ -1032,35 +1063,6 @@ impl Simulator {
         // a LATER local (or itself: `int i = i;`) names: the read is the
         // design's (§6.8), so it stays.
         let mut keep: HashSet<String> = HashSet::default();
-        fn local_names<'a>(
-            items: &'a [Statement],
-            module: &ElaboratedModule,
-            out: &mut HashSet<&'a str>,
-            keep: &mut HashSet<String>,
-        ) {
-            for st in items {
-                match &st.kind {
-                    StatementKind::VarDecl { declarators, .. }
-        | StatementKind::ParamDecl { declarators, .. } => {
-                        for d in declarators {
-                            if let Some(init) = &d.init {
-                                // The initializer's own reads: a call in it
-                                // is not followed into its callee here (the
-                                // body walk below does that once), so a chain
-                                // of such calls is not walked twice per level.
-                                let mut got: HashSet<String> = HashSet::default();
-                                let skip = SKIP_FN_BODY_READS.with(|c| c.replace(true));
-                                Simulator::collect_expr_reads(init, module, &mut got);
-                                SKIP_FN_BODY_READS.with(|c| c.set(skip));
-                                keep.extend(got.into_iter().filter(|r| !out.contains(r.as_str())));
-                            }
-                            out.insert(d.name.name.as_str());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
         // The top-level statements: a body written as one `begin ... end`
         // block declares its locals for the whole body. A block among other
         // statements declares them for itself only, and a design variable
@@ -1075,7 +1077,7 @@ impl Simulator {
             ] => stmts,
             items => items,
         };
-        local_names(body, module, &mut frame, &mut keep);
+        Self::collect_fn_local_names(body, module, &mut frame, &mut keep);
         // #1126: the names declared below the top level (loop variables,
         // nested-block locals). They may also name a design signal read
         // elsewhere in the body, so they are not filtered; a read of one
@@ -1096,11 +1098,30 @@ impl Simulator {
         FRAME_SHADOW.with(|c| c.replace(outer_shadow));
         let callee_reads = CALLEE_READS.with(|c| c.replace(outer)).unwrap_or_default();
         body_reads.retain(|r| !frame.contains(r.as_str()) || keep.contains(r));
-        // §9.2.2.2.1: a variable the function also writes is not part of the
+        // §9.2.2.2.1(b): a variable the function also writes is not part of the
         // caller's sensitivity. A continuous assignment whose function counts
         // its calls in a module variable otherwise re-ran on its own write
-        // until the settle limit (§10.3).
+        // until the settle limit (§10.3). Propagate non-frame writes into
+        // `CALLEE_WRITES` so an enclosing `always_comb` excludes variables
+        // written by `set_v()` even when read later by `get_v()` (#1716).
         body_reads.retain(|r| !scratch_writes.contains(r) || frame.contains(r.as_str()));
+        let scope = name.rsplit_once('.').map(|(s, _)| s);
+        CALLEE_WRITES.with(|c| {
+            if let Some(sink) = c.borrow_mut().as_mut() {
+                for w in &scratch_writes {
+                    let root = read_root(w);
+                    if frame.contains(root) || nested.contains(root) {
+                        continue;
+                    }
+                    if let Some(scope) = scope
+                        && !w.contains('.')
+                    {
+                        sink.insert(format!("{scope}.{w}"));
+                    }
+                    sink.insert(w.clone());
+                }
+            }
+        });
         // The reads that remain rooted at frame state: `s[3]` of a formal
         // `s`, `i` of a loop variable.
         let frame_local: Vec<String> = body_reads
@@ -1117,7 +1138,6 @@ impl Simulator {
         // `dut.eval_with_hidden_dep` is `dut.internal_func_dep`) — the bare
         // spelling resolves to a nonexistent top-level signal and drops out of
         // the sensitivity set. Qualify it wherever only the scoped one exists.
-        let scope = name.rsplit_once('.').map(|(s, _)| s);
         WHOLE_READS.with(|c| c.replace(outer_origins));
         FRAME_LOCAL_READS.with(|c| {
             if let Some(sink) = c.borrow_mut().as_mut() {
@@ -1775,15 +1795,68 @@ impl Simulator {
                 }
             }
             ExprKind::Call { func, args } => {
-                // #1126: the name of a called user function is not an
+                // Resolve called task or function ports so §9.2.2.2.1 `output`
+                // actuals are excluded from implicit reads (and recorded as
+                // writes for `always_comb`) instead of self-retriggering (#1716).
+                let resolved_task = match &func.kind {
+                    ExprKind::Ident(hier) => {
+                        let full = Self::resolve_hier_name_static(hier, module);
+                        module.tasks.get(&full).or_else(|| {
+                            hier.path
+                                .last()
+                                .and_then(|seg| module.tasks.get(&seg.name.name))
+                        })
+                    }
+                    _ => None,
+                };
+                let resolved_fn_ports = if resolved_task.is_none() {
+                    if let Some(key) = Self::scoped_function_key(func, module) {
+                        module.functions.get(&key).map(|f| f.ports.as_slice())
+                    } else if let ExprKind::Ident(hier) = &func.kind {
+                        let full = Self::resolve_hier_name_static(hier, module);
+                        module
+                            .functions
+                            .get(&full)
+                            .or_else(|| {
+                                hier.path
+                                    .last()
+                                    .and_then(|seg| module.functions.get(&seg.name.name))
+                            })
+                            .map(|f| f.ports.as_slice())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let callee_ports = resolved_task
+                    .map(|t| t.ports.as_slice())
+                    .or(resolved_fn_ports);
+                // #1126: the name of a called user function/task is not an
                 // operand (§10.3.2, §13.4.1); as a read it resolves to no
                 // signal, and a continuous assignment with an unresolved
                 // read is evaluated at every settle.
-                if !Self::names_user_function(func, module) {
+                if resolved_task.is_none() && !Self::names_user_function(func, module) {
                     Self::collect_expr_reads(func, module, reads);
                 }
-                for a in args {
-                    Self::collect_expr_reads(a, module, reads);
+                for (idx, a) in args.iter().enumerate() {
+                    let is_output_formal = callee_ports
+                        .and_then(|ps| ps.get(idx))
+                        .is_some_and(|p| {
+                            matches!(p.direction, crate::ast::types::PortDirection::Output)
+                        });
+                    if is_output_formal {
+                        Self::collect_lhs_index_reads(a, module, reads);
+                        CALLEE_WRITES.with(|c| {
+                            if let Some(sink) = c.borrow_mut().as_mut() {
+                                let outer_origins = WHOLE_READS.with(|w| w.replace(None));
+                                Self::collect_lhs_writes(a, module, sink);
+                                WHOLE_READS.with(|w| *w.borrow_mut() = outer_origins);
+                            }
+                        });
+                    } else {
+                        Self::collect_expr_reads(a, module, reads);
+                    }
                 }
                 // IEEE 1800-2017 §9.2.2.2: an always_comb (and always_latch)
                 // is sensitive to EVERY variable read in its evaluation,
@@ -1800,7 +1873,39 @@ impl Simulator {
                         // §26.3: the body of `p::f` is registered as `p::f`.
                         Self::collect_callee_reads(&key, module, reads);
                     } else if let ExprKind::Ident(hier) = &func.kind {
-                        if let Some(seg) = hier.path.last() {
+                        if hier.path.len() == 2
+                            && hier.path.iter().all(|s| s.selects.is_empty())
+                            && let Some(cls) = module.classes.get(&hier.path[0].name.name)
+                            && let Some(method) = cls.methods.get(&hier.path[1].name.name)
+                            && let crate::ast::decl::ClassMethodKind::Function(fdecl) = &method.kind
+                        {
+                            // §9.2.2.2.1: static class method calls `Cls::fn()`
+                            // contribute reads of module/design variables inside
+                            // their body just like normal function calls (#1716).
+                            let mut scratch_writes: HashSet<String> = HashSet::default();
+                            let mut body_reads: HashSet<String> = HashSet::default();
+                            let mut frame: HashSet<&str> = fdecl
+                                .ports
+                                .iter()
+                                .map(|p| p.name.name.as_str())
+                                .collect();
+                            frame.insert(fdecl.name.name.name.as_str());
+                            let mut keep: HashSet<String> = HashSet::default();
+                            Self::collect_fn_local_names(&fdecl.items, module, &mut frame, &mut keep);
+                            for item in &fdecl.items {
+                                Self::collect_stmt_reads(
+                                    item,
+                                    module,
+                                    &mut body_reads,
+                                    &mut scratch_writes,
+                                );
+                            }
+                            body_reads.retain(|r| !frame.contains(r.as_str()) || keep.contains(r));
+                            body_reads.retain(|r| {
+                                !scratch_writes.contains(r) || frame.contains(r.as_str())
+                            });
+                            reads.extend(body_reads);
+                        } else if let Some(seg) = hier.path.last() {
                             // Prefer the fully-scoped registration: an inlined
                             // instance's call site resolves to `<inst>.<name>`, and
                             // only under THAT key do the body's bare reads get the
@@ -1818,6 +1923,14 @@ impl Simulator {
                 }
             }
             ExprKind::SystemCall { name, args } => {
+                // §9.4.2.2 (#1717): `@*` / `always_comb` sensitivity for an
+                // intra-assignment event control (`a = @(e) b`, lowered to
+                // `$__xz_intra_ev(n, edge, e, b)`) reads only the RHS `b`,
+                // never the intra-assignment event identifier `e`.
+                if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
+                    Self::collect_expr_reads(&args[3], module, reads);
+                    return;
+                }
                 // A named cast `some_type_e'(x)` lowers to
                 // `$__xz_named_cast(some_type_e, x)`, where arg 0 is a TYPE
                 // name, not a signal. Collecting it as a read leaves a name
@@ -2424,22 +2537,16 @@ impl Simulator {
                 };
             }
             // §9.2.2.2.1 / §16.3: an immediate or deferred assertion's
-            // expression and action blocks are part of the procedure, so an
-            // `always_comb` / `always @*` whose only reads are in an assertion
-            // still re-runs when they change. A concurrent assertion samples
-            // on its own clock and adds nothing.
+            // condition expression contributes to implicit sensitivity, while
+            // expressions used only in its action blocks do NOT contribute to
+            // sensitivity (#1716). Still collect action-block writes.
+            // A concurrent assertion samples on its own clock and adds nothing.
             StatementKind::Assertion(a) if !a.is_property => {
                 if let Some(r) = reads.as_deref_mut() {
                     Self::collect_expr_reads(&a.expr, module, r)
                 };
                 for act in [&a.action, &a.else_action].into_iter().flatten() {
-                    Self::collect_stmt_rw(
-                        act,
-                        module,
-                        reads.as_deref_mut(),
-                        writes,
-                        arrays.as_deref_mut(),
-                    );
+                    Self::collect_stmt_rw(act, module, None, writes, arrays.as_deref_mut());
                 }
             }
             StatementKind::VarDecl { declarators, .. }
@@ -2899,7 +3006,11 @@ impl Simulator {
         writes: &mut HashSet<String>,
     ) -> ImplicitReadOrigins {
         let outer = WHOLE_READS.with(|c| c.replace(Some(ImplicitReadOrigins::default())));
+        let outer_cw = CALLEE_WRITES.with(|c| c.replace(Some(HashSet::default())));
         Self::collect_stmt_reads(stmt, module, reads, writes);
+        if let Some(cw) = CALLEE_WRITES.with(|c| c.replace(outer_cw)) {
+            writes.extend(cw);
+        }
         WHOLE_READS.with(|c| c.replace(outer)).unwrap_or_default()
     }
 
@@ -3315,25 +3426,22 @@ impl Simulator {
 
     pub(super) fn event_expr_needs_value_wait(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } => true,
+            // §9.4.2 (#1717): any computed expression (unary, binary,
+            // conditional, concat, replication) as well as selects and calls
+            // must trigger only when the expression RESULT changes, not when
+            // an operand changes without changing the result (`@(x & 0)`).
+            ExprKind::Index { .. }
+            | ExprKind::RangeSelect { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Conditional { .. }
+            | ExprKind::Concatenation(_)
+            | ExprKind::Replication { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::SystemCall { .. } => true,
             ExprKind::MemberAccess { expr: x, .. }
             | ExprKind::Paren(x)
-            | ExprKind::Unary { operand: x, .. } => Self::event_expr_needs_value_wait(x),
-            ExprKind::Binary { left, right, .. } => {
-                Self::event_expr_needs_value_wait(left) || Self::event_expr_needs_value_wait(right)
-            }
-            ExprKind::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                Self::event_expr_needs_value_wait(condition)
-                    || Self::event_expr_needs_value_wait(then_expr)
-                    || Self::event_expr_needs_value_wait(else_expr)
-            }
-            ExprKind::Concatenation(parts) => parts.iter().any(Self::event_expr_needs_value_wait),
-            ExprKind::Call { .. } | ExprKind::SystemCall { .. } => true,
-            ExprKind::NamedArg { expr: Some(x), .. } => Self::event_expr_needs_value_wait(x),
+            | ExprKind::NamedArg { expr: Some(x), .. } => Self::event_expr_needs_value_wait(x),
             _ => false,
         }
     }

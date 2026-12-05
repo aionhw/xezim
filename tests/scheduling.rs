@@ -670,3 +670,6 @@ mod suspended_task_local_name_1727;
 mod scope_time_positions;
 #[path = "scheduling/sva_idle_guard_exactness.rs"]
 mod sva_idle_guard_exactness;
+
+#[path = "scheduling/procedural_timing_controls_1717.rs"]
+mod procedural_timing_controls_1717;

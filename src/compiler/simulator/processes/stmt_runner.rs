@@ -199,7 +199,7 @@ impl Simulator {
             self.time
         );
         let mut i = 0;
-        while i < stmts.len() && !self.finished {
+        while i < stmts.len() && !self.finished && !self.killed_pids.contains(&pid) {
             // `resolve_hier_name` installs the parent scope as the resolution
             // hint whenever it resolves a DOTTED name, and nothing restored it.
             // So after a testbench statement read `u_dut.sig`, the hint stayed
@@ -1290,7 +1290,15 @@ impl Simulator {
             if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind {
                 if let ExprKind::SystemCall { name, args } = &rvalue.kind {
                     if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                        let n_val = self.eval_expr(&args[0]).to_u64().unwrap_or(0) as i64;
+                        // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as
+                        // if there is no repeat construct (signed i64, never
+                        // zero-extending negative 32-bit values to ~4.29B).
+                        let nv = self.eval_expr(&args[0]);
+                        let n_val = if nv.has_xz() {
+                            0
+                        } else {
+                            nv.to_i64().unwrap_or(0)
+                        };
                         let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
                         let (saved, release) =
                             self.capture_intra_rhs(lvalue, &args[3], rvalue.span);
@@ -1529,7 +1537,7 @@ impl Simulator {
                             return;
                         }
                         // Chain the caller's tail rather than copying it (ProcCont::pushed_body).
-                        let cont = pc.pushed_body(body, pc.start + i + 1);
+                        let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                         self.delay_pids.insert(pid, delay > 0);
                         if delay == 0 {
                             // `#0` — IEEE 1800-2017 §4.4.2.3: suspend into the
@@ -1572,10 +1580,11 @@ impl Simulator {
                                 })
                                 .collect();
                             if let Some(keys) = keys {
+                                let continuation = self.pushed_body_cached(pc, body, pc.start + i + 1);
                                 self.instance_event_waiters.push(InstanceEventWaiter {
                                     key: InstanceEventKeys::Any(keys),
                                     pid,
-                                    continuation: pc.pushed_body(body, pc.start + i + 1),
+                                    continuation,
                                 });
                                 return;
                             }
@@ -1626,7 +1635,7 @@ impl Simulator {
                         if let Some(e) = elem_expr
                             && let Some(key) = self.expr_instance_event_elem(e)
                         {
-                            let cont = pc.pushed_body(body, pc.start + i + 1);
+                            let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                             self.instance_event_waiters.push(InstanceEventWaiter {
                                 key: InstanceEventKeys::One(key),
                                 pid,
@@ -1637,7 +1646,7 @@ impl Simulator {
                         if let Some(fname) = self.event_control_field_name(event) {
                             if let Some(key) = self.resolve_this_event_field(&fname) {
                                 // Chain the caller's tail rather than copying it (ProcCont::pushed_body).
-                                let cont = pc.pushed_body(body, pc.start + i + 1);
+                                let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                                 self.instance_event_waiters.push(InstanceEventWaiter {
                                     key: InstanceEventKeys::One(key),
                                     pid,
@@ -1664,7 +1673,49 @@ impl Simulator {
                                     return;
                                 }
                                 // Chain the caller's tail rather than copying it.
-                                let cont = pc.pushed_body(body, pc.start + i + 1);
+                                let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
+                                self.instance_event_waiters.push(InstanceEventWaiter {
+                                    key: InstanceEventKeys::One(key),
+                                    pid,
+                                    continuation: cont,
+                                });
+                                return;
+                            }
+                        }
+                        // §9.4.2.3 (#1717): `@(h.cev iff guard)` on a class
+                        // event property. Re-arm in the same delta when the
+                        // event fires while `guard` is false.
+                        if let EventControl::EventExpr(terms) = event
+                            && terms.len() == 1
+                            && terms[0].edge.is_none()
+                            && let Some(guard) = &terms[0].iff
+                        {
+                            let mut inner = &terms[0].expr;
+                            while let ExprKind::Paren(p) = &inner.kind {
+                                inner = p;
+                            }
+                            let key = self
+                                .expr_instance_prop_field_general(inner)
+                                .filter(|k| self.class_prop_is_event(k.0, &k.1))
+                                .or_else(|| match &inner.kind {
+                                    ExprKind::Ident(h)
+                                        if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                                    {
+                                        self.resolve_this_event_field(&h.path[0].name.name)
+                                    }
+                                    _ => None,
+                                });
+                            if let Some(key) = key {
+                                let gated = Statement::new(
+                                    StatementKind::If {
+                                        unique_priority: None,
+                                        condition: guard.clone(),
+                                        then_stmt: body.clone(),
+                                        else_stmt: Some(Box::new(stmt.clone())),
+                                    },
+                                    stmt.span,
+                                );
+                                let cont = pc.pushed(vec![gated], pc.start + i + 1);
                                 self.instance_event_waiters.push(InstanceEventWaiter {
                                     key: InstanceEventKeys::One(key),
                                     pid,
@@ -1720,7 +1771,7 @@ impl Simulator {
                             }
                         };
                         if let Some(key) = static_ev {
-                            let cont = pc.pushed_body(body, pc.start + i + 1);
+                            let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                             self.instance_event_waiters.push(InstanceEventWaiter {
                                 key: InstanceEventKeys::One(key),
                                 pid,
@@ -1769,7 +1820,7 @@ impl Simulator {
                             let canon = self.resolve_event_key(&key);
                             if self.signal_name_to_id.contains_key(canon.as_str()) {
                                 // Chain the caller's tail rather than copying it.
-                                let cont = pc.pushed_body(body, pc.start + i + 1);
+                                let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                                 let sens = vec![Sensitivity {
                                     signal_name: canon,
                                     edge: EdgeKind::AnyEdge,
@@ -1791,7 +1842,7 @@ impl Simulator {
                             if (!canon.contains('.') || self.module.events.contains(canon.as_str()))
                                 && canon != Self::EVENT_NULL_KEY
                             {
-                                let cont = pc.pushed_body(body, pc.start + i + 1);
+                                let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                                 self.instance_event_waiters.push(InstanceEventWaiter {
                                     key: InstanceEventKeys::One(self.unbacked_event_key(&canon)),
                                     pid,
@@ -1814,7 +1865,7 @@ impl Simulator {
                         }
                         if !sens.is_empty() {
                             // Chain the caller's tail rather than copying it (ProcCont::pushed_body).
-                            let cont = pc.pushed_body(body, pc.start + i + 1);
+                            let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                             // Late-bind virtual-interface / handle-chained
                             // names to their concrete instance signals before
                             // deciding whether anything real is waited on.
@@ -1881,7 +1932,7 @@ impl Simulator {
                     // process, which was never resumed. It runs here as the
                     // next statement, ahead of the rest.
                     if self.stmt_is_blocking(body) {
-                        let cont = pc.pushed_body(body, pc.start + i + 1);
+                        let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
                         self.continue_stmts_or_trampoline(pid, cont);
                         return;
                     }

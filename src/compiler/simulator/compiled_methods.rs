@@ -1086,7 +1086,10 @@ impl Simulator {
             if !seen.insert(cur.clone()) {
                 break;
             }
-            for p in cd.string_properties.iter() {
+            for p in cd.string_properties.iter().chain(cd.property_types.keys()) {
+                if !cd.string_properties.contains(p) && !self.class_prop_typedef_is_string(cd, p) {
+                    continue;
+                }
                 // §6.16, §7: `string_properties` lists every property declared
                 // `string`, collections of strings too (`string q[$]`); only a
                 // scalar is a string member. A collection of strings
@@ -1102,6 +1105,74 @@ impl Simulator {
                     && !cd.static_properties.contains(p)
                     && !self.shadowed_prop_names.contains(p)
                 {
+                    out.insert(p.clone());
+                }
+            }
+            match &cd.extends {
+                Some(b) => cur = b.clone(),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// §6.16, §6.18, §8.25 (#1793): scalar string members of `cname` for a
+    /// live instance `handle`, including properties typed by a class type
+    /// parameter bound to `string` (or a typedef of `string`) on this object.
+    pub(super) fn class_string_member_names_for(
+        &self,
+        handle: usize,
+        cname: &str,
+    ) -> HashSet<String> {
+        let mut out = self.class_string_member_names(cname);
+        let mut seen = HashSet::default();
+        let mut cur = cname.to_string();
+        while let Some(cd) = self.module.classes.get(&cur) {
+            if !seen.insert(cur.clone()) {
+                break;
+            }
+            for p in cd.property_types.keys() {
+                if out.contains(p) || cd.static_properties.contains(p) || self.shadowed_prop_names.contains(p) {
+                    continue;
+                }
+                let unpacked = cd.queue_properties.contains_key(p)
+                    || cd.assoc_properties.contains_key(p)
+                    || cd.array_properties.contains_key(p)
+                    || cd.array_nd_properties.contains_key(p)
+                    || cd.array_of_coll_properties.contains_key(p)
+                    || cd.prop_coll_shapes.contains_key(p);
+                if !unpacked && self.class_prop_param_is_string(handle, p) {
+                    out.insert(p.clone());
+                }
+            }
+            match &cd.extends {
+                Some(b) => cur = b.clone(),
+                None => break,
+            }
+        }
+        out
+    }
+
+    /// §6.16, §7.10, §8.25 (#1793): instance-member string collections of
+    /// `cname` for a live instance `handle` (including type-parameter element
+    /// types bound to `string`).
+    pub(super) fn class_string_coll_member_names_for(
+        &self,
+        handle: usize,
+        cname: &str,
+    ) -> HashSet<String> {
+        let mut out = self.class_string_coll_member_names(cname);
+        let mut seen = HashSet::default();
+        let mut cur = cname.to_string();
+        while let Some(cd) = self.module.classes.get(&cur) {
+            if !seen.insert(cur.clone()) {
+                break;
+            }
+            for p in cd.queue_properties.keys().chain(cd.assoc_properties.keys()) {
+                if out.contains(p) || cd.static_properties.contains(p) || self.shadowed_prop_names.contains(p) {
+                    continue;
+                }
+                if self.class_prop_param_is_string(handle, p) {
                     out.insert(p.clone());
                 }
             }
@@ -1149,8 +1220,12 @@ impl Simulator {
     }
 
     /// Is `dt` `string`, directly or through a typedef chain (the class's
-    /// own typedefs first)?
-    fn dt_names_string(&self, dt: &DataType, cd: &super::elaborate::ElaboratedClass) -> bool {
+    /// own and ancestor typedefs first)?
+    pub(super) fn dt_names_string(
+        &self,
+        dt: &DataType,
+        cd: &super::elaborate::ElaboratedClass,
+    ) -> bool {
         let mut cur = dt;
         for _ in 0..16 {
             match cur {
@@ -1159,7 +1234,27 @@ impl Simulator {
                     ..
                 } => return true,
                 DataType::TypeReference { name: tn, .. } => {
-                    let next = cd.typedef_targets.get(&tn.name.name).or_else(|| {
+                    let next = if tn.scopes.is_empty() {
+                        let mut found = None;
+                        let mut c_opt = Some(cd);
+                        for _ in 0..32 {
+                            let Some(c) = c_opt else {
+                                break;
+                            };
+                            if let Some(t) = c.typedef_targets.get(&tn.name.name) {
+                                found = Some(t);
+                                break;
+                            }
+                            c_opt = c
+                                .extends
+                                .as_deref()
+                                .and_then(|b| self.module.classes.get(b).map(|v| v.as_ref()));
+                        }
+                        found
+                    } else {
+                        None
+                    }
+                    .or_else(|| {
                         super::elaborate::lookup_scoped_type(tn, &self.module.typedef_types)
                     });
                     match next {
@@ -2456,7 +2551,7 @@ impl Simulator {
                 let member_safe = self.class_member_access_safe_names_for(handle, cname);
                 // Step 9a: string members — bare/dotted reads lower to
                 // LoadClassMember (byte-vector Value round-trips verbatim).
-                let string_members = self.class_string_member_names(cname);
+                let string_members = self.class_string_member_names_for(handle, cname);
                 // Step 6: body VarDecls of CLASS type hold heap handles in
                 // registers; the compiler needs their names (it cannot see
                 // the class table).
@@ -3472,7 +3567,8 @@ impl Simulator {
                     // issue-301 plan fact: multi-dim packed coll elements.
                     compiler.coll_elem_packed_dims = (*pre.coll_elem_packed_dims).clone();
                     compiler.coll_elem_widths = (*pre.coll_elem_widths).clone();
-                    compiler.member_coll_strings = self.class_string_coll_member_names(cname);
+                    compiler.member_coll_strings =
+                        self.class_string_coll_member_names_for(handle, cname);
                     compiler.typedef_coll_dims = self.local_typedef_coll_dims(
                         cname,
                         body,

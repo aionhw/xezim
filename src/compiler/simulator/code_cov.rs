@@ -180,7 +180,7 @@ struct Word {
     bx: u64,
 }
 
-/// Per-bit rise/fall counts of the tracked signals.
+/// Per-bit rise/fall counts and time-at-1 / time-at-X/Z of the tracked signals.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Toggle {
     /// Signal id -> tracked index, `u32::MAX` when not tracked.
@@ -189,17 +189,44 @@ pub(crate) struct Toggle {
     width: Vec<u32>,
     /// First word of each tracked signal in `words`.
     word0: Vec<u32>,
-    /// First bit of each tracked signal in `rise` / `fall`.
+    /// First bit of each tracked signal in `rise` / `fall` / `t1` / `tx`.
     bit0: Vec<u32>,
     words: Vec<Word>,
     rise: Vec<u32>,
     fall: Vec<u32>,
+    /// Accumulated simulated time each bit spent at logic `1` before the
+    /// current word's `at` timestamp (#1795).
+    t1: Vec<u64>,
+    /// Accumulated simulated time each bit spent at `x` or `z` before the
+    /// current word's `at` timestamp (#1795).
+    tx: Vec<u64>,
     /// (scope, name within the scope, tracked index); aliases of one signal
     /// share the tracked index.
     names: Vec<(u32, String, u32)>,
 }
 
 impl Toggle {
+    /// Credit elapsed duration `dt` to `t1` (for bits at `1`) and `tx` (for
+    /// bits at `x`/`z`) across one 64-bit word starting at `base`.
+    #[inline]
+    fn add_time(t1: &mut [u64], tx: &mut [u64], base: usize, v: u64, x: u64, dt: u64) {
+        if dt == 0 {
+            return;
+        }
+        let mut ones = v & !x;
+        while ones != 0 {
+            let b = ones.trailing_zeros() as usize;
+            t1[base + b] = t1[base + b].saturating_add(dt);
+            ones &= ones - 1;
+        }
+        let mut unk = x;
+        while unk != 0 {
+            let b = unk.trailing_zeros() as usize;
+            tx[base + b] = tx[base + b].saturating_add(dt);
+            unk &= unk - 1;
+        }
+    }
+
     /// Sample word `word` of tracked signal `k` at time `now`. A slot can be
     /// sampled more than once (every tick flushes, and so does the end of
     /// the slot); the counts hold the change from the end of the previous
@@ -219,11 +246,14 @@ impl Toggle {
             self.resample(w, base, pv, px);
             return;
         }
-        // The slot's first change: the previous sample is the value at the
-        // end of the previous slot.
+        // The slot's first change: the previous sample held over
+        // `[prev_time, now)`, so credit its time at 1 and at X/Z (#1795).
+        let prev_time = if s.at == u64::MAX { 0 } else { s.at };
+        let dt = now.saturating_sub(prev_time);
         s.at = now;
         s.bv = pv;
         s.bx = px;
+        Self::add_time(&mut self.t1, &mut self.tx, base, pv, px, dt);
         let known = !(x | px);
         let mut rise = v & !pv & known;
         let mut fall = pv & !v & known;
@@ -905,6 +935,8 @@ struct ToggleRow {
     name: String,
     rise: Vec<u32>,
     fall: Vec<u32>,
+    t1: Vec<u64>,
+    tx: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -1033,6 +1065,12 @@ impl Report {
                     for (a, b) in t.fall.iter_mut().zip(&r.fall) {
                         *a = a.saturating_add(*b);
                     }
+                    for (a, b) in t.t1.iter_mut().zip(&r.t1) {
+                        *a = a.saturating_add(*b);
+                    }
+                    for (a, b) in t.tx.iter_mut().zip(&r.tx) {
+                        *a = a.saturating_add(*b);
+                    }
                 }
                 _ => {
                     by_name.insert(r.name.clone(), self.toggles.len());
@@ -1089,7 +1127,13 @@ impl Report {
         }
         if kinds & KIND_TOGGLE != 0 {
             out.push_str(&format!("{}\"toggles\": [", indent));
-            let list = |v: &[u32]| {
+            let list32 = |v: &[u32]| {
+                v.iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let list64 = |v: &[u64]| {
                 v.iter()
                     .map(|c| c.to_string())
                     .collect::<Vec<_>>()
@@ -1097,12 +1141,14 @@ impl Report {
             };
             for (i, r) in self.toggles.iter().enumerate() {
                 out.push_str(&format!(
-                    "{}{{\"signal\": \"{}\", \"width\": {}, \"rise\": [{}], \"fall\": [{}]}}",
+                    "{}{{\"signal\": \"{}\", \"width\": {}, \"rise\": [{}], \"fall\": [{}], \"t1\": [{}], \"tx\": [{}]}}",
                     if i == 0 { "" } else { ", " },
                     json_escape(&r.name),
                     r.rise.len(),
-                    list(&r.rise),
-                    list(&r.fall)
+                    list32(&r.rise),
+                    list32(&r.fall),
+                    list64(&r.t1),
+                    list64(&r.tx)
                 ));
             }
             out.push_str("],\n");
@@ -1618,9 +1664,10 @@ impl Simulator {
 
     /// Nets and variables toggle coverage tracks, by name, taken while the
     /// elaboration signal table still holds their declarations: the integral
-    /// ones of instances, without input and inout ports (the parent's signal
-    /// carries those toggles), unpacked arrays, `time` variables, subroutine
-    /// variables and class properties.
+    /// ones of instances (including child input/inout ports so each instance
+    /// scope and design unit reports its full port activity, #1796), without
+    /// unpacked arrays, `time` variables, subroutine variables and class
+    /// properties.
     pub(super) fn cov_toggle_candidates(module: &ElaboratedModule) -> Vec<String> {
         let wants = code_coverage().is_some_and(|c| c.kinds & KIND_TOGGLE != 0);
         if !wants {
@@ -1648,14 +1695,7 @@ impl Simulator {
             .signals
             .iter()
             .filter(|(name, sig)| {
-                if sig.is_const
-                    || sig.is_real
-                    || sig.width == 0
-                    || matches!(
-                        sig.direction,
-                        Some(PortDirection::Input) | Some(PortDirection::Inout)
-                    )
-                {
+                if sig.is_const || sig.is_real || sig.width == 0 {
                     return false;
                 }
                 if name.contains("__xz") || name.starts_with("__") || name.contains("::") {
@@ -1737,14 +1777,49 @@ impl Simulator {
             words: Vec::new(),
             rise: Vec::new(),
             fall: Vec::new(),
+            t1: Vec::new(),
+            tx: Vec::new(),
             names: Vec::new(),
         };
         let top_prefix = format!("{}.", self.module.name);
+        let lookup_id = |sim: &Simulator, n: &str| -> Option<usize> {
+            sim.signal_name_to_id.get(n).copied().or_else(|| {
+                sim.signal_name_to_id
+                    .get(format!("{}{}", top_prefix, n).as_str())
+                    .copied()
+            })
+        };
         for name in names {
-            let Some(&id) = self.signal_name_to_id.get(name.as_str()).or_else(|| {
-                self.signal_name_to_id
-                    .get(format!("{}{}", top_prefix, name).as_str())
-            }) else {
+            // #1796: follow `port_aliases` (bounded walk) so a child input or
+            // inout port connected to a parent net of the same width shares
+            // that net's tracked slot and reports its exact toggles and T1/TX,
+            // even when the child port name itself has no separate signal id.
+            let mut rep_name: &str = name.as_str();
+            let mut id = lookup_id(self, rep_name);
+            let orig_width = id.and_then(|i| self.signal_widths.get(i).copied());
+            for _ in 0..64 {
+                let Some(parent) = self.module.port_aliases.get(rep_name) else {
+                    break;
+                };
+                let parent = parent.as_str();
+                if self.module.events.contains(parent) {
+                    break;
+                }
+                let Some(pid) = lookup_id(self, parent) else {
+                    rep_name = parent;
+                    continue;
+                };
+                let pwidth = self.signal_widths.get(pid).copied().unwrap_or(0);
+                if pwidth == 0
+                    || self.signal_real.get(pid).copied().unwrap_or(false)
+                    || orig_width.is_some_and(|w| w != pwidth)
+                {
+                    break;
+                }
+                id = Some(pid);
+                rep_name = parent;
+            }
+            let Some(id) = id else {
                 continue;
             };
             let width = self.signal_widths.get(id).copied().unwrap_or(0);
@@ -1791,6 +1866,8 @@ impl Simulator {
                 }
                 t.rise.resize(t.rise.len() + width as usize, 0);
                 t.fall.resize(t.fall.len() + width as usize, 0);
+                t.t1.resize(t.t1.len() + width as usize, 0);
+                t.tx.resize(t.tx.len() + width as usize, 0);
                 k
             };
             t.names.push((sc, rest.to_string(), k));
@@ -1889,13 +1966,27 @@ impl Simulator {
             });
         }
         if let Some(t) = &cov.toggle {
+            let end_time = self.time;
             for (sc, name, k) in &t.names {
                 let k = *k as usize;
                 let (b, w) = (t.bit0[k] as usize, t.width[k] as usize);
+                let mut t1 = t.t1[b..b + w].to_vec();
+                let mut tx = t.tx[b..b + w].to_vec();
+                // Credit the final interval `[last_change, end_time)` (#1795).
+                let word0 = t.word0[k] as usize;
+                let words = w.div_ceil(64);
+                for wi in 0..words {
+                    let s = t.words[word0 + wi];
+                    let prev_time = if s.at == u64::MAX { 0 } else { s.at };
+                    let dt = end_time.saturating_sub(prev_time);
+                    Toggle::add_time(&mut t1, &mut tx, wi * 64, s.v, s.x, dt);
+                }
                 reports[*sc as usize].toggles.push(ToggleRow {
                     name: name.clone(),
                     rise: t.rise[b..b + w].to_vec(),
                     fall: t.fall[b..b + w].to_vec(),
+                    t1,
+                    tx,
                 });
             }
         }
@@ -1956,6 +2047,7 @@ impl Simulator {
         }
         let mut json = String::new();
         json.push_str("  \"code_coverage\": {\n");
+        json.push_str(&format!("    \"sim_time\": {},\n", self.time));
         json.push_str(&format!(
             "    \"kinds\": [{}],\n",
             kind_names

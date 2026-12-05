@@ -210,3 +210,6 @@ mod vpi_model_sources;
 
 #[path = "strings/struct_string_member_whole_text.rs"]
 mod struct_string_member_whole_text;
+
+#[path = "strings/module_string_loop_index.rs"]
+mod module_string_loop_index;

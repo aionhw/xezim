@@ -1069,8 +1069,14 @@ impl<'a> BytecodeCompiler<'a> {
             // `d[2] = s[1] >> N` (d's element narrower than s's) lost N extra
             // high bits. The procedural interpreter got this right, so the bug
             // only showed inside `always_comb`/compiled blocks.
-            // §6.16: a select on a string local is a byte.
-            ExprKind::Index { expr: base, .. } if self.string_local_reg(base).is_some() => 8,
+            // §6.16, §6.16.3 (#1792): a character select on a string local or
+            // design string variable is one byte wide (8 bits), not 1 bit.
+            ExprKind::Index { expr: base, .. }
+                if self.string_local_reg(base).is_some()
+                    || self.module_string_select_base(base).is_some() =>
+            {
+                8
+            }
             ExprKind::Index { expr: base, .. } => match &base.kind {
                 // An index select is ONE BIT only when the base is a plain
                 // vector. A packed-array element has its element width — and

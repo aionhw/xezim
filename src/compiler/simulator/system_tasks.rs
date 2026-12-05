@@ -2183,13 +2183,16 @@ impl Simulator {
             // (including a string collection, for `%s` diagnostics, and the
             // element-index case in expr_is_string_valued) reached from
             // module scope via `h.q` was invisible to string_classification.
-            ExprKind::Ident(hier) if hier.path.len() == 2 => {
+            ExprKind::Ident(hier) if hier.path.len() == 2 && hier.path[0].selects.is_empty() => {
                 let h = self.peek_local_handle(&hier.path[0].name.name);
                 (h, hier.path[1].name.name.clone())
             }
-            // §8.5: `a.b.<prop>` flattened into one identifier.
-            ExprKind::Ident(hier) if hier.path.iter().all(|s| s.selects.is_empty()) => {
-                let prefix = Expression::new(ExprKind::Ident(hier_prefix(hier)), expr.span);
+            // §8.5: `a.b.<prop>` or `ha[1].<prop>` flattened into one identifier.
+            ExprKind::Ident(hier)
+                if hier.path.len() >= 2
+                    && hier.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                let prefix = Self::hier_receiver_expr(hier, expr.span);
                 (
                     self.eval_handle_expr(&prefix),
                     hier.path.last().unwrap().name.name.clone(),
@@ -2208,13 +2211,23 @@ impl Simulator {
                     None => return false,
                 }
             }
+            // Static class property `C::prop` (no object handle).
+            None if matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty() && self.module.classes.contains_key(&h.path[0].name.name)) =>
+            {
+                let ExprKind::Ident(h) = &expr.kind else {
+                    unreachable!()
+                };
+                &h.path[0].name.name
+            }
             None => return false,
         };
         // Does a class on the inheritance chain declare `prop` as a string
-        // property?
+        // property (directly, through a typedef, or via a type parameter bound
+        // to `string` on this object, #1793)?
         self.class_string_props_of(class_name)
             .iter()
             .any(|p| *p == prop)
+            || handle_opt.is_some_and(|h| self.class_prop_param_is_string(h, &prop))
     }
 
     /// §6.16 / §7.4: is `expr`, the receiver of a select `expr[i]`, a SCALAR
@@ -2324,7 +2337,13 @@ impl Simulator {
                         None => self.class_context_stack.last().cloned().flatten(),
                     };
                     if let Some(c) = cls {
-                        if let Some((s, d)) = self.class_prop_string_shape(&c, name) {
+                        if let Some((mut s, d)) = self.class_prop_string_shape(&c, name) {
+                            if !s
+                                && let Some(hd) = self.this_stack.last().copied().flatten()
+                                && self.class_prop_param_is_string(hd, name)
+                            {
+                                s = true;
+                            }
                             return Some((s, d, false));
                         }
                     }
@@ -2384,7 +2403,11 @@ impl Simulator {
     ) -> Option<(bool, usize)> {
         if let Some(hd) = self.eval_handle_expr(recv).filter(|&hd| hd != 0) {
             let cls = self.heap.get(hd)?.as_ref()?.class_name.as_str();
-            return self.class_prop_string_shape(cls, prop);
+            let (mut is_str, dims) = self.class_prop_string_shape(cls, prop)?;
+            if !is_str && self.class_prop_param_is_string(hd, prop) {
+                is_str = true;
+            }
+            return Some((is_str, dims));
         }
         match &recv.kind {
             ExprKind::Ident(rh)
@@ -2427,7 +2450,11 @@ impl Simulator {
                 } else {
                     0
                 };
-                return Some((cd.string_properties.contains(prop), dims));
+                return Some((
+                    cd.string_properties.contains(prop)
+                        || self.class_prop_typedef_is_string(cd, prop),
+                    dims,
+                ));
             }
             cur = cd.extends.as_deref();
         }

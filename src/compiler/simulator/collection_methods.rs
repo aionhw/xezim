@@ -2694,8 +2694,11 @@ impl Simulator {
         };
         h.parse::<usize>()
             .ok()
-            .and_then(|h| self.heap.get(h)?.as_ref())
-            .is_some_and(|o| self.class_prop_is_string(&o.class_name, m))
+            .and_then(|h| self.heap.get(h)?.as_ref().map(|o| (h, o)))
+            .is_some_and(|(h, o)| {
+                self.class_prop_is_string(&o.class_name, m)
+                    || self.class_prop_param_is_string(h, m)
+            })
     }
 
     /// Is `prop` on `cls` (or an ancestor) a STRING-typed class property?
@@ -2705,7 +2708,9 @@ impl Simulator {
         let mut cur = Some(cls.to_string());
         while let Some(cname) = cur {
             if let Some(cd) = self.module.classes.get(&cname) {
-                if cd.string_properties.contains(prop) {
+                if cd.string_properties.contains(prop)
+                    || self.class_prop_typedef_is_string(cd, prop)
+                {
                     return true;
                 }
                 cur = cd.extends.clone();

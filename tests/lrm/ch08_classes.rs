@@ -64,10 +64,11 @@ fn c8_25_parameterized_classes() {
             "T|8.25.1|static per spec int4=3 str2=1 byte8=1",
             "T|8.25.1|cnt c1=4 c5=6 c0=1",
             "T|8.25|type param maxv byte=-1 bit4=1111",
+            "T|8.25|typedef in param -3 bits=16",
             "T|8.25|no default 6",
             "T|8.25|real q 1.500000",
         ],
-        &["T|8.25|ext W=5 depth=", "T|8.25|typedef in param "],
+        &["T|8.25|ext W=5 depth="],
     );
 }
 
@@ -107,15 +108,17 @@ fn c8_25_static_via_handle() {
 // §8.26.6: Interface classes: $cast between interface class handles
 #[test]
 fn c8_26_cast_between_iface_classes() {
-    // Known gap (§8.26.6): `a` reference `cast iface->iface=1`, xezim `cast iface->iface=0`
-    // Known gap (§8.26.6): `b`: xezim misses `get=6`
     check(
         "8.26_cast_between_iface_classes",
         include_str!("sv/8.26_cast_between_iface_classes.sv"),
         "t8_26",
         Order::Exact,
-        &["T|c|cast iface->class=1"],
-        &["T|a|", "T|b|"],
+        &[
+            "T|a|cast iface->iface=1",
+            "T|b|get=6",
+            "T|c|cast iface->class=1",
+        ],
+        &[],
     );
 }
 
@@ -218,13 +221,15 @@ fn c8_classes() {
             "T|8.16|downcast ok D2",
             "T|8.16|bad downcast fail as expected",
             "T|8.16|cast null 1",
+            "T|8.17|extends args a=5",
             "T|8.15|chain 3 2",
             "T|8.12|shallow o1.y=1 o1.in.x=7 o2.y=9 same=1",
             "T|8.12|copy no ctor count=2 id=7 q='{1}",
             "T|8.12|copy deep q p='{1} p2='{1, 4}",
+            "T|8.8|typed ctor Derived",
             "T|8.24|null after 1",
         ],
-        &["T|8.17|", "T|8.8|"],
+        &[],
     );
 }
 
@@ -284,7 +289,6 @@ fn c8_classes_misc() {
 // §8.21, §8.23, §8.24, §8.26, §8.27: virtual methods, abstract classes, nested classes, interface classes
 #[test]
 fn c8_virtual_methods() {
-    // Known gap (§8.26.6): `8.26.6`: xezim misses `cast between ifaces 6`
     check(
         "c8_virt",
         include_str!("sv/c8_virt.sv"),
@@ -294,6 +298,7 @@ fn c8_virtual_methods() {
             "T|8.21|abstract sq:4.0",
             "T|8.21|abstract2 shape:3.0",
             "T|8.26|iface get=5 cnt=1",
+            "T|8.26.6|cast between ifaces 6",
             "T|8.26.3|extends ifaces -1 1",
             "T|8.26.4|iface param 8 4",
             "T|8.24|extern f=12 sf=99",
@@ -303,6 +308,6 @@ fn c8_virtual_methods() {
             "T|8.23|nested scope 8",
             "T|8.23|scope res 1",
         ],
-        &["T|8.26.6|"],
+        &[],
     );
 }

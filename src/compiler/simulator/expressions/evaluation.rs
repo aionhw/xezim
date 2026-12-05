@@ -1246,8 +1246,20 @@ impl Simulator {
                     // silently read 0 — `p.status() == process::WAITING`
                     // compared 2 == 0 and was ALWAYS false, even with the
                     // status itself correct.
-                    if hier.path.len() == 2 && hier.path[0].name.name == "process" {
-                        if let Some(v) = match hier.path[1].name.name.as_str() {
+                    let proc_state_name = if hier.path.len() == 2
+                        && hier.path[0].name.name == "process"
+                    {
+                        Some(hier.path[1].name.name.as_str())
+                    } else if hier.path.len() == 3
+                        && hier.path[0].name.name == "std"
+                        && hier.path[1].name.name == "process"
+                    {
+                        Some(hier.path[2].name.name.as_str())
+                    } else {
+                        None
+                    };
+                    if let Some(state_name) = proc_state_name {
+                        if let Some(v) = match state_name {
                             "FINISHED" => Some(0u64),
                             "RUNNING" => Some(1),
                             "WAITING" => Some(2),

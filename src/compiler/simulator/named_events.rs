@@ -704,6 +704,53 @@ impl Simulator {
                     || self.expr_has_non_event_prop(then_expr)
                     || self.expr_has_non_event_prop(else_expr)
             }
+            ExprKind::Call { func, .. } => {
+                // §9.4.2 (#1717): event control on an object method call
+                // (`@(p.get_status())`) or aggregate method (`@(AOR.size())`,
+                // `@(stream.size())`) waits for the call's return value to
+                // change rather than falling through to a t=0 unblock.
+                match &func.kind {
+                    ExprKind::MemberAccess { expr: recv, .. } => {
+                        self.eval_handle_expr(recv).is_some_and(|h| h != 0)
+                            || self.expr_assoc_name(recv).is_some()
+                            || matches!(&recv.kind, ExprKind::Ident(h) if {
+                                let nm = self.resolve_hier_name(h);
+                                self.module.dynamic_arrays.contains(&*nm)
+                                    || self.module.queue_vars.contains(&*nm)
+                                    || self.is_associative_array(&nm)
+                                    || self.dyn_name_lookup(&nm).is_some()
+                            })
+                    }
+                    ExprKind::Ident(h) if h.path.len() >= 2 => {
+                        let recv = Self::hier_receiver_expr(h, func.span);
+                        self.eval_handle_expr(&recv).is_some_and(|hd| hd != 0)
+                            || self.expr_assoc_name(&recv).is_some()
+                            || matches!(&recv.kind, ExprKind::Ident(rh) if {
+                                let nm = self.resolve_hier_name(rh);
+                                self.module.dynamic_arrays.contains(&*nm)
+                                    || self.module.queue_vars.contains(&*nm)
+                                    || self.is_associative_array(&nm)
+                                    || self.dyn_name_lookup(&nm).is_some()
+                            })
+                    }
+                    _ => false,
+                }
+            }
+            ExprKind::SystemCall { name, args } if name == "$bits" => {
+                // §9.4.2 (#1717): `@($bits(stream))` on a dynamic array/queue
+                // or class property waits for `$bits(...)` to change.
+                args.iter().any(|a| {
+                    self.expr_has_non_event_prop(a)
+                        || self.expr_assoc_name(a).is_some()
+                        || matches!(&a.kind, ExprKind::Ident(h) if {
+                            let nm = self.resolve_hier_name(h);
+                            self.module.dynamic_arrays.contains(&*nm)
+                                || self.module.queue_vars.contains(&*nm)
+                                || self.is_associative_array(&nm)
+                                || self.dyn_name_lookup(&nm).is_some()
+                        })
+                })
+            }
             _ => {
                 self.selected_receiver_value_property(expr)
                     || self.expr_handle_prop_any(expr)
@@ -1771,12 +1818,15 @@ impl Simulator {
         Some(self.resolve_event_key(&key))
     }
 
-    /// The single un-edged expression of an event control (`@e`, `@(e)`,
-    /// `@ev[1]`, `@(h.ce)`), or None for edge terms / multi-term lists / `*`.
+    /// The single un-edged, unguarded expression of an event control (`@e`,
+    /// `@(e)`, `@ev[1]`, `@(h.ce)`), or None for edge terms / `iff`-guarded
+    /// terms (§9.4.2.3, #1717) / multi-term lists / `*`.
     pub(super) fn event_control_single_expr(event: &EventControl) -> Option<Expression> {
         let mut expr = match event {
             EventControl::HierIdentifier(e) => e,
-            EventControl::EventExpr(terms) if terms.len() == 1 && terms[0].edge.is_none() => {
+            EventControl::EventExpr(terms)
+                if terms.len() == 1 && terms[0].edge.is_none() && terms[0].iff.is_none() =>
+            {
                 &terms[0].expr
             }
             _ => return None,

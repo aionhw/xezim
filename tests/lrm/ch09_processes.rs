@@ -18,7 +18,6 @@ fn c9_6_2_disable_block_from_fork() {
 // §9.2.1, §9.2.2.2, §9.2.2.3, §9.2.3, §9.3.1, §9.3.2, ...: always variants, fork/join variants, wait fork, disable fork, process class
 #[test]
 fn c9_processes() {
-    // Known gap (§9.7): `9.7e` reference `KILLED`, xezim `RUNNING`
     check(
         "c09_proc",
         include_str!("sv/c09_proc.sv"),
@@ -56,17 +55,17 @@ fn c9_processes() {
             "T|9.7b|SUSPENDED",
             "T|9.7c|FINISHED",
             "T|9.7d|KILLED",
+            "T|9.7e|RUNNING",
             "T|9.7f|await FINISHED",
             "T|9.2.3|final",
         ],
-        &["T|9.7e|"],
+        &[],
     );
 }
 
 // §9.2.2.1, §9.2.2.2.1, §9.2.2.4, §9.4.2.1, §9.4.3, §9.6.2: always_comb/always_latch/always_ff, event controls, disable
 #[test]
 fn c9_processes_more() {
-    // Known gap (§9.4.2): `9.4.2e` reference `sab_cnt=1`, xezim `sab_cnt=3`
     check(
         "c09_more",
         include_str!("sv/c09_more.sv"),
@@ -79,6 +78,7 @@ fn c9_processes_more() {
             "T|9.2.2.2f|22 22",
             "T|9.2.2.2g|3",
             "T|9.2.2.2h|0",
+            "T|9.4.2e|sab_cnt=1",
             "T|9.4.2f|arr_cnt=1",
             "T|9.2.2.1|fo=a",
             "T|9.2.2.4b|cnt=0",
@@ -88,6 +88,6 @@ fn c9_processes_more() {
             "T|9.6.2b|after disable task t=32 done=0",
             "T|9.6.2c|k=5",
         ],
-        &["T|9.4.2e|"],
+        &[],
     );
 }

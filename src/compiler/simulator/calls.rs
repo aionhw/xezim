@@ -165,7 +165,6 @@ impl Simulator {
         self.current_spec = previous;
         result
     }
-
     /// §8.23, §8.25: resolve a member typedef in its receiver's specialization,
     /// then run the requested method in the member's own specialization.
     fn call_aliased_member_type(
@@ -1524,7 +1523,12 @@ impl Simulator {
                 // token (offset into a high range so it never collides with a
                 // real heap index; the `.status` workaround in the MemberAccess
                 // handler then yields RUNNING for it).
-                if name == "process" && mname == "self" {
+                let is_process_self = mname == "self"
+                    && (name == "process"
+                        || (hier.path.len() == 2
+                            && hier.path[0].name.name == "std"
+                            && hier.path[1].name.name == "process"));
+                if is_process_self {
                     let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                     return Value::from_u64(h, 64);
                 }
@@ -2265,11 +2269,15 @@ impl Simulator {
                 }
             }
 
-            // IEEE 1800-2023 §9.7: `process::self()` (2-segment scoped-Ident
-            // parse shape for the `::` call) — see the MemberAccess-form
-            // handler for the full rationale. Returns a non-null opaque
-            // process handle.
-            if len == 2 && path[0].name.name == "process" && path[1].name.name == "self" {
+            // IEEE 1800-2023 §9.7: `process::self()` / `std::process::self()`
+            // (2- or 3-segment scoped-Ident parse shape for the `::` call) —
+            // see the MemberAccess-form handler for the full rationale.
+            if (len == 2 && path[0].name.name == "process" && path[1].name.name == "self")
+                || (len == 3
+                    && path[0].name.name == "std"
+                    && path[1].name.name == "process"
+                    && path[2].name.name == "self")
+            {
                 let h = PROCESS_HANDLE_BASE.wrapping_add(self.current_pid as u64);
                 return Value::from_u64(h, 64);
             }

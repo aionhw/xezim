@@ -2133,6 +2133,23 @@ impl Simulator {
         }
     }
 
+    /// Cached `Arc<[Statement]>` form of `pc.pushed_body(body, resume_at)`
+    /// (`#delay body` / `@(ev) body` / `wait(cond) body`): shares a single
+    /// 1-element continuation frame in `blocking_cont_cache` instead of
+    /// deep-cloning `body` on every suspension (#1719).
+    pub(super) fn pushed_body_cached(
+        &mut self,
+        pc: &ProcCont,
+        body: &Statement,
+        resume_at: usize,
+    ) -> ProcCont {
+        if matches!(body.kind, StatementKind::Null) {
+            return pc.pushed_body(body, resume_at);
+        }
+        let frame = self.blocking_cont_frame(&pc.stmts, body, 11, std::slice::from_ref(body));
+        pc.pushed_frame(frame, resume_at)
+    }
+
     /// §6.21: open the scope of a block whose statements are `stmts`. Its
     /// declarations land in the enclosing call frame under their bare names
     /// (and collections in `local_dyn`), so record what they will shadow.
@@ -4450,6 +4467,7 @@ impl Simulator {
                 static_key: key,
                 static_slice: Some((dst as u32, src as u32, len as u32)),
                 this_handle: None,
+                class_context: None,
             },
             delay,
         );
@@ -4561,7 +4579,13 @@ impl Simulator {
                 if let Some(h) = entry.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                if let Some(ref cls) = entry.class_context {
+                    self.class_context_stack.push(Some(cls.clone()));
+                }
                 self.partial_nba_signal_ids(lhs, &mut ids);
+                if entry.class_context.is_some() {
+                    self.class_context_stack.pop();
+                }
                 if entry.this_handle.is_some() {
                     self.this_stack.pop();
                 }
@@ -4928,6 +4952,9 @@ impl Simulator {
                 if let Some(h) = entry.this_handle {
                     self.this_stack.push(Some(h));
                 }
+                if let Some(ref cls) = entry.class_context {
+                    self.class_context_stack.push(Some(cls.clone()));
+                }
                 // The frame declares the root's class (its declared one, else
                 // the object's own), so a member write resolves without
                 // whichever call frame the event loop still holds (#613).
@@ -4967,6 +4994,9 @@ impl Simulator {
                 }
                 if pushed_root {
                     self.pop_local_frame();
+                }
+                if entry.class_context.is_some() {
+                    self.class_context_stack.pop();
                 }
                 if entry.this_handle.is_some() {
                     self.this_stack.pop();

@@ -63,6 +63,11 @@ impl Simulator {
             }
             if f.is_finite() && f > 0.0 { f } else { 0.0 }
         } else {
+            // §9.4.1 (#1717): a delay expression containing any X or Z bit
+            // shall be interpreted as zero delay.
+            if v.has_xz() {
+                return 0;
+            }
             return Self::quantize_integral_delay_ticks(v.to_u64().unwrap_or(0), precision_diff);
         };
         // §3.14.3: a delay rounds to the CURRENT MODULE's time precision, not
@@ -424,7 +429,10 @@ impl Simulator {
         Some((snapshot, Some(Self::intra_release_stmt(&slots, span))))
     }
 
-    fn struct_has_collection_member(&self, su: &StructUnionType) -> bool {
+    pub(in crate::compiler::simulator) fn struct_has_collection_member(
+        &self,
+        su: &StructUnionType,
+    ) -> bool {
         su.members.iter().any(|member| {
             member.declarators.iter().any(|decl| {
                 self.member_dims(&member.data_type, &decl.dimensions)

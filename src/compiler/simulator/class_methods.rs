@@ -230,6 +230,17 @@ impl Simulator {
                     }
                 }
                 string_props.extend(cd.string_properties.iter().cloned());
+                // §6.16, §6.18, §8.25 (#1793): include properties declared
+                // through a typedef of `string` and properties typed by a
+                // class type parameter (which reach the per-object binding
+                // check).
+                for p in cd.property_types.keys() {
+                    if self.class_prop_typedef_is_string(cd, p)
+                        || self.class_prop_is_type_param(cd, p).is_some()
+                    {
+                        string_props.insert(p.clone());
+                    }
+                }
                 statics.extend(cd.static_properties.iter().cloned());
                 vif_props.extend(cd.virtual_iface_properties.keys().cloned());
                 methods.extend(cd.methods.keys().cloned());
@@ -875,20 +886,26 @@ impl Simulator {
             "logic" | "reg" | "integer" | "time" => Some(true),
             "bit" | "byte" | "shortint" | "int" | "longint" => Some(false),
             _ if vector_fragment_width(name).is_some() => Some(!name.starts_with("bit")),
-            _ => self
-                .module
-                .typedef_types
-                .get(name)
-                .and_then(|dt| match self.resolve_dt_ref(dt) {
-                    DataType::IntegerVector { .. }
-                    | DataType::IntegerAtom { .. }
-                    | DataType::Implicit { .. }
-                    | DataType::Enum(_) => Some(self.type_starts_x(dt)),
-                    DataType::Struct(su) if !Self::spreads_member_wise(su) => {
-                        Some(self.type_starts_x(dt))
-                    }
-                    _ => None,
-                }),
+            _ => {
+                let lookup_name = if name.contains("#(") {
+                    name.rsplit_once("::").map_or(name, |(_, leaf)| leaf)
+                } else {
+                    name
+                };
+                self.module
+                    .typedef_types
+                    .get(lookup_name)
+                    .and_then(|dt| match self.resolve_dt_ref(dt) {
+                        DataType::IntegerVector { .. }
+                        | DataType::IntegerAtom { .. }
+                        | DataType::Implicit { .. }
+                        | DataType::Enum(_) => Some(self.type_starts_x(dt)),
+                        DataType::Struct(su) if !Self::spreads_member_wise(su) => {
+                            Some(self.type_starts_x(dt))
+                        }
+                        _ => None,
+                    })
+            }
         }
     }
 
@@ -1396,6 +1413,28 @@ impl Simulator {
                 }
             }
         }
+        // §6.16, §8.25 (#1793): per-object type-parameter properties bound to
+        // `string` (or a typedef of `string`) join `string_signals` for this
+        // method frame; non-string bindings clear any outer string flag so a
+        // `PI#(int)` call nested inside `PI#(string)` stays integral.
+        if let Some(h) = self.this_stack.last().copied().flatten() {
+            let owners = self.prop_owners(cname);
+            for (p, (_, cd)) in owners.iter() {
+                if self.class_prop_is_type_param(cd, p).is_some() {
+                    if self.class_prop_param_is_string(h, p) {
+                        if !self.string_signals.contains(p.as_str())
+                            && class_metadata!(self.string_signals, insert(p.to_string()))
+                        {
+                            signals.push(p.to_string());
+                        }
+                    } else if self.string_signals.contains(p.as_str())
+                        && !props.iter().any(|sp| sp == p)
+                    {
+                        self.forget_string_flag(p);
+                    }
+                }
+            }
+        }
         MethodStringFrame {
             signals,
             props,
@@ -1425,17 +1464,130 @@ impl Simulator {
         }
     }
 
+    /// §6.16, §6.18 (#1793): whether property `prop` of class `cd` is declared
+    /// through a `typedef` chain resolving to `string` (not a type parameter).
+    pub(super) fn class_prop_typedef_is_string(
+        &self,
+        cd: &super::elaborate::ElaboratedClass,
+        prop: &str,
+    ) -> bool {
+        let Some(dt) = cd.property_types.get(prop) else {
+            return false;
+        };
+        if self.class_prop_is_type_param(cd, prop).is_some() {
+            return false;
+        }
+        self.dt_names_string(dt, cd)
+    }
+
+    /// §8.25 (#1793): if property `prop` of class `cd` is directly typed by a
+    /// type parameter of `cd` (scalar or unpacked collection, no packed dims),
+    /// return that type-parameter name.
+    pub(super) fn class_prop_is_type_param<'a>(
+        &self,
+        cd: &'a super::elaborate::ElaboratedClass,
+        prop: &str,
+    ) -> Option<&'a str> {
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = cd.property_types.get(prop)?
+        else {
+            return None;
+        };
+        if name.scopes.is_empty()
+            && dimensions.is_empty()
+            && cd.type_param_names.iter().any(|tp| tp == &name.name.name)
+        {
+            Some(name.name.name.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// §6.16, §6.18, §8.25 (#1793): whether a type-parameter binding string
+    /// (`"string"`, `"name_t"`, `"pk::name_t"`) resolves to `string`.
+    pub(super) fn bound_type_name_is_string(
+        &self,
+        bound: &str,
+        cd: &super::elaborate::ElaboratedClass,
+    ) -> bool {
+        let b = bound.trim();
+        if b == "string" {
+            return true;
+        }
+        let dt = if !b.contains("::") {
+            let mut found = None;
+            let mut c_opt = Some(cd);
+            for _ in 0..32 {
+                let Some(c) = c_opt else {
+                    break;
+                };
+                if let Some(t) = c.typedef_targets.get(b) {
+                    found = Some(t);
+                    break;
+                }
+                c_opt = c
+                    .extends
+                    .as_deref()
+                    .and_then(|e| self.module.classes.get(e).map(|v| v.as_ref()));
+            }
+            found.or_else(|| self.module.typedef_types.get(b))
+        } else {
+            self.module.typedef_types.get(b).or_else(|| {
+                b.rsplit_once("::")
+                    .and_then(|(_, leaf)| self.module.typedef_types.get(leaf))
+            })
+        };
+        dt.is_some_and(|t| self.dt_names_string(t, cd))
+    }
+
+    /// §6.16, §8.25 (#1793): whether property `prop` on live object `handle`
+    /// is typed by a class type parameter whose binding on this object resolves
+    /// to `string`.
+    pub(super) fn class_prop_param_is_string(&self, handle: usize, prop: &str) -> bool {
+        let Some(inst) = self.heap.get(handle).and_then(|o| o.as_ref()) else {
+            return false;
+        };
+        let owners = self.prop_owners(&inst.class_name);
+        let Some((cn, cd)) = owners.get(prop) else {
+            return false;
+        };
+        let Some(tp) = self.class_prop_is_type_param(cd, prop) else {
+            return false;
+        };
+        let bound = self.obj_type_param(handle, cn, tp).or_else(|| {
+            cd.type_param_defaults
+                .iter()
+                .find(|(n, _)| n == tp)
+                .map(|(_, d)| d.clone())
+        });
+        let Some(bound) = bound else {
+            return false;
+        };
+        self.bound_type_name_is_string(&bound, cd)
+    }
+
     pub(super) fn class_string_props_of(&self, class_name: &str) -> std::rc::Rc<Vec<String>> {
         if let Some(hit) = self.class_string_props.borrow().get(class_name) {
             return hit.clone();
         }
         let mut props: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::default();
         let mut cur: Option<&str> = Some(class_name);
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            props.extend(cd.string_properties.iter().cloned());
+            for p in &cd.string_properties {
+                if seen.insert(p.clone()) {
+                    props.push(p.clone());
+                }
+            }
+            for p in cd.property_types.keys() {
+                if self.class_prop_typedef_is_string(cd, p) && seen.insert(p.clone()) {
+                    props.push(p.clone());
+                }
+            }
             cur = cd.extends.as_deref();
         }
         let props = std::rc::Rc::new(props);

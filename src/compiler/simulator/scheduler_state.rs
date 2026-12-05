@@ -41,6 +41,13 @@ pub(super) struct NbaEntry {
     /// and re-pushed for the apply, exactly as `static_key` pins the declaring
     /// frame.
     pub(super) this_handle: Option<usize>,
+    /// §8.14 / §8.23 / §4.9.4: the lexical class scope (`class_context_stack`
+    /// top) when the NBA was SCHEDULED. Re-pushed alongside `this_handle` in
+    /// `apply_nba` so shadowed-property rewrites (`this.x <= v` in a base
+    /// method) and class-property collection element lookups (`q[$].flags <= v`)
+    /// resolve in the scheduling method's lexical class even after that process
+    /// suspends and its context is taken (#944, #1719).
+    pub(super) class_context: Option<String>,
     /// §10.4.2 / §4.9.4 (#569): the ROOT of a member or element target that
     /// is a subroutine formal or local holding an object handle (`tr.data[3]
     /// <= v` inside a task), captured when the NBA was SCHEDULED. Resolving

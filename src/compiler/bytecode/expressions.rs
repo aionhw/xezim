@@ -1666,6 +1666,30 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::RangeSelectW(dest, base, lo_reg, elem_w, true));
                         return Some(dest);
                     }
+                    // §6.16, §6.16.3 (#1792): a character select `ms[i]` on a
+                    // module-level `string` variable reads byte `i` (0 out of
+                    // range, signed `byte`), not bit `i` of the 1024-bit
+                    // container.
+                    if let Some(exact) = self.module_string_select_base(expr) {
+                        if exact {
+                            let src = self.compile_expr(expr, 0)?;
+                            let idx = self.compile_expr(index, 32)?;
+                            let dest = self.alloc_reg();
+                            self.emit(Insn::StrOp(
+                                dest,
+                                StrOpKind::GetC,
+                                Box::new(vec![src, idx]),
+                            ));
+                            return Some(dest);
+                        }
+                        if let Some(dest) =
+                            self.emit_expr_fallback(whole, ctx_width, "module_string_index")
+                        {
+                            return Some(dest);
+                        }
+                        self.bail("module_string_index");
+                        return None;
+                    }
                 }
                 // Bit select
                 //

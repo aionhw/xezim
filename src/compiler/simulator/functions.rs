@@ -2891,10 +2891,19 @@ impl Simulator {
             .collect::<Option<Vec<_>>>()?;
         let sig = self.canonicalize_spec_sig(base, &args.join(","));
         let bindings = self.class_typedef_spec_params(base, &sig, &owner)?;
-        let mut params = self.module.parameters.clone();
+        // §6.18, §8.25 (#1734): return ONLY the class overlay bindings; callers
+        // layer them over `&self.module.parameters` via `ParamEnv::Overlay`.
+        let mut params: HashMap<String, Value> = HashMap::default();
         self.populate_class_chain_params(&owner, &mut params);
         params.extend(bindings);
         Some((target, params))
+    }
+
+    /// True when `dt` (following design typedef aliases) resolves to a struct
+    /// or union, avoiding unnecessary parameter-overlay construction for
+    /// non-struct locals in `packed_struct_layout_in_ctx` (#1734).
+    fn names_struct_type(&self, dt: &DataType) -> bool {
+        matches!(self.resolve_dt_ref(dt), DataType::Struct(_))
     }
 
     pub(super) fn packed_struct_layout_in_ctx(
@@ -2925,16 +2934,23 @@ impl Simulator {
             let target_dt = self
                 .follow_class_local_typedef(owner, target_dt)
                 .map_or_else(|| target_dt.clone(), |(_, dt)| dt.clone());
-            if let Some((target, params)) = self.scoped_inherited_typedef(name) {
-                return super::elaborate::packed_struct_field_layout(
+            if !self.names_struct_type(&target_dt) {
+                return None;
+            }
+            if let Some((target, top)) = self.scoped_inherited_typedef(name) {
+                let env = super::elaborate::ParamEnv::Overlay {
+                    base: &self.module.parameters,
+                    top: &top,
+                };
+                return super::elaborate::packed_struct_field_layout_env(
                     &target,
-                    &params,
+                    &env,
                     &self.module.typedefs,
                     &self.module.typedef_types,
                 );
             }
             if !scope.type_args.is_empty() || self.class_chain_has_value_params(&cls.name) {
-                let mut params = self.module.parameters.clone();
+                let mut params: HashMap<String, Value> = HashMap::default();
                 self.populate_class_chain_params(&cls.name, &mut params);
                 let mut overridden: HashSet<String> = HashSet::default();
                 for (i, arg) in scope.type_args.iter().enumerate() {
@@ -2982,9 +2998,13 @@ impl Simulator {
                         }
                     }
                 }
-                return super::elaborate::packed_struct_field_layout(
+                let env = super::elaborate::ParamEnv::Overlay {
+                    base: &self.module.parameters,
+                    top: &params,
+                };
+                return super::elaborate::packed_struct_field_layout_env(
                     &target_dt,
-                    &params,
+                    &env,
                     &self.module.typedefs,
                     &self.module.typedef_types,
                 )
@@ -3004,8 +3024,11 @@ impl Simulator {
                 .map(|(owner, dt)| (owner.to_string(), dt.clone()));
             if local.is_some() || self.class_chain_has_value_params(&ctx) {
                 let target_dt = local.as_ref().map_or(dt, |(_, target)| target);
+                if !self.names_struct_type(target_dt) {
+                    return None;
+                }
                 if self.class_chain_has_value_params(&ctx) {
-                    let mut params = self.module.parameters.clone();
+                    let mut params: HashMap<String, Value> = HashMap::default();
                     self.populate_class_chain_params(&ctx, &mut params);
                     if let Some(spec_map) = self.class_spec_value_params() {
                         params.extend(spec_map);
@@ -3021,9 +3044,13 @@ impl Simulator {
                             params.extend(spec);
                         }
                     }
-                    return super::elaborate::packed_struct_field_layout(
+                    let env = super::elaborate::ParamEnv::Overlay {
+                        base: &self.module.parameters,
+                        top: &params,
+                    };
+                    return super::elaborate::packed_struct_field_layout_env(
                         target_dt,
-                        &params,
+                        &env,
                         &self.module.typedefs,
                         &self.module.typedef_types,
                     )

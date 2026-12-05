@@ -58,7 +58,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::dirty_packed_segs and 2-D, N-D and wide packed-memory cells.
 // §38.34: Simulator::vpi_puts and ::vpi_put_seq, the pending delayed VPI puts.
 // §23.6 (#1745): FormalMetaParts::struct_members saves a procedure's ordered struct-member names.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2b";
+// §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2c";
 
 #[derive(Default)]
 struct Session {
@@ -1074,6 +1075,7 @@ impl Simulator {
         self.decl_type_memo.clear();
         self.decl_type_memo_gen = self.type_tables_gen;
         self.type_clone_rows_count.set(0);
+        self.param_table_rows_copied.set(0);
         self.aggregate_type_generation.set(self.type_tables_gen);
         for count in &self.aggregate_type_work {
             count.set(0);
@@ -1435,6 +1437,7 @@ checkpoint_state!(
     file_writes_pending,
     finished,
     finished_pids,
+    finished_process_children,
     flop_last_fire,
     fn_decl_cache,
     fn_pure_cache,

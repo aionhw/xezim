@@ -1620,11 +1620,18 @@ impl Simulator {
         if !self.compile_errors.is_empty() {
             return;
         }
-        // §6.8, §6.21, §10.5: execute static / package-global initializers and
-        // synthesized top-level runtime declaration initializers BEFORE time 0
-        // (`capture_sampled_defaults`, edge snapshots, and process start) so
-        // variables hold their initialized values before any `always` process
-        // observes or snapshots them, generating no time-0 event.
+        // §6.8, §6.21, §9.2, §10.5: execute package/module static initializers
+        // and synthesized module-level declaration initializers BEFORE hoisting
+        // and running block-local `static` variable initializers, so a block-local
+        // `static int s = b + 1;` observes module-level `int b = a + 5;` before
+        // time 0 (`capture_sampled_defaults`, edge snapshots, and process start)
+        // without generating a time-0 event (#1716).
+        let mut pre_inits = std::mem::take(&mut self.module.static_init_blocks);
+        pre_inits.extend(
+            self.module
+                .initial_blocks
+                .extract_if(.., |ib| Self::is_synthesized_decl_init(ib)),
+        );
         {
             let init_blocks = std::mem::take(&mut self.module.initial_blocks);
             for ib in &init_blocks {
@@ -1632,12 +1639,7 @@ impl Simulator {
             }
             self.module.initial_blocks = init_blocks;
         }
-        let mut pre_inits = std::mem::take(&mut self.module.static_init_blocks);
-        pre_inits.extend(
-            self.module
-                .initial_blocks
-                .extract_if(.., |ib| Self::is_synthesized_decl_init(ib)),
-        );
+        pre_inits.extend(std::mem::take(&mut self.module.static_init_blocks));
         self.exec_pre_time0_init_blocks(pre_inits, false);
         // §16.5.1: a sampled-value function's default sampled values are the
         // values before time 0 — declaration initializers, else type

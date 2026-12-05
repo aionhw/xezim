@@ -33,6 +33,23 @@ impl Simulator {
         self.decl_param_rows.get()
     }
 
+    /// Deterministic §8.25 work (#1734): total parameter-table rows cloned by
+    /// whole-table copies of `self.module.parameters`.
+    pub fn param_table_rows_copied(&self) -> u64 {
+        self.param_table_rows_copied.get()
+    }
+
+    /// Clone `self.module.parameters` while recording the table size in
+    /// [`Self::param_table_rows_copied`].
+    pub(super) fn copy_param_table(&self) -> HashMap<String, Value> {
+        self.param_table_rows_copied.set(
+            self.param_table_rows_copied
+                .get()
+                .saturating_add(self.module.parameters.len() as u64),
+        );
+        self.module.parameters.clone()
+    }
+
     pub fn get_signal(&self, name: &str) -> Option<&Value> {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             return Some(&self.signal_table[id]);

@@ -421,15 +421,20 @@ impl Simulator {
             self.run_process_payload(pid, stmts);
             let susp = self.is_pid_suspended(pid);
             if susp {
-                // Only snapshot if actually suspended and has state worth saving.
+                // Only take context if actually suspended and has state worth
+                // saving. Taking (moving) instead of snapshotting avoids
+                // deep-cloning all 27 fields and prevents leaking this pid's
+                // frames into the next scheduled process (#1719).
                 if !self.this_stack.is_empty()
                     || !self.local_stack.is_empty()
                     || !self.class_context_stack.is_empty()
                     || !self.method_local_base.is_empty()
                     || !self.block_scope_saves.is_empty()
+                    || self.current_spec.is_some()
+                    || !self.spec_scope_stack.is_empty()
                 {
-                    self.process_contexts
-                        .insert(pid, self.snapshot_process_context());
+                    let ctx = self.take_process_context();
+                    self.process_contexts.insert(pid, ctx);
                 }
             }
             self.method_local_base = saved_mlb;
@@ -518,29 +523,56 @@ impl Simulator {
         let signal_caps = self.fork_signal_captures.get(&pid);
         // Parent-frame keys the child's writes reached, for the wake below.
         let mut written: Vec<String> = Vec::new();
+        // #1778: compute the changed keys against `sibling_baseline` ONCE in a
+        // single lockstep pass instead of scanning all inherited locals 3x plus
+        // rescanning every sibling's entire baseline on every wakeup.
+        let sparse_diff = baseline.filter(|_| !child_frames.is_empty()).map(|base| {
+            Self::diff_fork_writes(child_frames, child_frames_gen, base, &child_private)
+        });
         if !child_frames.is_empty() {
             if let Some(parent_pid) = self.process_parents.get(&pid).copied() {
                 // (a) subroutine-frame merge
-                written = if let Some(parent_ctx) = self.process_contexts.get_mut(&parent_pid) {
-                    Self::merge_fork_writes(
-                        &mut parent_ctx.local_stack,
-                        &parent_ctx.local_gen_stack,
-                        child_frames,
-                        child_frames_gen,
-                        baseline,
-                        &child_private,
-                    )
+                if let Some((ref parent_writes, _)) = sparse_diff {
+                    if !parent_writes.is_empty() {
+                        written = if let Some(parent_ctx) = self.process_contexts.get_mut(&parent_pid)
+                        {
+                            Self::apply_fork_writes_sparse(
+                                &mut parent_ctx.local_stack,
+                                &parent_ctx.local_gen_stack,
+                                child_frames_gen,
+                                parent_writes,
+                            )
+                        } else {
+                            Self::apply_fork_writes_sparse(
+                                &mut saved.local_stack,
+                                &saved.local_gen_stack,
+                                child_frames_gen,
+                                parent_writes,
+                            )
+                        };
+                    }
                 } else {
-                    // Parent is the active process — its context is `saved`.
-                    Self::merge_fork_writes(
-                        &mut saved.local_stack,
-                        &saved.local_gen_stack,
-                        child_frames,
-                        child_frames_gen,
-                        baseline,
-                        &child_private,
-                    )
-                };
+                    written = if let Some(parent_ctx) = self.process_contexts.get_mut(&parent_pid) {
+                        Self::merge_fork_writes(
+                            &mut parent_ctx.local_stack,
+                            &parent_ctx.local_gen_stack,
+                            child_frames,
+                            child_frames_gen,
+                            baseline,
+                            &child_private,
+                        )
+                    } else {
+                        // Parent is the active process — its context is `saved`.
+                        Self::merge_fork_writes(
+                            &mut saved.local_stack,
+                            &saved.local_gen_stack,
+                            child_frames,
+                            child_frames_gen,
+                            baseline,
+                            &child_private,
+                        )
+                    };
+                }
             }
         }
         // (b) signal-capture write-back: procedural block-locals that live in
@@ -585,177 +617,149 @@ impl Simulator {
                     continue;
                 };
                 let top_gen = other.local_gen_stack.last().copied().unwrap_or(0);
+                let top_idx = other.local_stack.len().saturating_sub(1);
                 let Some(top) = other.local_stack.last_mut() else {
                     continue;
                 };
-                for (n, v) in &stored {
+                let mut touched: Vec<&(String, Value)> = Vec::new();
+                for pair in &stored {
+                    let (n, v) = pair;
                     if Self::block_declares(&other.block_scope_saves, top_gen, n) {
                         continue;
                     }
                     if let Some(slot) = top.get_mut(n) {
                         *slot = v.clone();
+                        touched.push(pair);
                     }
                 }
-                if let Some(base) = self.fork_baselines.get_mut(&other_pid) {
-                    Self::sync_fork_baseline(
-                        base,
-                        &other.local_stack,
-                        &other.local_gen_stack,
-                        &other.block_scope_saves,
-                    );
+                if !touched.is_empty()
+                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
+                {
+                    let frames = Arc::make_mut(base);
+                    if let Some(bf) = frames.get_mut(top_idx) {
+                        for (n, v) in touched {
+                            if let Some(b) = bf.get_mut(n) {
+                                *b = v.clone();
+                            }
+                        }
+                    }
                 }
             }
         }
         // Match both task activation and lexical block activation. Repeated
         // loop-block declarations share a flattened frame but not storage.
-        if let Some(sibling_baseline) = &sibling_baseline {
-            let has_changes = child_frames.iter().enumerate().any(|(i, frame)| {
-                frame.iter().any(|(k, v)| {
-                    sibling_baseline.get(i).and_then(|base| base.get(k))
-                        .is_some_and(|old| old != v)
-                })
-            });
-            if has_changes {
-                let mut sibling_scopes = self.fork_local_scopes.get(&pid).cloned().unwrap_or_default();
-                Self::overlay_fork_local_scopes(&mut sibling_scopes, &child_ctx.block_scope_saves);
-                let changes: Vec<HashMap<String, Value>> = child_frames.iter().enumerate()
-                    .map(|(i, frame)| frame.iter().filter(|(k, v)| {
-                        sibling_baseline.get(i).and_then(|base| base.get(*k))
-                            .is_some_and(|old| old != *v)
-                    }).map(|(k, v)| (k.clone(), v.clone())).collect()).collect();
-                // The child's own block variables are no sibling's (#943).
-                let mut changes = changes;
-                if !child_ctx.block_scope_saves.is_empty() {
-                    for (frame, g) in changes.iter_mut().zip(child_frames_gen) {
-                        frame.retain(|k, _| !child_private(*g, k));
+        let sibling_changes = sparse_diff
+            .as_ref()
+            .map(|(_, s)| s.as_slice())
+            .unwrap_or(&[]);
+        if !sibling_changes.is_empty() {
+            let my_base_scopes = self.fork_local_scopes.get(&pid);
+            let mut candidates: Vec<usize> = Vec::new();
+            let mut prev_i = usize::MAX;
+            for &(i, _, _) in sibling_changes {
+                if i == prev_i {
+                    continue;
+                }
+                prev_i = i;
+                if let Some(g) = child_frames_gen.get(i)
+                    && let Some(pids) = self.fork_gen_pids.get(g)
+                {
+                    for &p in pids {
+                        if p != pid && Some(p) != fork_parent {
+                            candidates.push(p);
+                        }
                     }
                 }
-                // Only a fork child holding one of the changed frames' own
-                // activations can receive a write (`merge_fork_writes`
-                // matches frames by generation), so visit just those, not
-                // every parked process.
-                let mut candidates: Vec<usize> = changes
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, frame)| !frame.is_empty())
-                    .filter_map(|(i, _)| self.fork_gen_pids.get(child_frames_gen.get(i)?))
-                    .flatten()
-                    .copied()
-                    .filter(|&p| p != pid && Some(p) != fork_parent)
-                    .collect();
+            }
+            if candidates.len() > 1 {
                 candidates.sort_unstable();
                 candidates.dedup();
-                let has_any_block_saves = !child_ctx.block_scope_saves.is_empty()
-                    || !sibling_scopes.is_empty()
-                    || candidates.iter().any(|p| {
-                        self.fork_local_scopes.get(p).is_some_and(|s| !s.is_empty())
-                            || self.process_contexts.get(p).is_some_and(|c| !c.block_scope_saves.is_empty())
-                    });
-                for other_pid in candidates {
-                    let Some(other) = self.process_contexts.get_mut(&other_pid) else {
+            }
+            for other_pid in candidates {
+                let Some(other) = self.process_contexts.get_mut(&other_pid) else {
+                    continue;
+                };
+                if !self.fork_baselines.contains_key(&other_pid) {
+                    continue;
+                }
+                let other_base_scopes = self.fork_local_scopes.get(&other_pid);
+                let has_other_blocks = !other.block_scope_saves.is_empty();
+                let mut base_updates: Vec<(usize, &str, &Value)> = Vec::new();
+                for (i, k, v) in sibling_changes {
+                    let Some(&g) = child_frames_gen.get(*i) else {
                         continue;
                     };
-                    if !self.fork_baselines.contains_key(&other_pid) {
+                    if other.local_gen_stack.get(*i) != Some(&g) {
                         continue;
                     }
-                    let other_pid = &other_pid;
-                    let visible_storage;
-                    let visible: &[HashMap<String, Value>] = if !has_any_block_saves {
-                        &changes
-                    } else {
-                        let base_scopes = self.fork_local_scopes.get(other_pid);
-                        let has_other_blocks = !other.block_scope_saves.is_empty();
-                        let (other_scopes_storage, other_scopes_ref) = if has_other_blocks {
-                            let mut sc = base_scopes.cloned().unwrap_or_default();
-                            Self::overlay_fork_local_scopes(&mut sc, &other.block_scope_saves);
-                            (Some(sc), None)
-                        } else {
-                            (None, base_scopes)
-                        };
-                        let lookup_other = |f_gen: &u64, key: &str| -> Option<u64> {
-                            if let Some(sc) = &other_scopes_storage {
-                                sc.get(f_gen).and_then(|m| m.get(key)).copied()
-                            } else if let Some(sc) = other_scopes_ref {
-                                sc.get(f_gen).and_then(|m| m.get(key)).copied()
-                            } else {
-                                None
-                            }
-                        };
-                        let mut filtered = changes.clone();
-                        for (i, frame) in filtered.iter_mut().enumerate() {
-                            let frame_generation = child_frames_gen.get(i).copied().unwrap_or(0);
-                            frame.retain(|key, _| {
-                                sibling_scopes.get(&frame_generation).and_then(|m| m.get(key)).copied()
-                                    == lookup_other(&frame_generation, key)
-                            });
-                        }
-                        visible_storage = filtered;
-                        &visible_storage
-                    };
-                    let updates = Self::merge_fork_writes(
-                        &mut other.local_stack,
-                        &other.local_gen_stack,
-                        visible,
-                        child_frames_gen,
-                        None,
-                        &|g, k| Self::block_declares(&other.block_scope_saves, g, k),
+                    let my_scope = Self::lookup_fork_local_scope(
+                        my_base_scopes,
+                        &child_ctx.block_scope_saves,
+                        g,
+                        k,
                     );
+                    let other_scope = Self::lookup_fork_local_scope(
+                        other_base_scopes,
+                        &other.block_scope_saves,
+                        g,
+                        k,
+                    );
+                    if my_scope == other_scope
+                        && !Self::block_declares(&other.block_scope_saves, g, k)
+                        && let Some(slot) = other.local_stack.get_mut(*i).and_then(|f| f.get_mut(k))
+                        && slot != v
+                    {
+                        *slot = v.clone();
+                        note_store_write(name_bit(k));
+                        written.push(k.clone());
+                        base_updates.push((*i, k.as_str(), v));
+                    }
                     // §6.21: where a block of the sibling hides the variable,
-                    // the value is for the hidden one, which the block's exit
-                    // puts back.
-                    // A write of a variable the sibling shares at the fork
-                    // (the writer's and the sibling's fork-time scopes agree).
-                    let hidden = if other.block_scope_saves.is_empty() {
-                        Vec::new()
-                    } else {
-                        let base_scopes = self.fork_local_scopes.get(other_pid);
-                        let shared = |g: u64, k: &str| {
-                            sibling_scopes.get(&g).and_then(|m| m.get(k))
-                                == base_scopes.and_then(|sc| sc.get(&g)).and_then(|m| m.get(k))
-                        };
-                        Self::deliver_to_hidden(
-                            &mut other.block_scope_saves,
-                            &other.local_gen_stack,
-                            &changes,
-                            child_frames_gen,
-                            &shared,
-                        )
-                    };
-                    // The sibling now holds these values: a later write of
-                    // the value it held at the fork is a write too.
-                    if let Some(base) = self.fork_baselines.get_mut(other_pid) {
-                        Self::sync_fork_baseline(
-                            base,
-                            &other.local_stack,
-                            &other.local_gen_stack,
-                            &other.block_scope_saves,
-                        );
-                        if !hidden.is_empty() {
-                            let frames = Arc::make_mut(base);
-                            for (i, k, v) in hidden {
-                                if let Some(b) = frames.get_mut(i).and_then(|f| f.get_mut(&k)) {
-                                    *b = v;
-                                }
+                    // deliver to the hidden variable's saved slot when fork-time
+                    // scopes agree.
+                    if has_other_blocks {
+                        let other_fork_scope = other_base_scopes
+                            .and_then(|sc| sc.get(&g))
+                            .and_then(|m| m.get(k))
+                            .copied();
+                        if my_scope == other_fork_scope {
+                            if let Some(slot) = other
+                                .block_scope_saves
+                                .iter_mut()
+                                .filter(|b| b.frame_gen == g)
+                                .find_map(|b| b.shadowed.iter_mut().find(|(n, _)| n == k))
+                            {
+                                slot.1 = v.clone();
+                                base_updates.push((*i, k.as_str(), v));
                             }
                         }
                     }
-                    written.extend(updates);
+                }
+                if !base_updates.is_empty()
+                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
+                {
+                    let frames = Arc::make_mut(base);
+                    for (i, k, v) in base_updates {
+                        if let Some(b) = frames.get_mut(i).and_then(|f| f.get_mut(k)) {
+                            *b = v.clone();
+                        }
+                    }
                 }
             }
         }
         // §9.3.2: this child's writes are published (to the parent and its
-        // siblings), so they become its baseline. A later write is then
-        // compared with what the child last published, not with the value at
-        // the fork: `x = 0; #10; x = 5;` with 5 the fork-time value used to
-        // read as "unchanged" and be dropped, the parent keeping 0.
+        // siblings), so they become its baseline. Only the changed keys need
+        // updating (#1778).
         drop(sibling_baseline);
-        if let Some(base) = self.fork_baselines.get_mut(&pid) {
-            Self::sync_fork_baseline(
-                base,
-                child_frames,
-                child_frames_gen,
-                &child_ctx.block_scope_saves,
-            );
+        if !sibling_changes.is_empty()
+            && let Some(base) = self.fork_baselines.get_mut(&pid)
+        {
+            let frames = Arc::make_mut(base);
+            for (i, k, v) in sibling_changes {
+                if let Some(b) = frames.get_mut(*i).and_then(|f| f.get_mut(k)) {
+                    *b = v.clone();
+                }
+            }
         }
         if !written.is_empty() {
             // A child wrote a key a parked `wait` of the parent reads —

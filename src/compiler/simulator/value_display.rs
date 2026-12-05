@@ -1554,7 +1554,9 @@ impl Simulator {
             if let Some(k) = self.module.classes.get(c) {
                 for p in &k.property_order {
                     if seen.insert(p.clone()) {
-                        let is_str = k.string_properties.contains(p);
+                        let is_str = k.string_properties.contains(p)
+                            || self.class_prop_typedef_is_string(k, p)
+                            || self.class_prop_param_is_string(handle, p);
                         if let Some(v) = inst.properties.get(p) {
                             out.push((p.clone(), Some(v.clone()), is_str));
                         } else if k.queue_properties.contains_key(p)

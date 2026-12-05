@@ -1559,7 +1559,7 @@ impl Simulator {
         let mut repl_cache: HashMap<String, Vec<(i64, i64)>> = HashMap::default();
         let mut writer_index: Option<edgesel_writers::WriterIndex> = None;
         let mut new_assigns: Vec<super::elaborate::ContinuousAssignment> = Vec::new();
-        let mut new_signals: Vec<(String, u32)> = Vec::new();
+        let mut new_signals: Vec<(String, u32, Value)> = Vec::new();
         let dbg = std::env::var_os("XEZIM_DUMP_EDGE_SENS").is_some();
         // #7 keeps child always blocks PENDING (un-rewritten) until
         // classification — but the select-on-port shape this pass fixes is
@@ -1692,7 +1692,21 @@ impl Simulator {
                             span,
                         );
                         let alias = allocate_edge_alias();
-                        new_signals.push((alias.clone(), width));
+                        // §9.4.2, §6.8 (#1717): seed the synthetic alias from
+                        // the base signal's initial value rather than `'x`, so
+                        // `ab_t sab = 0; always @(sab.a)` does not fire
+                        // spuriously at t=0 when the alias assign settles.
+                        let init_val = module
+                            .signals
+                            .get(vector.as_str())
+                            .map(|s| {
+                                s.value.to_value().range_select(
+                                    (off as usize) + (width as usize) - 1,
+                                    off as usize,
+                                )
+                            })
+                            .unwrap_or_else(|| Value::new(width));
+                        new_signals.push((alias.clone(), width, init_val));
                         new_assigns.push(super::elaborate::ContinuousAssignment::plain(
                             mk_ident(&alias, span),
                             rhs,
@@ -1845,7 +1859,30 @@ impl Simulator {
                 }
                 let alias = aliases.entry(canon).or_insert_with(|| {
                     let alias = allocate_edge_alias();
-                    new_signals.push((alias.clone(), 1));
+                    // §9.4.2, §6.8 (#1717): seed single-bit alias from the
+                    // base signal's initial bit when known, avoiding a
+                    // spurious t=0 edge from `'x`.
+                    let init_val = if idxs.len() == 1
+                        && let Some(sig) = module.signals.get(resolved.as_str())
+                    {
+                        let lsb = module
+                            .packed_full_dims
+                            .get(resolved.as_str())
+                            .and_then(|d| d.last().copied())
+                            .map(|(l, r)| l.min(r))
+                            .unwrap_or(0);
+                        let bit_idx = idxs[0] - lsb;
+                        if bit_idx >= 0 && (bit_idx as u32) < sig.width {
+                            let mut v = Value::zero(1);
+                            v.set_bit(0, sig.value.to_value().get_bit(bit_idx as usize));
+                            v
+                        } else {
+                            Value::new(1)
+                        }
+                    } else {
+                        Value::new(1)
+                    };
+                    new_signals.push((alias.clone(), 1, init_val));
                     new_assigns.push(super::elaborate::ContinuousAssignment::plain(
                         mk_ident(&alias, span),
                         rhs,
@@ -1864,7 +1901,7 @@ impl Simulator {
                 }
             }
         }
-        for (name, width) in new_signals {
+        for (name, width, init_val) in new_signals {
             module.signals.insert(
                 name.clone(),
                 Signal {
@@ -1874,7 +1911,7 @@ impl Simulator {
                     is_real: false,
                     is_const: false,
                     direction: None,
-                    value: Value::new(width).into(),
+                    value: init_val.into(),
                     type_name: None,
                 },
             );
@@ -5120,6 +5157,7 @@ impl Simulator {
             cg_this: None,
             join_waiters: Vec::new(),
             process_parents: HashMap::default(),
+            finished_process_children: HashMap::default(),
             adopted_pids: HashSet::default(),
             process_contexts: HashMap::default(),
             process_scope_hint: HashMap::default(),
@@ -5337,6 +5375,7 @@ impl Simulator {
             decl_type_memo: HashMap::default(),
             decl_type_memo_gen: 0,
             type_clone_rows_count: std::cell::Cell::new(0),
+            param_table_rows_copied: std::cell::Cell::new(0),
             slice_arg_targets: HashMap::default(),
             slice_arg_seq: 0,
             t0_delay_deferred: HashSet::default(),

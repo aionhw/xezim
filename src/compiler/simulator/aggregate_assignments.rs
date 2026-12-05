@@ -3074,8 +3074,42 @@ impl Simulator {
         if matches!(
             self.unpacked_pattern(rvalue).kind,
             ExprKind::AssignmentPattern(_)
-        ) || !Self::expr_root_first_seg(lvalue).is_some_and(|r| self.struct_root_possible(r))
+        ) {
+            return None;
+        }
+        // §10.4.2, §7.2.2 (#1791): nonblocking assignment of a whole struct to
+        // an element of a class property's fixed array (or collection) of
+        // structs (`arr[3] <= q[0]`, `this.arr[k] <= s`, `h.arr[1] <= d`,
+        // `arr[2] <= mk()`). Freeze the LHS indices now and evaluate every
+        // source leaf now; each leaf schedules via the per-leaf NBA path.
+        let is_indexed_target = matches!(&lvalue.kind, ExprKind::Index { .. })
+            || matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()));
+        if !self.module.classes.is_empty()
+            && is_indexed_target
+            && self.chain_may_name_struct_prop(lvalue)
+            && let Some(su) = self
+                .class_unpacked_array_prop_of(lvalue)
+                .map(|(_, _, su)| su)
+                .or_else(|| self.static_fixed_array_struct_of(lvalue))
         {
+            let frozen_lhs = self.freeze_lvalue_indices(lvalue);
+            let mut out = Vec::new();
+            if Self::plain_struct_reference(rvalue) {
+                self.collect_class_struct_nba_leaves(&frozen_lhs, rvalue, &su, &mut out);
+            } else if !self.struct_has_collection_member(&su) {
+                let fields = self.struct_leaf_layout("X", &su);
+                if !fields.is_empty() && fields.iter().all(|(_, _, w, _)| *w > 0) {
+                    let v = self.eval_expr(rvalue);
+                    for (suffix, mv) in self.cut_packed_struct_leaves(&su, &fields, &v) {
+                        out.push((Self::append_leaf_path(&frozen_lhs, &suffix), mv));
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Some(out);
+            }
+        }
+        if !Self::expr_root_first_seg(lvalue).is_some_and(|r| self.struct_root_possible(r)) {
             return None;
         }
         let dst = self.flat_member_name(lvalue)?;
@@ -3143,6 +3177,50 @@ impl Simulator {
     /// (`.mm[1][0]`, `.body.sd[1]`), built in the parse shape of the same
     /// source text: a member step extends an identifier path, an index step
     /// wraps in `Index`.
+    /// §10.4.2, §7.2.2 (#1791): recursively collect `(leaf_lvalue, leaf_value)`
+    /// pairs for a whole-struct nonblocking assignment into a class-property
+    /// element, evaluating every source leaf at NBA scheduling time.
+    fn collect_class_struct_nba_leaves(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        su: &crate::ast::types::StructUnionType,
+        out: &mut Vec<(Expression, Value)>,
+    ) {
+        for m in &su.members {
+            for md in &m.declarators {
+                let mn = md.name.name.as_str();
+                let lhs_f = Self::append_member_expr(lvalue, mn);
+                let rhs_f = Self::append_member_expr(rvalue, mn);
+                let dims = self.member_dims(&m.data_type, &md.dimensions);
+                if !dims.is_empty() {
+                    if let Some(elem_indices) = self.member_elem_indices(&dims) {
+                        let inner = self.unpacked_struct_of(&m.data_type);
+                        for idxs in elem_indices {
+                            let mut lhs_e = lhs_f.clone();
+                            let mut rhs_e = rhs_f.clone();
+                            for idx in idxs {
+                                lhs_e = Self::index_expr(&lhs_e, idx);
+                                rhs_e = Self::index_expr(&rhs_e, idx);
+                            }
+                            if let Some(ref inner_su) = inner {
+                                self.collect_class_struct_nba_leaves(&lhs_e, &rhs_e, inner_su, out);
+                            } else {
+                                let v = self.eval_pattern_leaf_value(&m.data_type, &rhs_e, None);
+                                out.push((lhs_e, v));
+                            }
+                        }
+                    }
+                } else if let Some(inner) = self.unpacked_struct_of(&m.data_type) {
+                    self.collect_class_struct_nba_leaves(&lhs_f, &rhs_f, &inner, out);
+                } else {
+                    let v = self.eval_pattern_leaf_value(&m.data_type, &rhs_f, None);
+                    out.push((lhs_f, v));
+                }
+            }
+        }
+    }
+
     pub(super) fn append_leaf_path(base: &Expression, suffix: &str) -> Expression {
         let mut out = base.clone();
         let mut rest = suffix;
@@ -5239,11 +5317,21 @@ impl Simulator {
                     self.copy_class_struct_prop_to(elem, h, &prop, &su);
                     return;
                 }
-                // §7.2.2, §7.10.2: an ELEMENT of a class property's collection
-                // of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a nested
-                // struct member of one) keeps its members in the object under
-                // `<handle>#arr[k].<m>`; its spelling names no storage, so the
-                // copy left the new element at its defaults.
+                // §7.10.2, §8.9 (#1790): an element of a static fixed array of
+                // structs (`sarr[1]`, `this.sarr[k]`, `h.sarr[k]`) keeps its
+                // member leaves under `<Class>::<prop>[k]`, not its surface name.
+                if !self.module.classes.is_empty()
+                    && matches!(&arg.kind, ExprKind::Index { .. })
+                    && let Some(src) = self.static_fixed_struct_element_path(arg)
+                    && self.struct_storage_exists(&src, &su)
+                {
+                    self.copy_unpacked_struct(elem, &src, &su);
+                    return;
+                }
+                // §7.2.2, §7.10.2 (#1772): an ELEMENT of a class property's
+                // collection of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a
+                // nested struct member of one) keeps its members in the object
+                // under `<handle>#arr[k].<m>`.
                 if matches!(arg.kind, ExprKind::Index { .. } | ExprKind::MemberAccess { .. })
                     && !self.no_class_objects()
                     && self.chain_may_name_struct_prop(arg)

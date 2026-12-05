@@ -106,10 +106,14 @@ impl Simulator {
             } if name.has_scope() => {
                 let width = self
                     .scoped_inherited_typedef(name)
-                    .map(|(target, params)| {
-                        super::elaborate::resolve_type_width(
+                    .map(|(target, top)| {
+                        let env = super::elaborate::ParamEnv::Overlay {
+                            base: &self.module.parameters,
+                            top: &top,
+                        };
+                        super::elaborate::resolve_type_width_env(
                             &target,
-                            Some(&params),
+                            Some(&env),
                             Some(&self.module.typedefs),
                         )
                     })

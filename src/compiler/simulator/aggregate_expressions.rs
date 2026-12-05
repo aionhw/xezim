@@ -241,7 +241,7 @@ impl Simulator {
             }
             Some(value)
         };
-        let mut params = self.module.parameters.clone();
+        let mut params = self.copy_param_table();
         let mut scopes = self.class_parameter_scopes(class);
         scopes.reverse();
         for scope in scopes {

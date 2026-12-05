@@ -407,6 +407,7 @@ impl Simulator {
                 static_key: None,
                 static_slice: None,
                 this_handle: None,
+                class_context: None,
                 root_frame: None,
             },
             delay,

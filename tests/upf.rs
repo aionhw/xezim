@@ -8,3 +8,12 @@ mod upf_flow;
 mod root_scope_206;
 #[path = "upf/unknown_supply_error_326.rs"]
 mod unknown_supply_error_326;
+
+#[path = "upf/supply_set_primary.rs"]
+mod supply_set_primary;
+
+#[path = "upf/isolation_root_domain.rs"]
+mod isolation_root_domain;
+
+#[path = "upf/retention_variable_exempt.rs"]
+mod retention_variable_exempt;

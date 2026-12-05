@@ -339,9 +339,11 @@ impl Simulator {
                     self.process_m_label.insert(pid, l);
                 }
                 self.run_process_stmts(pid, &ProcCont::from_vec(stmts.into_vec()));
-                // A final block's $finish should NOT stop subsequent finals;
-                // re-clear after each.
-                self.finished = false;
+                // IEEE 1800-2023 §9.2.3: "$finish ... from within a final
+                // procedure shall cause the simulation to end immediately."
+                if self.finished {
+                    break;
+                }
             }
             self.finished = was_finished;
         }
