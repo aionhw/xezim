@@ -3206,6 +3206,60 @@ impl Simulator {
         super::elaborate::is_type_shortreal_resolved(&cur_dt, &self.module.typedef_types)
     }
 
+    /// §7.2: the width of the storage leaf of `su` that the key suffix
+    /// `suffix` (`.m0`, `.a[1].b`) names, one of the keys
+    /// `unpacked_struct_leaf_keys` lists (nested unpacked structs and fixed
+    /// member dimensions expanded the same way, and the `.` marker first).
+    /// `None` when it names none. Walks the members the suffix names only: listing every leaf to
+    /// find one cost a member read time in the size of the struct.
+    pub(super) fn unpacked_struct_leaf_width(
+        &self,
+        su: &crate::ast::types::StructUnionType,
+        suffix: &str,
+        depth: u32,
+    ) -> Option<u32> {
+        if depth > 8 {
+            return None;
+        }
+        // The `<base>.` marker the leaf list starts with (zero width), which
+        // `class_unpacked_elem_is_heap_owned` probes for an element.
+        if depth == 0 && suffix == "." {
+            return Some(0);
+        }
+        let rest = suffix.strip_prefix('.')?;
+        let end = rest.find(['.', '[']).unwrap_or(rest.len());
+        let (name, mut rest) = rest.split_at(end);
+        let (m, md) = su.members.iter().find_map(|m| {
+            m.declarators
+                .iter()
+                .find(|d| d.name.name == name)
+                .map(|d| (m, d))
+        })?;
+        let dims = self.member_dims(&m.data_type, &md.dimensions);
+        if let Some(tups) = self.member_elem_indices(&dims) {
+            let mut tup: Vec<i64> = Vec::new();
+            while let Some(r) = rest.strip_prefix('[') {
+                let close = r.find(']')?;
+                tup.push(r[..close].parse().ok()?);
+                rest = &r[close + 1..];
+            }
+            if !tups.contains(&tup) {
+                return None;
+            }
+        }
+        match self.resolve_dt_ref(&m.data_type) {
+            DataType::Struct(inner) if Self::spreads_member_wise(inner) => {
+                self.unpacked_struct_leaf_width(inner, rest, depth + 1)
+            }
+            _ if rest.is_empty() => Some(super::elaborate::resolve_type_width(
+                &m.data_type,
+                Some(&self.module.parameters),
+                Some(&self.module.typedefs),
+            )),
+            _ => None,
+        }
+    }
+
     /// One candidate split: `base` names the property, `suffix` addresses a
     /// leaf beneath it. `None` when the property is not an unpacked struct or
     /// the suffix names no leaf of it — which is what lets the caller try
@@ -3244,12 +3298,7 @@ impl Simulator {
         } else {
             None
         };
-        let probe = format!("X{}", &suffix[index_end..]);
-        let Some((_, w, _)) = self
-            .unpacked_struct_leaf_keys("X", &su)
-            .into_iter()
-            .find(|(k, ..)| *k == probe)
-        else {
+        let Some(w) = self.unpacked_struct_leaf_width(&su, &suffix[index_end..], 0) else {
             // §7.2.1: not a leaf of its own — a member below a packed
             // struct/union member (`s.e.key`) slices that member's cell.
             if !suffix.starts_with('.') {
