@@ -410,7 +410,26 @@ impl Simulator {
     /// whose declared type comes from a class typedef or contains ranges sized
     /// by a class parameter or constant, using the executing specialization's
     /// bound parameter values.
-    pub(super) fn render_p_class_sized_struct(&mut self, dt: &DataType, v: &Value) -> Option<String> {
+    pub(super) fn render_p_class_sized_struct(
+        &mut self,
+        dt: &DataType,
+        v: &Value,
+    ) -> Option<String> {
+        let (folded_su, w) = self.p_class_sized_struct(dt)?;
+        if w > 0 && w == v.width {
+            return Some(self.render_p_packed(v, &folded_su));
+        }
+        None
+    }
+
+    /// The packed struct/union `dt` denotes in the executing class context,
+    /// its ranges folded under the active specialization, with its width;
+    /// `None` unless it comes from a class typedef or has a range the
+    /// class's parameters size (#1764).
+    pub(super) fn p_class_sized_struct(
+        &mut self,
+        dt: &DataType,
+    ) -> Option<(crate::ast::types::StructUnionType, u32)> {
         let ctx = self.class_context_stack.last().cloned().flatten()?;
         let (declaring_class, resolved_dt, from_class_typedef) = match dt {
             DataType::TypeReference {
@@ -441,16 +460,111 @@ impl Simulator {
         if !from_class_typedef && !changed {
             return None;
         }
-        let folded_dt = DataType::Struct(folded_su.clone());
+        let folded_dt = DataType::Struct(folded_su);
         let w = super::elaborate::resolve_type_width(
             &folded_dt,
             Some(&self.module.parameters),
             Some(&self.module.typedefs),
         );
-        if w > 0 && w == v.width {
-            return Some(self.render_p_packed(v, &folded_su));
+        let DataType::Struct(folded_su) = folded_dt else {
+            return None;
+        };
+        Some((folded_su, w))
+    }
+
+    /// §21.2.1.7, §8.25 (#1842): `%p` of a call of a class method that
+    /// returns a packed struct/union whose type depends on the class's
+    /// parameters, printed from any scope (`b.get()`, `C#(5)::make()`): the
+    /// type is folded under the receiver object's specialization, or the
+    /// named one for a static call. The call runs once; `None` (nothing
+    /// evaluated) when the operand is not such a call.
+    pub(super) fn render_p_class_call_sized_struct(&mut self, arg: &Expression) -> Option<String> {
+        let ExprKind::Call { func, .. } = &arg.kind else {
+            return None;
+        };
+        if self.module.classes.is_empty() {
+            return None;
         }
-        None
+        // The receiver: an object (class, its specialization, handle), or a
+        // class scope for a static call. Only a side-effect-free receiver
+        // (a name or `this`) is evaluated here.
+        let class_scope = |sim: &Self, n: &str| {
+            sim.module.classes.contains_key(n)
+                && !sim.local_stack.last().is_some_and(|l| l.contains_key(n))
+                && !sim.signal_name_to_id.contains_key(n)
+        };
+        let (recv, method): (Expression, String) = match &func.kind {
+            ExprKind::MemberAccess { expr, member } => ((**expr).clone(), member.name.clone()),
+            ExprKind::Ident(h)
+                if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                let mut base = h.clone();
+                let last = base.path.pop()?;
+                base.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                base.cached_resolved_name = crate::ast::cache::NameCache::new();
+                (
+                    Expression::new(ExprKind::Ident(base), func.span),
+                    last.name.name,
+                )
+            }
+            _ => return None,
+        };
+        let (cls, spec, handle) = match &recv.kind {
+            ExprKind::Specialization { .. } => {
+                let spec = self
+                    .resolve_call_spec_params(Self::extract_call_spec(&recv), &self.current_spec)?;
+                (spec.0.clone(), Some(spec), None)
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && class_scope(self, &h.path[0].name.name) =>
+            {
+                (h.path[0].name.name.clone(), None, None)
+            }
+            // A typedef of a specialization (`typedef box #(6) b6_t;`).
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !self
+                        .signal_name_to_id
+                        .contains_key(h.path[0].name.name.as_str())
+                    && !self
+                        .local_stack
+                        .last()
+                        .is_some_and(|l| l.contains_key(&h.path[0].name.name))
+                    && let Some(spec) = self.scope_prefix_spec(&h.path[0].name.name) =>
+            {
+                (spec.0.clone(), Some(spec), None)
+            }
+            ExprKind::Ident(_) | ExprKind::This => {
+                let h = self.eval_expr(&recv).to_u64()? as usize;
+                let inst = self.heap.get(h)?.as_ref()?;
+                (inst.class_name.clone(), inst.spec.clone(), Some(h))
+            }
+            _ => return None,
+        };
+        let ret = self.class_method_return_type(&cls, &method)?;
+        if !matches!(&ret, DataType::TypeReference { .. } | DataType::Struct(_)) {
+            return None;
+        }
+        let saved_spec = std::mem::replace(&mut self.current_spec, spec.clone());
+        self.class_context_stack.push(Some(cls.clone()));
+        self.this_stack.push(handle);
+        let folded = self.p_class_sized_struct(&ret);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        self.current_spec = saved_spec;
+        folded.as_ref()?;
+        let v = self.eval_expr(arg);
+        let saved_spec = std::mem::replace(&mut self.current_spec, spec);
+        self.class_context_stack.push(Some(cls));
+        self.this_stack.push(handle);
+        let rendered = self.render_p_class_sized_struct(&ret, &v);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        self.current_spec = saved_spec;
+        Some(rendered.unwrap_or_else(|| Self::render_p_value(&v, false)))
     }
 
     /// §21.2.1.7, §8.25, §6.18 (#1764): render a packed struct/union CLASS
@@ -824,6 +938,7 @@ impl Simulator {
             }
         }
     }
+
 
     /// `Cls::p` (flat two-segment ident) or `C#(args)::p` (specialization
     /// member access) → the class and property names.

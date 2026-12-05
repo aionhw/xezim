@@ -3365,6 +3365,13 @@ impl Simulator {
                                         }
                                     }
                                 }
+                                // §21.2.1.7, §8.25 (#1842): a method call
+                                // returning a packed struct sized by its
+                                // class's parameters, from any scope.
+                                if let Some(core) = self.render_p_class_call_sized_struct(arg) {
+                                    result.push_str(&core);
+                                    continue;
+                                }
                                 // §21.2.1.7, §13.4.1: a call returning an
                                 // unpacked array prints the elements it
                                 // returns, as the same value in a variable.
