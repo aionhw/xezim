@@ -546,7 +546,16 @@ impl Simulator {
         }
         let verdict = (|| {
             let tn = self.class_prop_type_name(handle, prop)?;
-            let dt = self.module.typedef_types.get(tn.as_str())?;
+            let Some(dt) = self.module.typedef_types.get(tn.as_str()) else {
+                // §8.25.1 (#1844): a type parameter bound to a type named
+                // through a class specialization (`box#(5)::item_t`), whose
+                // layout follows that specialization's parameters.
+                if !(tn.contains('#') && tn.contains("::")) {
+                    return None;
+                }
+                let dt = super::elaborate::specialized_class_scope_type_of_text(&tn, &self.module)?;
+                return self.packed_struct_with_dims(&dt).map(|su| su.into_owned());
+            };
             // `typedef cand_t [0:2] carr_t; carr_t a;` keeps the alias's
             // dimensions too (§6.20.2).
             self.packed_struct_with_dims(dt).map(|su| su.into_owned())

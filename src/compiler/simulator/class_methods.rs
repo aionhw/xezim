@@ -1326,6 +1326,24 @@ impl Simulator {
     /// §6.8 / §8.25: an integral type parameter takes its bound type's default.
     /// Non-integral and unresolved bindings keep their existing storage paths.
     pub(super) fn concrete_type_starts_x(&self, name: &str) -> Option<bool> {
+        // §8.25.1 (#1844): a type named through a class specialization
+        // (`box#(5)::vec_t`) is that specialization's typedef; its bare name
+        // may be another class's typedef, or no single one.
+        let scoped = (name.contains('#') && name.contains("::"))
+            .then(|| super::elaborate::specialized_class_scope_type_of_text(name, &self.module))
+            .flatten();
+        if let Some(dt) = &scoped {
+            return match dt {
+                DataType::IntegerVector { .. }
+                | DataType::IntegerAtom { .. }
+                | DataType::Implicit { .. }
+                | DataType::Enum(_) => Some(self.type_starts_x(dt)),
+                DataType::Struct(su) if !Self::spreads_member_wise(su) => {
+                    Some(self.type_starts_x(dt))
+                }
+                _ => None,
+            };
+        }
         match name {
             "logic" | "reg" | "integer" | "time" => Some(true),
             "bit" | "byte" | "shortint" | "int" | "longint" => Some(false),
