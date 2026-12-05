@@ -958,11 +958,51 @@ impl Simulator {
                 {
                     return Some(dt.clone());
                 }
-                None
+                // §7.2.1 (#1842): a member select of a struct variable
+                // (`v.inner`) has the member's declared type.
+                let (head, rest) = base.split_once('.')?;
+                let mut dt = self.p_decl_type(&super::vpi_model::ident_expr(head))?;
+                for member in rest.split('.') {
+                    let su = self.p_struct_of(&dt)?;
+                    dt = su
+                        .members
+                        .iter()
+                        .find(|m| {
+                            m.declarators
+                                .iter()
+                                .any(|d| d.name.name == member && d.dimensions.is_empty())
+                        })?
+                        .data_type
+                        .clone();
+                }
+                Some(dt)
             }
         }
     }
 
+    /// The struct or union `dt` names, a typedef of the executing class
+    /// included.
+    fn p_struct_of(&self, dt: &DataType) -> Option<crate::ast::types::StructUnionType> {
+        if let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+        {
+            if !dimensions.is_empty() {
+                return None;
+            }
+            if !name.has_scope()
+                && let Some(Some(ctx)) = self.class_context_stack.last()
+                && let Some((_, DataType::Struct(su))) =
+                    self.class_typedef_target_chain(ctx, &name.name.name)
+            {
+                return Some(su.clone());
+            }
+        }
+        match self.resolve_dt_ref(dt) {
+            DataType::Struct(su) => Some(su.clone()),
+            _ => None,
+        }
+    }
 
     /// `Cls::p` (flat two-segment ident) or `C#(args)::p` (specialization
     /// member access) → the class and property names.
