@@ -8,6 +8,23 @@ impl Simulator {
         lhs: &Expression,
         val: &Value,
     ) -> bool {
+        // §8.25: `p#(3)::SQ[2][1] = v` writes that specialization's store of
+        // a multi-dimensional static array.
+        if (matches!(
+            lhs.kind,
+            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+        ) || matches!(&lhs.kind, ExprKind::MemberAccess { expr, .. }
+            if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })))
+            && let Some((spec, flat)) = self.spec_static_nd_chain(lhs)
+        {
+            let saved = match spec {
+                Some(spec) => std::mem::replace(&mut self.current_spec, Some(spec)),
+                None => self.current_spec.clone(),
+            };
+            let changed = self.assign_value_inner(&flat, val);
+            self.current_spec = saved;
+            return changed;
+        }
         // #1108: an array member of an instance-array element, or a select
         // of it (`lane[0].nest[1][j] = v`).
         if matches!(

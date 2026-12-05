@@ -22,6 +22,24 @@ impl Simulator {
         value
     }
 
+    /// Read `flat`, a chain `spec_static_nd_chain` respelled, with its
+    /// specialization (if any) active.
+    fn eval_spec_static_chain(
+        &mut self,
+        spec: Option<(String, String)>,
+        flat: &Expression,
+        ctx_width: u32,
+        unsigned_context: bool,
+    ) -> Value {
+        let saved = match spec {
+            Some(spec) => std::mem::replace(&mut self.current_spec, Some(spec)),
+            None => self.current_spec.clone(),
+        };
+        let v = self.eval_expr_ctx_inner(flat, ctx_width, unsigned_context);
+        self.current_spec = saved;
+        v
+    }
+
     pub(in crate::compiler::simulator) fn eval_expr_ctx_inner(
         &mut self,
         expr: &Expression,
@@ -127,6 +145,15 @@ impl Simulator {
                 return self.vm_store_index.clone();
             }
             ExprKind::MemberAccess { expr: base, member } => {
+                // §8.25: `p#(3)::SP[1][0].b`, a member of an element of that
+                // specialization's multi-dimensional static array.
+                if matches!(
+                    base.kind,
+                    ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ) && let Some((spec, flat)) = self.spec_static_nd_chain(expr)
+                {
+                    return self.eval_spec_static_chain(spec, &flat, ctx_width, unsigned_context);
+                }
                 if (self.item_alias.is_some() || !self.with_iter_indices.is_empty())
                     && let Some(value) = self.reduction_iterator_method(expr)
                 {
@@ -186,6 +213,11 @@ impl Simulator {
                 }
             }
             ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } => {
+                // §8.25: `p#(3)::SQ[2][1]` selects from that specialization's
+                // store of a multi-dimensional static array.
+                if let Some((spec, flat)) = self.spec_static_nd_chain(expr) {
+                    return self.eval_spec_static_chain(spec, &flat, ctx_width, unsigned_context);
+                }
                 if matches!(
                     base.kind,
                     ExprKind::Call { .. } | ExprKind::MemberAccess { .. }

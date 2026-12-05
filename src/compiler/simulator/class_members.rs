@@ -70,6 +70,190 @@ impl Simulator {
         .then_some(key)
     }
 
+    /// §8.23, §8.25: a select chain on, or a whole operand of, a
+    /// multi-dimensional static array named through a specialization
+    /// (`p#(3)::SQ[2][1]`, `$size(p#(3)::SQ)`). Each specialization has
+    /// its own store, keyed like the one its static methods use. Returns
+    /// that specialization and the chain spelled `p::SQ[..]`, its selects
+    /// already evaluated in the caller's scope, to be resolved with the
+    /// specialization active. A typedef of a specialization (`typedef p#(3)
+    /// p3_t;`, `p3_t::SQ`) names it too (§6.18), a one-dimensional array
+    /// included: that chain comes back spelled `p#(3)::SQ[..]`, with no
+    /// specialization to activate. None for any other shape.
+    pub(super) fn spec_static_nd_chain(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(Option<(String, String)>, Expression)> {
+        let mut root = e;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => root = expr,
+                // A member of a selected element (`p#(3)::SP[1][0].b`).
+                ExprKind::MemberAccess { expr, .. }
+                    if matches!(
+                        expr.kind,
+                        ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                    ) =>
+                {
+                    root = expr
+                }
+                _ => break,
+            }
+        }
+        let (spec, member, via_typedef) = match &root.kind {
+            ExprKind::MemberAccess {
+                expr: scope,
+                member,
+            } if matches!(scope.kind, ExprKind::Specialization { .. }) => {
+                let lexical = self.lexical_spec();
+                let spec =
+                    self.resolve_call_spec_params(Self::extract_call_spec(scope), &lexical)?;
+                (spec, member.name.as_str(), false)
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 2
+                    && h.path.iter().all(|s| s.selects.is_empty())
+                    && self
+                        .class_member_names()
+                        .static_or_param
+                        .contains(&h.path[1].name.name)
+                    && !self.module.classes.contains_key(&h.path[0].name.name)
+                    && !self.module.packages.contains(&h.path[0].name.name) =>
+            {
+                let spec = self.resolve_typedef_spec(&h.path[0].name.name)?;
+                (spec, h.path[1].name.name.as_str(), true)
+            }
+            _ => return None,
+        };
+        if !self.module.classes.contains_key(&spec.0) {
+            return None;
+        }
+        self.ensure_spec_statics(&spec.0, &spec.1);
+        let key = self.static_fixed_key_in_spec(&spec.0, member, Some(&spec))?;
+        if !self.module.arrays_2d.contains_key(&key)
+            && !self.module.arrays_nd.contains_key(&key)
+            && !(via_typedef && self.module.arrays.contains_key(&key))
+        {
+            return None;
+        }
+        if via_typedef {
+            let class_ref = Expression::new(
+                ExprKind::Ident(HierarchicalIdentifier {
+                    root: None,
+                    path: vec![HierPathSegment {
+                        name: crate::ast::Identifier {
+                            name: spec.0.clone(),
+                            span: root.span,
+                        },
+                        selects: Vec::new(),
+                    }],
+                    span: root.span,
+                    cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                    cached_resolved_name: crate::ast::cache::NameCache::new(),
+                    bound: crate::ast::binding::Bound::UNSET,
+                }),
+                root.span,
+            );
+            let spec_root = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(Expression::new(
+                        ExprKind::Specialization {
+                            base: Box::new(class_ref),
+                            type_args_text: spec.1.clone(),
+                        },
+                        root.span,
+                    )),
+                    member: crate::ast::Identifier {
+                        name: member.to_string(),
+                        span: root.span,
+                    },
+                },
+                root.span,
+            );
+            return Some((None, self.respell_spec_chain(e, root, spec_root, false)));
+        }
+        let seg = |name: &str| HierPathSegment {
+            name: crate::ast::Identifier {
+                name: name.to_string(),
+                span: root.span,
+            },
+            selects: Vec::new(),
+        };
+        let flat_root = Expression::new(
+            ExprKind::Ident(HierarchicalIdentifier {
+                root: None,
+                path: vec![seg(&spec.0), seg(member)],
+                span: root.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            }),
+            root.span,
+        );
+        Some((
+            Some(spec),
+            self.respell_spec_chain(e, root, flat_root, true),
+        ))
+    }
+
+    /// `e` with its root `root` replaced by `new_root` and, with `capture`,
+    /// every select replaced by the literal of its value (see
+    /// `spec_static_nd_chain`).
+    fn respell_spec_chain(
+        &mut self,
+        e: &Expression,
+        root: &Expression,
+        new_root: Expression,
+        capture: bool,
+    ) -> Expression {
+        if std::ptr::eq(e, root) {
+            return new_root;
+        }
+        let kind = match &e.kind {
+            ExprKind::Index { expr, index } => {
+                let base = self.respell_spec_chain(expr, root, new_root, capture);
+                let index = if capture {
+                    self.capture_index_literal(index, expr)
+                } else {
+                    (**index).clone()
+                };
+                ExprKind::Index {
+                    expr: Box::new(base),
+                    index: Box::new(index),
+                }
+            }
+            ExprKind::RangeSelect {
+                expr,
+                kind,
+                left,
+                right,
+            } => {
+                let base = self.respell_spec_chain(expr, root, new_root, capture);
+                let (left, right) = if capture {
+                    (
+                        self.capture_index_literal(left, expr),
+                        self.capture_index_literal(right, expr),
+                    )
+                } else {
+                    ((**left).clone(), (**right).clone())
+                };
+                ExprKind::RangeSelect {
+                    expr: Box::new(base),
+                    kind: kind.clone(),
+                    left: Box::new(left),
+                    right: Box::new(right),
+                }
+            }
+            ExprKind::MemberAccess { expr, member } => ExprKind::MemberAccess {
+                expr: Box::new(self.respell_spec_chain(expr, root, new_root, capture)),
+                member: member.clone(),
+            },
+            _ => return new_root,
+        };
+        Expression::new(kind, e.span)
+    }
+
     pub(super) fn class_static_set(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
             let val = self.fit_static_cell(&key, prop, val);

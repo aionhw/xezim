@@ -6212,6 +6212,16 @@ impl Simulator {
 
     fn eval_dimensions_query(&mut self, raw_arg: &Expression, unpacked_only: bool) -> i64 {
         let arg = Self::unwrap_type_op(raw_arg);
+        // §8.25, §20.7: `p#(3)::SQ` is that specialization's array.
+        if let Some((spec, flat)) = self.spec_static_nd_chain(arg) {
+            let saved = match spec {
+                Some(spec) => std::mem::replace(&mut self.current_spec, Some(spec)),
+                None => self.current_spec.clone(),
+            };
+            let n = self.eval_dimensions_query(&flat, unpacked_only);
+            self.current_spec = saved;
+            return n;
+        }
         if self.unpacked_slice_bounds(arg).is_some()
             && let ExprKind::RangeSelect { expr: base, .. } = &arg.kind
         {
@@ -6281,6 +6291,16 @@ impl Simulator {
 
     fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
         let arg = Self::unwrap_type_op(raw_arg);
+        // §8.25, §20.7: `p#(3)::SQ` is that specialization's array.
+        if let Some((spec, flat)) = self.spec_static_nd_chain(arg) {
+            let saved = match spec {
+                Some(spec) => std::mem::replace(&mut self.current_spec, Some(spec)),
+                None => self.current_spec.clone(),
+            };
+            let v = self.eval_bound_query(sn, &flat, dim);
+            self.current_spec = saved;
+            return v;
+        }
         if let Some((sl, sr)) = self.unpacked_slice_bounds(arg) {
             if dim == 1 {
                 let (lo, hi) = (sl.min(sr), sl.max(sr));
