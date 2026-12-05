@@ -1620,3 +1620,5 @@ mod weak_reference;
 mod static_array_elem_type_fit;
 #[path = "classes/class_param_struct_collections.rs"]
 mod class_param_struct_collections;
+#[path = "classes/class_typedef_nested_struct_layout.rs"]
+mod class_typedef_nested_struct_layout;
