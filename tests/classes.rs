@@ -1598,6 +1598,8 @@ mod class_packed_member_write_namesake;
 mod static_multidim_struct_member;
 #[path = "classes/static_multidim_param_sized.rs"]
 mod static_multidim_param_sized;
+#[path = "classes/static_nd_through_specialization.rs"]
+mod static_nd_through_specialization;
 #[path = "classes/local_class_bits_scope.rs"]
 mod local_class_bits_scope;
 #[path = "classes/sibling_foreach_fixes.rs"]
