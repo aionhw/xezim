@@ -6,3 +6,6 @@ mod upf_flow;
 
 #[path = "upf/root_scope_206.rs"]
 mod root_scope_206;
+
+#[path = "upf/retention_hold_while_off.rs"]
+mod retention_hold_while_off;
