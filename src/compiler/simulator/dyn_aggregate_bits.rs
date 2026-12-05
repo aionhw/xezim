@@ -64,7 +64,7 @@ impl Simulator {
         let prop = match &e.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let n = h.path[0].name.name.as_str();
-                let local = self.local_stack.last().is_some_and(|l| l.contains_key(n));
+                let local = self.frame_declares(n);
                 match self.this_stack.last().copied().flatten() {
                     Some(this) if !local && self.class_prop_declarer(this, n).is_some() => {
                         Some((this, n.to_string()))

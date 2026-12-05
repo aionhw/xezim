@@ -112,7 +112,7 @@ impl Simulator {
             && hier.path[0].selects.is_empty()
         {
             let n = hier.path[0].name.name.as_str();
-            let local = self.local_stack.last().is_some_and(|l| l.contains_key(n));
+            let local = self.frame_declares(n);
             if !local
                 && let Some(this) = self.this_stack.last().copied().flatten()
                 && let Some(cd) = self.class_prop_declarer(this, n)
@@ -201,19 +201,56 @@ impl Simulator {
         Some(self.object_stream_bits(arg, handle, &mut seen))
     }
 
+    /// Whether a frame of the running subroutine or block declares `name`
+    /// (the frames `local_class_type_of` reads).
+    pub(super) fn frame_declares(&self, name: &str) -> bool {
+        let frames = match self.method_local_base.last() {
+            Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
+            None => &self.local_stack[..],
+        };
+        frames.iter().any(|m| m.contains_key(name))
+    }
+
+    /// The class or typedef name the innermost frame that declares local
+    /// `name` gives it: an outer frame's same-named local (a forked block's
+    /// parent) does not count.
+    fn declaring_frame_type_of(&self, name: &str) -> Option<String> {
+        let base = self.method_local_base.last().copied().unwrap_or(0);
+        let i = (base..self.local_stack.len())
+            .rev()
+            .find(|&i| self.local_stack[i].contains_key(name))?;
+        match self.local_type_stack.get(i) {
+            Some((classes, typedefs)) => classes
+                .get(name)
+                .cloned()
+                .or_else(|| typedefs.get(name).filter(|t| !t.is_empty()).cloned()),
+            None => self.local_class_type_of(name),
+        }
+    }
+
     /// Whether a variable or property operand is declared with a class type.
     /// A property's type is read from the class that declares it.
     fn operand_is_class_handle(&mut self, arg: &Expression) -> bool {
+        // A local of the running subroutine or block is what its own frame
+        // declares; a name-keyed table shared by every subroutine may hold
+        // another subroutine's same-named local.
+        if let ExprKind::Ident(h) = &arg.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && self.frame_declares(&h.path[0].name.name)
+        {
+            let n = h.path[0].name.name.as_str();
+            return self
+                .declaring_frame_type_of(n)
+                .is_some_and(|t| self.class_of_type_text(&t).is_some());
+        }
         // A design variable declared without a type name is no handle.
         if let ExprKind::Ident(h) = &arg.kind
             && h.root.is_none()
             && h.path.len() == 1
             && h.path[0].selects.is_empty()
             && self.this_stack.last().copied().flatten().is_none()
-            && !self
-                .local_stack
-                .last()
-                .is_some_and(|l| l.contains_key(h.path[0].name.name.as_str()))
             && let Some(id) = self
                 .signal_name_to_id
                 .get(self.resolve_hier_name(h).as_ref())
@@ -224,12 +261,8 @@ impl Simulator {
         let prop = match &arg.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let n = &h.path[0].name.name;
-                let local = self
-                    .local_stack
-                    .last()
-                    .is_some_and(|l| l.contains_key(n.as_str()));
                 match self.this_stack.last().copied().flatten() {
-                    Some(this) if !local && h.path[0].selects.is_empty() => {
+                    Some(this) if h.path[0].selects.is_empty() => {
                         self.class_prop_declarer(this, n).map(|_| (this, n.clone()))
                     }
                     _ => None,
@@ -546,7 +579,7 @@ impl Simulator {
                 if self.operand_is_class_handle(e) {
                     return true;
                 }
-                let local = self.local_stack.iter().any(|l| l.contains_key(n));
+                let local = self.frame_declares(n);
                 let untyped = !local
                     && match self.this_stack.last().copied().flatten() {
                         Some(this) => self.class_prop_declarer(this, n).is_some_and(|cd| {

@@ -1874,6 +1874,7 @@ impl Simulator {
                 // already route a covergroup type name to
                 // instantiate_covergroup — they just never saw it
                 // for a procedural local.
+                let mut class_typed = false;
                 if let Some(cn) = &class_name {
                     // §8.25: `class_name` may be a resolved
                     // VALUE-PARAMETERIZED specialization (e.g. `T me;`
@@ -1889,6 +1890,7 @@ impl Simulator {
                                 .classes
                                 .contains_key(cn.split('#').next().unwrap_or(cn)));
                     if cn_is_class {
+                        class_typed = true;
                         self.record_local_class_type(&d.name.name, cn);
                         if self.var_class_types.get(d.name.name.as_str()) != Some(cn) {
                             class_metadata!(
@@ -1933,11 +1935,25 @@ impl Simulator {
                         // `$cast(cb, ...)` assignment and any later
                         // `new()` could not resolve CB, and the return
                         // value came back null to the caller.
+                        class_typed = true;
                         self.record_local_class_type(&d.name.name, cn);
                         class_metadata!(
                             self.var_class_types,
                             insert(d.name.name.clone(), cn.clone())
                         );
+                    }
+                }
+                // §6.21: a local of no class type hides a same-named class
+                // local of an enclosing frame or block (a forked block's
+                // `int x` beside its parent's `C x`): the class type recorded
+                // for the name in this frame's overlay and the shared table
+                // is not this declaration's.
+                if !class_typed {
+                    if let Some((c, _)) = self.local_type_stack.last_mut() {
+                        c.remove(d.name.name.as_str());
+                    }
+                    if self.var_class_types.contains_key(d.name.name.as_str()) {
+                        class_metadata!(self.var_class_types, remove(&d.name.name));
                     }
                 }
                 // Record a parameterized local's declared `#(...)` type
