@@ -4167,6 +4167,11 @@ impl Simulator {
                     if let Some(bits) = self.class_bits_operand(arg) {
                         return Value::from_u64(bits, 32);
                     }
+                    // §20.6.2: an associative array or a collection of
+                    // collections holds its current elements.
+                    if let Some(bits) = self.dyn_aggregate_bits(arg) {
+                        return Value::from_u64(bits, 32);
+                    }
                     // §20.6.2: `$bits(logic [7:0])` — a TYPE operand.
                     if let ExprKind::TypeLiteral(dt) = &arg.kind {
                         if let Some(w) = self.bound_type_param_width(dt) {

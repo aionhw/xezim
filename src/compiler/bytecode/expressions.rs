@@ -2448,6 +2448,15 @@ impl<'a> BytecodeCompiler<'a> {
                                 && h.path[0].selects.is_empty() =>
                         {
                             let nm = &h.path[0].name.name;
+                            // §20.6.2: an associative array or a collection
+                            // of collections (or a property a method names
+                            // like one) is sized by its current contents at
+                            // run time.
+                            if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
+                                || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
+                            {
+                                return None;
+                            }
                             self.cast_widths
                                 .and_then(|m| m.get(nm).map(|&(w, _)| w))
                                 .or_else(|| {
