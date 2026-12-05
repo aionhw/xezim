@@ -422,6 +422,24 @@ impl Simulator {
         None
     }
 
+    /// §21.2.1.7, §8.25 (#1842): an element or member of packed struct type
+    /// `dt` (resolved to `su`) inside a class method, folded under the
+    /// executing specialization when the class's parameters size it and the
+    /// stored value has the folded width — an element of a queue or array
+    /// of a class typedef printed with the typedef's unsized ranges.
+    fn p_class_sized_elem(
+        &mut self,
+        dt: &DataType,
+        su: &crate::ast::types::StructUnionType,
+        v: &Value,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        if !su.packed || !matches!(self.class_context_stack.last(), Some(Some(_))) {
+            return None;
+        }
+        let (folded, w) = self.p_class_sized_struct(dt)?;
+        (w == v.width).then_some(folded)
+    }
+
     /// The packed struct/union `dt` denotes in the executing class context,
     /// its ranges folded under the active specialization, with its width;
     /// `None` unless it comes from a class typedef or has a range the
@@ -752,6 +770,9 @@ impl Simulator {
                 let resolved = self.resolve_dt(dt);
                 if matches!(resolved, DataType::Struct(ref su) if su.packed) {
                     if let DataType::Struct(su) = resolved {
+                        if let Some(folded) = self.p_class_sized_elem(dt, &su, &v) {
+                            return self.render_p_packed(&v, &folded);
+                        }
                         return self.render_p_packed(&v, &su);
                     }
                 }
@@ -791,6 +812,9 @@ impl Simulator {
                     let v = self
                         .get_signal_value_by_name(name)
                         .unwrap_or_else(|| Value::zero(1));
+                    if let Some(folded) = self.p_class_sized_elem(dt, &su, &v) {
+                        return self.render_p_packed(&v, &folded);
+                    }
                     return self.render_p_packed(&v, &su);
                 }
                 self.p_top_level = false;
