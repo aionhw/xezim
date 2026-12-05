@@ -226,7 +226,16 @@ thread_local! {}
 // §6.16, §6.16.3, §6.18, §8.25 (#1792, #1793): design string character selects emit GetC at 8 bits;
 // typedef-of-string and type-parameter-bound-to-string class properties join string members.
 // §8.25, §10.9 (#1704): project struct-typed class parameter members and static-fn returns.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3197;
+// §6.18, §7.2.1, §8.25, §13.5: a property, local, formal or return value of a packed struct or
+// vector named through a class specialization is that specialization's type; a packed-struct
+// formal takes the struct's width, and an unsized fill stored into a static packed-struct
+// property the property's width (§5.7.1). §6.16, §13.5.2: a string written back through a method
+// formal into a compiled method's local keeps its whole text. §8.25, §23.9: a bare name, or a
+// select chain on a member array or packed property, in a method no longer compiles to a
+// same-named module or compilation-unit variable. §20.6.2, §11.4.14.1: `$bits` of a class-typed
+// variable or a dynamically sized aggregate, and a stream of a class handle or of an
+// associative array or collection of collections, are left to the run time.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3198;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -618,7 +627,10 @@ macro_rules! write_sig {
 // `LoadStaticLocal`/`StoreStaticLocal` (#1649); §9.2.3, §27.6: final procedures keep their
 // generate scope (#1651); §7.4.1, §11.5.1 (#1749): singleton packed lanes keep their width and
 // lane indices are bounds-checked before scaling; §6.16.3 (#1792): design string character selects emit GetC.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB094";
+// §20.6.2, §11.4.14.1: `$bits` of a class-typed variable or a dynamically sized aggregate, and
+// a stream of a class handle, an associative array or a collection of collections, are left to
+// the run time; §7.4.5, §8.9: multi-dimensional static class arrays are one store of elements.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB095";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
