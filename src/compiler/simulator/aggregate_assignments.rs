@@ -3753,16 +3753,28 @@ impl Simulator {
         &self,
         obj_name: &str,
     ) -> Option<crate::ast::types::StructUnionType> {
+        self.queue_elem_struct_cow(obj_name).map(std::borrow::Cow::into_owned)
+    }
+
+    /// [`queue_elem_struct`], borrowed where the declaration holds the type:
+    /// a member read of an element (`arr[1].m0`) asks on every execution,
+    /// and a copy of the type takes time in proportion to its members
+    /// (§7.2, §7.4).
+    pub(super) fn queue_elem_struct_cow(
+        &self,
+        obj_name: &str,
+    ) -> Option<std::borrow::Cow<'_, crate::ast::types::StructUnionType>> {
+        use std::borrow::Cow;
         if let Some(dt) = self.class_member_coll_type(obj_name) {
             return match self.resolve_dt_ref(dt) {
-                DataType::Struct(su) if Self::spreads_member_wise(su) => Some(su.clone()),
+                DataType::Struct(su) if Self::spreads_member_wise(su) => Some(Cow::Borrowed(su)),
                 _ => None,
             };
         }
         if let Some(dt) = self.p_elem_type_ref(obj_name) {
-            if let DataType::Struct(su) = self.resolve_dt_ref(&dt) {
+            if let DataType::Struct(su) = self.resolve_dt_ref(dt) {
                 if Self::spreads_member_wise(su) {
-                    return Some(su.clone());
+                    return Some(Cow::Borrowed(su));
                 }
             }
             return None;
@@ -3790,7 +3802,7 @@ impl Simulator {
                         };
                         if let DataType::Struct(su) = self.resolve_dt(&resolved) {
                             if Self::spreads_member_wise(&su) {
-                                return Some(su);
+                                return Some(Cow::Owned(su));
                             }
                         }
                     }
@@ -3827,7 +3839,7 @@ impl Simulator {
                             };
                             if let DataType::Struct(su) = self.resolve_dt(&resolved) {
                                 if Self::spreads_member_wise(&su) {
-                                    return Some(su);
+                                    return Some(Cow::Owned(su));
                                 }
                             }
                             return None;

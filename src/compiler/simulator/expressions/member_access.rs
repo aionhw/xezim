@@ -563,7 +563,8 @@ impl Simulator {
                             match base_flat.find('[').filter(|&f| f < cut) {
                                 Some(f) => {
                                     let sc = self.resolve_locator_storage(&base_flat[..f]);
-                                    if sc != base_flat[..f] && self.queue_elem_struct(&sc).is_some()
+                                    if sc != base_flat[..f]
+                                        && self.queue_elem_struct_cow(&sc).is_some()
                                     {
                                         format!("{}{}", sc, &base_flat[f..])
                                     } else {
@@ -646,7 +647,7 @@ impl Simulator {
                         .map(|i| &base_flat[..i])
                         .filter(|c| !c.is_empty())
                     {
-                        if let Some(su) = self.queue_elem_struct(cont) {
+                        if let Some(su) = self.queue_elem_struct_cow(cont) {
                             for m in &su.members {
                                 if m.declarators.iter().any(|d| d.name.name == member.name) {
                                     v.is_signed = super::elaborate::is_type_signed(&m.data_type);
@@ -748,7 +749,7 @@ impl Simulator {
                     }
                 } else if (self.has_dynamic_array(&*an)
                     || self.has_array_entry(&*an))
-                    && self.queue_elem_struct(&an).is_some()
+                    && self.queue_elem_struct_cow(&an).is_some()
                 {
                     let an_owned = an.into_owned();
                     let Some(i) = self.eval_expr(index).to_index() else {
