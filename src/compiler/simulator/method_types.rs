@@ -597,7 +597,23 @@ impl Simulator {
                 // flit's LSB. Resolve the binding to the interface signal's
                 // flat name and ask the same width questions about it.
                 let root_name: Option<std::borrow::Cow<'_, str>> = match &cur.kind {
-                    ExprKind::Ident(h) => Some(self.resolve_hier_name(h)),
+                    ExprKind::Ident(h) => {
+                        let n = self.resolve_hier_name(h);
+                        // §8.9, §7.4.5: an element of a static class array
+                        // (`S[i][j]` in a method of its class, `C::S[i][j]`)
+                        // is sized by the declaring class's store; the
+                        // resolver gives the bare leaf, which names no
+                        // array, and an NBA kept one bit of its value.
+                        match (!self.module.arrays.contains_key(&*n)
+                            && !self.module.arrays_2d.contains_key(&*n)
+                            && !self.module.arrays_nd.contains_key(&*n))
+                        .then(|| self.static_array_store_key(h))
+                        .flatten()
+                        {
+                            Some(k) => Some(std::borrow::Cow::Owned(k)),
+                            None => Some(n),
+                        }
+                    }
                     ExprKind::MemberAccess { .. } => {
                         self.vif_member_flat_name(cur).map(std::borrow::Cow::Owned)
                     }
