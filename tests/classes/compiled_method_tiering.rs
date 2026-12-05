@@ -105,7 +105,7 @@ fn tiering_boundary_is_invisible() {
 // class-perf ADAPTIVE default tiering (task b): the skip cache now runs
 // BEFORE the tier counter, so permanently skip-cached methods (task form,
 // string-return/string-formal, non-scalar result, ...) never touch tier
-// bookkeeping, and the product default threshold (`HOT_CALLS` = 1000)
+// bookkeeping, and the product default threshold (`HOT_CALLS` = 32)
 // compiles a method only after it has been *genuinely called* enough to
 // repay. Each arm is a fresh SUBPROCESS so the process-global tier/directive
 // locks see the true default.
@@ -140,7 +140,7 @@ fn run_cli(src: &PathBuf, compile: Option<&str>, tier: Option<&str>) -> String {
     s
 }
 
-// A genuinely hot compilable method (called 1500x > the 1000 default) mixed
+// A genuinely hot compilable method (called 1500x > the 32-sqrt default) mixed
 // with permanently skip-cached methods (a task and a string-return
 // function): under the ADAPTIVE default tier the hot method must compile
 // and the skip-cached ones must stay interpreted — yet the output is
@@ -193,7 +193,7 @@ fn adaptive_default_tier_skips_cache_is_byte_identical_to_gate_off() {
         off
     );
     // Default tier (adaptive, no XEZIM_METHOD_TIER set): hot `bump`
-    // compiles past the 1000 threshold; the skip-cached task/string
+    // compiles past the 32-call threshold; the skip-cached task/string
     // methods never do. Output must be byte-identical to gate-off.
     let dflt = run_cli(&src, Some("1"), None);
     assert_eq!(
@@ -211,12 +211,12 @@ fn adaptive_default_tier_skips_cache_is_byte_identical_to_gate_off() {
 
 #[test]
 fn adaptive_default_tier_threshold_compiles_a_hot_method() {
-    // A single hot method driven above the default 1000-call threshold. The
-    // first ~1000 calls run on AST until the tier counter reaches the
+    // A single hot method driven above the default 32-call threshold. The
+    // first ~32 calls run on AST until the tier counter reaches the
     // threshold, then the rest run compiled.
     //
     // Two SV bodies drive it: a LIGHT one (4000 calls x t<60) for the
-    // byte-identity runs (fast; still fully past the 1000-call threshold on
+    // byte-identity runs (fast; still fully past the 32-call threshold on
     // the compiled path, so it exercises the same tiering), and a HEAVY one
     // (12000 calls x t<200) ONLY for the profiler subprocess. The heavy body
     // makes the compiled VM window span ~8 wall seconds so the 5 ms
@@ -280,7 +280,7 @@ endmodule
     let dflt = run_cli(&src_light, Some("1"), None);
     assert_eq!(off, dflt, "default-tier hot method diverged from gate-off");
 
-    // The default tier (1000) is BELOW the 4000 calls, so `step` must have
+    // The default tier (32) is BELOW the 4000 calls, so `step` must have
     // been admitted to the compiled path — the profiler confirms it ran as
     // VM bytecode, not AST. Run it on the HEAVY body so the VM window is
     // long enough for the sampler to catch under contention.
@@ -297,7 +297,7 @@ endmodule
     assert!(
         step_vm_count(&prof) > 0,
         "expected the profiler to show `step` with a nonzero VM counter under the \
-         adaptive default tier (12000 calls > 1000 threshold); profiler output:\n{}",
+         adaptive default tier (12000 calls > 32 threshold); profiler output:\n{}",
         prof
     );
 
@@ -319,7 +319,7 @@ module top;
   initial begin
     L l;
     l = new();
-    for (i = 0; i < 500; i = i + 1) begin
+    for (i = 0; i < 20; i = i + 1) begin
       r = r + l.step(1);
     end
     $display("TAG r=%0d", r);
@@ -331,9 +331,9 @@ endmodule
     let dflt2 = run_cli(&src2, Some("1"), None);
     assert_eq!(
         off2, dflt2,
-        "sub-threshold (500 calls) method diverged from gate-off"
+        "sub-threshold (20 calls) method diverged from gate-off"
     );
-    // 500 < 1000 threshold: `step` must NOT appear as VM in the profile.
+    // 20 < 32 threshold: `step` must NOT appear as VM in the profile.
     let mut cmd = Command::new(xezim_bin2());
     cmd.arg("--simulate").arg("-s").arg("top").arg(&src2);
     cmd.env("XEZIM_COMPILE_METHODS", "1");
@@ -347,7 +347,7 @@ endmodule
     assert_eq!(
         step_vm_count(&prof2),
         0,
-        "expected step (500 calls < 1000 default threshold) to stay on AST \
+        "expected step (20 calls < 32 default threshold) to stay on AST \
          (zero VM samples); profiler output:\n{}",
         prof2
     );
