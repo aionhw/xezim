@@ -539,6 +539,17 @@ impl Simulator {
                     return Some(su.into_owned());
                 }
                 if cd.properties.contains_key(prop) {
+                    // §6.18, §8.25: a packed struct typedef of the class (or
+                    // an ancestor) is the class's own declaration, its
+                    // members naming other typedefs of the class inlined
+                    // (`inline_class_member_typedefs`); the design-wide
+                    // table under the bare name has them as names, sized
+                    // with the class's parameters unbound.
+                    if let Some(DataType::Struct(su)) = self.class_prop_decl_type(cd, prop)
+                        && su.packed
+                    {
+                        return Some(su.clone());
+                    }
                     break;
                 }
                 cur = cd.extends.as_deref();

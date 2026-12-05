@@ -4334,7 +4334,17 @@ impl Simulator {
                                 .and_then(|o| o.as_ref())
                                 .is_some_and(|i| self.class_is_parameterized(&i.class_name))
                             && !self.module.typedef_unpacked_dims.contains_key(&*name)
-                            && let Some(dt) = self.module.typedef_types.get(&*name).cloned()
+                            && let Some(dt) = self
+                                .class_context_stack
+                                .last()
+                                .and_then(|c| c.as_deref())
+                                .and_then(|c| self.class_typedef_target_chain(c, &name))
+                                .map(|(_, dt)| dt.clone())
+                                // §6.18, §8.25: the class's own typedef, its
+                                // members naming other typedefs of the class
+                                // inlined; the design-wide table holds them as
+                                // names, sized with no parameter bound.
+                                .or_else(|| self.module.typedef_types.get(&*name).cloned())
                         {
                             let values: HashMap<String, Value> =
                                 self.instance_value_params(this_h).into_iter().collect();
