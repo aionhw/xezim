@@ -99,19 +99,9 @@ pub(super) fn method_trace_enabled() -> bool {
 /// 2. **A hot threshold for actual compilation.** Once a non-skip method has
 ///    been CALLED `HOT_CALLS` times it is, by definition, no longer a
 ///    one-shot — the compile cost is repaid by its remaining calls on any
-///    body shape. The original flat default of 100 000 was calibrated for
-///    UVM-suite compile ECONOMY, but benchmarks showed it leaves genuinely
-///    hot methods on the AST interpreter far too long: a scalar-bodied
-///    method called 300k× under the 100k default spent its first 100k calls
-///    (a third of the run) on AST and ran ~65% slower than with a lower
-///    threshold. `HOT_CALLS` = 1000 is a measured middle ground:
-///
-///      * a method called ≥ 1000× compiles almost immediately and captures
-///        the full bytecode win (300k-call benchmark: 0.8s vs 1.2s at 100k);
-///      * methods called fewer times, and the whole short-run, compile-heavy
-///        population the original author guarded, never reach the threshold
-///        and stay on the reference-identical AST interpreter — no compile
-///        cost is paid for them.
+///    body shape. `HOT_CALLS` = 32 compiles loop-free or transaction-level
+///    methods early while still keeping one-shot / per-phase init methods
+///    (called a handful of times) on the zero-compile-cost AST interpreter.
 ///
 /// `0` restores compile-on-first-call (the pilot behavior the compiled
 /// method_* tests pin). The interpreter frames below the threshold are
@@ -123,7 +113,7 @@ pub(super) fn method_tier_threshold() -> u32 {
     // shape). The tier counter bumps at most this many times while the
     // method is still sub-scalar before the compiled path takes over
     // counter-free.
-    const HOT_CALLS: u32 = 1_000;
+    const HOT_CALLS: u32 = 32;
     static T: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *T.get_or_init(|| {
         std::env::var("XEZIM_METHOD_TIER")
