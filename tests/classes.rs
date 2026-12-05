@@ -1526,3 +1526,5 @@ mod issue_1704_reproducers;
 mod class_member_select_chain_namesake;
 #[path = "classes/static_multidim_class_array.rs"]
 mod static_multidim_class_array;
+#[path = "classes/class_packed_member_select_namesake.rs"]
+mod class_packed_member_select_namesake;
