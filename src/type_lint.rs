@@ -467,6 +467,10 @@ struct Ck<'a> {
     /// The concatenation being walked as an unpacked array concatenation
     /// (§10.10): the right-hand side of an assignment to an unpacked array.
     unpacked_concat: Option<Span>,
+    /// Pointer to the `expr` head of an enclosing `ExprKind::WithClause`.
+    with_head: Option<usize>,
+    /// Pointer to the `func` expression of an enclosing `ExprKind::Call`.
+    call_func: Option<usize>,
     errs: Vec<String>,
 }
 
@@ -493,6 +497,8 @@ impl<'a> Ck<'a> {
             gen_reach: None,
             body_depth: usize::MAX,
             unpacked_concat: None,
+            with_head: None,
+            call_func: None,
             errs: Vec::new(),
         }
     }
@@ -1897,6 +1903,20 @@ impl<'a> Ck<'a> {
     /// `Ident`/`MemberAccess` spelling a typedef, or a `TypeLiteral`. Used so
     /// the assignment checks can see an enum-typed cast result (§6.19.3).
     fn cast_target_ty(&self, target: &Expression) -> Ty {
+        if let ExprKind::TypeLiteral(dt) = &peel_parens(target).kind {
+            match dt.as_ref() {
+                DataType::Real { kind, .. } => {
+                    return Ty::Real {
+                        short: *kind == RealType::ShortReal,
+                    };
+                }
+                DataType::Simple {
+                    kind: SimpleType::String,
+                    ..
+                } => return Ty::Str,
+                _ => {}
+            }
+        }
         fn path(e: &Expression, out: &mut Vec<String>) -> bool {
             match &e.kind {
                 ExprKind::Paren(e) => path(e, out),
@@ -1936,6 +1956,14 @@ impl<'a> Ck<'a> {
         let mut names = Vec::new();
         if !path(target, &mut names) {
             return Ty::Unknown;
+        }
+        if let [single] = names.as_slice() {
+            match single.as_str() {
+                "real" | "realtime" => return Ty::Real { short: false },
+                "shortreal" => return Ty::Real { short: true },
+                "string" => return Ty::Str,
+                _ => {}
+            }
         }
         self.scoped_type(&names).unwrap_or(Ty::Unknown)
     }
@@ -2597,12 +2625,19 @@ impl<'a> Ck<'a> {
 
     /// Walk `e`; `value` is false for a call made as a statement.
     fn walk_value(&mut self, e: &Expression, value: bool) {
+        let self_ptr = std::ptr::from_ref(e) as usize;
         match &e.kind {
             ExprKind::Call { func, args } => {
                 self.check_builtin_call(func, e.span);
+                if self.with_head != Some(self_ptr) {
+                    self.check_array_manip_call(e, value, None, e.span);
+                }
                 for a in args {
                     self.walk_value(a, true);
                 }
+                let saved_cf = self
+                    .call_func
+                    .replace(std::ptr::from_ref(peel_parens(func)) as usize);
                 match &func.kind {
                     ExprKind::Ident(h)
                         if h.root.is_none()
@@ -2621,6 +2656,7 @@ impl<'a> Ck<'a> {
                         let pkg = self.package_of(expr).unwrap_or_default();
                         let n = format!("{pkg}::{}", member.name);
                         if !self.check_package_member(pkg, &member.name, member.span) {
+                            self.call_func = saved_cf;
                             return;
                         }
                         let scope = self.env.packages.get(pkg);
@@ -2652,6 +2688,7 @@ impl<'a> Ck<'a> {
                     }
                     _ => {}
                 }
+                self.call_func = saved_cf;
             }
             ExprKind::AssignExpr { lvalue, rvalue } => {
                 self.walk_value(rvalue, true);
@@ -2680,6 +2717,9 @@ impl<'a> Ck<'a> {
             }
             ExprKind::MemberAccess { expr, member } => {
                 self.check_parenthesized_field(e);
+                if self.with_head != Some(self_ptr) && self.call_func != Some(self_ptr) {
+                    self.check_array_manip_call(e, value, None, e.span);
+                }
                 match self.package_of(expr) {
                     Some(pkg) => {
                         self.check_package_member(pkg, &member.name, member.span);
@@ -2687,8 +2727,17 @@ impl<'a> Ck<'a> {
                     None => self.walk_value(expr, true),
                 }
             }
+            ExprKind::Ident(_) => {
+                if self.with_head != Some(self_ptr) && self.call_func != Some(self_ptr) {
+                    self.check_array_manip_call(e, value, None, e.span);
+                }
+            }
             ExprKind::WithClause { expr, filter } => {
-                self.walk_value(expr, true);
+                self.check_array_manip_call(expr, value, Some(filter), e.span);
+                let head_ptr = std::ptr::from_ref(peel_parens(expr)) as usize;
+                let saved_wh = self.with_head.replace(head_ptr);
+                self.walk_value(expr, value);
+                self.with_head = saved_wh;
                 self.walk_value(filter, true);
                 self.check_wildcard_with_clause(expr, filter, e.span);
             }
@@ -2857,11 +2906,227 @@ impl<'a> Ck<'a> {
                     | "and"
                     | "or"
                     | "xor"
+                    | "map"
             ),
             _ => false,
         };
         if invalid && self.seen.insert(span.start as usize) {
             self.report(span, format!("method '{method}' is not defined for {} (IEEE 1800-2017 §15.5.3, §7.10.2, §7.12)", receiver.describe()));
+        }
+    }
+
+    /// §7.12–§7.12.5 array manipulation method compile-time legality checks:
+    /// - `find*` and `map` require a `with` clause;
+    /// - `reverse` and `shuffle` forbid a `with` clause and arguments;
+    /// - iterator arguments require a `with` clause;
+    /// - ordering methods (`sort`, `rsort`, `reverse`, `shuffle`) are illegal
+    ///   on associative arrays and cannot be used in an expression (void);
+    /// - reduction methods (`sum`, `product`, `and`, `or`, `xor`) cannot
+    ///   reduce `string` values, and bitwise reductions (`and`, `or`, `xor`)
+    ///   cannot reduce `real` values.
+    fn check_array_manip_call(
+        &mut self,
+        call_expr: &Expression,
+        value: bool,
+        filter: Option<&Expression>,
+        span: Span,
+    ) {
+        let call = peel_parens(call_expr);
+        let (target, args): (&Expression, &[Expression]) = match &call.kind {
+            ExprKind::Call { func, args } => (peel_parens(func), args.as_slice()),
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => (call, &[]),
+            _ => return,
+        };
+        let (receiver_ty, method) = match &target.kind {
+            ExprKind::MemberAccess { expr, member } => (self.ty_of(expr), member.name.as_str()),
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                let mut base = h.clone();
+                let m = h.path.last().unwrap().name.name.as_str();
+                base.path.pop();
+                (
+                    self.ty_of(&Expression::new(ExprKind::Ident(base), target.span)),
+                    m,
+                )
+            }
+            _ => return,
+        };
+        let Ty::Unpacked { dims, elem } = &receiver_ty else {
+            return;
+        };
+        let is_manip = matches!(
+            method,
+            "find"
+                | "find_index"
+                | "find_first"
+                | "find_first_index"
+                | "find_last"
+                | "find_last_index"
+                | "min"
+                | "max"
+                | "unique"
+                | "unique_index"
+                | "reverse"
+                | "sort"
+                | "rsort"
+                | "shuffle"
+                | "sum"
+                | "product"
+                | "and"
+                | "or"
+                | "xor"
+                | "map"
+        );
+        if !is_manip {
+            return;
+        }
+        if matches!(
+            method,
+            "find"
+                | "find_index"
+                | "find_first"
+                | "find_first_index"
+                | "find_last"
+                | "find_last_index"
+                | "map"
+        ) && filter.is_none()
+        {
+            if self.seen.insert(span.start as usize) {
+                self.report(
+                    span,
+                    format!(
+                        "array method '{method}' requires a 'with' clause (IEEE 1800-2023 §7.12)"
+                    ),
+                );
+            }
+            return;
+        }
+        if matches!(method, "reverse" | "shuffle") {
+            if filter.is_some() {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "array ordering method '{method}' cannot be used with a 'with' clause \
+                             (IEEE 1800-2023 §7.12.2)"
+                        ),
+                    );
+                }
+                return;
+            }
+            if !args.is_empty() {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "array ordering method '{method}' does not accept arguments \
+                             (IEEE 1800-2023 §7.12.2)"
+                        ),
+                    );
+                }
+                return;
+            }
+        }
+        if !args.is_empty() && filter.is_none() {
+            if self.seen.insert(span.start as usize) {
+                self.report(
+                    span,
+                    format!(
+                        "array method '{method}' iterator argument requires a 'with' clause \
+                         (IEEE 1800-2023 §7.12)"
+                    ),
+                );
+            }
+            return;
+        }
+        if matches!(method, "sort" | "rsort" | "reverse" | "shuffle") {
+            if matches!(dims.first(), Some(Dim::Assoc(_))) {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "array ordering method '{method}' is not allowed on an associative array \
+                             (IEEE 1800-2023 §7.12.2)"
+                        ),
+                    );
+                }
+                return;
+            }
+            if value {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "void array method '{method}' cannot be used in an expression \
+                             (IEEE 1800-2023 §7.12.2)"
+                        ),
+                    );
+                }
+                return;
+            }
+        }
+        if matches!(method, "sum" | "product" | "and" | "or" | "xor") {
+            let red_ty = if let Some(f) = filter {
+                let iter_name = args
+                    .first()
+                    .and_then(|a| match &a.kind {
+                        ExprKind::Ident(h)
+                            if h.root.is_none()
+                                && h.path.len() == 1
+                                && h.path[0].selects.is_empty() =>
+                        {
+                            Some(h.path[0].name.name.as_str())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or("item");
+                let iter_ty = if dims.len() == 1 {
+                    (**elem).clone()
+                } else {
+                    Ty::Unpacked {
+                        dims: dims[1..].to_vec(),
+                        elem: elem.clone(),
+                    }
+                };
+                self.push();
+                self.declare_value(iter_name, iter_ty);
+                let ft = self.ty_of(f);
+                self.pop();
+                ft
+            } else if dims.len() == 1 || dims.iter().all(|d| matches!(d, Dim::Fixed { .. })) {
+                (**elem).clone()
+            } else {
+                Ty::Unknown
+            };
+            let is_str = matches!(red_ty, Ty::Str)
+                || filter.is_some_and(|f| matches!(peel_parens(f).kind, ExprKind::StringLiteral(_)));
+            if is_str {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "array reduction method '{method}' cannot reduce 'string' values \
+                             (IEEE 1800-2023 §7.12.3)"
+                        ),
+                    );
+                }
+                return;
+            }
+            if matches!(method, "and" | "or" | "xor") && matches!(red_ty, Ty::Real { .. }) {
+                if self.seen.insert(span.start as usize) {
+                    self.report(
+                        span,
+                        format!(
+                            "bitwise array reduction method '{method}' cannot reduce real values \
+                             (IEEE 1800-2023 §7.12.3)"
+                        ),
+                    );
+                }
+                return;
+            }
         }
     }
 

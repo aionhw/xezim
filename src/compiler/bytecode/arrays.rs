@@ -26,11 +26,15 @@ impl<'a> BytecodeCompiler<'a> {
             .array_first_id
             .and_then(|arrays| arrays.get(name.as_str()))
         {
+            let elem_w = self.arrays.get(&name).map_or(0, |&(_, _, w)| w);
+            let elem_signed = self.array_elem_signed(&name, first_id);
             return Some(Box::new(ArrayOperand::Dense {
                 name,
                 first_id,
                 lo,
                 hi,
+                elem_w,
+                elem_signed,
             }));
         }
         let lo = self.arrays.get(&name).map_or(0, |&(lo, _, _)| lo);
@@ -108,7 +112,7 @@ impl<'a> BytecodeCompiler<'a> {
             _ => return false,
         };
         let count = hi - lo + 1;
-        if !(1..=32).contains(&count) {
+        if !(1..=256).contains(&count) {
             return false;
         }
         let elem_w = self.decl_width(data_type);
@@ -135,11 +139,91 @@ impl<'a> BytecodeCompiler<'a> {
         true
     }
 
+    /// Normalize a dynamic index register into a 64-bit unsigned zero-based
+    /// offset `idx - lo` suitable for `Insn::CaseJump` dispatch.
+    fn normalize_local_array_selector(&mut self, idx_r: RegId, lo: i64) -> RegId {
+        let sel = self.alloc_reg();
+        self.emit(Insn::MoveResize(sel, idx_r, 64));
+        if lo != 0 {
+            let lo_r = self.alloc_reg();
+            self.emit(Insn::LoadConst(
+                lo_r,
+                Box::new(Value::from_u64(lo as u64, 64)),
+            ));
+            self.emit(Insn::Sub(sel, sel, lo_r));
+            self.emit(Insn::Resize(sel, 64));
+        }
+        sel
+    }
+
+    /// Emit an $O(1)$ `CaseJump` read across consecutive or explicit element registers.
+    fn emit_case_jump_array_read(&mut self, sel: RegId, out: RegId, regs: &[RegId]) {
+        let cj_idx = self.insns.len();
+        self.emit(Insn::CaseJump(
+            sel,
+            Box::new(CaseJumpData {
+                table: Vec::new(),
+                default: 0,
+            }),
+        ));
+        let mut table = Vec::with_capacity(regs.len());
+        let mut end_jumps = Vec::with_capacity(regs.len());
+        for &er in regs {
+            let arm_pc = self.insns.len() as u32;
+            table.push(arm_pc);
+            self.emit(Insn::Move(out, er));
+            end_jumps.push(self.insns.len());
+            self.emit(Insn::Jump(0));
+        }
+        let end = self.insns.len() as u32;
+        for j in end_jumps {
+            self.insns[j] = Insn::Jump(end);
+        }
+        self.insns[cj_idx] = Insn::CaseJump(
+            sel,
+            Box::new(CaseJumpData {
+                table,
+                default: end,
+            }),
+        );
+    }
+
+    /// Emit an $O(1)$ `CaseJump` write across element registers.
+    fn emit_case_jump_array_write(&mut self, sel: RegId, val: RegId, regs: &[RegId]) {
+        let cj_idx = self.insns.len();
+        self.emit(Insn::CaseJump(
+            sel,
+            Box::new(CaseJumpData {
+                table: Vec::new(),
+                default: 0,
+            }),
+        ));
+        let mut table = Vec::with_capacity(regs.len());
+        let mut end_jumps = Vec::with_capacity(regs.len());
+        for &er in regs {
+            let arm_pc = self.insns.len() as u32;
+            table.push(arm_pc);
+            self.emit(Insn::Move(er, val));
+            end_jumps.push(self.insns.len());
+            self.emit(Insn::Jump(0));
+        }
+        let end = self.insns.len() as u32;
+        for j in end_jumps {
+            self.insns[j] = Insn::Jump(end);
+        }
+        self.insns[cj_idx] = Insn::CaseJump(
+            sel,
+            Box::new(CaseJumpData {
+                table,
+                default: end,
+            }),
+        );
+    }
+
     /// Element READ of a register-bound local array. A constant index picks
-    /// the register directly; a dynamic one selects by compare/branch chain
+    /// the register directly; a dynamic one dispatches in $O(1)$ via `CaseJump`
     /// (out-of-range reads keep the element default — the type's x/0 — which
-    /// matches §7.4.6 for the x case and is unreachable for well-formed
-    /// loops).
+    /// matches §7.4.6).
     pub(super) fn compile_local_array_read(
         &mut self,
         name: &str,
@@ -157,29 +241,36 @@ impl<'a> BytecodeCompiler<'a> {
         let out = self.alloc_reg();
         let default = if ab.is_real {
             Value::from_f64(0.0)
+        } else if ab
+            .regs
+            .first()
+            .and_then(|r| self.local_kinds.get(r))
+            .is_some_and(|k| {
+                matches!(
+                    k,
+                    LocalKind::Int {
+                        two_state: true,
+                        ..
+                    }
+                )
+            })
+        {
+            let mut z = Value::zero(ab.elem_w);
+            z.is_signed = ab.elem_signed.unwrap_or(false);
+            z
         } else {
-            Value::new(ab.elem_w)
+            let mut x = Value::new(ab.elem_w);
+            x.is_signed = ab.elem_signed.unwrap_or(false);
+            x
         };
         self.emit(Insn::LoadConst(out, Box::new(default)));
-        let kreg = self.alloc_reg();
-        let creg = self.alloc_reg();
-        for (i, &er) in ab.regs.iter().enumerate() {
-            self.emit(Insn::LoadConst(
-                kreg,
-                Box::new(Value::from_u64((ab.lo + i as i64) as u64, 32)),
-            ));
-            self.emit(Insn::Eq(creg, idx_r, kreg));
-            let br = self.insns.len();
-            self.emit(Insn::BranchIfFalse(creg, 0));
-            self.emit(Insn::Move(out, er));
-            let after = self.insns.len() as u32;
-            self.insns[br] = Insn::BranchIfFalse(creg, after);
-        }
+        let sel = self.normalize_local_array_selector(idx_r, ab.lo);
+        self.emit_case_jump_array_read(sel, out, &ab.regs);
         Some(out)
     }
 
-    /// Element WRITE of a register-bound local array (same chain shape as the
-    /// read). The stored value is coerced per the element type: real elements
+    /// Element WRITE of a register-bound local array via $O(1)$ `CaseJump`.
+    /// The stored value is coerced per the element type: real elements
     /// convert numerically, integral ones resize.
     pub(super) fn compile_local_array_write(
         &mut self,
@@ -212,21 +303,71 @@ impl<'a> BytecodeCompiler<'a> {
             return Some(true);
         }
         let idx_r = self.compile_expr(idx, 0)?;
-        let kreg = self.alloc_reg();
-        let creg = self.alloc_reg();
-        for (i, &er) in ab.regs.iter().enumerate() {
-            self.emit(Insn::LoadConst(
-                kreg,
-                Box::new(Value::from_u64((ab.lo + i as i64) as u64, 32)),
-            ));
-            self.emit(Insn::Eq(creg, idx_r, kreg));
-            let br = self.insns.len();
-            self.emit(Insn::BranchIfFalse(creg, 0));
-            self.emit(Insn::Move(er, v));
-            let after = self.insns.len() as u32;
-            self.insns[br] = Insn::BranchIfFalse(creg, after);
-        }
+        let sel = self.normalize_local_array_selector(idx_r, ab.lo);
+        self.emit_case_jump_array_write(sel, v, &ab.regs);
         Some(true)
+    }
+
+    /// Dynamic element READ of a `LocalArrayBank` via $O(1)$ `CaseJump`.
+    pub(super) fn compile_local_bank_read(
+        &mut self,
+        bank: LocalArrayBank,
+        idx: &Expression,
+    ) -> Option<RegId> {
+        let idx_r = self.compile_expr(idx, 0)?;
+        let out = self.alloc_reg();
+        let default = match bank.element {
+            Some(LocalKind::Real) => Value::from_f64(0.0),
+            Some(LocalKind::Str) => Value::from_string(""),
+            Some(LocalKind::Handle) => Value::zero(32),
+            Some(LocalKind::Int {
+                width,
+                signed,
+                two_state,
+            }) => {
+                let w = width.max(bank.width).max(1);
+                let mut v = if two_state {
+                    Value::zero(w)
+                } else {
+                    Value::new(w)
+                };
+                v.is_signed = signed;
+                v
+            }
+            None => Value::new(bank.width.max(1)),
+        };
+        self.emit(Insn::LoadConst(out, Box::new(default)));
+        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
+        self.emit_case_jump_array_read(sel, out, &regs);
+        Some(out)
+    }
+
+    /// Dynamic element WRITE of a `LocalArrayBank` via $O(1)$ `CaseJump`.
+    pub(super) fn compile_local_bank_write(
+        &mut self,
+        bank: LocalArrayBank,
+        idx: &Expression,
+        val_reg: RegId,
+    ) -> bool {
+        let Some(idx_r) = self.compile_expr(idx, 0) else {
+            return false;
+        };
+        let v = self.alloc_reg();
+        self.emit(Insn::Move(v, val_reg));
+        if matches!(bank.element, Some(LocalKind::Real)) {
+            self.emit_to_real(v);
+        } else {
+            self.emit(Insn::Resize(v, bank.width));
+            if let Some(kind) = bank.element {
+                self.local_kinds.insert(v, kind);
+                self.emit_local_fit(v);
+            }
+        }
+        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
+        self.emit_case_jump_array_write(sel, v, &regs);
+        true
     }
 
     /// DYNAMIC element read of a 2-D unpacked array (`a[i][j]` with
@@ -297,10 +438,7 @@ impl<'a> BytecodeCompiler<'a> {
         i_expr: &Expression,
         j_expr: &Expression,
     ) -> Option<(Box<ArrayOperand>, RegId)> {
-        let (key, ((lo1, hi1), (lo2, hi2), _w)) = self.arrays_2d_entry(hier)?;
-        if lo1 < 0 || lo2 < 0 {
-            return None;
-        }
+        let (key, ((lo1, hi1), (lo2, hi2), elem_w)) = self.arrays_2d_entry(hier)?;
         // A queue or dynamic array of rows: see `array_operand`.
         if self.is_dynamic_collection(&key) {
             self.bail("dynamic_collection_elem");
@@ -321,33 +459,42 @@ impl<'a> BytecodeCompiler<'a> {
                 *id
             }
         };
+        let elem_signed = self.array_elem_signed(&key, first_id);
         let ncols = hi2 - lo2 + 1;
         let count = (hi1 - lo1 + 1) * ncols;
-        let iv = self.compile_expr(i_expr, 0)?;
-        let jv = self.compile_expr(j_expr, 0)?;
+        let mut iv = self.compile_expr(i_expr, 0)?;
+        let mut jv = self.compile_expr(j_expr, 0)?;
+        if lo1 < 0 {
+            let s = self.alloc_reg();
+            self.emit(Insn::MoveResize(s, iv, 32));
+            self.emit(Insn::SetSigned(s));
+            iv = s;
+        }
+        if lo2 < 0 {
+            let s = self.alloc_reg();
+            self.emit(Insn::MoveResize(s, jv, 32));
+            self.emit(Insn::SetSigned(s));
+            jv = s;
+        }
         // In-range test per §7.4.6. The flat index is forced to `count`
         // (one past the Dense range) when either dimension is out of
         // range, and LoadArrayElem's own bounds check turns that into x.
+        let mut lo1_v = Value::from_u64(lo1 as u64, 32);
+        lo1_v.is_signed = lo1 < 0;
         let lo1_r = self.alloc_reg();
-        self.emit(Insn::LoadConst(
-            lo1_r,
-            Box::new(Value::from_u64(lo1 as u64, 32)),
-        ));
+        self.emit(Insn::LoadConst(lo1_r, Box::new(lo1_v)));
+        let mut hi1_v = Value::from_u64(hi1 as u64, 32);
+        hi1_v.is_signed = lo1 < 0;
         let hi1_r = self.alloc_reg();
-        self.emit(Insn::LoadConst(
-            hi1_r,
-            Box::new(Value::from_u64(hi1 as u64, 32)),
-        ));
+        self.emit(Insn::LoadConst(hi1_r, Box::new(hi1_v)));
+        let mut lo2_v = Value::from_u64(lo2 as u64, 32);
+        lo2_v.is_signed = lo2 < 0;
         let lo2_r = self.alloc_reg();
-        self.emit(Insn::LoadConst(
-            lo2_r,
-            Box::new(Value::from_u64(lo2 as u64, 32)),
-        ));
+        self.emit(Insn::LoadConst(lo2_r, Box::new(lo2_v)));
+        let mut hi2_v = Value::from_u64(hi2 as u64, 32);
+        hi2_v.is_signed = lo2 < 0;
         let hi2_r = self.alloc_reg();
-        self.emit(Insn::LoadConst(
-            hi2_r,
-            Box::new(Value::from_u64(hi2 as u64, 32)),
-        ));
+        self.emit(Insn::LoadConst(hi2_r, Box::new(hi2_v)));
         let ok = self.alloc_reg();
         let t = self.alloc_reg();
         self.emit(Insn::Geq(ok, iv, lo1_r));
@@ -360,15 +507,21 @@ impl<'a> BytecodeCompiler<'a> {
         // flat = (i-lo1)*ncols + (j-lo2)
         let flat = self.alloc_reg();
         self.emit(Insn::Sub(flat, iv, lo1_r));
+        self.emit(Insn::Resize(flat, 32));
+        self.emit(Insn::ClearSigned(flat));
         let nc = self.alloc_reg();
         self.emit(Insn::LoadConst(
             nc,
             Box::new(Value::from_u64(ncols as u64, 32)),
         ));
         self.emit(Insn::Mul(flat, flat, nc));
+        self.emit(Insn::Resize(flat, 32));
         let jrel = self.alloc_reg();
         self.emit(Insn::Sub(jrel, jv, lo2_r));
+        self.emit(Insn::Resize(jrel, 32));
+        self.emit(Insn::ClearSigned(jrel));
         self.emit(Insn::Add(flat, flat, jrel));
+        self.emit(Insn::Resize(flat, 32));
         // guard: !ok -> flat = count (out of the Dense range -> x)
         let br = self.insns.len();
         self.emit(Insn::BranchIfFalse(ok, 0));
@@ -386,9 +539,34 @@ impl<'a> BytecodeCompiler<'a> {
                 first_id,
                 lo: 0,
                 hi: count - 1,
+                elem_w,
+                elem_signed,
             }),
             flat,
         ))
+    }
+
+    pub(super) fn array_elem_signed(&self, name: &str, first_id: usize) -> bool {
+        if let Some(&sg) = self.signal_signed.get(first_id) {
+            return sg;
+        }
+        let Some(types) = self.var_decl_types else {
+            return false;
+        };
+        let dt = types.get(name).or_else(|| {
+            let mut b = name;
+            while let Some(p) = b.rfind('[') {
+                b = &b[..p];
+                if let Some(dt) = types.get(b) {
+                    return Some(dt);
+                }
+            }
+            None
+        });
+        dt.is_some_and(|dt| match self.typedef_types {
+            Some(tt) => crate::compiler::elaborate::is_type_signed_resolved(dt, tt),
+            None => crate::compiler::elaborate::is_type_signed(dt),
+        })
     }
 
     /// Resolve a fully-indexed 2D/ND unpacked-array element whose indices are

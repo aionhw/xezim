@@ -1638,11 +1638,21 @@ impl Simulator {
                     }
                     continue;
                 }
+                if let Some(bounds) = self.declared_fixed_dims(&dims) {
+                    class_metadata!(
+                        self.module.unpacked_decl_dims,
+                        insert(name.clone(), bounds)
+                    );
+                } else {
+                    class_metadata!(self.module.unpacked_decl_dims, remove(&name));
+                }
                 class_metadata!(self.module.arrays, insert(name.clone(), (lo, hi, w)));
                 class_metadata!(self.module.arrays_2d, remove(&name));
                 class_metadata!(self.module.arrays_nd, remove(&name));
                 if descending {
                     class_metadata!(self.module.descending_arrays, insert(name.clone()));
+                } else {
+                    class_metadata!(self.module.descending_arrays, remove(&name));
                 }
                 // A local FIXED array of STRINGS: mark the array name
                 // (the element-string check keys off it, like the

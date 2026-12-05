@@ -756,6 +756,10 @@ pub enum ArrayOperand {
         first_id: usize,
         lo: i64,
         hi: i64,
+        #[serde(default)]
+        elem_w: u32,
+        #[serde(default)]
+        elem_signed: bool,
     },
     Named(String),
 }

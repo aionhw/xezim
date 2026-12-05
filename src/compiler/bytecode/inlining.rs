@@ -520,6 +520,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut string_formal_names: Vec<String> = Vec::new();
         let mut real_formal_names: Vec<String> = Vec::new();
         let mut array_binds: Vec<(String, LocalArrayBind)> = Vec::new();
+        let mut struct_binds: Vec<(String, (RegId, Vec<(String, FormalMember)>))> = Vec::new();
         for (i, (p, a)) in sfd.ports.iter().zip(&sargs).enumerate() {
             if is_unsized_dim(p) {
                 let ExprKind::AssignmentPattern(pat_items) = &a.kind else {
@@ -616,11 +617,13 @@ impl<'a> BytecodeCompiler<'a> {
             if formal_is_real {
                 real_formal_names.push(p.name.name.clone());
             }
-            if let Some(k) =
-                self.local_kind_of(Self::port_effective_type(&sfd.ports, i), scope)
-            {
+            let eff_dt = Self::port_effective_type(&sfd.ports, i);
+            if let Some(k) = self.local_kind_of(eff_dt, scope) {
                 self.local_kinds.insert(slot, k);
                 self.emit_local_fit(slot);
+            }
+            if let Some(fields) = self.packed_formal_layout(eff_dt, w) {
+                struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
             binds.push((p.name.name.clone(), (slot, w)));
         }
@@ -656,6 +659,13 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_const_binds = std::mem::take(&mut self.const_var_binds);
         let saved_decl_locals = std::mem::take(&mut self.decl_local_regs);
 
+        for (n, sb) in struct_binds {
+            if let Some(pfx) = &qpfx {
+                self.local_var_struct
+                    .insert(format!("{pfx}.{n}"), sb.clone());
+            }
+            self.local_var_struct.insert(n, sb);
+        }
         for (n, ab) in array_binds {
             if let Some(pfx) = &qpfx {
                 self.local_var_array.insert(format!("{pfx}.{n}"), ab.clone());
@@ -1472,6 +1482,16 @@ impl<'a> BytecodeCompiler<'a> {
         }
         self.local_var_regs
             .insert(fd.name.name.name.clone(), (ret_slot, ret_w));
+        if let Some(fields) = self.packed_formal_layout(&fd.return_type, ret_w) {
+            if let Some(pfx) = &qpfx {
+                self.local_var_struct.insert(
+                    format!("{}.{}", pfx, fd.name.name.name),
+                    (ret_slot, fields.clone()),
+                );
+            }
+            self.local_var_struct
+                .insert(fd.name.name.name.clone(), (ret_slot, fields));
+        }
         let callee_pkg = self.inlined_callee_pkg(&name, fd.span, false);
         self.inline_pkg_stack.push(callee_pkg);
         self.inlining_stack.push(name);
@@ -1744,7 +1764,7 @@ impl<'a> BytecodeCompiler<'a> {
             } else {
                 None
             };
-            let Some((lo, len, descending)) = bounds.filter(|&(_, n, _)| n <= 64) else {
+            let Some((lo, len, descending)) = bounds.filter(|&(_, n, _)| n <= 256) else {
                 self.bail("VarDecl_array");
                 return false;
             };
@@ -1934,6 +1954,11 @@ impl<'a> BytecodeCompiler<'a> {
         }
         self.local_var_regs.insert(name.clone(), (slot, width));
         self.record_local_packed_type(slot, data_type);
+        if let Some(fields) = self.packed_formal_layout(data_type, width) {
+            self.local_var_struct.insert(name.clone(), (slot, fields));
+        } else {
+            self.local_var_struct.remove(name);
+        }
         self.decl_local_regs.insert(name.clone());
         true
     }
@@ -2035,6 +2060,12 @@ impl<'a> BytecodeCompiler<'a> {
         }
         self.local_var_regs.insert(d.name.name.clone(), (slot, w));
         self.record_local_packed_type(slot, data_type);
+        if let Some(fields) = self.packed_formal_layout(data_type, w) {
+            self.local_var_struct
+                .insert(d.name.name.clone(), (slot, fields));
+        } else {
+            self.local_var_struct.remove(&d.name.name);
+        }
         true
     }
 
@@ -2199,6 +2230,7 @@ impl<'a> BytecodeCompiler<'a> {
 
         // Evaluate input actuals in the CALLER's scope, before any binding.
         let mut binds: Vec<(String, (RegId, u32))> = Vec::with_capacity(ports.len());
+        let mut struct_binds: Vec<(String, (RegId, Vec<(String, FormalMember)>))> = Vec::new();
         let mut out_writes: Vec<(Expression, RegId, u32)> = Vec::new();
         let mut ok = true;
         let mut string_formals: Vec<String> = Vec::new();
@@ -2263,6 +2295,9 @@ impl<'a> BytecodeCompiler<'a> {
             if is_string {
                 string_formals.push(p.name.name.clone());
             }
+            if let Some(fields) = self.packed_formal_layout(eff_dt, w) {
+                struct_binds.push((p.name.name.clone(), (slot, fields)));
+            }
             binds.push((p.name.name.clone(), (slot, w)));
         }
 
@@ -2275,6 +2310,7 @@ impl<'a> BytecodeCompiler<'a> {
             let saved_local_strings = std::mem::take(&mut self.local_var_is_string);
             let saved_local_reals = std::mem::take(&mut self.local_var_is_real);
             let saved_local_elems = std::mem::take(&mut self.local_var_elem);
+            let saved_local_structs = std::mem::take(&mut self.local_var_struct);
             let saved_local_arrays = std::mem::take(&mut self.local_var_array);
             let saved_banks = std::mem::take(&mut self.local_array_regs);
             let saved_consts = std::mem::take(&mut self.local_const_vars);
@@ -2298,6 +2334,13 @@ impl<'a> BytecodeCompiler<'a> {
             self.inline_foreign += foreign as u32;
             // Formals shadow for the body only. The qualified spellings cover
             // elaboration's instance-rewritten bodies, same as pure calls.
+            for (n, sb) in struct_binds {
+                if let Some(pfx) = &qpfx {
+                    self.local_var_struct
+                        .insert(format!("{pfx}.{n}"), sb.clone());
+                }
+                self.local_var_struct.insert(n, sb);
+            }
             for (n, b) in &binds {
                 if let Some(pfx) = &qpfx {
                     self.local_var_regs.insert(format!("{pfx}.{n}"), *b);
@@ -2358,6 +2401,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.local_var_is_string = saved_local_strings;
             self.local_var_is_real = saved_local_reals;
             self.local_var_elem = saved_local_elems;
+            self.local_var_struct = saved_local_structs;
             self.local_var_array = saved_local_arrays;
             self.local_array_regs = saved_banks;
             self.local_const_vars = saved_consts;

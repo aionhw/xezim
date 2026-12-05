@@ -4961,14 +4961,66 @@ impl Simulator {
         acc
     }
 
-    /// Rearrange a queue so that position `i` holds what used to be at
-    /// `order[i]`. Snapshots first: an in-place shuffle would overwrite an
-    /// element it still has to read. Struct elements move leaf by leaf.
+    /// Rearrange a queue or array so that logical position `i` holds what used
+    /// to be at logical position `order[i]`. Snapshots first: an in-place
+    /// shuffle would overwrite an element it still has to read. Struct
+    /// elements and multi-dimensional rows move leaf by leaf.
     pub(super) fn queue_permute(&mut self, obj_name: &str, order: &[usize]) {
+        let fixed_idx = self.fixed_array_top_bounds(obj_name);
+        let idx_at = |pos: usize| -> i64 {
+            match fixed_idx {
+                Some((_lo, hi, true)) => hi - pos as i64,
+                Some((lo, _hi, false)) => lo + pos as i64,
+                None => pos as i64,
+            }
+        };
+        if let Some(row_sfxs) = self.fixed_array_row_suffixes(obj_name) {
+            let elem_su = self.queue_elem_struct(obj_name);
+            let struct_sfxs = elem_su.as_ref().map(|su| self.struct_leaf_suffixes(su));
+            let mut snap: Vec<Vec<Option<Value>>> = Vec::with_capacity(order.len());
+            for &old_pos in order {
+                let old_idx = idx_at(old_pos);
+                let mut row = Vec::new();
+                for rsfx in &row_sfxs {
+                    if let Some(ssfxs) = &struct_sfxs {
+                        for sfx in ssfxs {
+                            row.push(self.get_signal_value_by_name(&format!(
+                                "{obj_name}[{old_idx}]{rsfx}.{sfx}"
+                            )));
+                        }
+                    } else {
+                        row.push(
+                            self.get_signal_value_by_name(&format!("{obj_name}[{old_idx}]{rsfx}")),
+                        );
+                    }
+                }
+                snap.push(row);
+            }
+            for (new_pos, row) in snap.into_iter().enumerate() {
+                let new_idx = idx_at(new_pos);
+                let mut it = row.into_iter();
+                for rsfx in &row_sfxs {
+                    if let Some(ssfxs) = &struct_sfxs {
+                        for sfx in ssfxs {
+                            if let Some(Some(v)) = it.next() {
+                                self.write_leaf_by_name(
+                                    &format!("{obj_name}[{new_idx}]{rsfx}.{sfx}"),
+                                    v,
+                                );
+                            }
+                        }
+                    } else if let Some(Some(v)) = it.next() {
+                        self.set_signal_value_by_name(&format!("{obj_name}[{new_idx}]{rsfx}"), v);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(su) = self.queue_elem_struct(obj_name) {
             let sfxs = self.struct_leaf_suffixes(&su);
             let mut snap: Vec<Vec<Option<Value>>> = Vec::with_capacity(order.len());
-            for &old in order {
+            for &old_pos in order {
+                let old = idx_at(old_pos);
                 let mut row = Vec::with_capacity(sfxs.len());
                 for sfx in &sfxs {
                     row.push(
@@ -4977,7 +5029,8 @@ impl Simulator {
                 }
                 snap.push(row);
             }
-            for (newi, row) in snap.into_iter().enumerate() {
+            for (new_pos, row) in snap.into_iter().enumerate() {
+                let newi = idx_at(new_pos);
                 for (sfx, v) in sfxs.iter().zip(row) {
                     if let Some(v) = v {
                         self.write_leaf_by_name(&format!("{}[{}].{}", obj_name, newi, sfx), v);
@@ -4987,12 +5040,100 @@ impl Simulator {
             return;
         }
         let mut snap: Vec<Option<Value>> = Vec::with_capacity(order.len());
-        for &old in order {
+        for &old_pos in order {
+            let old = idx_at(old_pos);
             snap.push(self.get_signal_value_by_name(&format!("{}[{}]", obj_name, old)));
         }
-        for (newi, v) in snap.into_iter().enumerate() {
+        for (new_pos, v) in snap.into_iter().enumerate() {
             if let Some(v) = v {
+                let newi = idx_at(new_pos);
                 self.set_signal_value_by_name(&format!("{}[{}]", obj_name, newi), v);
+            }
+        }
+    }
+
+    /// In-place reversal of a queue or array in `N / 2` swaps (§7.12.2).
+    pub(super) fn queue_reverse_in_place(&mut self, obj_name: &str, size: usize) {
+        if size <= 1 {
+            return;
+        }
+        let fixed_idx = self.fixed_array_top_bounds(obj_name);
+        let idx_at = |pos: usize| -> i64 {
+            match fixed_idx {
+                Some((_lo, hi, true)) => hi - pos as i64,
+                Some((lo, _hi, false)) => lo + pos as i64,
+                None => pos as i64,
+            }
+        };
+        if let Some(row_sfxs) = self.fixed_array_row_suffixes(obj_name) {
+            let elem_su = self.queue_elem_struct(obj_name);
+            let struct_sfxs = elem_su.as_ref().map(|su| self.struct_leaf_suffixes(su));
+            for i in 0..size / 2 {
+                let (ia, ib) = (idx_at(i), idx_at(size - 1 - i));
+                for rsfx in &row_sfxs {
+                    if let Some(ssfxs) = &struct_sfxs {
+                        for sfx in ssfxs {
+                            let ka = format!("{obj_name}[{ia}]{rsfx}.{sfx}");
+                            let kb = format!("{obj_name}[{ib}]{rsfx}.{sfx}");
+                            let va = self.get_signal_value_by_name(&ka);
+                            let vb = self.get_signal_value_by_name(&kb);
+                            if let Some(v) = vb {
+                                self.write_leaf_by_name(&ka, v);
+                            }
+                            if let Some(v) = va {
+                                self.write_leaf_by_name(&kb, v);
+                            }
+                        }
+                    } else {
+                        let ka = format!("{obj_name}[{ia}]{rsfx}");
+                        let kb = format!("{obj_name}[{ib}]{rsfx}");
+                        let va = self.get_signal_value_by_name(&ka);
+                        let vb = self.get_signal_value_by_name(&kb);
+                        if let Some(v) = vb {
+                            self.set_signal_value_by_name(&ka, v);
+                        }
+                        if let Some(v) = va {
+                            self.set_signal_value_by_name(&kb, v);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(su) = self.queue_elem_struct(obj_name) {
+            let sfxs = self.struct_leaf_suffixes(&su);
+            for i in 0..size / 2 {
+                let (ia, ib) = (idx_at(i), idx_at(size - 1 - i));
+                for sfx in &sfxs {
+                    let ka = format!("{obj_name}[{ia}].{sfx}");
+                    let kb = format!("{obj_name}[{ib}].{sfx}");
+                    let va = self.get_signal_value_by_name(&ka);
+                    let vb = self.get_signal_value_by_name(&kb);
+                    if let Some(v) = vb {
+                        self.write_leaf_by_name(&ka, v);
+                    }
+                    if let Some(v) = va {
+                        self.write_leaf_by_name(&kb, v);
+                    }
+                }
+            }
+            return;
+        }
+        let mut ka = String::new();
+        let mut kb = String::new();
+        for i in 0..size / 2 {
+            let (ia, ib) = (idx_at(i), idx_at(size - 1 - i));
+            ka.clear();
+            kb.clear();
+            let _ = std::fmt::Write::write_fmt(&mut ka, format_args!("{obj_name}[{ia}]"));
+            let _ = std::fmt::Write::write_fmt(&mut kb, format_args!("{obj_name}[{ib}]"));
+            let va = self.get_signal_value_by_name(&ka);
+            let vb = self.get_signal_value_by_name(&kb);
+            if let Some(v) = vb {
+                self.set_signal_value_by_name(&ka, v);
+            }
+            if let Some(v) = va {
+                self.set_signal_value_by_name(&kb, v);
             }
         }
     }

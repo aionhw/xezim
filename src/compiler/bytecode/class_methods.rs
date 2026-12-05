@@ -203,6 +203,11 @@ impl<'a> BytecodeCompiler<'a> {
                     ) {
                         self.emit(Insn::DropXz(r));
                     }
+                    if let Some(ref dt) = dt
+                        && let Some(fields) = self.packed_formal_layout(dt, w)
+                    {
+                        self.local_var_struct.insert(name.clone(), (r, fields));
+                    }
                 }
             }
         }
@@ -263,6 +268,10 @@ impl<'a> BytecodeCompiler<'a> {
                                     // on their existing runtime conversion path.
                                     if width == rw {
                                         self.local_kinds.insert(r, kind);
+                                        if let Some(fields) = self.packed_formal_layout(dt, rw) {
+                                            self.local_var_struct
+                                                .insert(rname.to_string(), (r, fields));
+                                        }
                                         // Older AST alias-return seeds may be
                                         // four-state; make this compile-time
                                         // two-state fact true before reads.

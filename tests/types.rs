@@ -1003,3 +1003,12 @@ mod ch07_packed_mem_2d;
 mod reproducer_paths;
 #[path = "types/issue_1775_reproducers.rs"]
 mod issue_1775_reproducers;
+
+#[path = "types/ch07_array_manip_semantics.rs"]
+mod ch07_array_manip_semantics;
+
+#[path = "types/ch07_array_manip_legality.rs"]
+mod ch07_array_manip_legality;
+
+#[path = "types/ch07_bytecode_jit_coverage.rs"]
+mod ch07_bytecode_jit_coverage;

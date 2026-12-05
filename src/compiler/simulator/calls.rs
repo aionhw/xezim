@@ -229,9 +229,7 @@ impl Simulator {
     }
 
     pub(super) fn eval_call_inner(&mut self, func: &Expression, args: &[Expression]) -> Value {
-        if args.is_empty()
-            && let Some(value) = self.reduction_iterator_method(func)
-        {
+        if let Some(value) = self.reduction_iterator_method_with_args(func, args) {
             return value;
         }
         // §8.25: `T::m(args)` where the type parameter `T` is bound to a

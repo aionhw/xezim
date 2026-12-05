@@ -3081,6 +3081,10 @@ impl Simulator {
             if param == caller {
                 continue;
             }
+            if param.starts_with('@') {
+                self.cleanup_dyn_storage(param);
+                continue;
+            }
             let prefix = format!("{}[", param);
             for k in self.signals.keys_with_elem_prefix(&prefix) {
                 self.signals.remove(&k);
@@ -3331,57 +3335,23 @@ impl Simulator {
         true
     }
 
-    /// Copy each `output`/`inout`/`ref` array formal's per-call storage onto
-    /// a fresh key while the call's frame is still live (popping it tears
-    /// the formal's key down), and retarget the writeback at that copy. The
-    /// copy is applied after the caller's shadowed storage is restored, so a
-    /// same-named callee local cannot wipe it (see `stage_queue_param`).
+    /// Retain each `output`/`inout`/`ref` array formal's per-call storage
+    /// across `pop_and_restore_queue_frame` by detaching its key from the
+    /// expiring `formal_dyn` frame (instead of cloning all element entries to
+    /// a fresh `@tmp` key). The writeback then reads `param` directly and
+    /// `purge_array_formals` cleans it up afterwards.
     pub(super) fn stage_array_writebacks(
         &mut self,
         wb: &[(String, String, i64, i64)],
     ) -> Vec<(String, String, i64, i64)> {
-        let mut staged = Vec::with_capacity(wb.len());
-        for (param, caller, lo, hi) in wb {
-            let bare = param
-                .strip_prefix('@')
-                .and_then(|s| s.rsplit_once('#'))
-                .map_or(param.as_str(), |(b, _)| b);
-            let id = self.next_dyn_id;
-            self.next_dyn_id += 1;
-            let tmp = format!("@{}#{}", bare, id);
-            let moved: Vec<(String, Value)> = self
-                .signals
-                .keys_with_elem_prefix(&format!("{}[", param))
-                .into_iter()
-                .filter_map(|k| {
-                    let v = self.signals.get(&k)?.clone();
-                    Some((format!("{}{}", tmp, &k[param.len()..]), v))
-                })
-                .collect();
-            for (k, v) in moved {
-                self.signals.insert(k, v);
+        if let Some(formals) = self.formal_dyn.last_mut() {
+            for (param, caller, _, _) in wb {
+                if param != caller && param.starts_with('@') {
+                    formals.retain(|(_, k)| k != param);
+                }
             }
-            if let Some(shape) = self.module.arrays.get(param).copied() {
-                class_metadata!(self.module.arrays, insert(tmp.clone(), shape));
-            }
-            if let Some(shape) = self.module.arrays_2d.get(param).copied() {
-                class_metadata!(self.module.arrays_2d, insert(tmp.clone(), shape));
-            }
-            if let Some(shape) = self.module.arrays_nd.get(param).cloned() {
-                class_metadata!(self.module.arrays_nd, insert(tmp.clone(), shape));
-            }
-            if let Some(bounds) = self.module.unpacked_decl_dims.get(param).cloned() {
-                class_metadata!(self.module.unpacked_decl_dims, insert(tmp.clone(), bounds));
-            }
-            if self.multi_dim_array_names.contains(param) {
-                class_metadata!(self.multi_dim_array_names, insert(tmp.clone()));
-            }
-            if self.module.descending_arrays.contains(param) {
-                class_metadata!(self.module.descending_arrays, insert(tmp.clone()));
-            }
-            staged.push((tmp, caller.clone(), *lo, *hi));
         }
-        staged
+        wb.to_vec()
     }
 
     pub(super) fn writeback_array_args(&mut self, wb: &[(String, String, i64, i64)]) {

@@ -59,7 +59,7 @@ impl Simulator {
         match &expr.kind {
             ExprKind::Ident(h) => {
                 // §7.12: a bare iterator method can omit parentheses.
-                if self.item_alias.is_some()
+                if (self.item_alias.is_some() || !self.with_iter_indices.is_empty())
                     && let Some(value) = self.reduction_iterator_method(expr)
                 {
                     return value;
@@ -127,7 +127,7 @@ impl Simulator {
                 return self.vm_store_index.clone();
             }
             ExprKind::MemberAccess { expr: base, member } => {
-                if self.item_alias.is_some()
+                if (self.item_alias.is_some() || !self.with_iter_indices.is_empty())
                     && let Some(value) = self.reduction_iterator_method(expr)
                 {
                     return value;
@@ -698,12 +698,10 @@ impl Simulator {
                 }
                 // `item.field` / `i.field` inside a `with` filter over a struct
                 // queue. `item_alias` aliases the current element's flat name;
-                // the head may be the literal `item` or a custom iterator name.
+                // the head is the active iterator name (`locator_iter`).
                 if hier.path.len() >= 2 {
                     if let Some(alias) = self.item_alias.clone() {
-                        if hier.path[0].name.name == "item"
-                            || hier.path[0].name.name == self.locator_iter
-                        {
+                        if hier.path[0].name.name == self.locator_iter {
                             let rest = hier.path[1..]
                                 .iter()
                                 .map(|s| s.name.name.as_str())
@@ -3423,19 +3421,20 @@ impl Simulator {
                         iter_name.as_deref(),
                     );
                     let k = self.eval_expr(index).to_i64().unwrap_or(0);
-                    if k < 0 || k as usize >= idxs.len() {
-                        return Value::new(32); // out-of-range read -> x
-                    }
-                    if mname.ends_with("_index") {
-                        return idxs.index_value(k as usize);
-                    }
-                    return self
-                        .get_signal_value_by_name(&format!(
+                    let res = if k < 0 || k as usize >= idxs.len() {
+                        Value::new(32) // out-of-range read -> x
+                    } else if mname.ends_with("_index") {
+                        idxs.index_value(k as usize)
+                    } else {
+                        self.get_signal_value_by_name(&format!(
                             "{}[{}]",
                             arr_name,
                             idxs.sel(k as usize)
                         ))
-                        .unwrap_or_else(|| Value::new(32));
+                        .unwrap_or_else(|| Value::new(32))
+                    };
+                    self.cleanup_chained_locator_temps();
+                    return res;
                 }
                 // §7.4.2: an element of an N-D fixed-array CLASS property —
                 // `obj.m[i][j]` — resolves to its per-instance cell.
@@ -4893,7 +4892,16 @@ impl Simulator {
                 let iter_name: Option<String> = if let ExprKind::Call { args, .. } = &expr.kind {
                     args.first().and_then(|a| match &a.kind {
                         ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                            Some(h.path[0].name.name.clone())
+                            let mut nm = h.path[0].name.name.clone();
+                            if let Some(a1) = args.get(1)
+                                && let ExprKind::Ident(h1) = &a1.kind
+                                && h1.path.len() == 1
+                                && h1.path[0].selects.is_empty()
+                            {
+                                nm.push('\x00');
+                                nm.push_str(&h1.path[0].name.name);
+                            }
+                            Some(nm)
                         }
                         _ => None,
                     })

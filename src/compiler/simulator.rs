@@ -1857,6 +1857,12 @@ pub struct Simulator {
     /// dereference through the aliased element path. Defaults to `item` when
     /// the user wrote no explicit iterator.
     locator_iter: String,
+    /// Active §7.12 iterator index bindings `(iter_name, custom_idx_name, current_index, has_index_field)`.
+    #[serde(skip)]
+    with_iter_indices: Vec<(String, Option<String>, Value, bool)>,
+    /// Temporary `@locator#N` collections created for chained §7.12 receivers.
+    #[serde(skip)]
+    chained_locator_temps: Vec<String>,
     /// LRM §18.5.4 dist-pick-once tracking (per-randomize scope). Records
     /// `(handle, prop_name)` pairs for which a weighted `dist` constraint
     /// has already drawn one sample in the current randomize call. The
@@ -2813,14 +2819,14 @@ pub struct Simulator {
     #[serde(skip)]
     comb_tpl_fns: Vec<Option<(super::aot::AotTplFn, u32, u32)>>,
     #[cfg(feature = "jit")]
-    comb_tpl_map_blob: Vec<u32>,
+    comb_tpl_map_blob: Vec<u64>,
     /// Template-mode native EDGE-block fns, same layout as `comb_tpl_fns`.
     /// Checked before `jit_fns` in the edge fast path.
     #[cfg(feature = "jit")]
     #[serde(skip)]
     edge_tpl_fns: Vec<Option<(super::aot::AotTplFn, u32, u32)>>,
     #[cfg(feature = "jit")]
-    edge_tpl_map_blob: Vec<u32>,
+    edge_tpl_map_blob: Vec<u64>,
     /// Consecutive X/Z-bail strikes per entry (retires the fn past a limit).
     #[cfg(feature = "jit")]
     comb_jit_strikes: Vec<u8>,

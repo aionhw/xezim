@@ -654,6 +654,9 @@ impl<'a> BytecodeCompiler<'a> {
                 if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
             {
                 let name = h.path[0].name.name.as_str();
+                if name == "this" {
+                    return self.method_this_reg;
+                }
                 if self.method_handle_names.contains(name) {
                     return self.local_var_regs.get(name).map(|(r, _)| *r);
                 }
@@ -693,6 +696,9 @@ impl<'a> BytecodeCompiler<'a> {
                 if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
             {
                 let name = h.path[0].name.name.as_str();
+                if name == "this" {
+                    return true;
+                }
                 // Chain roots: (a) a handle local/formal/result cell — always
                 // class-typed by construction; (b) a bare member that is
                 // BOTH bare-key loadable AND class-typed — an integral
@@ -767,6 +773,9 @@ impl<'a> BytecodeCompiler<'a> {
                 if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
             {
                 let name = h.path[0].name.name.as_str();
+                if name == "this" {
+                    return self.method_class.clone();
+                }
                 // Handle locals/formals/result: a legal single-hop root.
                 // class-perf P2: when the plan carried a DECLARED class for
                 // the root (handle formal or class-typed local), chains
@@ -933,7 +942,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::MemberAccess { expr, member } => Some((Cow::Borrowed(expr), &member.name)),
             ExprKind::Ident(h)
                 if h.root.is_none()
-                    && (2..=3).contains(&h.path.len())
+                    && h.path.len() >= 2
                     && h.path.iter().all(|seg| seg.selects.is_empty()) =>
             {
                 let mut recv = h.clone();
@@ -954,15 +963,25 @@ impl<'a> BytecodeCompiler<'a> {
         func: &Expression,
         args: &[Expression],
     ) -> Option<(u32, bool)> {
-        if !self.method_mode || !args.is_empty() {
+        if !self.method_mode {
             return None;
         }
         let (recv, method) = Self::coll_call_receiver(func)?;
-        if !matches!(method, "size" | "num") {
-            return None;
+        match (method, args.len()) {
+            ("size" | "num", 0) => {
+                self.coll_method_target(&recv)?;
+                Some((32, true))
+            }
+            ("exists", 1) => {
+                self.coll_method_target(&recv)?;
+                Some((1, false))
+            }
+            ("first" | "last" | "next" | "prev", 1) => {
+                self.coll_method_target(&recv)?;
+                Some((32, true))
+            }
+            _ => None,
         }
-        self.coll_method_target(&recv)?;
-        Some((32, true))
     }
 
     /// Try a collection call in either of the parser's dotted name forms.
@@ -983,7 +1002,7 @@ impl<'a> BytecodeCompiler<'a> {
         result
     }
 
-    fn coll_method_target<'e>(
+    pub(super) fn coll_method_target<'e>(
         &self,
         recv: &'e Expression,
     ) -> Option<(std::borrow::Cow<'e, str>, Option<std::borrow::Cow<'e, Expression>>)> {
@@ -995,7 +1014,7 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 match h.path.as_slice() {
                     [seg] => (seg.name.name.as_str(), None),
-                    [_, seg] => (
+                    [.., seg] if h.path.len() >= 2 => (
                         seg.name.name.as_str(),
                         Some(Cow::Owned(Self::dotted_head_expr(h))),
                     ),
@@ -1037,19 +1056,24 @@ impl<'a> BytecodeCompiler<'a> {
             .then_some((Cow::Borrowed(name), None))
     }
 
-    fn compile_coll_method_call(
+    pub(super) fn compile_coll_method_call(
         &mut self,
         recv: &Expression,
         meth: &str,
         args: &[Expression],
     ) -> Option<RegId> {
-        let arity = match meth {
-            "size" | "num" | "pop_front" | "pop_back" => 0,
-            "exists" | "delete" | "push_back" | "push_front" => 1,
-            "insert" => 2,
-            _ => return None,
+        let arity_ok = match (meth, args.len()) {
+            ("size" | "num" | "pop_front" | "pop_back", 0) => true,
+            ("delete", 0 | 1) => true,
+            ("exists" | "push_back" | "push_front", 1) => true,
+            ("first" | "last" | "next" | "prev", 1) => matches!(
+                &args[0].kind,
+                ExprKind::Ident(h) if self.local_var_reg_of(h).is_some()
+            ),
+            ("insert", 2) => true,
+            _ => false,
         };
-        if args.len() != arity {
+        if !arity_ok {
             return None;
         }
         let (coll, base) = self.coll_method_target(recv)?;
@@ -1338,11 +1362,11 @@ impl<'a> BytecodeCompiler<'a> {
             // The parser's spelling of a dotted foreach array: `p.contents`.
             crate::ast::expr::ExprKind::Ident(h)
                 if h.root.is_none()
-                    && h.path.len() == 2
+                    && h.path.len() >= 2
                     && h.path.iter().all(|seg| seg.selects.is_empty()) =>
             {
                 let base = Self::dotted_head_expr(h);
-                let m = h.path[1].name.name.as_str();
+                let m = h.path.last()?.name.name.as_str();
                 self.foreign_coll_admitted(&base, m)
                     .then(|| (m.to_string(), false, Some(base)))
             }
@@ -1376,9 +1400,24 @@ impl<'a> BytecodeCompiler<'a> {
     /// `h` without its last segment, as the expression a member access
     /// on it would have for its base.
     pub(super) fn dotted_head_expr(h: &crate::ast::expr::HierarchicalIdentifier) -> Expression {
-        let mut head = h.clone();
-        head.path.truncate(1);
-        Expression::new(ExprKind::Ident(head), h.span)
+        let prefix = &h.path[..h.path.len().saturating_sub(1)];
+        let mut expr = if prefix.first().is_some_and(|s| s.name.name == "this") {
+            Expression::new(ExprKind::This, h.span)
+        } else {
+            let mut root = h.clone();
+            root.path.truncate(1);
+            Expression::new(ExprKind::Ident(root), h.span)
+        };
+        for seg in prefix.iter().skip(1) {
+            expr = Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(expr),
+                    member: seg.name.clone(),
+                },
+                h.span,
+            );
+        }
+        expr
     }
 
     /// The collection facts of a dotted receiver's declared class, when
@@ -1425,6 +1464,66 @@ impl<'a> BytecodeCompiler<'a> {
     /// * multi-dim shapes (`q[i][j]`, arrays of collections, fixed
     ///   arrays): different storage machinery (arrays_nd /
     ///   array_of_coll / `base[i]` rows), different read arms.
+    /// Whether `expr` contains a `$` queue bound token anywhere in its tree
+    /// without crossing into a nested `Index` or `RangeSelect` (whose `$`
+    /// belongs to the inner select).
+    fn index_mentions_dollar(expr: &crate::ast::expr::Expression) -> bool {
+        use crate::ast::expr::ExprKind;
+        match &expr.kind {
+            ExprKind::Dollar => true,
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                Self::index_mentions_dollar(inner)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::index_mentions_dollar(left) || Self::index_mentions_dollar(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::index_mentions_dollar(condition)
+                    || Self::index_mentions_dollar(then_expr)
+                    || Self::index_mentions_dollar(else_expr)
+            }
+            _ => false,
+        }
+    }
+
+    /// Emit `size() - 1` (signed 32-bit `int`) for the collection `(coll, bare, handle_reg)`
+    /// to bind `$` inside an element select (`q[$]`, `q[$ - 1]`).
+    fn emit_coll_dollar_bound(
+        &mut self,
+        coll: &str,
+        bare: bool,
+        handle_reg: RegId,
+    ) -> Option<RegId> {
+        let call_h = if bare {
+            self.method_this_reg?
+        } else {
+            handle_reg
+        };
+        let sz_reg = self.alloc_reg();
+        let arg_start = self.next_reg as RegId;
+        self.emit(Insn::CallCollMethod(
+            sz_reg,
+            call_h,
+            Box::new(NamePair(coll.into(), "size".into())),
+            arg_start,
+            0,
+            bare as u8,
+        ));
+        let one = self.alloc_reg();
+        let mut one_v = Value::from_u64(1, 32);
+        one_v.is_signed = true;
+        self.emit(Insn::LoadConst(one, Box::new(one_v)));
+        let bound = self.alloc_reg();
+        self.emit(Insn::Sub(bound, sz_reg, one));
+        self.emit(Insn::Resize(bound, 32));
+        self.emit(Insn::SetSigned(bound));
+        Some(bound)
+    }
+
     pub(super) fn compile_member_coll_elem_read(
         &mut self,
         expr: &crate::ast::expr::Expression,
@@ -1434,11 +1533,6 @@ impl<'a> BytecodeCompiler<'a> {
         let Some((coll, bare, base_expr)) = self.member_coll_elem_target(expr) else {
             return None;
         };
-        // `$` index: q[$] / aa[$] needs the live queue size (dollar_bound) —
-        // the AST read arm owns it.
-        if matches!(index.kind, crate::ast::expr::ExprKind::Dollar) {
-            return None;
-        }
         // A string formal anywhere in the index expression: the literal
         // baking cannot reproduce the char-select / coercion semantics —
         // EXCEPT a whole string-formal Ident (a plain register read; the
@@ -1468,7 +1562,13 @@ impl<'a> BytecodeCompiler<'a> {
                 None => self.compile_expr(&inner, 0)?,
             }
         };
-        let idx_reg = self.compile_expr(index, 0)?;
+        let saved_dollar = self.dollar_reg;
+        if Self::index_mentions_dollar(index) {
+            self.dollar_reg = Some(self.emit_coll_dollar_bound(&coll, bare, handle_reg)?);
+        }
+        let idx_opt = self.compile_expr(index, 0);
+        self.dollar_reg = saved_dollar;
+        let idx_reg = idx_opt?;
         let elem_is_string =
             Self::split_local_coll_key(&coll).is_some_and(|n| self.local_coll_strings.contains(n));
         let dest = self.alloc_reg();
@@ -1638,15 +1738,9 @@ impl<'a> BytecodeCompiler<'a> {
         let Some((coll, bare, base_expr)) = self.member_coll_elem_target(expr) else {
             return false;
         };
-        if matches!(index.kind, crate::ast::expr::ExprKind::Dollar) {
-            return false;
-        }
         if self.touches_string_formal(index) && !self.index_is_whole_string_formal(index) {
             return false;
         }
-        let Some(idx_reg) = self.compile_expr(index, 0) else {
-            return false;
-        };
         let handle_reg = if bare {
             0
         } else {
@@ -1658,6 +1752,18 @@ impl<'a> BytecodeCompiler<'a> {
                     None => return false,
                 },
             }
+        };
+        let saved_dollar = self.dollar_reg;
+        if Self::index_mentions_dollar(index) {
+            let Some(dr) = self.emit_coll_dollar_bound(&coll, bare, handle_reg) else {
+                return false;
+            };
+            self.dollar_reg = Some(dr);
+        }
+        let idx_opt = self.compile_expr(index, 0);
+        self.dollar_reg = saved_dollar;
+        let Some(idx_reg) = idx_opt else {
+            return false;
         };
         self.emit(Insn::StoreCollElem(
             handle_reg,
