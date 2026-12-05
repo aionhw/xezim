@@ -1618,3 +1618,5 @@ mod sibling_string_and_repeat_fixes;
 mod weak_reference;
 #[path = "classes/static_array_elem_type_fit.rs"]
 mod static_array_elem_type_fit;
+#[path = "classes/class_param_struct_collections.rs"]
+mod class_param_struct_collections;
