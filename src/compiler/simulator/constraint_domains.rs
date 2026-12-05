@@ -375,6 +375,32 @@ impl Simulator {
     /// specialization's values, else those the class binds through its
     /// `extends`, else the declared defaults. `None` for any other type,
     /// or outside a class.
+    /// §7.4.1, §8.25: the element width of `T [..]` where `T` is a typedef
+    /// of the executing class (or an ancestor), under this specialization.
+    pub(super) fn class_typedef_array_elem_width(&mut self, dt: &DataType) -> Option<u32> {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            span,
+        } = dt
+        else {
+            return None;
+        };
+        if dimensions.is_empty() || !type_args.is_empty() || name.has_scope() {
+            return None;
+        }
+        let ctx = self.class_context_stack.last().cloned().flatten()?;
+        self.class_typedef_target_chain(&ctx, &name.name.name)?;
+        let elem = DataType::TypeReference {
+            name: name.clone(),
+            dimensions: Vec::new(),
+            type_args: Vec::new(),
+            span: *span,
+        };
+        self.class_param_sized_width(&elem)
+    }
+
     pub(super) fn class_param_sized_width(&mut self, dt: &DataType) -> Option<u32> {
         // Outside a class (every RTL function call) there is nothing to do.
         if !matches!(self.class_context_stack.last(), Some(Some(_))) {
@@ -383,6 +409,29 @@ impl Simulator {
         // A typedef of the class (`typedef bit [W-1:0] vec_t;`) stands for
         // the type it names, and so does a class typedef of such a typedef
         // (`typedef vec_t word_t;`, §6.18).
+        // §7.4.1: `item_t [1:0] la;` is a packed array of the class typedef:
+        // the typedef's width under this specialization times the elements.
+        if let DataType::TypeReference { dimensions, .. } = dt
+            && !dimensions.is_empty()
+        {
+            let w = self.class_typedef_array_elem_width(dt)?;
+            let ctx = self.class_context_stack.last().cloned().flatten()?;
+            let top = self.class_param_overlay(&ctx);
+            let env = super::elaborate::ParamEnv::Overlay {
+                base: &self.module.parameters,
+                top: &top,
+            };
+            let mut n: u64 = 1;
+            for d in dimensions {
+                let crate::ast::types::PackedDimension::Range { left, right, .. } = d else {
+                    return None;
+                };
+                let l = crate::elaborate::const_eval_i64_with_params_env(left, Some(&env))?;
+                let r = crate::elaborate::const_eval_i64_with_params_env(right, Some(&env))?;
+                n = n.checked_mul(l.abs_diff(r) + 1)?;
+            }
+            return u32::try_from(u64::from(w).checked_mul(n)?).ok();
+        }
         let local;
         let mut declaring_class = self.class_context_stack.last().cloned().flatten()?;
         let is_class_typedef = matches!(dt, DataType::TypeReference { .. });

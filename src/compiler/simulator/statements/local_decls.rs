@@ -945,8 +945,15 @@ impl Simulator {
             // long-standing AST bug behind self-checking TBs whose
             // reference functions silently agreed with equally-broken
             // DUT paths (pixel-conversion battery).
+            // §7.4.1, §8.25: `vec_t [3:0] v;` of a class typedef sized by a
+            // class value parameter has the specialization's element width.
+            let class_ew = if d.dimensions.is_empty() && !plain {
+                self.class_typedef_array_elem_width(data_type)
+            } else {
+                None
+            };
             if d.dimensions.is_empty() && !plain {
-                if let Some(ew) = self.ast_decl_elem_width(data_type) {
+                if let Some(ew) = class_ew.or_else(|| self.ast_decl_elem_width(data_type)) {
                     if ew > 0 && w >= ew && w % ew == 0 {
                         class_metadata!(
                             self.module.packed_signal_elem_widths,
@@ -978,12 +985,15 @@ impl Simulator {
                 // `typedef_one_step`. Without this the element width was
                 // never recorded and `v[i]` degraded to a BIT select.
                 let dt1_local = self.typedef_one_step(data_type);
-                if let Some(elem_w) = super::elaborate::packed_inner_elem_width(
-                    data_type,
-                    &self.module.parameters,
-                    &self.module.typedefs,
-                )
-                .or_else(|| {
+                if let Some(elem_w) = class_ew
+                    .or_else(|| {
+                        super::elaborate::packed_inner_elem_width(
+                            data_type,
+                            &self.module.parameters,
+                            &self.module.typedefs,
+                        )
+                    })
+                    .or_else(|| {
                     super::elaborate::packed_inner_elem_width(
                         &dt1_local,
                         &self.module.parameters,
