@@ -2827,6 +2827,22 @@ impl Simulator {
         if let Some(&iw) = self.module.assoc_index_widths.get(name) {
             return Some(iw);
         }
+        // A per-instance collection routed onto the object's `extra` map
+        // (a struct-member associative member, or an element ROW of a
+        // dynamic-of-assoc member `{h}#st.d[i]`): its key width rides
+        // `ExtraCollection::assoc_index_width` instead of the global
+        // `assoc_index_widths` table.
+        if name.contains('#')
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+            && let Some(&iw) = self
+                .heap
+                .get(handle)
+                .and_then(Option::as_deref)
+                .and_then(|i| i.extra_coll(rel))
+                .and_then(|ec| ec.assoc_index_width.as_ref())
+        {
+            return Some(iw);
+        }
         // A BARE STATIC collection name (`imap`, no `#`) of the CURRENT class
         // context (non-parameterized class, so `spec_static_coll_key` leaves
         // the bare name). Resolve the class via `class_context_stack` and read

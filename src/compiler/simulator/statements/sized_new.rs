@@ -350,6 +350,25 @@ impl Simulator {
             &self.module.typedefs,
             &self.module.typedef_types,
         );
+        // A struct-member owned dynamic-of-assoc row (`{h}#st.d[i]`) stores its
+        // element type per-object (so `dynamic_assoc_decl` re-derivation on
+        // resize works) and its key width on the row's `assoc_index_width`
+        // instead of landing owned keys in `var_decl_types`,
+        // `assoc_index_widths`, or `assoc_key_type_names`.
+        let owned = self
+            .parse_owned_class_rel(name)
+            .map_or(false, |(_, rel)| !rel.ends_with(']') || self.parse_class_extra_assoc_row(name));
+        if owned
+            && let Some((h, rel)) = self.parse_owned_class_rel(name)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(ec) = inst.extra_coll_mut(rel)
+        {
+            ec.elem_dt = Some(dt.clone());
+            if ec.assoc_index_width.is_none() && index.is_some() {
+                ec.assoc_index_width = index;
+            }
+            return;
+        }
         if let Some(index) = index {
             class_metadata!(
                 self.module.assoc_index_widths,
@@ -361,20 +380,6 @@ impl Simulator {
                 self.module.assoc_key_type_names,
                 insert(name.to_string(), key_type)
             );
-        }
-        // A struct-member owned dynamic-of-assoc row (`{h}#st.d[i]`) stores its
-        // element type per-object (so `dynamic_assoc_decl` re-derivation on
-        // resize works) instead of landing an owned key in global `var_decl_types`.
-        let owned = self
-            .parse_owned_class_rel(name)
-            .map_or(false, |(_, rel)| !rel.ends_with(']') || self.parse_class_extra_assoc_row(name));
-        if owned
-            && let Some((h, rel)) = self.parse_owned_class_rel(name)
-            && let Some(inst) = self.heap[h].as_deref_mut()
-            && let Some(ec) = inst.extra_coll_mut(rel)
-        {
-            ec.elem_dt = Some(dt.clone());
-            return;
         }
         class_metadata!(
             self.module.var_decl_types,
