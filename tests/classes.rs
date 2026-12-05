@@ -1622,3 +1622,5 @@ mod static_array_elem_type_fit;
 mod class_param_struct_collections;
 #[path = "classes/class_typedef_nested_struct_layout.rs"]
 mod class_typedef_nested_struct_layout;
+#[path = "classes/class_typedef_packed_array_local.rs"]
+mod class_typedef_packed_array_local;
