@@ -774,6 +774,8 @@ mod compiled_string_member_methods;
 
 #[path = "classes/compiled_coll_elem_store_width.rs"]
 mod compiled_coll_elem_store_width;
+#[path = "classes/formal_shadowing_member_array_element_store.rs"]
+mod formal_shadowing_member_array_element_store;
 #[path = "classes/compiled_ctor_decl_init.rs"]
 mod compiled_ctor_decl_init;
 

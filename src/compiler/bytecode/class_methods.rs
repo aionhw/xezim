@@ -135,7 +135,22 @@ impl<'a> BytecodeCompiler<'a> {
         }
 
         // `this` handle lives in a dedicated register.
-        let this_reg = self.alloc_reg();
+        let this_reg = {
+            let r = self.alloc_reg();
+            // Register 0 is the runtime's BARE / null-receiver sentinel: the
+            // collection-element dispatch arms (`StoreCollElem`/`LoadCollElem`/
+            // `ForeachKeys`) read `handle_reg == 0` as "resolve the member via
+            // `instance_assoc_member` (bare, shadow-guarded)" and never look at
+            // the actual vm_regs[0] value. A real `this` handle must therefore
+            // never live in register 0, or a DOTTED `this.m[i]` / foreach over a
+            // member collection would be misread as a bare (or, when a same-
+            // named formal shadows the member, as a dropped shadow store) —
+            // the compiled UVM `uvm_reg_item::set_value` `this.value[idx]=value`
+            // write vanished exactly this way (issue-1714). Take the next
+            // register so `this` is non-zero; formals follow at this_reg+1.. and
+            // the prologue already lays them out relative to `this_reg`.
+            if r == 0 { self.alloc_reg() } else { r }
+        };
         self.method_this_reg = Some(this_reg);
 
         self.method_class = Some(method_class.to_string());
