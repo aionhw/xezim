@@ -3270,6 +3270,13 @@ pub struct Simulator {
     /// See `class_member_names`.
     #[serde(skip)]
     class_member_names_cell: std::cell::OnceCell<ClassMemberNames>,
+    /// `$bits` operands known to be neither class-typed nor dynamically
+    /// sized (§20.6.2), see `special_bits_operand`: a direct-mapped table of
+    /// (operand expression address, its name's address, its name's length).
+    /// Addresses of the design's own expressions; cleared on a checkpoint
+    /// restore.
+    #[serde(skip)]
+    class_bits_plain: Vec<(usize, usize, usize)>,
     /// See `nonvirtual_target_class`.
     #[allow(clippy::type_complexity)]
     nonvirtual_target_cache: std::cell::RefCell<HashMap<String, HashMap<String, Option<String>>>>,

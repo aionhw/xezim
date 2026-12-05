@@ -5426,6 +5426,7 @@ impl Simulator {
             pending_struct_coll_wb: Vec::new(),
             pending_ret_struct: None,
             class_member_names_cell: std::cell::OnceCell::new(),
+            class_bits_plain: vec![(0, 0, 0); super::class_stream_bits::PLAIN_BITS_SLOTS],
             method_def_cache: std::cell::RefCell::new(HashMap::default()),
             string_keyed_member_cache: std::cell::RefCell::new(HashMap::default()),
             nonvirtual_target_cache: std::cell::RefCell::new(HashMap::default()),

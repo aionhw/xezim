@@ -1070,6 +1070,7 @@ impl Simulator {
         self.task_decl_cache.clear();
         self.class_method_cache.borrow_mut().clear();
         self.class_prop_struct_cache.borrow_mut().clear();
+        self.class_bits_plain = vec![(0, 0, 0); super::class_stream_bits::PLAIN_BITS_SLOTS];
         self.class_packed_layout_cache.borrow_mut().clear();
         self.class_value_param_names.borrow_mut().clear();
         self.decl_type_memo.clear();

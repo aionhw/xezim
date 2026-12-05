@@ -13,6 +13,9 @@
 
 use super::*;
 
+/// Slots of `Simulator::class_bits_plain` (a power of two).
+pub(super) const PLAIN_BITS_SLOTS: usize = 1024;
+
 impl Simulator {
     /// The class (and specialization signature) a type name denotes: a class
     /// name, a `Base#(args)` text, a typedef of either, or a type parameter
@@ -58,10 +61,46 @@ impl Simulator {
                 .is_some()
     }
 
+    /// §20.6.2: `$bits` of a class-typed operand or of an associative array
+    /// or collection of collections, or `None` for any other operand, which
+    /// keeps the general `$bits` path. `stable` says `arg` is the design's own
+    /// expression, not a temporary: an operand found to be neither, from its
+    /// declaration alone, is then kept by its address and not examined again.
+    pub(super) fn special_bits_operand(&mut self, arg: &Expression, stable: bool) -> Option<u64> {
+        let key = arg as *const Expression as usize;
+        let ExprKind::Ident(hier) = &arg.kind else {
+            return self
+                .class_bits_operand(arg, &mut false)
+                .or_else(|| self.dyn_aggregate_bits(arg));
+        };
+        let seg = hier.path.first()?;
+        let entry = (key, seg.name.name.as_ptr() as usize, seg.name.name.len());
+        let slot = (key >> 4) & (PLAIN_BITS_SLOTS - 1);
+        if stable && self.class_bits_plain.get(slot) == Some(&entry) {
+            return None;
+        }
+        let mut plain = false;
+        if let Some(bits) = self.class_bits_operand(arg, &mut plain) {
+            return Some(bits);
+        }
+        if let Some(bits) = self.dyn_aggregate_bits(arg) {
+            return Some(bits);
+        }
+        if stable
+            && plain
+            && let Some(s) = self.class_bits_plain.get_mut(slot)
+        {
+            *s = entry;
+        }
+        None
+    }
+
     /// §20.6.2: `$bits` of a class-typed operand, or `None` when `arg` is
-    /// not class-typed. See the module documentation.
-    pub(super) fn class_bits_operand(&mut self, arg: &Expression) -> Option<u64> {
+    /// not class-typed. See the module documentation. `plain` is set when the
+    /// operand's declaration alone shows it is no class handle.
+    pub(super) fn class_bits_operand(&mut self, arg: &Expression, plain: &mut bool) -> Option<u64> {
         if self.module.classes.is_empty() {
+            *plain = true;
             return None;
         }
         // The common operand, a bare property of `this` or a module variable,
@@ -78,9 +117,13 @@ impl Simulator {
                 && let Some(this) = self.this_stack.last().copied().flatten()
                 && let Some(cd) = self.class_prop_declarer(this, n)
             {
-                if cd.properties.get(n).is_none_or(|s| s.type_name.is_none())
-                    || self.prop_handle_class(this, n).is_none()
-                {
+                let type_name = cd.properties.get(n).and_then(|s| s.type_name.clone());
+                if type_name.is_none() || self.prop_handle_class(this, n).is_none() {
+                    // Plain, or a type name that is no class and no class
+                    // parameter: the answer holds for every evaluation.
+                    *plain = type_name
+                        .as_ref()
+                        .is_none_or(|t| !cd.type_param_names.iter().any(|p| p == t.as_str()));
                     return None;
                 }
                 let handle = self.eval_handle_expr(arg).or_else(|| {
@@ -97,6 +140,7 @@ impl Simulator {
                     .get(self.resolve_hier_name(hier).as_ref())
                 && !self.signal_type_names.contains_key(id)
             {
+                *plain = true;
                 return None;
             }
         }
