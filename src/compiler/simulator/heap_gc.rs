@@ -819,7 +819,7 @@ impl Simulator {
             if let (Some(layout), Some(colls)) =
                 (object.layout.as_deref(), object.collections.as_deref())
             {
-                for (slot, coll) in colls.iter().enumerate() {
+                for (slot, coll) in colls.slots.iter().enumerate() {
                     match coll {
                         ObjectCollection::Empty => {}
                         ObjectCollection::Assoc(table) => {
@@ -837,6 +837,34 @@ impl Simulator {
                         ObjectCollection::Fixed { elems, .. } => {
                             if !elems.is_empty() {
                                 let name = format!("{handle}#{}", layout.coll_slots[slot].name);
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                    }
+                }
+            }
+            // Struct/aggregate-nested collections live per-object in `extra`;
+            // a shell instance (layout None) can still hold them, and their
+            // keys must be traced so a nested class handle survives GC.
+            if let Some(colls) = object.collections.as_deref() {
+                for (rel, ec) in &colls.extra {
+                    match &ec.data {
+                        ObjectCollection::Empty => {}
+                        ObjectCollection::Assoc(table) => {
+                            if !table.entries.is_empty() || table.evaluated_default.is_some() {
+                                let name = format!("{handle}#{rel}");
+                                self.trace_assoc_table_with_meta(&mut trace, &name, table, Some(ec))?;
+                            }
+                        }
+                        ObjectCollection::Seq(elems) => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{rel}");
+                                self.trace_named_storage(&mut trace, &name, elems.iter())?;
+                            }
+                        }
+                        ObjectCollection::Fixed { elems, .. } => {
+                            if !elems.is_empty() {
+                                let name = format!("{handle}#{rel}");
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
                         }
@@ -1021,6 +1049,19 @@ impl Simulator {
         name: &str,
         table: &super::assoc_store::AssocTable,
     ) -> Result<(), TraceError> {
+        self.trace_assoc_table_with_meta(trace, name, table, None)
+    }
+
+    /// Like [`trace_assoc_table`], but for a per-object struct/aggregate-nested
+    /// associative collection whose string-key / class-key metadata lives on
+    /// the instance's `extra` map instead of the global module tables.
+    fn trace_assoc_table_with_meta(
+        &self,
+        trace: &mut HandleTrace,
+        name: &str,
+        table: &super::assoc_store::AssocTable,
+        extra: Option<&super::class_state::ExtraCollection>,
+    ) -> Result<(), TraceError> {
         self.trace_storage_name(trace, name);
         let trace_vals = if let Some(owner) = self.live_storage_owner(name) {
             !self.class_property_has_no_handles(owner, name.split_once('#').unwrap().1)
@@ -1033,30 +1074,50 @@ impl Simulator {
         let dim = self
             .coll_shape_at(name)
             .and_then(|(shape, depth)| shape.dims.get(depth));
-        let scalar_key = match dim {
-            Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
-            Some(_) => true,
-            None => match self.assoc_string_keyed_opt(name) {
-                Some(string_keyed) => {
-                    string_keyed
-                        || self.live_storage_owner(name).is_none()
-                            && !name.contains("::")
-                            && self.module.assoc_index_widths.contains_key(name)
-                            && !self.module.assoc_key_type_names.contains_key(name)
-                }
-                None => false,
-            },
+        let scalar_key = if let Some(ec) = extra {
+            let Some(kind) = &ec.kind else { return Ok(()) };
+            if !matches!(kind, super::class_state::StructCollKind::Assoc) {
+                return Ok(());
+            }
+            // Mirrors the module path: integer/string-keyed assocs do not
+            // trace their keys; typed (class) keys do.
+            if ec.string_key {
+                true
+            } else if ec.key_is_class {
+                false
+            } else {
+                true
+            }
+        } else {
+            match dim {
+                Some(Dim::Assoc(KeyKind::Unknown | KeyKind::Typed(_))) => false,
+                Some(_) => true,
+                None => match self.assoc_string_keyed_opt(name) {
+                    Some(string_keyed) => {
+                        string_keyed
+                            || self.live_storage_owner(name).is_none()
+                                && !name.contains("::")
+                                && self.module.assoc_index_widths.contains_key(name)
+                                && !self.module.assoc_key_type_names.contains_key(name)
+                    }
+                    None => false,
+                },
+            }
         };
         let trace_keys = if scalar_key {
             false
         } else {
-            let named_type = match dim {
-                Some(Dim::Assoc(KeyKind::Typed(tn))) => Some(tn.as_str()),
-                _ => None,
-            };
-            match self.trace_known_class_key(name, named_type) {
-                Some(is_class) => is_class,
-                None => self.assoc_key_is_class(name),
+            if let Some(ec) = extra {
+                ec.key_is_class
+            } else {
+                let named_type = match dim {
+                    Some(Dim::Assoc(KeyKind::Typed(tn))) => Some(tn.as_str()),
+                    _ => None,
+                };
+                match self.trace_known_class_key(name, named_type) {
+                    Some(is_class) => is_class,
+                    None => self.assoc_key_is_class(name),
+                }
             }
         };
         for (k, entry) in &table.entries {

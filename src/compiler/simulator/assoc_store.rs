@@ -795,6 +795,38 @@ impl Simulator {
         Some((handle, slot))
     }
 
+    /// Resolve `<handle>#<rel_path>` to `(handle, rel_path)` where `rel_path`
+    /// is a struct/aggregate-nested collection stored in the instance's
+    /// per-object `extra` map (e.g. `st.a`, `st.in.q`, `aa[k].q`). Fast exit
+    /// for designs with no nested collections or no `#`.
+    #[inline]
+    pub(super) fn parse_class_extra_coll<'a>(&self, name: &'a str) -> Option<(usize, &'a str)> {
+        if !self.has_extra_class_colls || !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let (h_str, rel) = name.split_once('#')?;
+        let handle = h_str.parse::<usize>().ok()?;
+        let inst = self.heap.get(handle)?.as_deref()?;
+        inst.extra_coll(rel).is_some().then_some((handle, rel))
+    }
+
+    /// Resolve `<handle>#<rel_path>[<idx>]` to `(handle, rel_path, idx)` for
+    /// an element of a struct/aggregate-nested sequence or fixed collection.
+    #[inline]
+    pub(super) fn parse_class_extra_elem<'a>(&self, name: &'a str) -> Option<(usize, &'a str, i64)> {
+        if !self.has_extra_class_colls || !name.ends_with(']') || !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let open = name.rfind('[')?;
+        let idx_str = &name[open + 1..name.len() - 1];
+        if idx_str.is_empty() || !idx_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let idx = idx_str.parse::<i64>().ok()?;
+        let (handle, rel) = self.parse_class_extra_coll(&name[..open])?;
+        Some((handle, rel, idx))
+    }
+
     /// Parse a top-level slotted class associative array `<handle>#<member>`
     /// into `(handle, coll_slot, is_string_key)`.
     #[inline]
@@ -819,10 +851,17 @@ impl Simulator {
     pub(super) fn has_assoc_entry(&self, name: &str) -> bool {
         self.module.associative_arrays.contains_key(name)
             || self.slotted_assoc_info(name).is_some()
+            || self.parse_class_extra_coll(name).is_some_and(|(h, rel)| {
+                matches!(
+                    self.heap[h].as_deref().and_then(|i| i.extra_coll(rel)).map(|e| (&e.kind, &e.data)),
+                    Some((Some(StructCollKind::Assoc), _)) | Some((_, ObjectCollection::Assoc(_)))
+                )
+            })
     }
 
     /// Drop-in replacement for `self.module.associative_arrays.get(name).copied()`
-    /// that also recognizes slotted per-object class associative arrays.
+    /// that also recognizes slotted per-object class associative arrays and
+    /// struct/aggregate-nested associative members.
     #[inline]
     pub(super) fn assoc_string_keyed_opt(&self, name: &str) -> Option<bool> {
         self.module
@@ -830,6 +869,13 @@ impl Simulator {
             .get(name)
             .copied()
             .or_else(|| self.slotted_assoc_info(name))
+            .or_else(|| {
+                self.parse_class_extra_coll(name).and_then(|(h, rel)| {
+                    let ec = self.heap[h].as_deref()?.extra_coll(rel)?;
+                    matches!(ec.kind, Some(StructCollKind::Assoc))
+                        .then_some(ec.string_key)
+                })
+            })
     }
 
     /// Whether any associative array exists in the simulation (module/local or
@@ -839,19 +885,28 @@ impl Simulator {
     pub(super) fn has_any_assoc_arrays(&self) -> bool {
         !self.module.associative_arrays.is_empty()
             || !self.class_member_names().assoc_props.is_empty()
+            || self.has_extra_class_colls
     }
 
     /// Whether any `AssocTable` may exist (in `self.assoc_tables` or in a
     /// `ClassInstance::collections` slot).
     #[inline]
     pub(super) fn has_any_assoc_tables(&self) -> bool {
-        !self.assoc_tables.is_empty() || !self.class_member_names().assoc_props.is_empty()
+        !self.assoc_tables.is_empty()
+            || !self.class_member_names().assoc_props.is_empty()
+            || self.has_extra_class_colls
     }
 
     #[inline]
     pub(super) fn assoc_table(&self, name: &str) -> Option<&AssocTable> {
         if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
             return self.heap[h].as_deref()?.assoc_coll(slot);
+        }
+        if let Some((h, rel)) = self.parse_class_extra_coll(name) {
+            return match &self.heap[h].as_deref()?.extra_coll(rel)?.data {
+                ObjectCollection::Assoc(t) => Some(t),
+                _ => None,
+            };
         }
         self.assoc_tables.get(name)
     }
@@ -860,6 +915,12 @@ impl Simulator {
     pub(super) fn assoc_table_mut(&mut self, name: &str) -> Option<&mut AssocTable> {
         if let Some((h, slot, _)) = self.parse_class_assoc_slot(name) {
             return self.heap[h].as_deref_mut()?.assoc_coll_mut(slot);
+        }
+        if let Some((h, rel)) = self.parse_class_extra_coll(name) {
+            return match &mut self.heap[h].as_deref_mut()?.extra_coll_mut(rel)?.data {
+                ObjectCollection::Assoc(t) => Some(t),
+                _ => None,
+            };
         }
         self.assoc_tables.get_mut(name)
     }
@@ -872,6 +933,20 @@ impl Simulator {
                 .expect("live handle")
                 .assoc_coll_or_default(slot);
         }
+        if let Some((h, rel)) = self.parse_class_extra_coll(name) {
+            let rel = rel.to_string();
+            let ec = self.heap[h]
+                .as_deref_mut()
+                .expect("live handle")
+                .extra_collection_mut_or_insert(&rel);
+            if !matches!(ec.data, ObjectCollection::Assoc(_)) {
+                ec.data = ObjectCollection::Assoc(Box::default());
+            }
+            return match &mut ec.data {
+                ObjectCollection::Assoc(t) => t,
+                _ => unreachable!(),
+            };
+        }
         class_metadata!(self.assoc_tables, entry(name.to_string())).or_default()
     }
 
@@ -880,6 +955,14 @@ impl Simulator {
         if let Some((h, slot, _)) = self.parse_class_assoc_slot(&name) {
             if let Some(inst) = self.heap[h].as_deref_mut() {
                 inst.set_assoc_coll(slot, table);
+            }
+            return;
+        }
+        if let Some((h, rel)) = self.parse_class_extra_coll(&name) {
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                let rel = rel.to_string();
+                inst.extra_collection_mut_or_insert(&rel).data =
+                    ObjectCollection::Assoc(Box::new(table));
             }
             return;
         }

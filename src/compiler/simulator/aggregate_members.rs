@@ -4582,7 +4582,43 @@ impl Simulator {
             Some(&self.module.typedefs),
         )
         .max(1);
+        // An owned `{h}#...` associative struct member is registered per-object
+        // (see `register_coll_name`); its remaining metadata was already
+        // captured on the `ExtraCollection`, so skip the global module-
+        // metadata tail writes for it below.
+        let extra_routed = kind == StructCollKind::Assoc
+            && self.is_struct_coll_owned_path(name);
         self.register_coll_name(name, kind, elem_w, string_key);
+        if extra_routed {
+            // §8.7/§7.8: a `[ClassKey]` member keys entries by class handles;
+            // GC must trace those keys so a key referenced only inside a live
+            // struct collection is retained.
+            if let Some((handle, rel)) = self.parse_owned_class_rel(name)
+                && let Some((_, dims, depth)) = self.struct_member_path_decl(name)
+                && let Some(crate::ast::types::UnpackedDimension::Associative { data_type, .. }) =
+                    dims.get(depth)
+                && let Some(kt) = data_type.as_deref()
+            {
+                let tyname = match kt {
+                    crate::ast::types::DataType::TypeReference { name, .. } => {
+                        if let Some(s) = name.scopes.last() {
+                            Some(s.name.name.as_str())
+                        } else {
+                            Some(name.name.name.as_str())
+                        }
+                    }
+                    _ => None,
+                };
+                let is_class = tyname.is_some_and(|t| self.module.classes.contains_key(t));
+                if is_class
+                    && let Some(inst) = self.heap[handle].as_deref_mut()
+                    && let Some(ec) = inst.extra_coll_mut(rel)
+                {
+                    ec.key_is_class = true;
+                }
+            }
+            return true;
+        }
         if let Some((_, dims, depth)) = self.struct_member_path_decl(name) {
             match dims.get(depth) {
                 Some(crate::ast::types::UnpackedDimension::Queue {
@@ -4983,6 +5019,38 @@ impl Simulator {
         }
     }
 
+    /// Split an owned class-relative collection name `<handle>#<rel>` into
+    /// `(handle, rel)` when `handle` is a live class instance. `None` for
+    /// module/local/type-scoped names or non-existent handles so the
+    /// [`register_coll_name`] Assoc fast path never allocates.
+    fn parse_owned_class_rel<'a>(&self, name: &'a str) -> Option<(usize, &'a str)> {
+        let (h_str, rel) = name.split_once('#')?;
+        let handle = h_str.parse::<usize>().ok()?;
+        self.heap
+            .get(handle)
+            .and_then(Option::as_ref)
+            .is_some()
+            .then_some((handle, rel))
+    }
+
+    /// True when `name` is a header-class-owned `{h}#<rel>` path for a
+    /// *collection* (not one of its element rows) — i.e. the collection is
+    /// eligible for per-object `extra` storage. Element rows (`a[0]`,
+    /// `st.a[0]`) end in `]` and stay in the global tables so dynamic
+    /// resize/delete can find them.
+    fn is_struct_coll_owned_path(&self, name: &str) -> bool {
+        self.parse_owned_class_rel(name)
+            .is_some_and(|(_, rel)| !rel.ends_with(']'))
+    }
+
+    /// Get-or-create the per-object `extra` collection for `(handle, rel)`.
+    fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
+        self.heap[handle]
+            .as_deref_mut()
+            .expect("live class handle")
+            .extra_collection_mut_or_insert(rel)
+    }
+
     /// Put the collection `name` on the §7.8 collection registries, mirroring
     /// what a directly-declared collection gets: element cells at
     /// `<name>[k]`, the size shadow at `<name>.size`, queue append-on-write
@@ -4995,6 +5063,26 @@ impl Simulator {
         elem_w: u32,
         string_key: bool,
     ) {
+        // A struct/aggregate-nested ASSOCIATIVE collection (`{h}#st.a`, a
+        // `{h}#`-owned name) is stored per-object in the instance's `extra`
+        // map, so its metadata and values die with the object instead of
+        // landing an owned `{h}#...` key in the global metadata tables. Queue
+        // and dynamic struct members stay on the global path for now because
+        // their element cells and `.size` still flow through the `signals`
+        // and bounds tables (sequenced in a later step).
+        if kind == StructCollKind::Assoc
+            && let Some((handle, rel)) = self.parse_owned_class_rel(name)
+            && !rel.ends_with(']')
+        {
+            let ec = self.extract_extra_coll(handle, rel);
+            ec.kind = Some(StructCollKind::Assoc);
+            if ec.elem_width == 0 {
+                ec.elem_width = elem_w;
+            }
+            ec.string_key = string_key;
+            self.has_extra_class_colls = true;
+            return;
+        }
         let name = name.to_string();
         let known = match kind {
             StructCollKind::Dynamic => self.has_dynamic_array(&name),

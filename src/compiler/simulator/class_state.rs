@@ -404,6 +404,35 @@ pub(super) enum ObjectCollection {
     },
 }
 
+/// Metadata for one collection nested at a struct/aggregate path (or an
+/// unslotted top-level collection) inside a class instance, keyed on the
+/// per-instance relative path (e.g. `st.a`, `st.in.q`, `aa[k].q`). The
+/// instance-relative (not `{h}#...`) scoping lets the whole subtree die with
+/// the object instead of polluting the global metadata tables.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ExtraCollection {
+    pub(super) data: ObjectCollection,
+    /// The collection kind of the struct/aggregate member, `None` until
+    /// registered (mirrors `register_coll_name`).
+    pub(super) kind: Option<StructCollKind>,
+    /// Element width in bits (mirrors `module.assoc_elem_widths` / `module.arrays`).
+    pub(super) elem_width: u32,
+    /// Associative member keyed by string (`[]` vs `[string]` assoc index).
+    pub(super) string_key: bool,
+    /// Associative member keyed by a class type (so GC traces the keys).
+    pub(super) key_is_class: bool,
+}
+
+/// Per-instance collection storage: the dense `u16`-slotted top-level members
+/// plus any struct/aggregate-nested collections. Splitting the fast slotted
+/// path from the sparse extra map keeps `new()` free and slotted access a
+/// single deref.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassCollections {
+    pub(super) slots: Vec<ObjectCollection>,
+    pub(super) extra: std::collections::HashMap<String, ExtraCollection>,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassInstance {
     pub(super) class_name: ClassName,
@@ -421,11 +450,12 @@ pub(super) struct ClassInstance {
     /// `properties`. Serialized directly in checkpoints; `layout` is reattached
     /// on restore.
     pub(super) fields: Box<[Value]>,
-    /// Lazily allocated per-object storage for slotted collection members
-    /// (`ClassLayout::coll_slots`). Thin 8-byte pointer keeps `ClassInstance`
-    /// within a single 64-byte cache line and costs zero heap allocations on
-    /// `new()` until a collection is written.
-    pub(super) collections: Option<Box<Vec<ObjectCollection>>>,
+    /// Lazily allocated per-object storage for collection members
+    /// (`ClassLayout::coll_slots` slotted members plus struct/aggregate-nested
+    /// collections). Thin 8-byte pointer keeps `ClassInstance` within a single
+    /// 64-byte cache line and costs zero heap allocations on `new()` until a
+    /// collection is written.
+    pub(super) collections: Option<Box<ClassCollections>>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -847,7 +877,7 @@ pub(super) struct PropSnapshot {
     class: Option<Rc<ClassLayout>>,
     fields: Box<[Value]>,
     properties: Option<Box<PropMap>>,
-    collections: Option<Box<Vec<ObjectCollection>>>,
+    collections: Option<Box<ClassCollections>>,
 }
 
 impl ClassInstance {
@@ -883,12 +913,12 @@ impl ClassInstance {
 
     #[inline]
     pub(super) fn coll_at(&self, slot: u16) -> Option<&ObjectCollection> {
-        self.collections.as_deref()?.get(slot as usize)
+        self.collections.as_deref()?.slots.get(slot as usize)
     }
 
     #[inline]
     pub(super) fn coll_at_mut(&mut self, slot: u16) -> Option<&mut ObjectCollection> {
-        self.collections.as_deref_mut()?.get_mut(slot as usize)
+        self.collections.as_deref_mut()?.slots.get_mut(slot as usize)
     }
 
     #[inline]
@@ -899,11 +929,39 @@ impl ClassInstance {
             .map_or(slot as usize + 1, |l| l.coll_slots.len().max(slot as usize + 1));
         let colls = self
             .collections
-            .get_or_insert_with(|| Box::new(vec![ObjectCollection::Empty; n]));
-        if colls.len() < n {
-            colls.resize_with(n, Default::default);
+            .get_or_insert_with(|| Box::new(ClassCollections::default()));
+        if colls.slots.len() < n {
+            colls.slots.resize_with(n, Default::default);
         }
-        &mut colls[slot as usize]
+        &mut colls.slots[slot as usize]
+    }
+
+    #[inline]
+    pub(super) fn extra_coll(&self, rel: &str) -> Option<&ExtraCollection> {
+        self.collections.as_deref()?.extra.get(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_coll_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
+        self.collections.as_deref_mut()?.extra.get_mut(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
+        self.collections
+            .get_or_insert_with(|| Box::new(ClassCollections::default()))
+            .extra
+            .entry(rel.to_string())
+            .or_default()
+    }
+
+    #[inline]
+    pub(super) fn extra_colls(&self) -> &std::collections::HashMap<String, ExtraCollection> {
+        static EMPTY: std::sync::OnceLock<std::collections::HashMap<String, ExtraCollection>> =
+            std::sync::OnceLock::new();
+        self.collections
+            .as_ref()
+            .map_or(EMPTY.get_or_init(std::collections::HashMap::new), |c| &c.extra)
     }
 
     #[inline]
@@ -1510,7 +1568,7 @@ pub(super) enum PackedHop {
 /// carries an unsized `[]`, queue `[$]` or associative `[k]` dimension.
 /// (Distinct from the rand-collection [`CollKind`]: this one separates the
 /// queue and dynamic registrations.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum StructCollKind {
     Dynamic,
     Queue,
