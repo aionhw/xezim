@@ -235,7 +235,11 @@ thread_local! {}
 // same-named module or compilation-unit variable. §20.6.2, §11.4.14.1: `$bits` of a class-typed
 // variable or a dynamically sized aggregate, and a stream of a class handle or of an
 // associative array or collection of collections, are left to the run time.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3198;
+// §6.12, §6.16, §6.16.3, §7.2, §8.25 (#1810, #1824, #1829): whole-struct array element copies
+// decline to the interpreter; type-parameter locals/formals bound to string/real keep their bound
+// type; character selects on string class properties emit GetC at 8 bits and string-collection
+// elements decline to the interpreter.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3199;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
