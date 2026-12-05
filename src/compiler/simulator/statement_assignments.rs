@@ -3987,6 +3987,10 @@ impl Simulator {
             exprs,
         } = &lvalue.kind
         {
+            // §11.4.14.1, §11.4.14.3: a class handle target unpacks into its
+            // object's members; a null one takes nothing.
+            let expanded = self.expand_class_stream_operands(exprs);
+            let exprs = expanded.as_ref().unwrap_or(exprs);
             // Gather RHS bits: if it's a dynamic array/queue of a packed
             // element type, concatenate elements with index 0 at the MSB.
             let rhs_val = if let ExprKind::Ident(rhier) = &rvalue.kind {

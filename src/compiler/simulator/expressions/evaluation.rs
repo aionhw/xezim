@@ -2798,6 +2798,9 @@ impl Simulator {
                 slice_size,
                 exprs,
             } => {
+                // §11.4.14.1: a class handle streams its object's members.
+                let expanded = self.expand_class_stream_operands(exprs);
+                let exprs = expanded.as_ref().unwrap_or(exprs);
                 // Concat in source order: MSB = first expr. Build by concatenating from LSB (last expr).
                 let mut concat = Value::zero(0);
                 for p in exprs.iter().rev() {

@@ -2198,6 +2198,15 @@ impl<'a> BytecodeCompiler<'a> {
                         inner = i;
                     }
                     let w = match &inner.kind {
+                        // §11.4.14.1: a class handle streams its object's
+                        // members, which only the run time knows.
+                        ExprKind::Ident(h)
+                            if h.path.len() == 1
+                                && h.path[0].selects.is_empty()
+                                && self.decl_names_class(&h.path[0].name.name) =>
+                        {
+                            0
+                        }
                         // A whole signal: the signal table is authoritative.
                         ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => self
                             .lookup_signal_id(h)

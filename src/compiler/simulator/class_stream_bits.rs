@@ -204,6 +204,23 @@ impl Simulator {
     /// Whether a variable or property operand is declared with a class type.
     /// A property's type is read from the class that declares it.
     fn operand_is_class_handle(&mut self, arg: &Expression) -> bool {
+        // A design variable declared without a type name is no handle.
+        if let ExprKind::Ident(h) = &arg.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && self.this_stack.last().copied().flatten().is_none()
+            && !self
+                .local_stack
+                .last()
+                .is_some_and(|l| l.contains_key(h.path[0].name.name.as_str()))
+            && let Some(id) = self
+                .signal_name_to_id
+                .get(self.resolve_hier_name(h).as_ref())
+            && !self.signal_type_names.contains_key(id)
+        {
+            return false;
+        }
         let prop = match &arg.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let n = &h.path[0].name.name;
@@ -430,7 +447,7 @@ impl Simulator {
 
     /// `$bits` of the object `handle` that `expr` reads: the bit-stream size
     /// of its data members, base class first (§11.4.14.1); 0 for null, and
-    /// 0 for an object already counted (a cycle, whose stream the LRM leaves
+    /// 0 for an object met again inside its own stream (a cycle, which the LRM leaves
     /// undefined). Each member is sized as `$bits(expr.member)` is, so a
     /// string, queue or dynamic array counts its current contents.
     fn object_stream_bits(
@@ -480,6 +497,121 @@ impl Simulator {
                 total = total.saturating_add(bits);
             }
         }
+        seen.pop();
         total
+    }
+
+    /// §11.4.14.1: the operands of a stream with each class handle replaced
+    /// by the data members of its object, base class members first and in
+    /// declaration order (a member that is itself a handle is replaced the
+    /// same way); a null handle streams nothing, and an object met again
+    /// inside its own stream (a cycle, whose result the LRM leaves undefined)
+    /// streams nothing there. `None` when no operand is a class handle.
+    pub(super) fn expand_class_stream_operands(
+        &mut self,
+        exprs: &[Expression],
+    ) -> Option<Vec<Expression>> {
+        if self.module.classes.is_empty() {
+            return None;
+        }
+        if !exprs.iter().any(|e| self.stream_operand_is_handle(e)) {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut seen = Vec::new();
+        for e in exprs {
+            self.push_stream_operand(e, &mut out, &mut seen, 0);
+        }
+        Some(out)
+    }
+
+    /// Whether stream operand `e` is a class handle. A bare property or
+    /// design variable declared without a type name never is; that answer is
+    /// kept by the operand's address (tagged apart from the `$bits` answers)
+    /// so a stream evaluated again does not look again.
+    fn stream_operand_is_handle(&mut self, e: &Expression) -> bool {
+        const STREAM_TAG: usize = 1 << (usize::BITS - 1);
+        match &e.kind {
+            ExprKind::This => true,
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let key = e as *const Expression as usize;
+                let n = h.path[0].name.name.as_str();
+                let entry = (key, n.as_ptr() as usize, n.len() | STREAM_TAG);
+                let slot = (key >> 4) & (PLAIN_BITS_SLOTS - 1);
+                if self.class_bits_plain.get(slot) == Some(&entry) {
+                    return false;
+                }
+                if self.operand_is_class_handle(e) {
+                    return true;
+                }
+                let local = self.local_stack.iter().any(|l| l.contains_key(n));
+                let untyped = !local
+                    && match self.this_stack.last().copied().flatten() {
+                        Some(this) => self.class_prop_declarer(this, n).is_some_and(|cd| {
+                            cd.properties.get(n).is_some_and(|s| s.type_name.is_none())
+                        }),
+                        None => self
+                            .signal_name_to_id
+                            .get(self.resolve_hier_name(h).as_ref())
+                            .is_some_and(|id| !self.signal_type_names.contains_key(id)),
+                    };
+                if untyped && let Some(s) = self.class_bits_plain.get_mut(slot) {
+                    *s = entry;
+                }
+                false
+            }
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self.operand_is_class_handle(e),
+            _ => false,
+        }
+    }
+
+    fn push_stream_operand(
+        &mut self,
+        e: &Expression,
+        out: &mut Vec<Expression>,
+        seen: &mut Vec<usize>,
+        depth: usize,
+    ) {
+        let handle_typed = match &e.kind {
+            ExprKind::This => true,
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self.operand_is_class_handle(e),
+            _ => false,
+        };
+        if !handle_typed {
+            out.push(e.clone());
+            return;
+        }
+        let handle = self.eval_handle_expr(e).or_else(|| {
+            self.eval_expr(e)
+                .to_u64()
+                .and_then(|h| usize::try_from(h).ok())
+        });
+        let Some(handle) = handle.filter(|&h| h != 0) else {
+            return;
+        };
+        if seen.contains(&handle) || depth >= 64 {
+            return;
+        }
+        let Some(cls) = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_ref())
+            .map(|i| i.class_name.clone())
+        else {
+            return;
+        };
+        seen.push(handle);
+        for cd in self.class_chain_base_first(&cls) {
+            for p in Self::streamed_members(&cd) {
+                if cd.virtual_iface_properties.contains_key(p.as_str()) {
+                    continue;
+                }
+                let member = Self::member_of_expr(e, p);
+                self.push_stream_operand(&member, out, seen, depth + 1);
+            }
+        }
+        seen.pop();
     }
 }
