@@ -3520,9 +3520,20 @@ impl Simulator {
                         for k in stale {
                             self.sig_remove(&k);
                         }
-                        class_metadata!(self.module.dynamic_arrays, insert(lname.to_string()));
-                        class_metadata!(self.module.arrays, entry(lname.to_string()))
-                            .or_insert((0, 63, w));
+                        // A per-object-routed class property (already on the
+                        // instance's `extra` map) resolves its element width
+                        // via `array_bounds_opt`; don't re-insert its owned
+                        // name into the global tables.
+                        if !self.has_dynamic_array(&*lname) {
+                            class_metadata!(
+                                self.module.dynamic_arrays,
+                                insert(lname.to_string())
+                            );
+                        }
+                        if !self.has_array_entry(&*lname) {
+                            class_metadata!(self.module.arrays, entry(lname.to_string()))
+                                .or_insert((0, 63, w));
+                        }
                         // A STRUCT-element array keeps each member in its
                         // own leaf signal (`arr[i].path`); registering a
                         // packed container instead made every later

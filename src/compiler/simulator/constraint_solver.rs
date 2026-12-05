@@ -4385,6 +4385,18 @@ impl Simulator {
                 let scoped = format!("{}#{}", handle, prop);
                 if let Some(e) = self.module.arrays.get_mut(&scoped) {
                     e.2 = w;
+                } else if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                    && let Some(ec) = inst.extra_coll_mut(prop)
+                    && matches!(
+                        ec.kind,
+                        Some(super::class_state::StructCollKind::Queue)
+                            | Some(super::class_state::StructCollKind::Dynamic)
+                    )
+                {
+                    // §8.25: a value-parameter-sized element width recovers
+                    // after `heap.place`; reflect it on the routed `extra`
+                    // collection.
+                    ec.elem_width = w;
                 }
             }
         }

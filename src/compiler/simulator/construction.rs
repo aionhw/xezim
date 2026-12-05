@@ -240,6 +240,24 @@ impl Simulator {
                             CollSlotKind::Queue { .. } | CollSlotKind::DynArray { .. }
                         )
                     })
+                    // Per-object `extra`-routed plain 1-D property (see
+                    // `class_prop_extra_seq_1d`): `src_inst.clone()` already
+                    // cloned its `extra` metadata and `VecDeque<Value>` in
+                    // place, so the global owned-table teardown/rebuild below
+                    // is skipped.
+                    || self
+                        .heap
+                        .get(new_handle)
+                        .and_then(|o| o.as_deref())
+                        .and_then(|inst| inst.extra_coll(prop))
+                        .is_some_and(|ec| {
+                            !ec.rows_external
+                                && matches!(
+                                    ec.kind,
+                                    Some(super::class_state::StructCollKind::Queue)
+                                        | Some(super::class_state::StructCollKind::Dynamic)
+                                )
+                        })
                 {
                     // Slotted 1-D sequence: `src_inst.clone()` already cloned
                     // `ObjectCollection::Seq(VecDeque<Value>)` in place.
@@ -3226,6 +3244,108 @@ impl Simulator {
         (!out.is_empty()).then_some(out)
     }
 
+    /// Whether an unslotted class-PROPERTY queue / plain dynamic array
+    /// (`int qq[$:8]`, `typedef int da_t[]; da_t d;`, `bit [W-1:0] q[$]`) is a
+    /// plain 1-D sequence with a scalar/packed-leaf element that can live
+    /// per-object on the instance's `extra` map instead of the global owned
+    /// `{h}#...` metadata tables. Returns `(StructCollKind, is_signed)`.
+    ///
+    /// Mirrors the struct-member admission in `extra_seq_scalar_1d` and the
+    /// slotted-eligible `slottable_1d_seq_meta`: nested collections
+    /// (dynamic-of-assoc, multi-dim shapes), unpacked member-wise struct and
+    /// class-handle elements stay on the global path, as do
+    /// type-parameter-typed elements (their derived element type is not fixed
+    /// until after `new()`'s property loop).
+    fn class_prop_extra_seq_1d(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
+        prop: &str,
+    ) -> Option<(super::class_state::StructCollKind, bool)> {
+        use crate::ast::types::{DataType, UnpackedDimension as UD};
+        // Only a bare (path-free) simple property name; `[`, `.` and `::` names
+        // are nested / M3 / multi-dim and stay global.
+        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
+            return None;
+        }
+        // Leave associative, dynamic-of-assoc and multi-dim-shape collections
+        // on the global tables (M3 routes the dynamic-of-assoc rows).
+        if cdef.assoc_properties.contains_key(prop)
+            || cdef.dynamic_tail_properties.contains_key(prop)
+            || cdef.dynamic_assoc_properties.contains_key(prop)
+            || cdef.prop_coll_shapes.contains_key(prop)
+        {
+            return None;
+        }
+        let kind = if cdef.queue_property_names.contains(prop) {
+            super::class_state::StructCollKind::Queue
+        } else {
+            super::class_state::StructCollKind::Dynamic
+        };
+        let Some(raw_dt) = cdef.property_types.get(prop) else {
+            return None;
+        };
+        let has_type_params = chain.iter().any(|c| !c.type_param_names.is_empty());
+        let is_type_param = |tn: &str| {
+            chain
+                .iter()
+                .any(|c| c.type_param_names.iter().any(|t| t == tn))
+        };
+        // Type-parameter-typed elements are unresolved at `new()` time (their
+        // bindings are fixed later in `instantiate_class_in_scope`); keep them
+        // on the global path.
+        if has_type_params
+            && (matches!(raw_dt, DataType::TypeReference { name, .. }
+                if is_type_param(name.name.name.as_str()))
+                || self
+                    .bind_type_params_in(
+                        raw_dt,
+                        &|name| is_type_param(name).then(|| "int".to_string()),
+                    )
+                    .is_some())
+        {
+            return None;
+        }
+        let decl_dt = self.class_prop_decl_type(cdef, prop).unwrap_or(raw_dt);
+        let end_dt = self.typedef_chain_end(decl_dt);
+        // A typedef that spans unpacked dimensions (`typedef int d2[][4]; d2 m;`)
+        // is only a plain 1-D sequence when it carries exactly one unsized/queue
+        // dimension; anything else keeps its rows global.
+        if let DataType::TypeReference { name, .. } = decl_dt {
+            let tn = name.name.name.as_str();
+            if let Some(dims) = cdef
+                .typedef_unpacked_dims
+                .get(tn)
+                .or_else(|| self.module.typedef_unpacked_dims.get(tn))
+            {
+                let plain_1d = dims.len() == 1
+                    && matches!(
+                        dims[0],
+                        UD::Queue { .. } | UD::Unsized(_)
+                    );
+                if !plain_1d {
+                    return None;
+                }
+            }
+        }
+        // Class handles and unresolved type refs are deferred (their GC trace
+        // would need the global tables); unpacked member-wise structs keep
+        // their rows external.
+        if self.is_class_type(end_dt)
+            || matches!(end_dt, DataType::TypeReference { .. })
+            || matches!(end_dt, DataType::Struct(su) if !su.packed || Self::spreads_member_wise(su))
+        {
+            return None;
+        }
+        let is_signed = cdef.property_types.get(prop).is_some_and(|dt| {
+            matches!(
+                dt,
+                DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+            ) && super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
+        });
+        Some((kind, is_signed))
+    }
+
     pub(super) fn instantiate_class_with_type_args(
         &mut self,
         class_def: &crate::compiler::elaborate::ElaboratedClass,
@@ -3902,18 +4022,37 @@ impl Simulator {
                     width
                 };
                 let scoped = format!("{}#{}", handle, prop);
-                if cdef.property_types.get(prop).is_some_and(|dt| {
-                    matches!(
-                        dt,
-                        DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
-                    ) && super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
-                }) {
-                    class_metadata!(self.signed_class_colls, insert(scoped.clone()));
-                }
-                if cdef.queue_property_names.contains(prop) {
-                    class_metadata!(self.module.queue_vars, insert(scoped.clone()));
-                }
-                class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
+                // The declared queue bound (`[$:N]`), when value-parameterized,
+                // resolves against this specialization's value parameters.
+                let cap_of = |bound: &crate::ast::expr::Expression| {
+                    let mut bindings: HashMap<String, Value> = HashMap::default();
+                    for (name, _) in &cdef.param_defaults {
+                        if let Some(value) = ancestor_value_args
+                            .get(&cdef.name)
+                            .and_then(|args| args.get(name))
+                            .or_else(|| instance.get_unslotted_prop(name))
+                        {
+                            bindings.insert(name.clone(), value.clone());
+                        }
+                    }
+                    let env = super::elaborate::ParamEnv::Overlay {
+                        base: &self.module.parameters,
+                        top: &bindings,
+                    };
+                    super::elaborate::const_eval_i64_with_params_env(bound, Some(&env))
+                        .and_then(Self::bounded_queue_capacity)
+                };
+                let capacity = cdef
+                    .queue_property_bounds
+                    .get(prop)
+                    .and_then(|bound| cap_of(bound))
+                    .or(max);
+                // §7.10: an unslotted plain-1-D class-property queue/dynamic
+                // array is stored per-object on the instance's `extra` map
+                // (mirroring the struct-member routing in `register_coll_name`),
+                // so no owned `{h}#...` global metadata keys are produced and
+                // the collection dies with the object. `ObjectCollection::Empty`
+                // starts length 0 without a `.size` signal or heap allocation.
                 if cdef.dynamic_tail_properties.contains_key(prop) {
                     // The object is not on the heap yet: its value parameters
                     // are read from the instance being built.
@@ -3924,38 +4063,51 @@ impl Simulator {
                         }
                     }
                     self.register_dyn_member_shape(cdef, &overrides, prop, &scoped, width);
+                    class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
+                    if let Some(capacity) = capacity {
+                        class_metadata!(
+                            self.module.queue_max_sizes,
+                            insert(scoped.clone(), capacity)
+                        );
+                    }
+                } else if let Some((kind, is_signed)) =
+                    self.class_prop_extra_seq_1d(cdef, classes_to_init, prop)
+                {
+                    let ec = instance.extra_collection_mut_or_insert(prop);
+                    ec.kind = Some(kind);
+                    ec.elem_width = width;
+                    ec.is_signed = is_signed;
+                    ec.max_size = match kind {
+                        super::class_state::StructCollKind::Queue => capacity,
+                        _ => None,
+                    };
+                    ec.rows_external = false;
+                    self.has_extra_class_colls = true;
                 } else {
+                    if cdef.property_types.get(prop).is_some_and(|dt| {
+                        matches!(
+                            dt,
+                            DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+                        ) && super::elaborate::is_type_signed_resolved(
+                            dt,
+                            &self.module.typedef_types,
+                        )
+                    }) {
+                        class_metadata!(self.signed_class_colls, insert(scoped.clone()));
+                    }
+                    if cdef.queue_property_names.contains(prop) {
+                        class_metadata!(self.module.queue_vars, insert(scoped.clone()));
+                    }
+                    class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
                     class_metadata!(self.module.arrays, insert(scoped.clone(), (0, 63, width)));
+                    if let Some(capacity) = capacity {
+                        class_metadata!(
+                            self.module.queue_max_sizes,
+                            insert(scoped.clone(), capacity)
+                        );
+                    }
+                    self.set_queue_size(&scoped, 0);
                 }
-                let capacity = cdef
-                    .queue_property_bounds
-                    .get(prop)
-                    .and_then(|bound| {
-                        let mut bindings: HashMap<String, Value> = HashMap::default();
-                        for (name, _) in &cdef.param_defaults {
-                            if let Some(value) = ancestor_value_args
-                                .get(&cdef.name)
-                                .and_then(|args| args.get(name))
-                                .or_else(|| instance.get_unslotted_prop(name))
-                            {
-                                bindings.insert(name.clone(), value.clone());
-                            }
-                        }
-                        let env = super::elaborate::ParamEnv::Overlay {
-                            base: &self.module.parameters,
-                            top: &bindings,
-                        };
-                        super::elaborate::const_eval_i64_with_params_env(bound, Some(&env))
-                            .and_then(Self::bounded_queue_capacity)
-                    })
-                    .or(max);
-                if let Some(capacity) = capacity {
-                    class_metadata!(
-                        self.module.queue_max_sizes,
-                        insert(scoped.clone(), capacity)
-                    );
-                }
-                self.set_queue_size(&scoped, 0);
             }
             // Per-instance fixed-size array members (`reg_t gpr[4]`): register
             // the instance-scoped name as a real fixed array and default every

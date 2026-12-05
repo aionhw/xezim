@@ -1607,7 +1607,7 @@ impl Simulator {
 
     /// True when the 1-D struct/aggregate-nested sequence `rel` keeps its
     /// element cells in the global tables (multi-dim / unpacked-struct-element).
-    fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
+    pub(super) fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
         self.heap[handle]
             .as_deref()
             .and_then(|i| i.extra_coll(rel))

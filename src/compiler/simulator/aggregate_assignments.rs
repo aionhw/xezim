@@ -4173,6 +4173,34 @@ impl Simulator {
             }
             return true;
         }
+        // A structurally-identical per-object `extra` sequence (a routed class
+        // or struct scalar 1-D queue/dynamic, `rows_external == false`) has its
+        // cells in the instance's `VecDeque`; shift there directly instead of
+        // falling back to the by-name element moves.
+        if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj)
+            && !self.extra_seq_rows_external(h, rel)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+        {
+            let i = idx as usize;
+            if open {
+                let seq = inst.extra_seq_coll_or_default(rel);
+                let z = Value::zero(elem_width.max(1));
+                if i == 0 {
+                    seq.push_front(z);
+                } else {
+                    seq.insert(i.min(seq.len()), z);
+                }
+            } else if let Some(seq) = inst.extra_seq_coll_mut(rel)
+                && i < seq.len()
+            {
+                if i == 0 {
+                    seq.pop_front();
+                } else {
+                    seq.remove(i);
+                }
+            }
+            return true;
+        }
         let Ok(cells) = self.plain_queue_cells(obj) else {
             return false;
         };

@@ -1286,7 +1286,12 @@ impl Simulator {
             } else {
                 self.resize_coll(&c.scoped, n);
             }
-            class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+            // A per-object-routed class dynamic array (already on the
+            // instance's `extra` map) is not re-registered in the global
+            // table.
+            if !self.has_dynamic_array(&c.scoped) {
+                class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+            }
             if c.nested {
                 for i in 0..n {
                     let row = format!("{}[{}]", c.scoped, i);

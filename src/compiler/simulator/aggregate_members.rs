@@ -5115,7 +5115,7 @@ impl Simulator {
     }
 
     /// Whether the resolved element type is a class handle (not a scalar leaf).
-    fn is_class_type(&self, dt: &crate::ast::types::DataType) -> bool {
+    pub(super) fn is_class_type(&self, dt: &crate::ast::types::DataType) -> bool {
         match dt {
             crate::ast::types::DataType::TypeReference { name, .. } => {
                 // Unspecialized class handle or a `#(T)`-typed class cannot
