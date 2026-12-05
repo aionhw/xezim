@@ -108,3 +108,5 @@ mod sva_idle_sites;
 mod class_spec_caching;
 #[path = "perf/struct_operand_type_probe.rs"]
 mod struct_operand_type_probe;
+#[path = "perf/struct_member_read_copies.rs"]
+mod struct_member_read_copies;
