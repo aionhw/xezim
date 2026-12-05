@@ -1621,6 +1621,18 @@ impl Simulator {
         dt: &DataType,
         params: &P,
     ) -> Option<(DataType, Vec<(i64, i64)>, u32)> {
+        // Only an integral element has a packed layout. Rejected before the
+        // width, the dimension query and the copy below, each of which walks
+        // the whole type: a member read of an unpacked struct element
+        // (`arr[1].m0`) asks here on every execution (§7.2, §7.4).
+        match super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types) {
+            DataType::Struct(su) if su.packed => {}
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_) => {}
+            _ => return None,
+        }
         let width =
             super::elaborate::resolve_type_width_env(dt, Some(params), Some(&self.module.typedefs));
         if width == 0 {
