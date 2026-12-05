@@ -1647,6 +1647,7 @@ impl Simulator {
         let mut dimensions = query.dims;
         let mut element =
             super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types).clone();
+        self.record_type_clone(&element);
         match &mut element {
             DataType::Struct(su) if su.packed => {
                 for d in &su.dimensions {

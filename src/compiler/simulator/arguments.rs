@@ -1209,6 +1209,8 @@ impl Simulator {
         if depth > 8 {
             return;
         }
+        // Every member is listed with an expression of its own.
+        self.record_struct_clone(su);
         let mk_member = |b: &Expression, name: &str| {
             Expression::new(
                 ExprKind::MemberAccess {
@@ -1662,7 +1664,10 @@ impl Simulator {
         dt: &DataType,
     ) -> Option<crate::ast::types::StructUnionType> {
         match self.resolve_dt_ref(dt) {
-            DataType::Struct(su) if Self::spreads_member_wise(su) => Some(su.clone()),
+            DataType::Struct(su) if Self::spreads_member_wise(su) => {
+                self.record_struct_clone(su);
+                Some(su.clone())
+            }
             _ => None,
         }
     }

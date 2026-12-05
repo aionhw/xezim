@@ -3753,7 +3753,11 @@ impl Simulator {
         &self,
         obj_name: &str,
     ) -> Option<crate::ast::types::StructUnionType> {
-        self.queue_elem_struct_cow(obj_name).map(std::borrow::Cow::into_owned)
+        let su = self.queue_elem_struct_cow(obj_name)?;
+        if let std::borrow::Cow::Borrowed(b) = &su {
+            self.record_struct_clone(b);
+        }
+        Some(su.into_owned())
     }
 
     /// [`queue_elem_struct`], borrowed where the declaration holds the type:
