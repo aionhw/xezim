@@ -3075,9 +3075,15 @@ impl Simulator {
             // canonicalizes to.
             let raw_sig: Option<String> = match type_args {
                 Some(ta) if !ta.is_empty() => {
+                    // §8.25 (#1842): an argument computed from the enclosing
+                    // specialization's parameters (`box #(W + 1)` in a
+                    // method of `holder #(2)`) keys by the value it folds to.
                     let frags: Vec<String> = ta
                         .iter()
-                        .filter_map(|e| self.expr_to_spec_fragment(e))
+                        .filter_map(|e| {
+                            self.expr_to_spec_fragment(e)
+                                .or_else(|| self.fold_enclosing_param_expr(e))
+                        })
                         .collect();
                     (frags.len() == ta.len()).then(|| frags.join(","))
                 }
@@ -4005,12 +4011,35 @@ impl Simulator {
         // — `static this_type m_inst; m_inst = new()` inside a static method
         // dispatched on `typedef Common#(int,"alpha") AliasT;` — answer
         // value-parameter lookups in later virtual calls.
-        let active_spec = self.current_spec.as_ref().or(computed_spec.as_ref());
+        //
+        // §8.25 (#1842): for a class with value parameters only, the
+        // specialization computed for THIS `new` is the object's own when
+        // the active one belongs to an unrelated class or the `new` has an
+        // explicit `#(...)` list. A `box #(W + 1)` built in a method of
+        // `holder #(2)` was left without one, and a `box #(7)` built in a
+        // method of `box #(5)` took `box #(5)`, so their methods sized
+        // `W`-dependent types by the other specialization. A type argument
+        // (`C#(T)`) can lose its own `#(...)` in the computed signature, so
+        // a class with type parameters keeps the active one.
+        let c_base = class_name_owned
+            .split('#')
+            .next()
+            .unwrap_or(&class_name_owned);
+        let current_targets = self.current_spec.as_ref().is_some_and(|(b, _)| {
+            active_targets_leaf || b == c_base || self.class_extends(b, c_base)
+        });
+        let explicit_args = type_args.is_some_and(|t| !t.is_empty());
+        let active_spec = if computed_spec.is_some()
+            && (explicit_args || !current_targets)
+            && self
+                .get_class_def(&class_name_owned)
+                .is_some_and(|cd| cd.type_param_names.is_empty())
+        {
+            computed_spec.as_ref()
+        } else {
+            self.current_spec.as_ref().or(computed_spec.as_ref())
+        };
         if let Some((b, sig)) = active_spec {
-            let c_base = class_name_owned
-                .split('#')
-                .next()
-                .unwrap_or(&class_name_owned);
             if active_targets_leaf || b == c_base {
                 instance.set_spec(Some((c_base.to_string(), sig.clone())));
             } else if self.class_extends(b, c_base) {
