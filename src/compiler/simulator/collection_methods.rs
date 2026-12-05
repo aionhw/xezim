@@ -5428,10 +5428,10 @@ impl Simulator {
                 if self.is_associative_array(obj_name) {
                     return Some(Self::int_count(self.assoc_len(obj_name) as u64));
                 }
-                if let Some(v) = self.signals.get(&Self::name_with_suffix(obj_name, ".size")) {
+                if let Some(v) = self.sig_get(&Self::name_with_suffix(obj_name, ".size")) {
                     return Some(Self::int_count(v.to_u64().unwrap_or(0)));
                 }
-                if self.module.dynamic_arrays.contains(obj_name) {
+                if self.has_dynamic_array(obj_name) {
                     if let Some(v) =
                         self.get_signal_value_by_name(&Self::name_with_suffix(obj_name, ".size"))
                     {
@@ -5439,7 +5439,7 @@ impl Simulator {
                     }
                     return Some(Self::int_count(0));
                 }
-                if let Some((lo, hi, _)) = self.module.arrays.get(obj_name) {
+                if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
                     return Some(Self::int_count((hi - lo + 1) as u64));
                 }
                 if self.class_queue_prop(obj_name) {
@@ -5469,35 +5469,28 @@ impl Simulator {
                         return Some(Value::from_u64(0, 1));
                     };
                     if self
-                        .assoc_tables
-                        .get(obj_name)
+                        .assoc_table(obj_name)
                         .is_some_and(|t| t.entries.contains_key(&key))
                     {
                         return Some(Value::from_u64(1, 1));
                     }
                     let elem_name = Self::name_with_key(obj_name, &key.to_canon_string());
-                    if self.signals.contains_key(&elem_name)
+                    if self.sig_contains_key(&elem_name)
                         || self.signal_name_to_id.contains_key(elem_name.as_str())
-                        || self.module.dynamic_arrays.contains(&elem_name)
+                        || self.has_dynamic_array(&elem_name)
                     {
                         return Some(Value::from_u64(1, 1));
                     }
-                    let found = self
-                        .signals
-                        .contains_key(&Self::name_with_suffix(&elem_name, ".size"))
-                        || self
-                            .signals
-                            .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
-                        || self
-                            .signals
-                            .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
+                    let found = self.sig_contains_key(&Self::name_with_suffix(&elem_name, ".size"))
+                        || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
+                        || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
                     return Some(Value::from_u64(found as u64, 1));
                 }
                 let key = self.assoc_key_str(obj_name, &kv);
                 let elem_name = Self::name_with_key(obj_name, &key);
-                if self.signals.contains_key(&elem_name)
+                if self.sig_contains_key(&elem_name)
                     || self.signal_name_to_id.contains_key(elem_name.as_str())
-                    || self.module.dynamic_arrays.contains(&elem_name)
+                    || self.has_dynamic_array(&elem_name)
                 {
                     return Some(Value::from_u64(1, 1));
                 }
@@ -5510,21 +5503,15 @@ impl Simulator {
                 {
                     return Some(Value::from_u64(0, 1));
                 }
-                let found = self
-                    .signals
-                    .contains_key(&Self::name_with_suffix(&elem_name, ".size"))
-                    || self
-                        .signals
-                        .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
-                    || self
-                        .signals
-                        .any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
+                let found = self.sig_contains_key(&Self::name_with_suffix(&elem_name, ".size"))
+                    || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem_name, "["))
+                    || self.sig_any_key_with_prefix(&Self::name_with_suffix(&elem_name, "."));
                 Some(Value::from_u64(found as u64, 1))
             }
             (BuiltinM::Delete, 0 | 1) => {
                 if n_args == 0
                     && self.dynamic_assoc_dims.contains_key(obj_name)
-                    && self.module.dynamic_arrays.contains(obj_name)
+                    && self.has_dynamic_array(obj_name)
                 {
                     self.clear_dynamic_assoc_rows(obj_name, 0);
                     self.set_queue_size(obj_name, 0);
@@ -5548,13 +5535,11 @@ impl Simulator {
                     }
                     return Some(Value::zero(32));
                 }
-                if self.module.arrays.contains_key(obj_name)
-                    || self.module.dynamic_arrays.contains(obj_name)
+                if self.has_array_entry(obj_name)
+                    || self.has_dynamic_array(obj_name)
                     || self.class_queue_prop(obj_name)
                     || (obj_name.contains("::")
-                        && self
-                            .signals
-                            .contains_key(&Self::name_with_suffix(obj_name, ".size")))
+                        && self.sig_contains_key(&Self::name_with_suffix(obj_name, ".size")))
                 {
                     if n_args == 1 {
                         let iv = self
@@ -5694,7 +5679,7 @@ impl Simulator {
                     if val.is_fill && !val.is_real {
                         if self.coll_elem_is_real(obj_name) {
                             val = Value::from_f64(val.to_f64());
-                        } else if let Some(&(_, _, w)) = self.module.arrays.get(obj_name)
+                        } else if let Some((_, _, w)) = self.array_bounds_opt(obj_name)
                             && w > 0
                         {
                             val = val.resize(w);

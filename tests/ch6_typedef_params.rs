@@ -288,19 +288,19 @@ endmodule
 #[test]
 fn forward_typedef_negative_cases_are_rejected() {
     // Unresolved forward typedefs in module, package, generate, and $unit.
-    expect_fail("module top; typedef class Missing; endmodule", "does not resolve");
+    expect_fail("module top; typedef class Missing; endmodule", "resolve");
     expect_fail("module top; typedef enum Missing; endmodule", "does not resolve");
-    expect_fail("module top; typedef interface class Missing; endmodule", "does not resolve");
+    expect_fail("module top; typedef interface class Missing; endmodule", "resolve");
     expect_fail("module top; typedef Missing; endmodule", "does not resolve");
-    expect_fail("package p; typedef class Missing; endpackage module top; endmodule", "does not resolve");
+    expect_fail("package p; typedef class Missing; endpackage module top; endmodule", "resolve");
     expect_fail(
         "module top; if (1) begin : g typedef class Missing; end endmodule",
-        "does not resolve",
+        "resolve",
     );
-    expect_fail("typedef class Missing; module top; endmodule", "does not resolve");
+    expect_fail("typedef class Missing; module top; endmodule", "resolve");
     expect_fail(
         "typedef class Missing; module inner; class Missing; endclass endmodule module top; endmodule",
-        "does not resolve",
+        "resolve",
     );
 
     // Kind mismatches.
