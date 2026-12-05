@@ -124,6 +124,17 @@ impl Simulator {
             Some(c) => self.bound_typedef_dt(c),
             None => self
                 .struct_with_bound_members(eff_for_spec)
+                .or_else(|| {
+                    // §7.2.1, §8.25: `box#(W)::item_t` read in a method of
+                    // `box`: the executing specialization binds `W`, and the
+                    // struct it names is declared with that value, as a formal's
+                    // is (`register_formal_type_metadata`). Left as the bound
+                    // reference, an element of a collection of it (`q[0].data`)
+                    // took the default specialization's member layout.
+                    ctx_bound
+                        .as_ref()
+                        .and_then(|b| self.design_specialized_decl_type(b))
+                })
                 .or_else(|| spec_res.as_ref().map(|r| r.data_type.clone()))
                 .or(ctx_bound),
         }
