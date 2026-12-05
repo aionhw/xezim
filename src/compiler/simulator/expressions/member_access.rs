@@ -1150,6 +1150,11 @@ impl Simulator {
                     // submodule scope hint would otherwise turn
                     // `a[0].p` into an unknown `u.a`.
                     ExprKind::Ident(h) => {
+                        // §8.9: an element of a multi-dimensional static
+                        // class array lives in the declaring class's store.
+                        if let Some(key) = self.static_nd_store_key(h) {
+                            break Some(key);
+                        }
                         let scoped = self.resolve_hier_name(h);
                         if !self.module.packed_struct_fields.contains_key(&*scoped)
                             && h.path.len() == 1

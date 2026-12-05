@@ -39,6 +39,19 @@ impl Simulator {
         name
     }
 
+    /// §8.9, §7.4.5: the shared store key of a multi-dimensional static
+    /// class array named by `h` (`S` in a method of its class, `Cls::S`).
+    pub(super) fn static_nd_store_key(&self, h: &HierarchicalIdentifier) -> Option<String> {
+        let key = self.static_fixed_key_from_hier(h).or_else(|| {
+            (h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty())
+                .then(|| self.instance_assoc_member(&h.path[0].name.name))
+                .flatten()
+        })?;
+        (key.contains("::")
+            && (self.module.arrays_2d.contains_key(&key) || self.module.arrays_nd.contains_key(&key)))
+        .then_some(key)
+    }
+
     pub(super) fn class_static_set(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
             let val = self.fit_static_cell(&key, prop, val);

@@ -669,6 +669,28 @@ impl Simulator {
         } else {
             Value::all_x(width)
         };
+        // §7.2.1: a packed-struct element's members select from the element
+        // cell by the struct layout, keyed like a module array's.
+        let fields = self
+            .module
+            .classes
+            .get(class)
+            .and_then(|c| c.property_types.get(prop))
+            .and_then(|dt| {
+                super::elaborate::packed_struct_field_layout(
+                    dt,
+                    &self.module.parameters,
+                    &self.module.typedefs,
+                    &self.module.typedef_types,
+                )
+            })
+            .filter(|f| !f.is_empty());
+        if let Some(fields) = fields {
+            class_metadata!(
+                self.module.packed_struct_fields,
+                insert(key.to_string(), fields)
+            );
+        }
         if shape.len() == 2 {
             class_metadata!(
                 self.module.arrays_2d,
