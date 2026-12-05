@@ -2,7 +2,8 @@
 //! type is named through a class the instantiated module declares itself
 //! (`box#(Q)::item_t m;`) is sized and laid out by that class with the
 //! instance's arguments, also when other modules declare a class of the same
-//! name with another layout. Expected values are the reference simulator's.
+//! name with another layout, and a non-ANSI port declared with such a type
+//! (§23.2.2.3). Expected values are the reference simulator's.
 use super::spec_width_paths::{check_cli_paths, check_library};
 
 const SRC: &str = include_str!("class_in_module_specialization.sv");
@@ -13,6 +14,9 @@ const EXPECTED: &[&str] = &[
     "T|s3|7|59",
     "T|other|6|06|1",
     "T|vector array|12|a80",
+    "T|non-ANSI port|top.n6|10|3f|2|10",
+    "T|non-ANSI port|top.n3|7|5|a|7",
+    "T|non-ANSI outputs|3f2|5a",
 ];
 
 #[test]
