@@ -724,6 +724,89 @@ impl Simulator {
         false
     }
 
+    /// Whether `pred` holds for a packed range of `dt`: its own packed
+    /// dimensions and, for a packed struct or union, those of every member,
+    /// nested structs included. A member naming a typedef counts only its
+    /// own dimensions (the typedef's width is fixed).
+    pub(super) fn packed_layout_any_range(
+        dt: &DataType,
+        depth: u32,
+        pred: &mut dyn FnMut(&Expression, &Expression) -> bool,
+    ) -> bool {
+        fn dims_any(
+            dims: &[crate::ast::types::PackedDimension],
+            pred: &mut dyn FnMut(&Expression, &Expression) -> bool,
+        ) -> bool {
+            dims.iter().any(|d| {
+                matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
+                    if pred(left, right))
+            })
+        }
+        if depth > 16 {
+            return false;
+        }
+        match dt {
+            DataType::IntegerVector { dimensions, .. }
+            | DataType::Implicit { dimensions, .. }
+            | DataType::TypeReference { dimensions, .. } => dims_any(dimensions, pred),
+            DataType::Enum(en) => {
+                dims_any(&en.dimensions, pred)
+                    || en
+                        .base_type
+                        .as_deref()
+                        .is_some_and(|b| Self::packed_layout_any_range(b, depth + 1, pred))
+            }
+            DataType::Struct(su) => Self::packed_struct_any_range(su, depth, pred),
+            _ => false,
+        }
+    }
+
+    /// [`Self::packed_layout_any_range`] for a packed struct or union.
+    pub(super) fn packed_struct_any_range(
+        su: &crate::ast::types::StructUnionType,
+        depth: u32,
+        pred: &mut dyn FnMut(&Expression, &Expression) -> bool,
+    ) -> bool {
+        su.packed
+            && depth <= 16
+            && (su.dimensions.iter().any(|d| {
+                matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
+                    if pred(left, right))
+            }) || su
+                .members
+                .iter()
+                .any(|m| Self::packed_layout_any_range(&m.data_type, depth + 1, pred)))
+    }
+
+    /// Whether a packed range of `su` reads a name no design constant binds
+    /// (a class value parameter).
+    pub(super) fn packed_struct_reads_unbound(su: &crate::ast::types::StructUnionType) -> bool {
+        Self::packed_struct_any_range(su, 0, &mut |l, r| {
+            crate::elaborate::const_eval_i64_with_params(l, None).is_none()
+                || crate::elaborate::const_eval_i64_with_params(r, None).is_none()
+        })
+    }
+
+    /// §7.2.1, §8.25: `su`, a struct declared in the class of object
+    /// `handle`, with every packed range that reads a class value parameter
+    /// folded under that object's values, so its layout is the object's.
+    pub(super) fn struct_for_object(
+        &self,
+        handle: usize,
+        su: crate::ast::types::StructUnionType,
+    ) -> crate::ast::types::StructUnionType {
+        if !Self::packed_struct_reads_unbound(&su) {
+            return su;
+        }
+        let values: HashMap<String, Value> =
+            self.instance_value_params(handle).into_iter().collect();
+        if values.is_empty() {
+            return su;
+        }
+        let env = self.instance_param_env(&values);
+        self.fold_struct_dims(&su, &env).0
+    }
+
     pub(super) fn respec_packed_width(
         &self,
         decl_class: &str,
@@ -754,11 +837,16 @@ impl Simulator {
         }
         let cd = self.module.classes.get(decl_class)?;
         let dt = self.class_prop_decl_type(cd, prop);
-        let dims = match dt {
+        // §7.2.1, §8.25: a packed struct (a class typedef, members inlined
+        // at startup) whose member ranges read a class value parameter is
+        // sized per object too, like a vector.
+        let is_struct = matches!(dt, Some(DataType::Struct(su)) if su.packed);
+        let dims: &[crate::ast::types::PackedDimension] = match dt {
             Some(DataType::IntegerVector { dimensions, .. }) if !dimensions.is_empty() => {
                 dimensions
             }
             Some(DataType::Implicit { dimensions, .. }) if !dimensions.is_empty() => dimensions,
+            Some(DataType::Struct(su)) if su.packed => &su.dimensions,
             _ => {
                 note(false);
                 return None;
@@ -769,11 +857,17 @@ impl Simulator {
         let is_dyn = match known {
             Some(v) => v,
             None => {
-                let v = dims.iter().any(|d| {
-                    matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
-                        if crate::elaborate::const_eval_i64_with_params(left, None).is_none()
-                            || crate::elaborate::const_eval_i64_with_params(right, None).is_none())
-                });
+                let v = match dt {
+                    Some(sdt) if is_struct => Self::packed_layout_any_range(sdt, 0, &mut |l, r| {
+                        crate::elaborate::const_eval_i64_with_params(l, None).is_none()
+                            || crate::elaborate::const_eval_i64_with_params(r, None).is_none()
+                    }),
+                    _ => dims.iter().any(|d| {
+                        matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
+                            if crate::elaborate::const_eval_i64_with_params(left, None).is_none()
+                                || crate::elaborate::const_eval_i64_with_params(right, None).is_none())
+                    }),
+                };
                 note(v);
                 v
             }
@@ -830,15 +924,28 @@ impl Simulator {
         // cannot evaluate rather than failing — which would silently hand back
         // 1 and undo the elaboration-time width. Only override when every
         // range bound actually resolves against these bindings.
-        let all_resolved = dims.iter().all(|d| match d {
-            crate::ast::types::PackedDimension::Range { left, right, .. } => {
-                crate::elaborate::const_eval_i64_with_params(left, Some(&params)).is_some()
-                    && crate::elaborate::const_eval_i64_with_params(right, Some(&params)).is_some()
-            }
-            _ => true,
-        });
+        let all_resolved = if is_struct {
+            !Self::packed_layout_any_range(dt, 0, &mut |l, r| {
+                crate::elaborate::const_eval_i64_with_params(l, Some(&params)).is_none()
+                    || crate::elaborate::const_eval_i64_with_params(r, Some(&params)).is_none()
+            })
+        } else {
+            dims.iter().all(|d| match d {
+                crate::ast::types::PackedDimension::Range { left, right, .. } => {
+                    crate::elaborate::const_eval_i64_with_params(left, Some(&params)).is_some()
+                        && crate::elaborate::const_eval_i64_with_params(right, Some(&params))
+                            .is_some()
+                }
+                _ => true,
+            })
+        };
         let out = if all_resolved {
-            let w = crate::elaborate::resolve_type_width(dt, Some(&params), None);
+            // A struct member may name a design typedef (its width table).
+            let w = if is_struct {
+                resolve_type_width(dt, Some(&params), Some(&self.module.typedefs))
+            } else {
+                crate::elaborate::resolve_type_width(dt, Some(&params), None)
+            };
             Some(w).filter(|w| *w > 0)
         } else {
             None
@@ -1027,6 +1134,14 @@ impl Simulator {
                     if crate::elaborate::const_eval_i64_with_params(left, None).is_none()
                         || crate::elaborate::const_eval_i64_with_params(right, None).is_none())
             })
+        }) || decl_dt.is_some_and(|dt| {
+            // §7.2.1, §8.25: a packed struct laid out by a class value
+            // parameter (see `respec_packed_width`).
+            matches!(dt, DataType::Struct(su) if su.packed)
+                && Self::packed_layout_any_range(dt, 0, &mut |l, r| {
+                    crate::elaborate::const_eval_i64_with_params(l, None).is_none()
+                        || crate::elaborate::const_eval_i64_with_params(r, None).is_none()
+                })
         });
         if has_param_dims && self.class_chain_has_value_params(cn.as_str()) {
             return None;

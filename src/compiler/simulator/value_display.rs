@@ -330,7 +330,7 @@ impl Simulator {
     /// Recursively rewrite packed ranges (and class type-parameter members) of
     /// `su` under `env`, returning the folded struct/union and whether any
     /// member type or dimension changed.
-    fn fold_struct_dims(
+    pub(super) fn fold_struct_dims(
         &self,
         su: &crate::ast::types::StructUnionType,
         env: &super::elaborate::ParamEnv,

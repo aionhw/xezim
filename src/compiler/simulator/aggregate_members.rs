@@ -1458,8 +1458,15 @@ impl Simulator {
                         // has the type this object bound to it.
                         if cd.type_param_names.contains(&tn) {
                             tn = self.class_prop_type_name(handle, &member)?;
+                            self.module.typedef_types.get(tn.as_str())?
+                        } else {
+                            // §6.18: a typedef of the class (or an ancestor)
+                            // before a design typedef of the same name.
+                            match self.class_prop_decl_type(cd, &member) {
+                                Some(dt @ DataType::Struct(_)) => dt,
+                                _ => self.module.typedef_types.get(tn.as_str())?,
+                            }
                         }
-                        self.module.typedef_types.get(tn.as_str())?
                     }
                     None => match cd.property_types.get(&member)? {
                         dt @ DataType::Struct(_) => dt,
@@ -1469,7 +1476,8 @@ impl Simulator {
                 if let DataType::Struct(su) = Self::resolve_type_ref(dt, &self.module.typedef_types)
                 {
                     if !Self::spreads_member_wise(&su) {
-                        return Some(su);
+                        // §7.2.1, §8.25: laid out with this object's values.
+                        return Some(self.struct_for_object(handle, su));
                     }
                 }
                 return None;
