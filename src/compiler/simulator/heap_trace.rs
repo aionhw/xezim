@@ -175,19 +175,19 @@ impl HandleTrace {
             self.candidate(handle);
         }
 
-        // Captured handle literals are decimal strings. Other radices remain
-        // conservative too; an AST integer carries its base in another field.
-        // A parse in any radix needs every byte to be a hex digit, `_` or a
-        // sign, which rejects nearly every identifier without allocating.
+        // Captured handle literals are decimal strings (see the owners built
+        // from `format!("{}#{}", handle, member)` and `\u{2}inst<dec>#<event>`.
+        // A handle index is never stored in hex; the radix-2/8/16 parses below
+        // were pure false-positive surface (a hex-only identifier string such
+        // as `dead` would otherwise claim a handle it does not hold). Only the
+        // decimal parse is kept, so no live handle is ever dropped.
         if text
             .bytes()
             .all(|b| b.is_ascii_hexdigit() || b == b'_' || b == b'+')
         {
             let digits = text.replace('_', "");
-            for radix in [2, 8, 10, 16] {
-                if let Ok(n) = u64::from_str_radix(&digits, radix) {
-                    self.candidate(n);
-                }
+            if let Ok(n) = u64::from_str_radix(&digits, 10) {
+                self.candidate(n);
             }
         }
         // Object-owned storage and class-handle associative keys can be the
