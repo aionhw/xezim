@@ -2013,11 +2013,6 @@ impl Simulator {
             if let StatementKind::Repeat { count, body } = &stmt.kind {
                 let reentry = pc.loop_tail_at == Some(pc.start + i)
                     && pc.repeat_remaining.is_some();
-                let n = if reentry {
-                    pc.repeat_remaining.unwrap()
-                } else {
-                    self.repeat_count(count)
-                };
                 // Mirror the While/For arms: unroll not only when the body has
                 // a direct `@event`/`#delay`, but also when it blocks via a
                 // CALL to a task whose own body contains a `wait`/`#delay`/
@@ -2027,7 +2022,15 @@ impl Simulator {
                 // inlined (Stage 1b), and their nested `wait`s fall through
                 // (IEEE 1800-2023 §9.7.4: a false `wait(cond)` must suspend)
                 // instead of parking the process, busy-spinning the loop.
+                // §12.7.2 (#1833): evaluate `count` ONLY inside this gate so a
+                // non-blocking repeat falling through to `exec_statement` does
+                // not evaluate its count expression twice.
                 if reentry || self.stmt_has_event_wait(body) || self.stmt_is_blocking(body) {
+                    let n = if reentry {
+                        pc.repeat_remaining.unwrap()
+                    } else {
+                        self.repeat_count(count)
+                    };
                     // n == 0 (initial count zero, or the natural-exhaustion
                     // sentinel re-entering after the final iteration's body):
                     // clear any loop-control flag left by that body — a

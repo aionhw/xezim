@@ -59,7 +59,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: Simulator::vpi_puts and ::vpi_put_seq, the pending delayed VPI puts.
 // §23.6 (#1745): FormalMetaParts::struct_members saves a procedure's ordered struct-member names.
 // §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2c";
+// §7.2, §12.7.3 (#1814, #1815, #1816): ClassMemberNames::struct_members.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2d";
 
 #[derive(Default)]
 struct Session {

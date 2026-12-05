@@ -4447,27 +4447,14 @@ impl Simulator {
         }
     }
 
-    /// Parse a value-parameter spec fragment (decimal or based literal)
-    /// to a `u64`, for the `$cast` value-param comparison.
-    pub(super) fn spec_fragment_to_u64(t: &str) -> Option<u64> {
-        let n = Self::parse_spec_number(t)?;
-        match n {
-            crate::ast::expr::NumberLiteral::Integer { base, value, .. } => {
-                let v = value.replace('_', "");
-                let negative = v.starts_with('-');
-                let digits = v.trim_start_matches('-').trim_start_matches('+');
-                let parsed = match base {
-                    crate::ast::expr::NumberBase::Decimal => {
-                        u64::from_str_radix(digits, 10).ok()?
-                    }
-                    crate::ast::expr::NumberBase::Hex => u64::from_str_radix(digits, 16).ok()?,
-                    crate::ast::expr::NumberBase::Octal => u64::from_str_radix(digits, 8).ok()?,
-                    crate::ast::expr::NumberBase::Binary => u64::from_str_radix(digits, 2).ok()?,
-                };
-                Some(if negative { 0 } else { parsed })
-            }
-            _ => None,
-        }
+    /// Compare a value-parameter spec fragment (decimal or based literal,
+    /// possibly negative) against the instance's stored value `sval` at
+    /// `sval.width` (§8.25.1, #1798). Returns `None` if `t` is not a numeric
+    /// literal.
+    pub(super) fn spec_arg_matches_value(&self, t: &str, sval: &Value) -> Option<bool> {
+        let dv = self.eval_spec_number(t, true)?;
+        let resized = dv.resize(sval.width);
+        Some(resized.to_u64() == sval.to_u64())
     }
 
     /// Split a possibly-specialized type name `"Class#(args)"` into
@@ -4587,8 +4574,8 @@ impl Simulator {
             let matches =
                 if let Some(s) = dfrag_t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
                     sval.to_string() == *s
-                } else if let Some(dn) = Self::spec_fragment_to_u64(dfrag_t) {
-                    sval.to_u64() == Some(dn)
+                } else if let Some(eq) = self.spec_arg_matches_value(dfrag_t, sval) {
+                    eq
                 } else {
                     true // non-literal fragment (e.g. a param name) → can't compare
                 };

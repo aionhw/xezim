@@ -1695,6 +1695,21 @@ impl Simulator {
                 continue;
             }
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
+                // §7.2, §10.4.1, §10.4.2 (#1810): an unpacked ARRAY of unpacked
+                // structs (`stage[i] <= stage[i-1]`) has no container signal of
+                // its own, only element cells `stage[lo]` alongside member
+                // leaves. Mark its first element id with an empty leaf list so
+                // `compile_unpacked_struct_copy` declines whole-element copies
+                // to the interpreter instead of copying stale element cells.
+                if let Some(&(first_id, ..)) = self.array_first_id.get(name.as_str()) {
+                    map.entry(first_id).or_default();
+                } else if let Some((first_id, ..)) = self.array_nd_first_id.get(name.as_str()) {
+                    map.entry(*first_id).or_default();
+                } else if let Some(&(lo, _, _)) = self.module.arrays.get(name.as_str())
+                    && let Some(&first_id) = self.signal_name_to_id.get(&format!("{name}[{lo}]"))
+                {
+                    map.entry(first_id).or_default();
+                }
                 continue;
             };
             let mut leaves = Vec::new();
@@ -1702,6 +1717,13 @@ impl Simulator {
                 leaves.clear();
             }
             map.insert(id, leaves);
+            // Also register the first element cell when an array of unpacked
+            // structs happens to have a container signal too (#1810).
+            if let Some(&(first_id, ..)) = self.array_first_id.get(name.as_str()) {
+                map.entry(first_id).or_default();
+            } else if let Some((first_id, ..)) = self.array_nd_first_id.get(name.as_str()) {
+                map.entry(*first_id).or_default();
+            }
         }
         map
     }

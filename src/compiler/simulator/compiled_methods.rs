@@ -510,6 +510,37 @@ impl Simulator {
         )
     }
 
+    /// §8.25 (#1824): whether type parameter `tp` on `cname` (or an ancestor)
+    /// is bound on this object/specialization to `string`, `real`, `shortreal`,
+    /// or `realtime` (so locals/formals of type `tp` must NOT be recorded as
+    /// class-handle roots).
+    fn type_param_bound_non_integral(&self, handle: usize, cname: &str, tp: &str) -> bool {
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            if cd.type_param_names.iter().any(|p| p == tp) {
+                let binding = if handle != 0 {
+                    self.obj_type_param(handle, &cn, tp)
+                } else {
+                    self.resolve_type_param_binding(tp)
+                };
+                if let Some(b) = binding
+                    && self.bound_non_integral_dt(&b).is_some()
+                {
+                    return true;
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        false
+    }
+
     /// class-perf: does `dt` (a TypeReference, possibly through a typedef
     /// chain) name a CLASS in `module.classes`? Unlike `resolve_dt_ref` + a
     /// TypeReference test, this survives FORWARD typedefs (`typedef class
@@ -2593,7 +2624,13 @@ impl Simulator {
                             m.insert(port.name.name.clone(), cls);
                         } else if let Some(cd) = cd_opt {
                             if let crate::ast::types::DataType::TypeReference { name, .. } = &port.data_type {
-                                if cd.type_param_names.iter().any(|p| p == &name.name.name) {
+                                if cd.type_param_names.iter().any(|p| p == &name.name.name)
+                                    && !self.type_param_bound_non_integral(
+                                        handle,
+                                        cname,
+                                        &name.name.name,
+                                    )
+                                {
                                     m.insert(port.name.name.clone(), name.name.name.clone());
                                 }
                             }
@@ -2641,7 +2678,7 @@ impl Simulator {
                             if let Some(cls) = self.resolve_type_param_class_for(handle, cname, &dt) {
                                 class_locals.insert(vname.clone());
                                 m.entry(vname).or_insert(cls);
-                            } else {
+                            } else if !self.type_param_bound_non_integral(handle, cname, &tp_name) {
                                 m.entry(vname).or_insert(tp_name);
                             }
                         }
@@ -3472,9 +3509,12 @@ impl Simulator {
                             break;
                         };
                         for name in &cd.type_param_names {
-                            let binding = self
-                                .obj_type_param(handle, &cn, name)
-                                .and_then(|binding| self.bound_type_dt(&binding));
+                            let binding = self.obj_type_param(handle, &cn, name).and_then(
+                                |binding| {
+                                    self.bound_type_dt(&binding)
+                                        .or_else(|| self.bound_non_integral_dt(&binding))
+                                },
+                            );
                             if let Some(dt) = binding {
                                 // §8.25: compile locals against this receiver's specialization.
                                 local_typedef_types

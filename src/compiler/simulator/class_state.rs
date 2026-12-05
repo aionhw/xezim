@@ -151,6 +151,9 @@ pub(super) struct ClassMemberNames {
     pub(super) shaped_props: HashSet<String>,
     /// Every `string` property name.
     pub(super) string_props: HashSet<String>,
+    /// Every member name declared in any unpacked struct type (§7.2, §12.7.3,
+    /// #1814, #1815, #1816): cheap O(1) gate before the declared-type chain walk.
+    pub(super) struct_members: HashSet<String>,
     /// Every static property and class `localparam` name: the only names
     /// `static_prop_key` can resolve.
     pub(super) static_or_param: HashSet<String>,

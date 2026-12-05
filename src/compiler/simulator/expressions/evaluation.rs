@@ -2947,6 +2947,23 @@ impl Simulator {
                 {
                     return v;
                 }
+                // §6.16, §6.16.3 (#1829): character select `h.s[i]`, `this.s[i]`,
+                // `C::st[i]`, `h.q[k][i]` on a `string` class property or
+                // string-collection property element returns signed `byte` (0 out
+                // of range), not bit `i` of the 1024-bit container.
+                if !self.module.classes.is_empty() && self.string_prop_char_receiver(expr) {
+                    let s = self.eval_expr(expr);
+                    let iv = self.eval_expr(index);
+                    let bytes = s.sv_string_bytes();
+                    let ch = iv
+                        .to_i64()
+                        .filter(|&i| !iv.has_xz() && i >= 0 && (i as usize) < bytes.len())
+                        .map(|i| bytes[i as usize])
+                        .unwrap_or(0);
+                    let mut v = Value::from_u64(u64::from(ch), 8);
+                    v.is_signed = true;
+                    return v;
+                }
                 // §8.23: an element of a class-qualified property
                 // (`storage::arr[1]`) reads it through the current object.
                 if matches!(

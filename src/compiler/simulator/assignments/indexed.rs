@@ -664,7 +664,14 @@ impl Simulator {
                     {
                         // A block-local fixed array's element is fitted to
                         // its declared type (see `fit_block_local_array_elem`).
-                        let fitted = self.fit_block_local_array_elem(&base, &elem, val.clone());
+                        // §7.4.5, §8.9 (#1811): a static struct array's array
+                        // member leaf keeps its seeded width, signedness,
+                        // realness, and 2-state x->0 conversion.
+                        let fitted = if elem.contains("::") {
+                            self.fit_struct_leaf_store(&elem, val)
+                        } else {
+                            self.fit_block_local_array_elem(&base, &elem, val.clone())
+                        };
                         let prev = self.get_signal_value_by_name(&elem);
                         let changed = prev.as_ref() != Some(&fitted);
                         self.set_signal_value_by_name(&elem, fitted);
@@ -674,9 +681,10 @@ impl Simulator {
                     // (`q[0].arr[i]` in a method) keeps its leaves under the
                     // instance (`<h>#q[0].arr[i]`).
                     if let Some(elem) = self.class_coll_elem_leaf(&base, i) {
+                        let fitted = self.fit_struct_leaf_store(&elem, val);
                         let prev = self.get_signal_value_by_name(&elem);
-                        let changed = prev.as_ref() != Some(val);
-                        self.set_signal_value_by_name(&elem, val.clone());
+                        let changed = prev.as_ref() != Some(&fitted);
+                        self.set_signal_value_by_name(&elem, fitted);
                         return changed;
                     }
                 }

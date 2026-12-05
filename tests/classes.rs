@@ -1542,3 +1542,11 @@ mod static_multidim_struct_member;
 mod static_multidim_param_sized;
 #[path = "classes/local_class_bits_scope.rs"]
 mod local_class_bits_scope;
+#[path = "classes/sibling_foreach_fixes.rs"]
+mod sibling_foreach_fixes;
+#[path = "classes/sibling_class_value_params.rs"]
+mod sibling_class_value_params;
+#[path = "classes/sibling_struct_nba_fixes.rs"]
+mod sibling_struct_nba_fixes;
+#[path = "classes/sibling_string_and_repeat_fixes.rs"]
+mod sibling_string_and_repeat_fixes;

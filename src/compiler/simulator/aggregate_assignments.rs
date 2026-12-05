@@ -3071,26 +3071,44 @@ impl Simulator {
             ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {}
             _ => return None,
         }
-        if matches!(
-            self.unpacked_pattern(rvalue).kind,
-            ExprKind::AssignmentPattern(_)
-        ) {
+        // §10.4.2, §10.9.2 (#1808): nonblocking assignment of an assignment
+        // pattern to an unpacked-struct class property or class array/collection
+        // element (`d <= '{1, '{2, 3}}`, `arr[k] <= '{...}`, `h.sarr[k] <= ...`).
+        if let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind {
+            if !self.no_class_objects()
+                && self.chain_may_name_struct_prop(lvalue)
+                && let Some(su) = self.class_struct_nba_target(lvalue)
+                && !self.struct_has_collection_member(&su)
+            {
+                let prev = std::mem::replace(&mut self.pattern_nba_leaves, Some(Vec::new()));
+                self.assign_pattern_into_struct("__xz_pat", &su, items);
+                let captured = self.pattern_nba_leaves.take().unwrap_or_default();
+                self.pattern_nba_leaves = prev;
+                if !captured.is_empty() {
+                    let frozen_lhs = self.freeze_lvalue_indices(lvalue);
+                    let out: Vec<(Expression, Value)> = captured
+                        .into_iter()
+                        .filter_map(|(k, v)| {
+                            let suffix = k.strip_prefix("__xz_pat")?;
+                            Some((Self::append_leaf_path(&frozen_lhs, suffix), v))
+                        })
+                        .collect();
+                    if !out.is_empty() {
+                        return Some(out);
+                    }
+                }
+            }
             return None;
         }
-        // §10.4.2, §7.2.2 (#1791): nonblocking assignment of a whole struct to
-        // an element of a class property's fixed array (or collection) of
-        // structs (`arr[3] <= q[0]`, `this.arr[k] <= s`, `h.arr[1] <= d`,
-        // `arr[2] <= mk()`). Freeze the LHS indices now and evaluate every
-        // source leaf now; each leaf schedules via the per-leaf NBA path.
-        let is_indexed_target = matches!(&lvalue.kind, ExprKind::Index { .. })
-            || matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()));
+        // §10.4.2, §7.2.2 (#1791, #1809): nonblocking assignment of a whole
+        // struct to a struct-typed class property or an element of a class
+        // property's fixed array / collection / static array of structs
+        // (`d <= q[0]`, `arr[3] <= q[0]`, `this.d <= s`, `h.arr[1] <= d`,
+        // `arr[2] <= mk()`). Freeze LHS indices now and evaluate every source
+        // leaf now; each leaf schedules via the per-leaf NBA path.
         if !self.module.classes.is_empty()
-            && is_indexed_target
             && self.chain_may_name_struct_prop(lvalue)
-            && let Some(su) = self
-                .class_unpacked_array_prop_of(lvalue)
-                .map(|(_, _, su)| su)
-                .or_else(|| self.static_fixed_array_struct_of(lvalue))
+            && let Some(su) = self.class_struct_nba_target(lvalue)
         {
             let frozen_lhs = self.freeze_lvalue_indices(lvalue);
             let mut out = Vec::new();
@@ -3153,6 +3171,21 @@ impl Simulator {
                 }
             }
             None => {
+                // §10.4.2, §7.2.2 (#1809): module/local struct assigned from an
+                // element of a class collection or a class struct property
+                // (`ms <= h.q[1]`, `ms <= h.d`) — read each source leaf via
+                // member paths rather than a packed whole read (which gives 0).
+                if !self.module.classes.is_empty()
+                    && Self::plain_struct_reference(rvalue)
+                    && self.chain_may_name_struct_prop(rvalue)
+                    && self.class_struct_nba_target(rvalue).is_some()
+                {
+                    let frozen_lhs = self.freeze_lvalue_indices(lvalue);
+                    self.collect_class_struct_nba_leaves(&frozen_lhs, rvalue, &su, &mut out);
+                    if !out.is_empty() {
+                        return Some(out);
+                    }
+                }
                 let v = self.eval_expr(rvalue);
                 let mut off = 0u32;
                 let mut rev = Vec::with_capacity(leaves.len());
@@ -3177,6 +3210,125 @@ impl Simulator {
     /// (`.mm[1][0]`, `.body.sd[1]`), built in the parse shape of the same
     /// source text: a member step extends an identifier path, an index step
     /// wraps in `Index`.
+    /// §10.4.2, §7.2.2 (#1791, #1808, #1809): resolve the unpacked struct type
+    /// of a class-held NBA target or source — either an element of a class
+    /// array/collection/static-array of structs, or a plain struct-typed class
+    /// property (guarding leaf names so per-leaf NBA statements `arr[k].a <= …`
+    /// never re-enter).
+    pub(super) fn class_struct_nba_target(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        let is_indexed = matches!(&expr.kind, ExprKind::Index { .. })
+            || matches!(&expr.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()));
+        if is_indexed {
+            return self
+                .struct_elem_type(expr)
+                .or_else(|| self.class_unpacked_array_prop_of(expr).map(|(_, _, su)| su))
+                .or_else(|| self.static_fixed_array_struct_of(expr));
+        }
+        // Only check plain struct-typed class properties when the leaf name can
+        // actually be a struct property (so per-leaf scalar `arr[k].a` exits in O(1)).
+        let leaf = match &expr.kind {
+            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.selects.is_empty()) => {
+                h.path.last()?.name.name.as_str()
+            }
+            _ => return None,
+        };
+        if !self.struct_prop_name_possible(leaf) {
+            return None;
+        }
+        let (handle, prop) = self.class_prop_receiver(expr)?;
+        if self.whole_class_array_prop(expr, handle, &prop) {
+            return None;
+        }
+        let su = self.class_prop_struct(handle, &prop)?;
+        (!su.packed && Self::spreads_member_wise(&su)).then(|| (*su).clone())
+    }
+
+    /// §7.2, §7.4.5, §10.4.2 (#1806): declared bit width of an element of an
+    /// array member of a class struct element (`sarr[1].tail[1]`,
+    /// `h.q[0].tail[1]`, `arr[1].grid[0][1]`). Returns `None` for non-leaf
+    /// selects (like a bit select of a packed vector, which stays 1 bit).
+    pub(super) fn class_struct_elem_leaf_width(&mut self, expr: &Expression) -> Option<u32> {
+        // Peel trailing selects/members until we find a class struct element
+        // receiver (`sarr[1]`, `h.q[0]`, `arr[1]`), recording the suffix steps.
+        enum TailStep {
+            Member(String),
+            Index,
+        }
+        let norm = match &expr.kind {
+            ExprKind::Ident(h) if h.path.iter().any(|s| !s.selects.is_empty()) => {
+                std::borrow::Cow::Owned(Self::hier_select_chain(h, expr.span))
+            }
+            _ => std::borrow::Cow::Borrowed(expr),
+        };
+        let mut steps: Vec<TailStep> = Vec::new();
+        let mut cur = norm.as_ref();
+        let mut su_opt = None;
+        for _ in 0..16 {
+            match &cur.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    steps.push(TailStep::Index);
+                    cur = base;
+                }
+                ExprKind::MemberAccess { expr: base, member } => {
+                    steps.push(TailStep::Member(member.name.clone()));
+                    cur = base;
+                    if let Some(su) = self
+                        .struct_elem_type(cur)
+                        .or_else(|| self.class_unpacked_array_prop_of(cur).map(|(_, _, su)| su))
+                        .or_else(|| self.static_fixed_array_struct_of(cur))
+                    {
+                        su_opt = Some(su);
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let mut su = su_opt?;
+        steps.reverse();
+        let mut i = 0;
+        while i < steps.len() {
+            let TailStep::Member(ref mname) = steps[i] else {
+                return None;
+            };
+            i += 1;
+            let (mdt, mdims) = su.members.iter().find_map(|m| {
+                m.declarators
+                    .iter()
+                    .find(|d| d.name.name == *mname)
+                    .map(|d| (m.data_type.clone(), d.dimensions.clone()))
+            })?;
+            let udims = self.member_dims(&mdt, &mdims);
+            let mut n_idx = 0usize;
+            while i < steps.len() && matches!(steps[i], TailStep::Index) {
+                n_idx += 1;
+                i += 1;
+            }
+            if n_idx != udims.len() {
+                // Extra index beyond unpacked dims is a bit select (width 1).
+                return None;
+            }
+            if i == steps.len() {
+                let resolved = self.resolve_dt(&mdt);
+                if matches!(resolved, DataType::Real { .. }) {
+                    return Some(64);
+                }
+                let w = resolve_type_width(
+                    &resolved,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                return (w > 0).then_some(w);
+            }
+            su = self.unpacked_struct_of(&mdt)?;
+        }
+        None
+    }
+
     /// §10.4.2, §7.2.2 (#1791): recursively collect `(leaf_lvalue, leaf_value)`
     /// pairs for a whole-struct nonblocking assignment into a class-property
     /// element, evaluating every source leaf at NBA scheduling time.
@@ -3191,7 +3343,7 @@ impl Simulator {
             for md in &m.declarators {
                 let mn = md.name.name.as_str();
                 let lhs_f = Self::append_member_expr(lvalue, mn);
-                let rhs_f = Self::append_member_expr(rvalue, mn);
+                let rhs_f = Self::read_member_expr(rvalue, mn);
                 let dims = self.member_dims(&m.data_type, &md.dimensions);
                 if !dims.is_empty() {
                     if let Some(elem_indices) = self.member_elem_indices(&dims) {

@@ -1696,6 +1696,26 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                 }
+                // §6.16, §6.16.3 (#1829): character select on a scalar
+                // `string` class property (`o.s[i]`, `this.s[i]`, `s[i]`) in a
+                // compiled class method emits `StrOpKind::GetC` (8-bit byte).
+                // An element of a class string collection (`o.q[k][i]`)
+                // declines to the interpreter.
+                if self.string_member_select_base(expr) {
+                    let src = self.compile_expr(expr, 0)?;
+                    let idx = self.compile_expr(index, 32)?;
+                    let dest = self.alloc_reg();
+                    self.emit(Insn::StrOp(
+                        dest,
+                        StrOpKind::GetC,
+                        Box::new(vec![src, idx]),
+                    ));
+                    return Some(dest);
+                }
+                if self.member_string_coll_elem_base(expr) {
+                    self.bail("member_string_coll_elem_char_select");
+                    return None;
+                }
                 // Bit select
                 //
                 // §7.4.1: a non-zero-based vector stores its declared low bit

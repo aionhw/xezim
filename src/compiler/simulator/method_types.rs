@@ -721,6 +721,33 @@ impl Simulator {
                             return w;
                         }
                     }
+                    // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an
+                    // array member of a class struct element (`sarr[1].tail[1]`,
+                    // `h.q[0].tail[1]`) takes the member's declared width.
+                    if matches!(cur.kind, ExprKind::MemberAccess { .. })
+                        && self.chain_may_name_struct_prop(expr)
+                        && let Some(w) = self.class_struct_elem_leaf_width(expr)
+                    {
+                        return w;
+                    }
+                }
+                // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an array
+                // member of a module-level struct array (`av[1].tail[0] <= 9`).
+                if matches!(cur.kind, ExprKind::MemberAccess { .. })
+                    && Self::cond_expr_is_effect_free(expr, false)
+                    && let Some(flat) = self.flat_member_name(expr)
+                {
+                    if let Some(&id) = self.signal_name_to_id.get(flat.as_str()) {
+                        let w = self.signal_widths[id];
+                        if w > 0 {
+                            return w;
+                        }
+                    }
+                    if let Some(v) = self.get_signal_value_by_name(&flat) {
+                        if v.width > 0 {
+                            return v.width;
+                        }
+                    }
                 }
                 1
             }

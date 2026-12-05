@@ -4485,11 +4485,8 @@ impl Simulator {
         // else the default evaluated against the parameters before it.
         let mut params: HashMap<String, Value> = HashMap::default();
         for (pname, pdefault) in &cd.param_defaults {
-            let v = match arg_of(pname).and_then(|a| Self::parse_spec_number(&a)) {
-                Some(lit) => {
-                    let e = Expression::new(ExprKind::Number(lit), crate::ast::Span::dummy());
-                    crate::elaborate::const_eval_i64_with_params(&e, None)
-                }
+            let v = match arg_of(pname).and_then(|a| self.spec_number_i64(&a)) {
+                Some(n) => Some(n),
                 None => pdefault
                     .as_ref()
                     .and_then(|e| crate::elaborate::const_eval_i64_with_params(e, Some(&params))),

@@ -1183,10 +1183,14 @@ impl Simulator {
             }
             return Some(val);
         }
-        // Numeric literal (plain decimal or sized `'h/'d/'b/'o). Build a
-        // `NumberLiteral` from the text and evaluate via `eval_number`.
-        if let Some(nl) = Self::parse_spec_number(t) {
-            return Some(self.eval_number(&nl));
+        // Numeric literal (plain decimal or sized `'h/'d/'b/'o, optional sign).
+        // Evaluate in the parameter's context: typed integral parameters extend
+        // narrow unsigned operands to 32 bits before unary negation (§11.6.1,
+        // #1798, #1800); untyped parameters negate at the literal's own width.
+        let param_ctx = ctx
+            .and_then(|(cls, param)| self.value_param_integral_context(cls, param));
+        if let Some(v) = self.eval_spec_number(t, param_ctx.is_some()) {
+            return Some(v);
         }
         // §6.20.2, §10.9: an assignment-pattern argument (`C#('{Member: 55})`).
         // Neither path above spells it and the bare-name fallback below reads
@@ -1227,6 +1231,40 @@ impl Simulator {
                 return Some(v);
             }
         }
+        // §6.20.2, §6.24.1, §8.25 (#1800): an expression fragment that is not a
+        // bare identifier (a system call like `$clog2(8)` or `$signed(4'hB)`,
+        // a cast like `int'(5)`, an operator expression, or a real literal) —
+        // re-parse and evaluate in the parameter's declared width if typed.
+        let is_bare_ident = {
+            let mut ok = !bytes.is_empty()
+                && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_');
+            let mut i = 0;
+            while ok && i < bytes.len() {
+                if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' {
+                    i += 1;
+                } else if i + 1 < bytes.len() && bytes[i] == b':' && bytes[i + 1] == b':' {
+                    i += 2;
+                } else {
+                    ok = false;
+                }
+            }
+            ok
+        };
+        if !is_bare_ident {
+            if let Some(expr) = Self::parse_spec_arg_expr(t) {
+                let mut v = if let Some((w, _)) = param_ctx {
+                    self.eval_expr_ctx(&expr, w)
+                } else {
+                    self.eval_expr(&expr)
+                };
+                if let Some((_, signed)) = param_ctx
+                    && !v.is_real
+                {
+                    v.is_signed = signed;
+                }
+                return Some(v);
+            }
+        }
         // Bare name reference — delegate to the normal identifier evaluator
         // (resolves enum members, parameters, static constants).
         let expr = Expression::new(
@@ -1249,51 +1287,177 @@ impl Simulator {
         Some(self.eval_expr(&expr))
     }
 
-    /// Parse a specialization-argument fragment into a `NumberLiteral` for the
-    /// shapes that appear in value-parameter positions: plain decimal
-    /// integers (`42`, `-5`) and optionally-sized based literals
-    /// (`'h10`, `8'd3`, `16'hFF`). Returns None for anything else.
+    /// §6.20.2, §11.6.1 (#1800): declared `(width, is_signed)` of a class
+    /// value parameter when it has an integral data type (through typedefs),
+    /// or `None` for untyped (`parameter P = ...`), string, real, enum, struct,
+    /// or class parameters.
+    pub(super) fn value_param_integral_context(
+        &self,
+        class_name: &str,
+        pname: &str,
+    ) -> Option<(u32, bool)> {
+        use crate::ast::types::{DataType, IntegerAtomType, Signing};
+        let dt = self.class_param_decl_type(class_name, pname)?;
+        let resolved = self.resolve_dt(&dt);
+        match &resolved {
+            DataType::IntegerAtom { kind, signing, .. } => {
+                let w = match kind {
+                    IntegerAtomType::Byte => 8,
+                    IntegerAtomType::ShortInt => 16,
+                    IntegerAtomType::Int | IntegerAtomType::Integer => 32,
+                    IntegerAtomType::LongInt | IntegerAtomType::Time => 64,
+                };
+                let default_signed = !matches!(kind, IntegerAtomType::Time);
+                let is_signed = match signing {
+                    Some(Signing::Signed) => true,
+                    Some(Signing::Unsigned) => false,
+                    None => default_signed,
+                };
+                Some((w, is_signed))
+            }
+            DataType::IntegerVector { signing, .. } => {
+                let w = resolve_type_width(
+                    &resolved,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                if w == 0 {
+                    return None;
+                }
+                let is_signed = matches!(signing, Some(Signing::Signed));
+                Some((w, is_signed))
+            }
+            DataType::Implicit {
+                signing,
+                dimensions,
+                ..
+            } if !dimensions.is_empty() || signing.is_some() => {
+                let w = resolve_type_width(
+                    &resolved,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                if w == 0 {
+                    return None;
+                }
+                let is_signed = matches!(signing, Some(Signing::Signed));
+                Some((w, is_signed))
+            }
+            _ => None,
+        }
+    }
+
+    /// §5.7.1, §6.20.2 (#1798, #1800): whether `t` is a numeric literal
+    /// specialization fragment (with optional leading `+` or `-`).
+    pub(super) fn is_spec_number(t: &str) -> bool {
+        let s = t.trim();
+        let body = s.strip_prefix('-').or_else(|| s.strip_prefix('+')).unwrap_or(s).trim();
+        Self::parse_spec_number(body).is_some()
+    }
+
+    /// §5.7.1, §6.20.2 (#1798, #1800): evaluate a numeric specialization
+    /// fragment with proper unary sign negation. For a `typed` integral
+    /// parameter an unsigned operand narrower than 32 bits extends to 32 bits
+    /// (or 34 for magnitudes above `i32::MAX`) before negation (§11.6.1); for
+    /// an untyped parameter negation happens at the literal's own width and
+    /// signing (`-8'd5` is 8-bit unsigned 251, `-'d5` is 32-bit unsigned).
+    pub(super) fn eval_spec_number(&self, t: &str, typed: bool) -> Option<Value> {
+        let s = t.trim();
+        let (neg, body) = if let Some(b) = s.strip_prefix('-') {
+            (true, b.trim())
+        } else if let Some(b) = s.strip_prefix('+') {
+            (false, b.trim())
+        } else {
+            (false, s)
+        };
+        let nl = Self::parse_spec_number(body)?;
+        let mut v = self.eval_number(&nl);
+        if neg {
+            if typed && !v.is_signed {
+                let w = if v.width < 32 {
+                    32
+                } else if v.width == 32 && v.to_u64().is_some_and(|u| u > i32::MAX as u64) {
+                    34
+                } else {
+                    v.width
+                };
+                v = v.resize(w);
+                v.is_signed = true;
+            }
+            v = v.negate();
+        }
+        Some(v)
+    }
+
+    /// §5.7.1, §6.20.2 (#1798, #1800): evaluate a numeric specialization
+    /// fragment as a signed `i64` (preserving sign on `-5`, `8'shFB`, `3'sb101`).
+    pub(super) fn spec_number_i64(&self, t: &str) -> Option<i64> {
+        self.eval_spec_number(t, true)?.to_i64()
+    }
+
+    /// Parse a specialization-argument numeric MAGNITUDE into a `NumberLiteral`
+    /// (no leading `+` or `-` — sign negation is performed by `eval_spec_number`).
+    /// Handles plain decimal integers (`42`) and optionally-sized based literals
+    /// (`'h10`, `8'd3`, `8'sd5`, `16'hFF`, upper- and lower-case base letters).
     pub(super) fn parse_spec_number(t: &str) -> Option<NumberLiteral> {
         let s = t.trim();
-        // Optionally-sized based literal: `[size]'<base><digits>`.
+        if s.is_empty() || s.starts_with('-') || s.starts_with('+') {
+            return None;
+        }
+        // Optionally-sized based literal: `[size]'[sS]?<base><digits>`.
         if let Some(pos) = s.find('\'') {
-            let size_part = &s[..pos];
-            let rest = &s[pos + 1..];
-            // `[size]'s[base]<digits>` — the signed marker (`4'sb1011`) is
-            // rendered by `expr_to_spec_fragment` and must read back.
-            let (signed, rest) = match rest.chars().next() {
-                Some(c) if c == 's' || c == 'S' => (true, &rest[1..]),
-                _ => (false, rest),
-            };
-            let (base, val_str) = match rest.chars().next() {
-                Some('b') => (NumberBase::Binary, &rest[1..]),
-                Some('d') => (NumberBase::Decimal, &rest[1..]),
-                Some('h') => (NumberBase::Hex, &rest[1..]),
-                Some('o') => (NumberBase::Octal, &rest[1..]),
-                _ => return None,
-            };
+            let size_part = s[..pos].trim();
             let size = if size_part.is_empty() {
                 None
             } else {
-                size_part.trim().parse::<u32>().ok()
+                if !size_part.bytes().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                Some(size_part.parse::<u32>().ok()?)
             };
+            let rest = &s[pos + 1..];
+            let (signed, rest) = match rest.chars().next() {
+                Some('s' | 'S') => (true, &rest[1..]),
+                _ => (false, rest),
+            };
+            let (base, val_str) = match rest.chars().next() {
+                Some('b' | 'B') => (NumberBase::Binary, &rest[1..]),
+                Some('d' | 'D') => (NumberBase::Decimal, &rest[1..]),
+                Some('h' | 'H') => (NumberBase::Hex, &rest[1..]),
+                Some('o' | 'O') => (NumberBase::Octal, &rest[1..]),
+                _ => return None,
+            };
+            let val_str = val_str.trim();
+            if val_str.is_empty() {
+                return None;
+            }
+            let valid_digit = |c: u8| match base {
+                NumberBase::Binary => matches!(c, b'0' | b'1' | b'_' | b'x' | b'X' | b'z' | b'Z' | b'?'),
+                NumberBase::Octal => matches!(c, b'0'..=b'7' | b'_' | b'x' | b'X' | b'z' | b'Z' | b'?'),
+                NumberBase::Decimal => matches!(c, b'0'..=b'9' | b'_' | b'x' | b'X' | b'z' | b'Z' | b'?'),
+                NumberBase::Hex => matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b'_' | b'x' | b'X' | b'z' | b'Z' | b'?'),
+            };
+            if !val_str.bytes().all(valid_digit) {
+                return None;
+            }
             return Some(NumberLiteral::Integer {
                 size,
                 signed,
                 base,
-                value: val_str.trim().to_string(),
+                value: val_str.to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
             });
         }
-        // Plain decimal integer (optional leading sign).
-        let neg = s.starts_with('-');
-        let body = s.trim_start_matches(['+', '-']);
-        if !body.is_empty() && body.bytes().all(|c| c.is_ascii_digit()) {
+        // Plain unsigned decimal magnitude: signed 32-bit if it fits `i32`,
+        // unsigned 32-bit (or wider) otherwise (#1798, #1800).
+        if s.bytes().all(|c| c.is_ascii_digit() || c == b'_') && s.bytes().any(|c| c.is_ascii_digit()) {
+            let clean: String = s.chars().filter(|&c| c != '_').collect();
+            let signed = clean.parse::<u128>().is_ok_and(|u| u <= i32::MAX as u128);
             return Some(NumberLiteral::Integer {
                 size: None,
-                signed: neg,
+                signed,
                 base: NumberBase::Decimal,
-                value: body.to_string(),
+                value: clean,
                 cached_val: crate::ast::cache::LiteralCache::new(None),
             });
         }
@@ -3043,14 +3207,7 @@ impl Simulator {
                         if let Some(v) = self
                             .child_type_binding(&class_name_owned, class_def, child, p, type_args)
                             .and_then(|b| Self::project_spec_arg(&b, k))
-                            .and_then(|f| Self::parse_spec_number(&f))
-                            .and_then(|lit| {
-                                let e = Expression::new(
-                                    ExprKind::Number(lit),
-                                    crate::ast::Span::dummy(),
-                                );
-                                crate::elaborate::const_eval_i64_with_params(&e, None)
-                            })
+                            .and_then(|f| self.spec_number_i64(&f))
                         {
                             binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
                         }
@@ -3068,11 +3225,8 @@ impl Simulator {
                         binds.insert(pname.clone(), Value::from_string(s));
                         continue;
                     }
-                    if let Some(lit) = Self::parse_spec_number(frag) {
-                        let e = Expression::new(ExprKind::Number(lit), crate::ast::Span::dummy());
-                        if let Some(v) = crate::elaborate::const_eval_i64_with_params(&e, None) {
-                            binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
-                        }
+                    if let Some(v) = self.spec_number_i64(frag) {
+                        binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
                     } else if let Some(v) = leaf_params.get(frag) {
                         binds.insert(pname.clone(), v.clone());
                     } else if child.extends_args.len() == child.extends_type_args.len() {
@@ -3241,7 +3395,18 @@ impl Simulator {
                     }
                 }
                 if let Some(a) = arg_map.get(pname).filter(|_| is_leaf) {
-                    let v = self.eval_expr(a);
+                    // §6.20.2, §11.6.1 (#1800): an operator expression actual
+                    // for a typed integral parameter evaluates in the
+                    // parameter's declared width context (`c#(-8'd5)` → -5,
+                    // `8'd200 + 8'd100` → 300).
+                    let v = if matches!(a.kind, ExprKind::Unary { .. } | ExprKind::Binary { .. })
+                        && let Some((w, _)) =
+                            self.value_param_integral_context(&cdef.name, pname)
+                    {
+                        self.eval_expr_ctx(a, w)
+                    } else {
+                        self.eval_expr(a)
+                    };
                     let v = self.fit_class_value_param(cdef, pname, v, Some(&instance.properties));
                     instance.properties.insert(pname.clone(), v);
                 } else if let Some(e) = pdefault {

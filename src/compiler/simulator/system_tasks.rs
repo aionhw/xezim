@@ -2238,6 +2238,48 @@ impl Simulator {
     /// Anything else — a string collection (`c.b.q`, `this.b.aa`), a partial
     /// element of a multi-dimensional one (`s2[1]`), a receiver whose shape
     /// is unknown — is not: a select on it writes a whole element.
+    /// §6.16, §6.16.3 (#1829): whether `expr` in `expr[i]` designates a
+    /// scalar `string` class property reached through a handle, `this`, a
+    /// chain, a class scope (`C::st`), or a selected element of a class
+    /// string-collection property (`h.q[k]`, `this.q[k]`). Gated by one
+    /// `string_props` hash probe so ordinary dotted array reads pay O(1).
+    pub(super) fn string_prop_char_receiver(&mut self, expr: &Expression) -> bool {
+        let mut root = expr;
+        let mut selects = 0usize;
+        while let ExprKind::Index { expr: base, .. } = &root.kind {
+            selects += 1;
+            root = base;
+        }
+        let leaf: &str = match &root.kind {
+            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                let last = h.path.last().unwrap();
+                selects += last.selects.len();
+                last.name.name.as_str()
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && (self.this_stack.last().copied().flatten().is_some()
+                        || self.class_context_stack.last().is_some_and(Option::is_some)) =>
+            {
+                selects += h.path[0].selects.len();
+                h.path[0].name.name.as_str()
+            }
+            _ => return false,
+        };
+        if !self.class_member_names().string_props.contains(leaf) {
+            return false;
+        }
+        let norm = match &expr.kind {
+            ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()) => {
+                std::borrow::Cow::Owned(Self::hier_select_chain(h, expr.span))
+            }
+            _ => std::borrow::Cow::Borrowed(expr),
+        };
+        let _ = selects;
+        self.string_char_receiver_is_scalar(&norm)
+    }
+
     pub(super) fn string_char_receiver_is_scalar(&mut self, expr: &Expression) -> bool {
         let mut selects = 0usize;
         let mut root = expr;

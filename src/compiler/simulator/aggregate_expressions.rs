@@ -229,18 +229,7 @@ impl Simulator {
             (lex.0 == leaf).then_some(lex)
         });
         let (base, sig) = spec.unwrap_or_else(|| (leaf.clone(), String::new()));
-        let arg_value = |arg: &str| -> Option<Value> {
-            let (negative, body) = match arg.trim().strip_prefix('-') {
-                Some(body) => (true, body),
-                None => (false, arg.trim()),
-            };
-            let mut value = self.eval_number(&Self::parse_spec_number(body)?);
-            if negative {
-                value.is_signed = true;
-                value = value.negate();
-            }
-            Some(value)
-        };
+        let arg_value = |arg: &str| -> Option<Value> { self.eval_spec_number(arg, true) };
         let mut params = self.copy_param_table();
         let mut scopes = self.class_parameter_scopes(class);
         scopes.reverse();

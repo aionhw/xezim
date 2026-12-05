@@ -791,6 +791,47 @@ impl Simulator {
     /// built-in atom, a design typedef, or otherwise a vector of the bound
     /// width, signedness and value set. `None` for a binding that is no
     /// integral type this can size (a string, real or class handle).
+    /// §8.25, §6.16, §6.12 (#1824): map a non-integral type-parameter binding
+    /// (`string`, `real`, `shortreal`, `realtime`, or a typedef resolving to
+    /// one) to its `DataType` for compiled-method local/formal lowering,
+    /// leaving `bound_type_dt` untouched for callers that expect `None` on
+    /// non-integral bindings.
+    pub(super) fn bound_non_integral_dt(&self, b: &str) -> Option<DataType> {
+        use crate::ast::types::{RealType, SimpleType};
+        let t = b.trim();
+        let sp = crate::ast::Span::dummy();
+        match t {
+            "string" => Some(DataType::Simple {
+                kind: SimpleType::String,
+                span: sp,
+            }),
+            "real" => Some(DataType::Real {
+                kind: RealType::Real,
+                span: sp,
+            }),
+            "shortreal" => Some(DataType::Real {
+                kind: RealType::ShortReal,
+                span: sp,
+            }),
+            "realtime" => Some(DataType::Real {
+                kind: RealType::RealTime,
+                span: sp,
+            }),
+            _ => {
+                let dt = self.module.typedef_types.get(t)?;
+                let resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
+                match resolved {
+                    DataType::Simple {
+                        kind: SimpleType::String,
+                        ..
+                    }
+                    | DataType::Real { .. } => Some(resolved),
+                    _ => None,
+                }
+            }
+        }
+    }
+
     pub(super) fn bound_type_dt(&self, b: &str) -> Option<DataType> {
         use crate::ast::types::{IntegerAtomType as A, IntegerVectorType as V, Signing};
         let span = crate::ast::Span::dummy();
@@ -2302,6 +2343,40 @@ impl Simulator {
 
     /// `append_member_expr` followed by one literal `[i]` select per index:
     /// `expr.m[i][j]` for member `m` and indices `[i, j]`.
+    /// §7.2.2, §13.5.1 (#1807): build `<expr>.<member>` in `MemberAccess` form
+    /// when `expr` is a single-segment identifier (e.g. a subroutine struct
+    /// formal, whose frame leaves are keyed on `MemberAccess`/`Index` chains
+    /// rooted at a 1-segment ident), else use `append_member_expr`.
+    pub(super) fn read_member_expr(expr: &Expression, member: &str) -> Expression {
+        if let ExprKind::Ident(h) = &expr.kind
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+        {
+            return Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(expr.clone()),
+                    member: crate::ast::Identifier {
+                        name: member.to_string(),
+                        span: expr.span,
+                    },
+                },
+                expr.span,
+            );
+        }
+        Self::append_member_expr(expr, member)
+    }
+
+    /// §7.2.2, §13.5.1 (#1807): build `<expr>.<member>[i0][i1]...` for reading
+    /// an array member of a struct source (preserving `MemberAccess` for
+    /// subroutine formals so `frame_leaf_key_of` resolves their frame leaves).
+    pub(super) fn read_elem_path(expr: &Expression, member: &str, indices: &[i64]) -> Expression {
+        let mut out = Self::read_member_expr(expr, member);
+        for &idx in indices {
+            out = Self::index_expr(&out, idx);
+        }
+        out
+    }
+
     pub(super) fn append_elem_path(expr: &Expression, member: &str, indices: &[i64]) -> Expression {
         let mut out = Self::append_member_expr(expr, member);
         for &i in indices {
@@ -2468,13 +2543,13 @@ impl Simulator {
                 if let Some(tups) = self.member_elem_indices(&dims) {
                     for tup in tups {
                         let lhs_f = Self::append_elem_path(lvalue, mname, &tup);
-                        let rhs_f = Self::append_elem_path(rvalue, mname, &tup);
+                        let rhs_f = Self::read_elem_path(rvalue, mname, &tup);
                         self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &[]);
                     }
                     continue;
                 }
                 let lhs_f = Self::append_member_expr(lvalue, mname);
-                let rhs_f = Self::append_member_expr(rvalue, mname);
+                let rhs_f = Self::read_member_expr(rvalue, mname);
                 self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &dims);
             }
         }
@@ -2548,13 +2623,13 @@ impl Simulator {
                         if let Some(tups) = self.member_elem_indices(&dims) {
                             for tup in tups {
                                 let lhs_f = Self::append_elem_path(lhs, mname, &tup);
-                                let rhs_f = Self::append_elem_path(rhs, mname, &tup);
+                                let rhs_f = Self::read_elem_path(rhs, mname, &tup);
                                 self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &[]);
                             }
                             continue;
                         }
                         let lhs_f = Self::append_member_expr(lhs, mname);
-                        let rhs_f = Self::append_member_expr(rhs, mname);
+                        let rhs_f = Self::read_member_expr(rhs, mname);
                         self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &dims);
                     }
                 }
@@ -2655,13 +2730,13 @@ impl Simulator {
                 if let Some(tups) = self.member_elem_indices(&dims) {
                     for tup in tups {
                         let lhs_f = Self::append_elem_path(lvalue, mname, &tup);
-                        let rhs_f = Self::append_elem_path(rvalue, mname, &tup);
+                        let rhs_f = Self::read_elem_path(rvalue, mname, &tup);
                         self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &[]);
                     }
                     continue;
                 }
                 let lhs_f = Self::append_member_expr(lvalue, mname);
-                let rhs_f = Self::append_member_expr(rvalue, mname);
+                let rhs_f = Self::read_member_expr(rvalue, mname);
                 self.assign_member_leaves(&lhs_f, &rhs_f, &m.data_type, &dims);
             }
         }
@@ -6465,8 +6540,19 @@ impl Simulator {
             }
             ClassAggRef::Unpacked { handle, key, w } => {
                 // §6.16: a `string` member keeps a longer text whole.
-                let nv = self.fit_member_cell(key, (*w).max(1), val);
+                // §6.11.1, §10.7 (#1812): preserve the member cell's declared
+                // signedness (and realness) when overwriting an existing cell.
+                let mut nv = self.fit_member_cell(key, (*w).max(1), val);
                 if let Some(Some(inst)) = self.heap.get_mut(*handle) {
+                    if let Some(prior) = inst.properties.get(key) {
+                        if prior.is_real {
+                            nv = Value::from_f64(val.to_f64());
+                        } else if val.is_real {
+                            nv = Self::real_into_slot(prior, val.to_f64());
+                        } else {
+                            nv.is_signed = prior.is_signed;
+                        }
+                    }
                     let changed = inst.properties.get(key) != Some(&nv);
                     inst.properties.insert(key.clone(), nv);
                     return changed;

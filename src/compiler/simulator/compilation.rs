@@ -642,6 +642,7 @@ impl Simulator {
                     self.signals.insert(elem, default.clone());
                 }
             }
+            self.seed_static_struct_array_leaves(&cls, &name, lo, hi);
         }
 
         // §7.4.5, §8.9: a MULTI-dimensional static fixed array

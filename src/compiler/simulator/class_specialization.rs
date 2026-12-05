@@ -92,6 +92,108 @@ impl Simulator {
         }
     }
 
+    /// §6.20.2, §8.25 (#1799, #1800): fold constant integer expressions
+    /// (`-5`, `2 + 3`, `-(2 + 3)`, `.N(-5)`, `$clog2(8)`, `int'(5)`) and
+    /// preserve based/signed literals (`'h10`, `8'shFB`) in a class's
+    /// `extends` arguments before `place_named_extends_args`.
+    pub(super) fn fold_constant_extends_args(&mut self, cname: &str) {
+        let Some(cd) = self.module.classes.get(cname) else {
+            return;
+        };
+        if cd.extends_type_args.is_empty()
+            || cd.extends_type_args.len() != cd.extends_args.len()
+        {
+            return;
+        }
+        fn is_const_extends_expr(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Number(NumberLiteral::Integer { .. })
+                | ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => true,
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => is_const_extends_expr(x),
+                ExprKind::Binary { left, right, .. } => {
+                    is_const_extends_expr(left) && is_const_extends_expr(right)
+                }
+                ExprKind::SystemCall { name, args }
+                    if matches!(
+                        name.as_str(),
+                        "$clog2" | "$__xz_type_cast" | "$__xz_size_cast" | "$__xz_named_cast"
+                    ) =>
+                {
+                    args.iter().all(|a| {
+                        matches!(a.kind, ExprKind::TypeLiteral(_) | ExprKind::Ident(_))
+                            || is_const_extends_expr(a)
+                    })
+                }
+                _ => false,
+            }
+        }
+        fn spec_literal_text(e: &Expression) -> Option<String> {
+            let ExprKind::Number(NumberLiteral::Integer {
+                size,
+                signed,
+                base,
+                value,
+                ..
+            }) = &e.kind
+            else {
+                return None;
+            };
+            if matches!(base, NumberBase::Decimal) && size.is_none() && !*signed {
+                return None;
+            }
+            let b = match base {
+                NumberBase::Binary => 'b',
+                NumberBase::Octal => 'o',
+                NumberBase::Hex => 'h',
+                NumberBase::Decimal => 'd',
+            };
+            let sz = size.map(|s| s.to_string()).unwrap_or_default();
+            let sgn = if *signed { "s" } else { "" };
+            Some(format!("{sz}'{sgn}{b}{value}"))
+        }
+        let mut updates: Vec<(usize, String)> = Vec::new();
+        for (i, (text, expr)) in cd
+            .extends_type_args
+            .iter()
+            .zip(cd.extends_args.iter())
+            .enumerate()
+        {
+            let (named_prefix, raw_text) = match Self::named_spec_arg(text) {
+                Some((n, v)) => (Some(n), v.trim()),
+                None => (None, text.trim()),
+            };
+            let inner = match &expr.kind {
+                ExprKind::NamedArg {
+                    expr: Some(x), ..
+                } => x.as_ref(),
+                _ => expr,
+            };
+            let replacement = if let Some(lit_txt) = spec_literal_text(inner) {
+                Some(lit_txt)
+            } else if raw_text == "<unknown>" && is_const_extends_expr(inner) {
+                crate::elaborate::const_eval_i64_with_params(inner, None).map(|v| v.to_string())
+            } else {
+                None
+            };
+            if let Some(val_txt) = replacement {
+                let new_text = match named_prefix {
+                    Some(n) => format!(".{}({})", n, val_txt),
+                    None => val_txt,
+                };
+                if new_text != *text {
+                    updates.push((i, new_text));
+                }
+            }
+        }
+        if !updates.is_empty()
+            && let Some(cd) = self.module.classes.get_mut(cname).map(std::sync::Arc::make_mut)
+        {
+            for (i, new_text) in updates {
+                cd.extends_type_args[i] = new_text;
+            }
+        }
+    }
+
     /// §8.25 / A.4.1.1: `class d extends base #(.W(X));` names the parameters it
     /// sets. Every walk over `extends_type_args` / `extends_args` reads them
     /// by POSITION in the base's `param_order`, so place each named value at
@@ -977,6 +1079,7 @@ impl Simulator {
         // Place named inheritance arguments before substitution so a type
         // parameter reference cannot rewrite the corresponding argument label.
         for c in &names {
+            self.fold_constant_extends_args(c);
             self.place_named_extends_args(c);
             self.place_nested_named_spec_args(c);
         }
@@ -1215,6 +1318,7 @@ impl Simulator {
             }
         }
         for cname in &names {
+            self.fold_constant_extends_args(cname);
             self.place_named_extends_args(cname);
             self.place_nested_named_spec_args(cname);
         }
@@ -2383,18 +2487,7 @@ impl Simulator {
             Some((base, sig)) => self.ancestor_spec(base, sig, class).unwrap_or_default(),
             None => String::new(),
         };
-        let number = |fragment: &str| {
-            let (negative, body) = match fragment.trim().strip_prefix('-') {
-                Some(body) => (true, body),
-                None => (false, fragment.trim()),
-            };
-            let mut value = self.eval_number(&Self::parse_spec_number(body)?);
-            if negative {
-                value.is_signed = true;
-                value = value.negate();
-            }
-            Some(value)
-        };
+        let number = |fragment: &str| self.eval_spec_number(fragment, true);
         let arguments = Self::split_spec_args(&signature(owner));
         if let Some(index) = definition.param_order.iter().position(|n| n == name)
             && let Some(argument) = arguments.get(index).filter(|a| !a.trim().is_empty())
@@ -2516,7 +2609,7 @@ impl Simulator {
         let ident_start = first.is_ascii_alphabetic() || first == b'_';
         if !(ident_start
             || first.is_ascii_digit()
-            || matches!(first, b'\'' | b'(' | b'-' | b'+' | b'~' | b'!'))
+            || matches!(first, b'\'' | b'(' | b'-' | b'+' | b'~' | b'!' | b'$'))
         {
             return None;
         }
@@ -2545,9 +2638,26 @@ impl Simulator {
         if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
             return None;
         }
-        // A text with names folds only as an expression (`LP * 2`): a type
-        // spelling (`int unsigned`, `virtual bus_if`) has no operator.
+        // §5.7.1, §6.20.2 (#1800): a signed based literal whose top bit is set
+        // (`8'shFB`, `3'sb101`) is negative — keep its text unfolded so
+        // `eval_spec_number` evaluates it at its declared width & signing
+        // instead of the integer folder reading unsigned digits.
+        if let Some(v) = self.eval_spec_number(frag, typed)
+            && v.is_signed
+            && v.to_i64().is_some_and(|n| n < 0)
+            && frag.contains('\'')
+        {
+            return None;
+        }
+        // A text with names folds only as an expression (`LP * 2`, `int'(5)`,
+        // `$clog2(8)`): a type spelling (`int unsigned`, `virtual bus_if`) has
+        // no operator, cast tick, or system-call prefix.
+        let allow_sys_or_cast = typed
+            && (frag.starts_with("$clog2(")
+                || frag.contains("'( "));
+        let has_cast_tick = typed && frag.contains("'(");
         if ident_start
+            && !has_cast_tick
             && !b.iter().any(|c| {
                 matches!(
                     c,
@@ -2567,16 +2677,19 @@ impl Simulator {
         {
             return None;
         }
-        if b.iter()
-            .any(|&c| matches!(c, b'.' | b'"' | b'$' | b'?' | b'#' | b'[' | b'{'))
+        let has_dollar = b.contains(&b'$');
+        if (has_dollar && !(typed && frag.contains("$clog2(")))
+            || b.iter()
+                .any(|&c| matches!(c, b'.' | b'"' | b'?' | b'#' | b'[' | b'{'))
             || Self::has_xz_literal(b)
         {
             return None;
         }
+        let _ = allow_sys_or_cast;
         if !typed {
             let mut prev = b' ';
             for &c in b {
-                if c == b'\'' && prev.is_ascii_digit() {
+                if c == b'\'' && (prev.is_ascii_digit() || prev == b'-') {
                     return None;
                 }
                 if !c.is_ascii_whitespace() {
@@ -2737,6 +2850,16 @@ impl Simulator {
                         walk(condition, ok_name)
                             && walk(then_expr, ok_name)
                             && walk(else_expr, ok_name)
+                    }
+                    ExprKind::SystemCall { name, args }
+                        if matches!(
+                            name.as_str(),
+                            "$clog2" | "$__xz_type_cast" | "$__xz_size_cast" | "$__xz_named_cast"
+                        ) =>
+                    {
+                        args.iter().all(|a| {
+                            matches!(a.kind, ExprKind::TypeLiteral(_)) || walk(a, ok_name)
+                        })
                     }
                     _ => false,
                 }
@@ -3083,19 +3206,9 @@ impl Simulator {
                             return false;
                         };
                         let t = bound[j].trim();
-                        let (neg, body) = match t.strip_prefix('-') {
-                            Some(b) => (true, b),
-                            None => (false, t),
-                        };
-                        let Some(lit) = Self::parse_spec_number(body) else {
+                        let Some(n) = self.spec_number_i64(t) else {
                             return false;
                         };
-                        let lit = Expression::new(ExprKind::Number(lit), crate::ast::Span::dummy());
-                        let Some(n) = super::elaborate::const_eval_i64_with_params(&lit, None)
-                        else {
-                            return false;
-                        };
-                        let n = if neg { n.wrapping_neg() } else { n };
                         ptab.insert(nm.clone(), Value::from_u64(n as u64, 64));
                         true
                     }

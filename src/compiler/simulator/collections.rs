@@ -1772,13 +1772,13 @@ impl Simulator {
                 value,
                 ..
             }) => match base {
-                NumberBase::Decimal => Some(value.clone()),
+                NumberBase::Decimal if size.is_none() && !*signed => Some(value.clone()),
                 _ => {
                     let b = match base {
                         NumberBase::Binary => 'b',
                         NumberBase::Octal => 'o',
                         NumberBase::Hex => 'h',
-                        NumberBase::Decimal => unreachable!(),
+                        NumberBase::Decimal => 'd',
                     };
                     let sz = size.map(|s| s.to_string()).unwrap_or_default();
                     let sgn = if *signed { "s" } else { "" };
@@ -1952,7 +1952,7 @@ impl Simulator {
         }
         let bytes = t.as_bytes();
         let is_string = bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"';
-        if is_string || Self::parse_spec_number(t).is_some() {
+        if is_string || Self::is_spec_number(t) {
             Some(t.to_string())
         } else {
             None
@@ -4839,11 +4839,25 @@ impl Simulator {
         if vars.len() != 1 {
             return None;
         }
-        // §12.7.3, §6.16 (#1794): a scalar `string` class property iterates
-        // its character indices `0 .. len-1` even when the body suspends.
-        if self.foreach_array_is_string_property(array) {
-            let len = self.string_property_text(array).sv_string_bytes().len();
+        // §12.7.3, §6.16 (#1794, #1813, #1814, #1815): a scalar `string` class
+        // property, struct member, or selected string collection element
+        // iterates its character indices `0 .. len-1` even when the body waits.
+        if let Some(len) = self.foreach_string_len(array) {
             let keys: Vec<String> = (0..len).map(|i| i.to_string()).collect();
+            return Some((keys, false, None, None, (32, true)));
+        }
+        // §12.7.3, §7.2 (#1816): a vector or fixed-array member of an unpacked
+        // struct iterates its declared dimension in declared order.
+        if let Some((pairs, descs)) = self.foreach_struct_member_loop(array, 1) {
+            let (lo, hi) = pairs[0];
+            let desc = descs[0];
+            let mut keys = Vec::new();
+            let mut idx = lo;
+            while idx <= hi {
+                let v = if desc { hi - (idx - lo) } else { idx };
+                keys.push(v.to_string());
+                idx += 1;
+            }
             return Some((keys, false, None, None, (32, true)));
         }
         // §12.7.3: a selected collection row has its own iteration keys.
@@ -4851,6 +4865,20 @@ impl Simulator {
             .foreach_selected_collection(array)
             .or_else(|| self.expr_assoc_name(array))
         {
+            if let Some(&(lo, hi, _)) = self.module.arrays.get(&an)
+                && !self.module.dynamic_arrays.contains(&an)
+                && !self.is_associative_array(&an)
+            {
+                let descending = self.module.descending_arrays.contains(&an);
+                let mut keys: Vec<String> = Vec::new();
+                let mut idx = lo;
+                while idx <= hi {
+                    let v = if descending { hi - (idx - lo) } else { idx };
+                    keys.push(v.to_string());
+                    idx += 1;
+                }
+                return Some((keys, false, None, None, (32, true)));
+            }
             let (keys, is_str) = self.array_iter_keys(&an);
             // A `.size`-shadowed collection (queue/dynamic) may shrink mid-
             // loop; use live-size bounds for it.
@@ -4865,7 +4893,11 @@ impl Simulator {
         // Direct named array (fixed / dynamic / assoc array or queue).
         if let ExprKind::Ident(hier) = &array.kind {
             let mut name = self.resolve_hier_name(hier);
-            if let Some(scoped) = self.instance_assoc_member(&name) {
+            if let Some(rn) = self.dyn_name_lookup(&name) {
+                name = std::borrow::Cow::Owned(rn.to_string());
+            } else if let std::borrow::Cow::Owned(k) = self.spec_static_coll_key(&name) {
+                name = std::borrow::Cow::Owned(k);
+            } else if let Some(scoped) = self.instance_assoc_member(&name) {
                 name = std::borrow::Cow::Owned(scoped);
             }
             // A bare array name inside a SUBMODULE process resolves under the
@@ -6302,5 +6334,144 @@ impl Simulator {
         self.method_local_base.pop();
         self.pop_local_frame();
         r
+    }
+
+    /// §7.2, §7.4.5, §8.9 (#1811): seed array-member leaf cells below each
+    /// element of a static fixed array of unpacked structs (`Cls::sarr[i].tail[j]`),
+    /// since the element cell (`Cls::sarr[i]`) only holds scalar members.
+    /// Parameterized classes (per-specialization stores) and huge arrays
+    /// (> 2^20 leaves) are skipped.
+    pub(super) fn seed_static_struct_array_leaves(
+        &mut self,
+        cls: &str,
+        name: &str,
+        lo: i64,
+        hi: i64,
+    ) {
+        if self.class_is_parameterized(cls) {
+            return;
+        }
+        let Some(dt) = self
+            .module
+            .classes
+            .get(cls)
+            .and_then(|c| c.property_types.get(name))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(su) = self.unpacked_struct_of(&dt) else {
+            return;
+        };
+        let mut template = Vec::new();
+        self.unpacked_struct_leaf_defaults("", &su, 0, &mut template);
+        let arr_leaves: Vec<(String, Value)> = template
+            .into_iter()
+            .filter(|(k, _, _)| k.contains('['))
+            .map(|(k, v, _)| (k, v))
+            .collect();
+        if arr_leaves.is_empty() {
+            return;
+        }
+        let elems = (hi - lo).unsigned_abs().saturating_add(1);
+        if elems.saturating_mul(arr_leaves.len() as u64) > (1u64 << 20) {
+            return;
+        }
+        for i in lo..=hi {
+            for (suffix, dv) in &arr_leaves {
+                let leaf = format!("{}::{}[{}]{}", cls, name, i, suffix);
+                self.widths.insert(leaf.clone(), dv.width);
+                if !self.signals.contains_key(&leaf) {
+                    self.signals.insert(leaf, dv.clone());
+                }
+            }
+        }
+    }
+
+    /// §6.11.1, §7.4.5, §8.9, §10.7 (#1811): fit a value stored into an
+    /// unpacked-struct array-member leaf (`Cls::sarr[i].tail[j]` or
+    /// `<h>#q[i].tail[j]`) to the existing cell's width, signedness, realness,
+    /// and 2-state coercion when the value contains x/z.
+    pub(super) fn fit_struct_leaf_store(&self, elem: &str, val: &Value) -> Value {
+        let Some(cell) = self.get_signal_value_by_name(elem) else {
+            return val.clone();
+        };
+        if cell.is_real {
+            return if val.is_real {
+                val.clone()
+            } else {
+                Value::from_f64(val.to_f64())
+            };
+        }
+        if cell.width == 0 {
+            return val.clone();
+        }
+        let mut nv = if val.is_real {
+            Value::from_u64(val.to_f64().round() as i64 as u64, cell.width)
+        } else {
+            val.resize_for_assign(cell.width)
+        };
+        nv.is_signed = cell.is_signed;
+        if nv.has_xz() && self.static_struct_leaf_is_two_state(elem) {
+            nv = nv.to_two_state();
+            nv.is_signed = cell.is_signed;
+        }
+        nv
+    }
+
+    fn static_struct_leaf_is_two_state(&self, elem: &str) -> bool {
+        let Some((cls, rest)) = elem.split_once("::") else {
+            return false;
+        };
+        let Some(br) = rest.find('[') else {
+            return false;
+        };
+        let prop = &rest[..br];
+        let Some(dt) = self
+            .module
+            .classes
+            .get(cls)
+            .and_then(|c| c.property_types.get(prop))
+        else {
+            return false;
+        };
+        let Some(mut su) = self.unpacked_struct_of(dt) else {
+            return false;
+        };
+        let Some(after) = rest[br..].find(']').map(|p| &rest[br + p + 1..]) else {
+            return false;
+        };
+        let mut tail = after;
+        while let Some(seg) = tail.strip_prefix('.') {
+            let end = seg.find(['.', '[']).unwrap_or(seg.len());
+            let mname = &seg[..end];
+            let mut rest_seg = &seg[end..];
+            while rest_seg.starts_with('[') {
+                let Some(close) = rest_seg.find(']') else {
+                    return false;
+                };
+                rest_seg = &rest_seg[close + 1..];
+            }
+            let Some(mdt) = su.members.iter().find_map(|m| {
+                m.declarators
+                    .iter()
+                    .any(|d| d.name.name == mname)
+                    .then_some(&m.data_type)
+            }) else {
+                return false;
+            };
+            if rest_seg.is_empty() {
+                return super::elaborate::is_type_two_state_resolved(
+                    mdt,
+                    &self.module.typedef_types,
+                );
+            }
+            let Some(inner) = self.unpacked_struct_of(mdt) else {
+                return false;
+            };
+            su = inner;
+            tail = rest_seg;
+        }
+        false
     }
 }

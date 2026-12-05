@@ -523,17 +523,16 @@ impl Simulator {
                 }
                 return;
             }
-            // §12.7.3, §6.16 (#1794): `foreach (h.s[i])` over a scalar
-            // `string` class property reached through a handle, handle chain,
-            // element of a handle collection, or class scope (`C::st`) walks
-            // its characters `0 .. len-1`.
-            if self.foreach_array_is_string_property(array) {
+            // §12.7.3, §6.16 (#1794, #1813, #1814, #1815): `foreach (h.s[i])`,
+            // `foreach (r.txt[i])`, or `foreach (q[k][i])` over a scalar
+            // `string` class property, struct member, or selected string
+            // element walks its characters `0 .. len-1`.
+            if let Some(len) = self.foreach_string_len(array) {
                 let iv = vars[0].as_ref().map(|v| v.name.clone());
                 if let Some(n) = &iv {
                     self.widths.insert(n.clone(), 32);
                 }
-                let len = self.string_property_text(array).sv_string_bytes().len() as u64;
-                for i in 0..len {
+                for i in 0..len as u64 {
                     if self.finished {
                         break;
                     }
@@ -555,6 +554,40 @@ impl Simulator {
                 }
                 return;
             }
+        }
+        // §12.7.3, §7.2, §6.16 (#1816): `foreach` over a fixed-array or
+        // vector member of an unpacked struct (including string arrays with a
+        // trailing character variable) derives its loop dimensions and
+        // declared direction from the member declaration.
+        if !vars.is_empty() && self.foreach_struct_string_coll_loop(array, vars, body, iterations) {
+            self.auto_loop_vars.truncate(fe_auto_len);
+            self.restore_loop_vars(&fe_saved);
+            if !self.return_flag && self.disable_target.is_none() {
+                self.break_flag = false;
+            }
+            return;
+        }
+        if !vars.is_empty()
+            && let Some((pairs, descs)) = self.foreach_struct_member_loop(array, vars.len())
+        {
+            self.exec_foreach_nested_dir(&pairs, vars, body, None, Some(&descs), iterations);
+            self.auto_loop_vars.truncate(fe_auto_len);
+            self.restore_loop_vars(&fe_saved);
+            if !self.return_flag && self.disable_target.is_none() {
+                self.break_flag = false;
+            }
+            return;
+        }
+        // §12.7.3, §6.16 (#1813): `foreach (q[k, i])` over a 1-D collection
+        // of strings walks collection keys in `k` and each element's
+        // characters `0 .. len-1` in `i`.
+        if vars.len() == 2 && self.foreach_string_coll_2d(array, vars, body, iterations) {
+            self.auto_loop_vars.truncate(fe_auto_len);
+            self.restore_loop_vars(&fe_saved);
+            if !self.return_flag && self.disable_target.is_none() {
+                self.break_flag = false;
+            }
+            return;
         }
         // §12.7.3/§7.4.5: `foreach (a[i, j])` over a fixed array of queues
         // walks each row's own size.
@@ -1292,7 +1325,18 @@ impl Simulator {
                     .chain(self.module.arrays_2d.keys())
                     .chain(self.module.arrays_nd.keys())
                 {
-                    if k.ends_with(&suffix) {
+                    if let Some(prefix) = k.strip_suffix(&suffix) {
+                        // §7.2, §12.7.3 (#1817): a struct variable's array
+                        // member (`mi.idx`, `ma[0].idx`) has a declared
+                        // variable as its prefix — never match it for a bare
+                        // module vector `idx`. A submodule instance (`u.mem`)
+                        // is not in `var_decl_types` and still matches.
+                        let base = prefix.split('[').next().unwrap_or(prefix);
+                        if self.module.var_decl_types.contains_key(base)
+                            || self.module.var_decl_types.contains_key(prefix)
+                        {
+                            continue;
+                        }
                         if hit.is_some() {
                             many = true;
                             break;
@@ -1866,6 +1910,749 @@ impl Simulator {
         }
     }
 
+    /// Extract the leaf member name of a dotted/member `foreach` target when
+    /// it ends in a field name (no trailing select on the leaf).
+    fn foreach_member_leaf(array: &Expression) -> Option<&str> {
+        match &array.kind {
+            ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+            ExprKind::Ident(h)
+                if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                Some(h.path.last().unwrap().name.name.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// Rebuild a `foreach` array expression into value-expression form so
+    /// leading `this`, intermediate selects (`ha[1].s`, `ma[1].txt`), and
+    /// dotted member chains evaluate identically to expression reads.
+    fn foreach_array_value_expr(&self, array: &Expression) -> Expression {
+        match &array.kind {
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1 && h.path[0].selects.is_empty() {
+                    return array.clone();
+                }
+                let span = array.span;
+                let mut seg0 = h.path[0].clone();
+                let sel0 = std::mem::take(&mut seg0.selects);
+                let mut cur = if h.root.is_none() && seg0.name.name == "this" {
+                    Expression::new(ExprKind::This, span)
+                } else {
+                    let mut h0 = h.clone();
+                    h0.path = vec![seg0];
+                    h0.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                    h0.cached_resolved_name = crate::ast::cache::NameCache::new();
+                    h0.bound = crate::ast::binding::Bound::UNSET;
+                    Expression::new(ExprKind::Ident(h0), span)
+                };
+                for ix in sel0 {
+                    cur = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(cur),
+                            index: Box::new(ix),
+                        },
+                        span,
+                    );
+                }
+                for seg in &h.path[1..] {
+                    cur = Expression::new(
+                        ExprKind::MemberAccess {
+                            expr: Box::new(cur),
+                            member: seg.name.clone(),
+                        },
+                        span,
+                    );
+                    for ix in &seg.selects {
+                        cur = Expression::new(
+                            ExprKind::Index {
+                                expr: Box::new(cur),
+                                index: Box::new(ix.clone()),
+                            },
+                            span,
+                        );
+                    }
+                }
+                cur
+            }
+            ExprKind::MemberAccess { expr, member } => Expression::new(
+                ExprKind::MemberAccess {
+                    expr: Box::new(self.foreach_array_value_expr(expr)),
+                    member: member.clone(),
+                },
+                array.span,
+            ),
+            ExprKind::Index { expr, index } => Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(self.foreach_array_value_expr(expr)),
+                    index: index.clone(),
+                },
+                array.span,
+            ),
+            _ => array.clone(),
+        }
+    }
+
+    /// Build `recv[k0][k1]...` with literal index expressions so reading a
+    /// string element does not depend on loop-variable name lookup.
+    fn foreach_string_elem_expr(&self, base: &Expression, keys: &[(&str, bool)]) -> Expression {
+        let span = base.span;
+        let mut cur = self.foreach_array_value_expr(base);
+        for &(k, is_str) in keys {
+            let ix = if is_str {
+                Expression::new(ExprKind::StringLiteral(k.to_string()), span)
+            } else {
+                let n = k.parse::<i64>().unwrap_or(0);
+                let lit = |u: u128| {
+                    Expression::new(
+                        ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                            size: None,
+                            signed: true,
+                            base: crate::ast::expr::NumberBase::Decimal,
+                            value: u.to_string(),
+                            cached_val: Default::default(),
+                        }),
+                        span,
+                    )
+                };
+                if n < 0 {
+                    Expression::new(
+                        ExprKind::Unary {
+                            op: crate::ast::expr::UnaryOp::Minus,
+                            operand: Box::new(lit(n.unsigned_abs() as u128)),
+                        },
+                        span,
+                    )
+                } else {
+                    lit(n as u128)
+                }
+            };
+            cur = Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(cur),
+                    index: Box::new(ix),
+                },
+                span,
+            );
+        }
+        cur
+    }
+
+    /// Look up the declared type and unpacked dimensions of property `prop` on
+    /// class `cn` (walking `extends`), including collection properties as
+    /// unsized dimensions so selects along a chain can consume them.
+    fn foreach_class_prop_decl(
+        &self,
+        cn: &str,
+        prop: &str,
+    ) -> Option<(DataType, Vec<crate::ast::types::UnpackedDimension>)> {
+        use crate::ast::types::UnpackedDimension as UD;
+        let sp = crate::ast::Span::dummy();
+        let mut cur = Some(cn);
+        for _ in 0..64 {
+            let cd = self.module.classes.get(cur?)?;
+            if let Some(dt) = self.class_prop_decl_type(cd, prop) {
+                let mut udims = Vec::new();
+                if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                    for &(l, r) in d {
+                        udims.push(UD::Range {
+                            left: Box::new(Self::int_lit_expr(l, sp)),
+                            right: Box::new(Self::int_lit_expr(r, sp)),
+                            span: sp,
+                        });
+                    }
+                    udims.push(UD::Unsized(sp));
+                } else if let Some((d, _)) = cd.array_nd_properties.get(prop) {
+                    for &(l, r) in d {
+                        udims.push(UD::Range {
+                            left: Box::new(Self::int_lit_expr(l, sp)),
+                            right: Box::new(Self::int_lit_expr(r, sp)),
+                            span: sp,
+                        });
+                    }
+                } else if let Some(&(lo, hi, _)) = cd.array_properties.get(prop) {
+                    udims.push(UD::Range {
+                        left: Box::new(Self::int_lit_expr(lo, sp)),
+                        right: Box::new(Self::int_lit_expr(hi, sp)),
+                        span: sp,
+                    });
+                } else if cd.queue_properties.contains_key(prop)
+                    || cd.assoc_properties.contains_key(prop)
+                    || cd.static_collections.iter().any(|(n, ..)| n == prop)
+                {
+                    udims.push(UD::Unsized(sp));
+                } else if let Some(&(_, lo, hi, _)) =
+                    cd.static_fixed_arrays.iter().find(|(n, ..)| n == prop)
+                {
+                    udims.push(UD::Range {
+                        left: Box::new(Self::int_lit_expr(lo, sp)),
+                        right: Box::new(Self::int_lit_expr(hi, sp)),
+                        span: sp,
+                    });
+                }
+                return Some((dt.clone(), udims));
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// §7.2, §12.7.3 (#1814, #1815, #1816): walk the declared types of a
+    /// member/select chain `array` and return `(decl_dt, elem_dt, remaining_udims,
+    /// is_struct_member, unpacked_chain)`. Returns `None` if the chain cannot
+    /// be typed through declarations.
+    fn struct_member_chain_decl(
+        &self,
+        array: &Expression,
+    ) -> Option<(
+        DataType,
+        DataType,
+        Vec<crate::ast::types::UnpackedDimension>,
+        bool,
+        bool,
+    )> {
+        use crate::ast::types::UnpackedDimension as UD;
+        enum Step {
+            Field(String),
+            Select,
+        }
+        let mut steps: Vec<Step> = Vec::new();
+        let mut cur = array;
+        let root_name: Option<String>;
+        let mut root_is_this = false;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => {
+                    steps.push(Step::Select);
+                    cur = expr;
+                }
+                ExprKind::MemberAccess { expr, member } => {
+                    steps.push(Step::Field(member.name.clone()));
+                    cur = expr;
+                }
+                ExprKind::This => {
+                    root_is_this = true;
+                    root_name = None;
+                    break;
+                }
+                ExprKind::Ident(h) if !h.path.is_empty() => {
+                    for seg in h.path[1..].iter().rev() {
+                        for _ in &seg.selects {
+                            steps.push(Step::Select);
+                        }
+                        steps.push(Step::Field(seg.name.name.clone()));
+                    }
+                    for _ in &h.path[0].selects {
+                        steps.push(Step::Select);
+                    }
+                    if h.root.is_none() && h.path[0].name.name == "this" {
+                        root_is_this = true;
+                        root_name = None;
+                    } else {
+                        root_name = Some(h.path[0].name.name.clone());
+                    }
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        steps.reverse();
+        if steps.is_empty() {
+            return None;
+        }
+
+        let sp = crate::ast::Span::dummy();
+        let mut cur_dt: Option<DataType> = None;
+        let mut cur_class: Option<String> = None;
+        let mut cur_udims: Vec<UD> = Vec::new();
+
+        if root_is_this {
+            let hd = self.this_stack.last().copied().flatten()?;
+            cur_class = self
+                .heap
+                .get(hd)
+                .and_then(|o| o.as_ref())
+                .map(|i| i.class_name.clone());
+            cur_class.as_ref()?;
+        } else {
+            let r = root_name.as_deref()?;
+            let mut resolved_root = false;
+            // 1. Active routine local/formal shadows class property & module var (§6.21).
+            if self.method_local_shadows(r) {
+                if let Some(cn) = self.local_class_type_of(r) {
+                    let base = cn.split('#').next().unwrap_or(&cn).to_string();
+                    if self.module.classes.contains_key(&base) {
+                        cur_class = Some(base);
+                        resolved_root = true;
+                    }
+                }
+                if !resolved_root
+                    && let Some(td_name) = self.declaring_frame_typedef_of(r)
+                    && let Some(dt) = self.module.typedef_types.get(&td_name)
+                {
+                    cur_dt = Some(dt.clone());
+                    resolved_root = true;
+                }
+                // Check local/formal collection dims under renamed dyn key.
+                let key = self.dyn_name_lookup(r).unwrap_or(r);
+                if !resolved_root
+                    && let Some(dt) = self
+                        .module
+                        .var_decl_types
+                        .get(key)
+                        .or_else(|| self.module.var_decl_types.get(r))
+                {
+                    cur_dt = Some(dt.clone());
+                    resolved_root = true;
+                }
+                if resolved_root {
+                    if let Some(dd) = self.module.unpacked_decl_dims.get(key) {
+                        for &(l, r_b) in dd {
+                            cur_udims.push(UD::Range {
+                                left: Box::new(Self::int_lit_expr(l, sp)),
+                                right: Box::new(Self::int_lit_expr(r_b, sp)),
+                                span: sp,
+                            });
+                        }
+                    } else if self.module.dynamic_arrays.contains(key)
+                        || self.module.queue_vars.contains(key)
+                        || self.is_associative_array(key)
+                        || self.signals.contains_key(&format!("{key}.size"))
+                    {
+                        cur_udims.push(UD::Unsized(sp));
+                    } else if let Some(&(lo, hi, _)) = self.module.arrays.get(key) {
+                        let (l, r_b) = if self.module.descending_arrays.contains(key) {
+                            (hi, lo)
+                        } else {
+                            (lo, hi)
+                        };
+                        cur_udims.push(UD::Range {
+                            left: Box::new(Self::int_lit_expr(l, sp)),
+                            right: Box::new(Self::int_lit_expr(r_b, sp)),
+                            span: sp,
+                        });
+                    }
+                }
+            }
+            // 2. Bare property of `this` inside a class method (§8.7).
+            if !resolved_root && !self.method_local_shadows(r) {
+                let this_cls = match self.this_stack.last().copied().flatten() {
+                    Some(hd) => self
+                        .heap
+                        .get(hd)
+                        .and_then(|o| o.as_ref())
+                        .map(|i| i.class_name.clone()),
+                    None => self.class_context_stack.last().cloned().flatten(),
+                };
+                if let Some(cn) = this_cls
+                    && let Some((dt, udims)) = self.foreach_class_prop_decl(&cn, r)
+                {
+                    cur_dt = Some(dt);
+                    cur_udims = udims;
+                    resolved_root = true;
+                }
+            }
+            // 3. Module-level / instance-scoped variable.
+            if !resolved_root {
+                let scoped = self.hint_scoped(r);
+                let key = if self.module.var_decl_types.contains_key(r) {
+                    r
+                } else if let Some(s) = scoped.as_deref()
+                    && self.module.var_decl_types.contains_key(s)
+                {
+                    s
+                } else {
+                    r
+                };
+                if let Some(dt) = self.module.var_decl_types.get(key) {
+                    cur_dt = Some(dt.clone());
+                    if let Some(dd) = self.module.unpacked_decl_dims.get(key) {
+                        for &(l, r_b) in dd {
+                            cur_udims.push(UD::Range {
+                                left: Box::new(Self::int_lit_expr(l, sp)),
+                                right: Box::new(Self::int_lit_expr(r_b, sp)),
+                                span: sp,
+                            });
+                        }
+                    } else if self.module.dynamic_arrays.contains(key)
+                        || self.module.queue_vars.contains(key)
+                        || self.is_associative_array(key)
+                        || self.signals.contains_key(&format!("{key}.size"))
+                    {
+                        cur_udims.push(UD::Unsized(sp));
+                    } else if let Some(&(lo, hi, _)) = self.module.arrays.get(key) {
+                        let (l, r_b) = if self.module.descending_arrays.contains(key) {
+                            (hi, lo)
+                        } else {
+                            (lo, hi)
+                        };
+                        cur_udims.push(UD::Range {
+                            left: Box::new(Self::int_lit_expr(l, sp)),
+                            right: Box::new(Self::int_lit_expr(r_b, sp)),
+                            span: sp,
+                        });
+                    }
+                    resolved_root = true;
+                }
+            }
+            // 4. Class handle variable or class name.
+            if !resolved_root {
+                if let Some(hd) = self.eval_ident_handle(r).filter(|&hd| hd != 0)
+                    && let Some(inst) = self.heap.get(hd).and_then(|o| o.as_ref())
+                {
+                    cur_class = Some(inst.class_name.clone());
+                    resolved_root = true;
+                } else if self.module.classes.contains_key(r) {
+                    cur_class = Some(r.to_string());
+                    resolved_root = true;
+                }
+            }
+            if !resolved_root {
+                return None;
+            }
+        }
+
+        // If `cur_dt` names a class and `cur_class` is None, expose it once
+        // unpacked dims are consumed.
+        let dt_as_class = |dt: &DataType| -> Option<String> {
+            let DataType::TypeReference { name, .. } = dt else {
+                return None;
+            };
+            let cn = name.name.name.as_str();
+            let base = cn.split('#').next().unwrap_or(cn);
+            self.module.classes.contains_key(base).then(|| base.to_string())
+        };
+
+        let mut is_struct_member = false;
+        let mut unpacked_chain = true;
+
+        for step in steps {
+            match step {
+                Step::Select => {
+                    if !cur_udims.is_empty() {
+                        cur_udims.remove(0);
+                    } else {
+                        return None;
+                    }
+                }
+                Step::Field(fname) => {
+                    if !cur_udims.is_empty() {
+                        return None;
+                    }
+                    if cur_class.is_none()
+                        && let Some(dt) = &cur_dt
+                        && let Some(cn) = dt_as_class(dt)
+                    {
+                        cur_class = Some(cn);
+                    }
+                    if let Some(cn) = cur_class.take() {
+                        let (pdt, pudims) = self.foreach_class_prop_decl(&cn, &fname)?;
+                        cur_dt = Some(pdt);
+                        cur_udims = pudims;
+                        is_struct_member = false;
+                    } else {
+                        let dt = cur_dt.as_ref()?;
+                        let resolved = self.resolve_dt_ref(dt);
+                        match resolved {
+                            DataType::Struct(su) => {
+                                if su.kind == crate::ast::types::StructUnionKind::Union {
+                                    return None;
+                                }
+                                if su.packed {
+                                    unpacked_chain = false;
+                                }
+                                let (mdt, mdims) = su.members.iter().find_map(|m| {
+                                    m.declarators
+                                        .iter()
+                                        .find(|md| md.name.name == fname)
+                                        .map(|md| (m.data_type.clone(), md.dimensions.clone()))
+                                })?;
+                                cur_udims = self.member_dims(&mdt, &mdims).into_owned();
+                                cur_dt = Some(mdt);
+                                is_struct_member = true;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+        }
+
+        let decl_dt = cur_dt?;
+        let elem_dt = self.resolve_dt(&decl_dt);
+        Some((decl_dt, elem_dt, cur_udims, is_struct_member, unpacked_chain))
+    }
+
+    /// §12.7.3, §6.16 (#1794, #1813, #1814, #1815): character length of a
+    /// 1-variable `foreach` over a scalar `string` (struct member, class
+    /// property, or selected element of a string collection). Returns `None`
+    /// if `array` is NOT a scalar string (never misclassifying an int-array
+    /// struct member named like a class string property, #1815).
+    pub(in crate::compiler::simulator) fn foreach_string_len(
+        &mut self,
+        array: &Expression,
+    ) -> Option<usize> {
+        if let Some(leaf) = Self::foreach_member_leaf(array)
+            && self.class_member_names().struct_members.contains(leaf)
+            && let Some((_, elem_dt, udims, is_struct_member, _)) =
+                self.struct_member_chain_decl(array)
+            && is_struct_member
+        {
+            if Self::is_string_data_type(&elem_dt) && udims.is_empty() {
+                let expr = self.foreach_array_value_expr(array);
+                return Some(self.eval_expr(&expr).sv_string_bytes().len());
+            }
+            // Declared struct member of non-string or array type (#1815):
+            // never let the class-string-property arm hijack it.
+            return None;
+        }
+        if self.foreach_array_is_string_property(array) {
+            return Some(self.string_property_text(array).sv_string_bytes().len());
+        }
+        // §12.7.3, §6.16 (#1813): `foreach (q[k][i])` over a single selected
+        // element of a string collection.
+        let selected = match &array.kind {
+            ExprKind::Index { .. } => Some(std::borrow::Cow::Borrowed(array)),
+            ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()) => {
+                Some(std::borrow::Cow::Owned(Self::hier_select_chain(h, array.span)))
+            }
+            _ => None,
+        };
+        if let Some(sel) = selected
+            && self.string_char_receiver_is_scalar(&sel)
+        {
+            let expr = self.foreach_array_value_expr(&sel);
+            return Some(self.eval_expr(&expr).sv_string_bytes().len());
+        }
+        None
+    }
+
+    /// §12.7.3, §7.2 (#1816): fixed unpacked + packed iteration dimensions of
+    /// an unpacked-struct member, outermost first, each with its declared
+    /// direction flag (`left > right`).
+    pub(in crate::compiler::simulator) fn foreach_struct_member_loop(
+        &self,
+        array: &Expression,
+        nvars: usize,
+    ) -> Option<(Vec<(i64, i64)>, Vec<bool>)> {
+        let leaf = Self::foreach_member_leaf(array)?;
+        if !self.class_member_names().struct_members.contains(leaf) {
+            return None;
+        }
+        let (decl_dt, elem_dt, udims, is_struct_member, unpacked_chain) =
+            self.struct_member_chain_decl(array)?;
+        if !is_struct_member || !unpacked_chain {
+            return None;
+        }
+        if Self::is_string_data_type(&elem_dt) && udims.len() < nvars {
+            return None;
+        }
+        let mut pairs: Vec<(i64, i64)> = Vec::new();
+        let mut descs: Vec<bool> = Vec::new();
+        for d in &udims {
+            let (l, r) = self.fixed_dim_bounds(d)?;
+            pairs.push((l.min(r), l.max(r)));
+            descs.push(l > r);
+        }
+        if pairs.len() < nvars {
+            // Append packed dimensions for integral vectors/atoms only.
+            let packed_ok = matches!(
+                elem_dt,
+                DataType::IntegerVector { .. }
+                    | DataType::IntegerAtom { .. }
+                    | DataType::Implicit { .. }
+            );
+            if !packed_ok {
+                return None;
+            }
+            let pdims = self.packed_dim_bounds(&decl_dt, &self.module.parameters)?;
+            if pdims.is_empty() {
+                return None;
+            }
+            for (l, r) in pdims {
+                if pairs.len() >= nvars {
+                    break;
+                }
+                pairs.push((l.min(r), l.max(r)));
+                descs.push(l > r);
+            }
+        }
+        if pairs.is_empty() || pairs.len() < nvars {
+            return None;
+        }
+        pairs.truncate(nvars);
+        descs.truncate(nvars);
+        Some((pairs, descs))
+    }
+
+    /// §12.7.3, §6.16 (#1816): `foreach (h.lb.label[k, i])` over a fixed array
+    /// of strings that is a member of an unpacked struct, with one trailing
+    /// variable walking each string element's characters.
+    fn foreach_struct_string_coll_loop(
+        &mut self,
+        array: &Expression,
+        vars: &[Option<crate::ast::Identifier>],
+        body: &Statement,
+        iterations: &mut u64,
+    ) -> bool {
+        let Some(leaf) = Self::foreach_member_leaf(array) else {
+            return false;
+        };
+        if !self.class_member_names().struct_members.contains(leaf) {
+            return false;
+        }
+        let Some((_, elem_dt, udims, is_struct_member, unpacked_chain)) =
+            self.struct_member_chain_decl(array)
+        else {
+            return false;
+        };
+        if !is_struct_member
+            || !unpacked_chain
+            || !Self::is_string_data_type(&elem_dt)
+            || udims.is_empty()
+            || vars.len() != udims.len() + 1
+            || vars.iter().any(Option::is_none)
+        {
+            return false;
+        }
+        let mut ranges: Vec<Vec<i64>> = Vec::with_capacity(udims.len());
+        for d in &udims {
+            let Some((l, r)) = self.fixed_dim_bounds(d) else {
+                return false;
+            };
+            let list: Vec<i64> = if l > r {
+                (r..=l).rev().collect()
+            } else {
+                (l..=r).collect()
+            };
+            ranges.push(list);
+        }
+        for v in vars.iter().flatten() {
+            self.widths.insert(v.name.clone(), 32);
+        }
+        let mut tuples: Vec<Vec<i64>> = vec![Vec::new()];
+        for dim in &ranges {
+            let mut next = Vec::with_capacity(tuples.len() * dim.len());
+            for base in &tuples {
+                for &idx in dim {
+                    let mut t = base.clone();
+                    t.push(idx);
+                    next.push(t);
+                }
+            }
+            tuples = next;
+        }
+        let char_var = vars.last().and_then(|v| v.as_ref()).map(|v| v.name.clone());
+        'outer: for t in tuples {
+            for (k, &idx) in t.iter().enumerate() {
+                if let Some(v) = &vars[k] {
+                    self.set_loop_var(&v.name, Self::signed_loop_val(idx));
+                }
+            }
+            let key_strs: Vec<String> = t.iter().map(|i| i.to_string()).collect();
+            let key_refs: Vec<(&str, bool)> = key_strs.iter().map(|s| (s.as_str(), false)).collect();
+            let elem_expr = self.foreach_string_elem_expr(array, &key_refs);
+            let len = self.eval_expr(&elem_expr).sv_string_bytes().len() as u64;
+            for ch in 0..len {
+                if self.finished {
+                    break 'outer;
+                }
+                if let Some(cv) = &char_var {
+                    self.set_loop_var(cv, Self::signed_loop_val(ch as i64));
+                }
+                self.continue_flag = false;
+                *iterations = iterations.saturating_add(1);
+                self.exec_statement(body);
+                if self.break_flag {
+                    break 'outer;
+                }
+                self.continue_flag = false;
+            }
+        }
+        true
+    }
+
+    /// §12.7.3, §6.16 (#1813): `foreach (q[k, i])` over a 1-D collection
+    /// (queue, dynamic, fixed, or associative array) of `string` walks the
+    /// collection's keys in `k` and each element's characters `0 .. len-1` in `i`.
+    fn foreach_string_coll_2d(
+        &mut self,
+        array: &Expression,
+        vars: &[Option<crate::ast::Identifier>],
+        body: &Statement,
+        iterations: &mut u64,
+    ) -> bool {
+        let Some((true, 1, is_var)) = self.string_receiver_shape(array) else {
+            return false;
+        };
+        // Guard against a bare module-scope non-string variable colliding with
+        // a string name elsewhere.
+        if is_var
+            && let ExprKind::Ident(h) = &array.kind
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+        {
+            let nm = h.path[0].name.name.as_str();
+            if let Some(dt) = self.module.var_decl_types.get(nm)
+                && !Self::is_string_data_type(&self.resolve_dt(dt))
+            {
+                return false;
+            }
+        }
+        let Some((keys, is_str, var_scope, _live, (kw, ks_sign))) =
+            self.foreach_materialize_keys_1d(array, &[vars[0].clone()])
+        else {
+            return false;
+        };
+        let kv_name = vars[0].as_ref().map(|v| v.name.clone());
+        let iv_name = vars[1].as_ref().map(|v| v.name.clone());
+        if let Some(n) = &kv_name {
+            self.widths.insert(n.clone(), if is_str { 1024 } else { kw });
+        }
+        if let Some(n) = &iv_name {
+            self.widths.insert(n.clone(), 32);
+        }
+        'outer: for key in keys {
+            if self.finished {
+                break 'outer;
+            }
+            if let Some(n) = &kv_name {
+                let kv = if is_str {
+                    Self::name_key_value(&key)
+                } else if kw > 64 {
+                    Value::from_str_radix(&key, 16, kw)
+                } else {
+                    let mut v = Value::from_u64(key.parse::<i64>().unwrap_or(0) as u64, kw);
+                    v.is_signed = ks_sign;
+                    v
+                };
+                self.set_loop_var_aliased(var_scope.as_deref(), n, kv);
+            }
+            let elem_expr = self.foreach_string_elem_expr(array, &[(&key, is_str)]);
+            let len = self.eval_expr(&elem_expr).sv_string_bytes().len() as u64;
+            for ch in 0..len {
+                if self.finished {
+                    break 'outer;
+                }
+                if let Some(n) = &iv_name {
+                    self.set_loop_var_aliased(
+                        var_scope.as_deref(),
+                        n,
+                        Self::signed_loop_val(ch as i64),
+                    );
+                }
+                self.continue_flag = false;
+                *iterations = iterations.saturating_add(1);
+                self.exec_statement(body);
+                if self.break_flag {
+                    break 'outer;
+                }
+                self.continue_flag = false;
+            }
+        }
+        true
+    }
+
     /// §12.7.3, §6.16 (#1794): whether `array` designates a scalar `string`
     /// class property (instance, inherited, chained, element-receiver, or
     /// static `C::st`), excluding string collections (`string q[$]`) which
@@ -1905,22 +2692,7 @@ impl Simulator {
         &mut self,
         array: &Expression,
     ) -> Value {
-        if let ExprKind::Ident(h) = &array.kind
-            && h.path.len() >= 2
-            && h.path[..h.path.len() - 1]
-                .iter()
-                .any(|seg| !seg.selects.is_empty())
-        {
-            let recv = Self::hier_receiver_expr(h, array.span);
-            let ma = Expression::new(
-                ExprKind::MemberAccess {
-                    expr: Box::new(recv),
-                    member: h.path.last().unwrap().name.clone(),
-                },
-                array.span,
-            );
-            return self.eval_expr(&ma);
-        }
-        self.eval_expr(array)
+        let expr = self.foreach_array_value_expr(array);
+        self.eval_expr(&expr)
     }
 }

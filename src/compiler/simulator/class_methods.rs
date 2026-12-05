@@ -414,6 +414,55 @@ impl Simulator {
                     vif_first[b as usize] = true;
                 }
             }
+            // §7.2, §12.7.3 (#1814, #1815, #1816): collect every member name
+            // declared in any unpacked struct type across typedefs, variables,
+            // and class properties/typedefs (nested structs up to depth 8).
+            fn collect_struct_member_names(
+                dt: &DataType,
+                typedefs: &HashMap<String, DataType>,
+                out: &mut HashSet<String>,
+                depth: u32,
+            ) {
+                if depth > 8 {
+                    return;
+                }
+                let mut cur = dt;
+                for _ in 0..16 {
+                    let DataType::TypeReference { name, .. } = cur else {
+                        break;
+                    };
+                    if let Some(target) = typedefs.get(&name.name.name) {
+                        cur = target;
+                    } else {
+                        return;
+                    }
+                }
+                if let DataType::Struct(su) = cur {
+                    if !su.packed && su.kind == crate::ast::types::StructUnionKind::Struct {
+                        for m in &su.members {
+                            for d in &m.declarators {
+                                out.insert(d.name.name.clone());
+                            }
+                            collect_struct_member_names(&m.data_type, typedefs, out, depth + 1);
+                        }
+                    }
+                }
+            }
+            let mut struct_members: HashSet<String> = HashSet::default();
+            for dt in self.module.typedef_types.values() {
+                collect_struct_member_names(dt, &self.module.typedef_types, &mut struct_members, 0);
+            }
+            for dt in self.module.var_decl_types.values() {
+                collect_struct_member_names(dt, &self.module.typedef_types, &mut struct_members, 0);
+            }
+            for cd in self.module.classes.values() {
+                for dt in cd.property_types.values() {
+                    collect_struct_member_names(dt, &self.module.typedef_types, &mut struct_members, 0);
+                }
+                for dt in cd.typedef_targets.values() {
+                    collect_struct_member_names(dt, &self.module.typedef_types, &mut struct_members, 0);
+                }
+            }
             ClassMemberNames {
                 ident_slow,
                 ident_slow_first: std::cell::OnceCell::new(),
@@ -436,6 +485,7 @@ impl Simulator {
                 assoc_props,
                 shaped_props,
                 string_props,
+                struct_members,
                 static_or_param,
                 constant_arrays,
             }

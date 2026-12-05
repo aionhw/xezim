@@ -3,6 +3,44 @@
 use super::*;
 
 impl Simulator {
+    /// §7.2.1, §6.11.1 (#1803): stamp a packed struct member slice's declared
+    /// signedness (and convert x/z bits to 0 for a 2-state member in a 4-state
+    /// struct) from the struct declaration `su`.
+    fn packed_member_typed(
+        &self,
+        su: &crate::ast::types::StructUnionType,
+        member_name: &str,
+        mut v: Value,
+    ) -> Value {
+        if v.is_real {
+            return v;
+        }
+        let Some(m) = su
+            .members
+            .iter()
+            .find(|m| m.declarators.iter().any(|d| d.name.name == member_name))
+        else {
+            return v;
+        };
+        let resolved = Self::resolve_type_ref(&m.data_type, &self.module.typedef_types);
+        if matches!(resolved, DataType::Real { .. }) {
+            v.is_real = true;
+            return v;
+        }
+        let is_signed =
+            super::elaborate::is_type_signed_resolved(&m.data_type, &self.module.typedef_types);
+        if v.has_xz()
+            && super::elaborate::is_type_two_state_resolved(
+                &m.data_type,
+                &self.module.typedef_types,
+            )
+        {
+            v = v.to_two_state();
+        }
+        v.is_signed = is_signed;
+        v
+    }
+
     /// §7.2.1: the signedness of a packed-struct member read (`m.s`,
     /// `p.s` and `o.p.s` of a struct class property): its declared type's.
     /// Unknown, an unsigned sibling (`p.s + 1 < l.s + b.u`) did not make the
@@ -746,7 +784,8 @@ impl Simulator {
                         if let Some((_, off, w)) =
                             fields.iter().find(|(m, _, _)| m == &member.name).cloned()
                         {
-                            return base_val.range_select((off + w - 1) as usize, off as usize);
+                            let v = base_val.range_select((off + w - 1) as usize, off as usize);
+                            return self.packed_member_typed(&su, &member.name, v);
                         }
                     }
                 }
@@ -793,6 +832,8 @@ impl Simulator {
                             });
                             if mreal {
                                 v.is_real = true;
+                            } else {
+                                v = self.packed_member_typed(&su, &member.name, v);
                             }
                             if v.has_xz()
                                 && !self.mixed_packed_vars.is_empty()

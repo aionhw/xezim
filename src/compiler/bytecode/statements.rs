@@ -257,6 +257,69 @@ impl<'a> BytecodeCompiler<'a> {
         while let ExprKind::Paren(inner) = &rvalue.kind {
             rvalue = inner;
         }
+        // §7.2, §10.4.1, §10.4.2 (#1810): a whole-element copy of an unpacked
+        // array of unpacked structs (`stage[i] <= stage[i-1]`, `dst[i] = src[i]`)
+        // must copy member-by-member in the interpreter rather than reading or
+        // writing the dense element cells (which stay 0).
+        let names_struct_array_element = |e: &Expression| -> bool {
+            let mut cur = e;
+            let mut had_index = false;
+            loop {
+                match &cur.kind {
+                    ExprKind::Paren(inner) => cur = inner,
+                    ExprKind::Index { expr, .. } => {
+                        had_index = true;
+                        cur = expr;
+                    }
+                    ExprKind::Ident(h) => {
+                        let last_has_sel = h.path.last().is_some_and(|s| !s.selects.is_empty());
+                        if !had_index && !last_has_sel {
+                            return false;
+                        }
+                        if h.path[..h.path.len().saturating_sub(1)]
+                            .iter()
+                            .any(|s| !s.selects.is_empty())
+                        {
+                            return false;
+                        }
+                        let raw = Self::hier_raw_cow(h);
+                        let check_key = |k: &str| -> bool {
+                            if let Some(&(first, ..)) = self.array_first_id.and_then(|m| m.get(k)) {
+                                if map.contains_key(&first) {
+                                    return true;
+                                }
+                            }
+                            if let Some((first, ..)) = self.array_nd_first_id.and_then(|m| m.get(k))
+                            {
+                                if map.contains_key(first) {
+                                    return true;
+                                }
+                            }
+                            if let Some(&first) = self.signal_name_to_id.get(&format!("{k}[0]")) {
+                                if map.contains_key(&first) {
+                                    return true;
+                                }
+                            }
+                            false
+                        };
+                        if check_key(raw.as_ref()) {
+                            return true;
+                        }
+                        if let Some(scope) = self.scope_hint.as_deref() {
+                            let scoped = format!("{scope}.{raw}");
+                            if check_key(&scoped) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                    _ => return false,
+                }
+            }
+        };
+        if names_struct_array_element(lvalue) || names_struct_array_element(rvalue) {
+            return Some(false);
+        }
         // `lookup_signal_id` falls back from `<scope>.<n>` to outer names. A
         // struct declared in an inner scope may have member leaves but no
         // container signal, so an outer hit can be an unrelated struct of

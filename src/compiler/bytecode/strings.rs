@@ -692,4 +692,81 @@ impl<'a> BytecodeCompiler<'a> {
         }
         None
     }
+
+    /// §6.16, §6.16.3 (#1829): whether `base` in `base[index]` inside a
+    /// compiled class method is a scalar `string` class property (`this.s`,
+    /// `o.s`, `a.b.s`, or an unshadowed bare member `s`).
+    pub(super) fn string_member_select_base(&self, base: &Expression) -> bool {
+        if !self.method_mode {
+            return false;
+        }
+        match &base.kind {
+            ExprKind::MemberAccess { .. } => self.expr_is_string_static(base),
+            ExprKind::Ident(h)
+                if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                self.expr_is_string_static(base)
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && !self.local_var_regs.contains_key(h.path[0].name.name.as_str())
+                    && self.bare_member_names.contains(h.path[0].name.name.as_str()) =>
+            {
+                self.expr_is_string_static(base)
+            }
+            _ => false,
+        }
+    }
+
+    /// §6.16, §6.16.3 (#1829): whether `base` in `base[index]` inside a
+    /// compiled class method is a selected element of a string-collection
+    /// property or local (`q[k]`, `this.q[k]`, `o.q[k]`, `lq[k]`), which
+    /// declines to the interpreter so character selection reads the byte
+    /// rather than a bit.
+    pub(super) fn member_string_coll_elem_base(&self, base: &Expression) -> bool {
+        if !self.method_mode {
+            return false;
+        }
+        let ExprKind::Index { expr: coll, .. } = &base.kind else {
+            return false;
+        };
+        if self.local_string_coll(coll)
+            || self.member_string_coll(coll)
+            || self.foreign_string_coll_member(coll).is_some()
+        {
+            return true;
+        }
+        // `this.q[k][i]` or same-class `other.q[k][i]`: `dotted_string_coll`
+        // excludes `method_class`, so check `member_coll_strings` and
+        // `instance_string_colls` directly for any admitted handle chain.
+        let (recv, member) = match &coll.kind {
+            ExprKind::MemberAccess { expr: b, member } => {
+                (std::borrow::Cow::Borrowed(b.as_ref()), member.name.as_str())
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() == 2
+                    && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                (
+                    std::borrow::Cow::Owned(Self::dotted_head_expr(h)),
+                    h.path[1].name.name.as_str(),
+                )
+            }
+            _ => return false,
+        };
+        if matches!(recv.kind, ExprKind::This) && self.member_coll_strings.contains(member) {
+            return true;
+        }
+        self.method_handle_chain_ok(&recv)
+            && self.method_handle_chain_class(&recv).is_some_and(|class| {
+                self.method_admission.as_ref().is_some_and(|admission| {
+                    admission
+                        .instance_string_colls
+                        .get(&class)
+                        .is_some_and(|colls| colls.contains(member))
+                })
+            })
+    }
 }
