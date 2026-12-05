@@ -1534,3 +1534,5 @@ mod static_multidim_class_array;
 mod class_packed_member_select_namesake;
 #[path = "classes/method_bits_property.rs"]
 mod method_bits_property;
+#[path = "classes/class_packed_member_write_namesake.rs"]
+mod class_packed_member_write_namesake;
