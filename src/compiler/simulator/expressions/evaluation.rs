@@ -2814,6 +2814,17 @@ impl Simulator {
                     // including class members, before reading its elements;
                     // a `with [range]` / slice sub-range streams only the
                     // selected elements (§11.4.14.4), in stream order.
+                    // §11.4.14.1: an associative array streams its entries
+                    // in index order, a collection of collections its
+                    // elements row by row.
+                    if let Some((name, ew)) = self.dyn_stream_operand(p) {
+                        let mut acc = Value::zero(0);
+                        for elem in self.dyn_stream_elems(&name) {
+                            acc = acc.concat_with(&self.dyn_stream_read(&elem, ew));
+                        }
+                        concat = acc.concat_with(&concat);
+                        continue;
+                    }
                     let elem_list = self.stream_operand_elems(p, false);
                     let piece = if let Some((names, ew)) = elem_list {
                         let mut acc = Value::zero(0);

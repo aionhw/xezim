@@ -60,7 +60,7 @@ impl Simulator {
     /// The store of an associative array or a collection of collections
     /// that `e` names: a property of an object (`<handle>#m`) or a design
     /// variable.
-    fn dyn_aggregate_store(&mut self, e: &Expression) -> Option<String> {
+    pub(super) fn dyn_aggregate_store(&mut self, e: &Expression) -> Option<String> {
         let prop = match &e.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let n = h.path[0].name.name.as_str();
@@ -122,5 +122,175 @@ impl Simulator {
             }
             Dim::Assoc(_) => rest.is_empty().then(|| self.assoc_len(name) as u64 * ew),
         }
+    }
+
+    /// §11.4.14.1: a stream operand that is a whole associative array or
+    /// collection of collections: its store and element width. `None` for
+    /// any other operand, or a shape the element walk below does not cover.
+    pub(super) fn dyn_stream_operand(&mut self, e: &Expression) -> Option<(String, u32)> {
+        if self.module.associative_arrays.is_empty() && self.module.coll_shapes.is_empty() {
+            let names = self.class_member_names();
+            if names.assoc_props.is_empty() && names.shaped_props.is_empty() {
+                return None;
+            }
+        }
+        let e = match &e.kind {
+            ExprKind::Paren(i) => i.as_ref(),
+            _ => e,
+        };
+        match &e.kind {
+            ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.selects.is_empty()) => {}
+            ExprKind::MemberAccess { .. } => {}
+            _ => return None,
+        }
+        let name = self.dyn_aggregate_store(e)?;
+        let ew = self
+            .coll_elem_width(&name)
+            .or_else(|| self.module.assoc_elem_widths.get(&name).copied())?
+            .max(1);
+        if let Some((shape, 0)) = self.coll_shape_at(&name) {
+            // Rows of one dynamic, queue or associative level under fixed
+            // dimensions.
+            let dyn_levels = shape
+                .dims
+                .iter()
+                .filter(|d| !matches!(d, Dim::Fixed(_)))
+                .count();
+            if dyn_levels != 1
+                || shape.dims.iter().any(|d| matches!(d, Dim::Fixed(None)))
+                || matches!(shape.dims.last(), Some(Dim::Fixed(_)))
+            {
+                return None;
+            }
+            return Some((name, ew));
+        }
+        self.is_associative_array(&name).then_some((name, ew))
+    }
+
+    /// The element stores of the dynamic aggregate `name` in stream order
+    /// (§11.4.14.1): an associative array in index order, any other array
+    /// in `foreach` order. An associative element is `(array, canonical
+    /// key)`, any other `(element name, "")`.
+    pub(super) fn dyn_stream_elems(&self, name: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        match self.coll_shape_at(name) {
+            Some((shape, 0)) => {
+                let dims = shape.dims.clone();
+                self.dyn_stream_walk(name, &dims, &mut out);
+            }
+            _ => {
+                for k in self.assoc_top_level_keys_shared(name).iter() {
+                    out.push((name.to_string(), k.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn dyn_stream_walk(&self, name: &str, dims: &[Dim], out: &mut Vec<(String, String)>) {
+        let Some(d) = dims.first() else {
+            out.push((name.to_string(), String::new()));
+            return;
+        };
+        let rest = &dims[1..];
+        match d {
+            Dim::Fixed(Some((lo, hi))) => {
+                for i in *lo..=*hi {
+                    self.dyn_stream_walk(&format!("{name}[{i}]"), rest, out);
+                }
+            }
+            Dim::Fixed(None) => {}
+            Dim::Dyn | Dim::Queue => {
+                for k in 0..self.get_queue_size(name) {
+                    self.dyn_stream_walk(&format!("{name}[{k}]"), rest, out);
+                }
+            }
+            Dim::Assoc(_) => {
+                for k in self.assoc_top_level_keys_shared(name).iter() {
+                    if rest.is_empty() {
+                        out.push((name.to_string(), k.clone()));
+                    } else {
+                        self.dyn_stream_walk(&format!("{name}[{k}]"), rest, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The value of one element `dyn_stream_elems` listed.
+    pub(super) fn dyn_stream_read(&self, elem: &(String, String), ew: u32) -> Value {
+        let v = if elem.1.is_empty() {
+            self.get_signal_value_by_name(&elem.0)
+        } else {
+            self.assoc_get_by_canon(&elem.0, &elem.1)
+        };
+        v.unwrap_or_else(|| Value::zero(ew)).resize(ew)
+    }
+
+    /// §11.4.14.3, §11.4.14.4: unpack the top `avail` bits below `msb` of
+    /// `stream` into the dynamic aggregate `name`, `ew` bits an element. An
+    /// associative array takes its present entries in index order. Among
+    /// rows that are queues or dynamic arrays, the first is resized to take
+    /// what the fixed rows leave and every later one is left empty. Returns
+    /// the bits taken.
+    pub(super) fn dyn_stream_unpack(
+        &mut self,
+        name: &str,
+        ew: u32,
+        stream: &Value,
+        msb: usize,
+        avail: usize,
+    ) -> usize {
+        let ewu = ew as usize;
+        // Resize the dynamic rows first: the first takes the bits the
+        // fixed elements leave, the rest none.
+        if let Some((shape, 0)) = self.coll_shape_at(name)
+            && let Some(pos) = shape
+                .dims
+                .iter()
+                .position(|d| matches!(d, Dim::Dyn | Dim::Queue))
+        {
+            let dims = shape.dims.clone();
+            // The rows sit under the fixed levels before `pos`; a dynamic
+            // outer level (`pos == 0`) is the one row.
+            let mut rows = vec![name.to_string()];
+            for d in &dims[..pos] {
+                if let Dim::Fixed(Some((lo, hi))) = d {
+                    rows = rows
+                        .iter()
+                        .flat_map(|r| (*lo..=*hi).map(move |i| format!("{r}[{i}]")))
+                        .collect();
+                }
+            }
+            let per_elem: usize = dims[pos + 1..]
+                .iter()
+                .map(|d| match d {
+                    Dim::Fixed(Some((lo, hi))) => (hi - lo).unsigned_abs() as usize + 1,
+                    _ => 1,
+                })
+                .product::<usize>()
+                * ewu;
+            let n = if per_elem == 0 { 0 } else { avail / per_elem };
+            for (k, r) in rows.iter().enumerate() {
+                self.set_queue_size(r, if k == 0 { n as u64 } else { 0 });
+            }
+        }
+        let elems = self.dyn_stream_elems(name);
+        let mut taken = 0usize;
+        for elem in &elems {
+            if taken + ewu > avail {
+                break;
+            }
+            let hi = msb - taken - 1;
+            let lo = msb - taken - ewu;
+            let v = stream.range_select(hi, lo);
+            if elem.1.is_empty() {
+                self.set_signal_value_by_name(&elem.0, v);
+            } else {
+                self.assoc_set_by_canon(&elem.0, &elem.1, v);
+            }
+            taken += ewu;
+        }
+        taken
     }
 }

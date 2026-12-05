@@ -4063,7 +4063,7 @@ impl Simulator {
             let mut dyn_last_elem_w: u32 = 8;
             for (i, e) in exprs.iter().enumerate() {
                 let is_last = i == exprs.len() - 1;
-                if is_last {
+                if is_last && self.dyn_stream_operand(e).is_none() {
                     if let ExprKind::Ident(h) = &e.kind {
                         let n = self.resolve_hier_name(h);
                         if self.module.dynamic_arrays.contains(&*n)
@@ -4156,6 +4156,17 @@ impl Simulator {
                         self.set_signal_value_by_name(en, piece.resize(ew as u32));
                     }
                     msb = lo;
+                } else if let Some((name, ew)) = self.dyn_stream_operand(e) {
+                    // §11.4.14.3, §11.4.14.4: an associative array or a
+                    // collection of collections takes its elements' share,
+                    // leaving the bits the targets after it need.
+                    let after: usize = exprs[i + 1..]
+                        .iter()
+                        .map(|x| self.infer_lhs_width(x) as usize)
+                        .sum();
+                    let avail = msb.saturating_sub(after);
+                    let taken = self.dyn_stream_unpack(&name, ew, &ordered, msb, avail);
+                    msb -= taken;
                 } else {
                     let w = self.infer_lhs_width(e) as usize;
                     if w == 0 {

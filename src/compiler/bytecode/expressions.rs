@@ -2207,6 +2207,17 @@ impl<'a> BytecodeCompiler<'a> {
                         {
                             0
                         }
+                        // §11.4.14.1: an associative array or a collection
+                        // of collections streams its current elements, and
+                        // in a method a bare name of a class member is that
+                        // property, not a design variable of its name.
+                        ExprKind::Ident(h)
+                            if h.path.len() == 1
+                                && h.path[0].selects.is_empty()
+                                && self.stream_name_sized_at_run_time(&h.path[0].name.name) =>
+                        {
+                            0
+                        }
                         // A whole signal: the signal table is authoritative.
                         ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => self
                             .lookup_signal_id(h)

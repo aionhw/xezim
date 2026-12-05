@@ -471,6 +471,16 @@ impl<'a> BytecodeCompiler<'a> {
                 .is_some_and(|t| t.contains_key(&name.name.name))
     }
 
+    /// Whether whole stream operand `nm` is sized only at run time: an
+    /// associative array, a collection of collections, or in a method a
+    /// member of the class (§8.5, §11.4.14.1).
+    pub(super) fn stream_name_sized_at_run_time(&self, nm: &str) -> bool {
+        (self.method_mode
+            && (self.bare_member_names.contains(nm) || self.class_shadow_names.contains(nm)))
+            || self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
+            || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
+    }
+
     fn decl_width_with_arrays(&self, dt: &crate::ast::types::DataType, scope: Option<&str>) -> u32 {
         use crate::compiler::scoped_arrays;
         let mut view = HashMap::default();
