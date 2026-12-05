@@ -1608,3 +1608,5 @@ mod sibling_struct_nba_fixes;
 mod sibling_string_and_repeat_fixes;
 #[path = "classes/weak_reference.rs"]
 mod weak_reference;
+#[path = "classes/static_array_elem_type_fit.rs"]
+mod static_array_elem_type_fit;
