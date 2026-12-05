@@ -250,8 +250,9 @@ thread_local! {}
 // virtual interface type is keyed by its folded parameter values; §8.13, §8.25.1 (#1844): a base
 // class's type parameter binds to a type named through a specialization in an extends clause;
 // §8.9, §10.4.2 (#1846): a nonblocking assignment to a static class array element is sized by
-// the class's store; #1810: wire array_first_id / array_nd_first_id into compiled free functions.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319e;
+// the class's store; #1810: wire array_first_id / array_nd_first_id into compiled free functions;
+// #1714 D.5: compiled two-state/struct-member class method coverage bumps this salt.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31f3;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

@@ -435,6 +435,83 @@ impl Simulator {
         out
     }
 
+    /// Widths of each integral member cell (`<prop>.<member>`) of the
+    /// UNPACKED-STRUCT instance properties declared by `cname`'s chain, for
+    /// the struct-member fast path (`p.a` → `ClassMemberRef::struct_cell`).
+    /// Only members with a fully static, integral width are admitted: the
+    /// width drives the aggregate-cell `resize_for_assign`, so a string,
+    /// real, class-handle, or parameter-sized member (whose width depends on
+    /// an instance's type binding) is excluded — those stay on the AST path.
+    pub(super) fn struct_cell_widths(
+        &self,
+        cname: &str,
+    ) -> HashMap<String, u32> {
+        use crate::ast::types::DataType;
+        let mut out = HashMap::default();
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            for (p, dt) in &cd.property_types {
+                // Statics live in the class-static store, not an instance's
+                // unslotted side map — a struct-cell read/write through `this`
+                // would miss them. Exclude (`cd.static_properties`).
+                if cd.static_properties.contains(p) {
+                    continue;
+                }
+                // Only the DECLARING class admits a cell; a derived shadow
+                // with the same `<prop>.<member>` key is skipped by the
+                // `contains_key` guard below.
+                let resolved = self.resolve_dt_ref(dt);
+                let DataType::Struct(su) = resolved else {
+                    continue;
+                };
+                if !Self::spreads_member_wise(su) {
+                    continue; // packed structs / unions are not member cells
+                }
+                for m in &su.members {
+                    for d in &m.declarators {
+                        let mname = d.name.name.as_str();
+                        let key = format!("{}.{}", p, mname);
+                        if out.contains_key(&key) {
+                            continue;
+                        }
+                        // Integral only: width > 0 and not string/real.
+                        let w = super::elaborate::resolve_type_width(
+                            &m.data_type,
+                            Some(&self.module.parameters),
+                            Some(&self.module.typedefs),
+                        );
+                        if w > 0 && !Self::member_is_string_or_real(&m.data_type) {
+                            out.insert(key, w.max(1));
+                        }
+                    }
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        out
+    }
+
+    /// Whether `dt` is a string or real scalar (a member cell that must NOT
+    /// be resized to an integral width on the struct-member fast path).
+    fn member_is_string_or_real(dt: &crate::ast::types::DataType) -> bool {
+        use crate::ast::types::{DataType, SimpleType};
+        match dt {
+            DataType::Simple {
+                kind: SimpleType::String,
+                ..
+            } => true,
+            DataType::Real { .. } => true,
+            _ => false,
+        }
+    }
+
     /// §8.25: when `dt` names a TYPE parameter of `cname` (`KEY`, `T`), what
     /// the active specialization binds it to — a `string` or a class — or
     /// None (unbound, integral, or not a type parameter). A compiled-method
@@ -3290,6 +3367,12 @@ impl Simulator {
                                 if !slots.is_empty() {
                                     facts.instance_field_slots.insert(class.clone(), slots);
                                 }
+                            }
+                            let struct_cells = self.struct_cell_widths(class);
+                            if !struct_cells.is_empty() {
+                                facts
+                                    .instance_struct_cell_widths
+                                    .insert(class.clone(), struct_cells);
                             }
                         }
                         facts.instance_fields.insert(class.clone(), fields);

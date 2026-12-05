@@ -118,6 +118,14 @@ pub(crate) struct MethodAdmission {
     /// the context width of a compiled `recv.field = rhs`. Strings, reals,
     /// handles and parameter-sized fields are absent (stored self-determined).
     pub instance_field_widths: HashMap<String, HashMap<String, u32>>,
+    /// Declared width of each UNPACKED-STRUCT instance-property member cell
+    /// (`p.<member>`) per declared class, for the struct-member fast path
+    /// (`p.a` read/write loads a `ClassMemberRef::struct_cell`). Only
+    /// integral, non-string, non-real, non-shadowed, non-parameterized
+    /// members are admitted (the width drives the aggregate cell fit). A
+    /// property in this map is an unpacked struct; its member leaf names
+    /// carry the dotted `<prop>.<member>` cell key.
+    pub instance_struct_cell_widths: HashMap<String, HashMap<String, u32>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
     pub instance_field_slots: HashMap<String, HashMap<String, u16>>,
