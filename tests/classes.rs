@@ -1602,6 +1602,8 @@ mod static_multidim_param_sized;
 mod static_nd_through_specialization;
 #[path = "classes/vif_key_folded_defaults.rs"]
 mod vif_key_folded_defaults;
+#[path = "classes/extends_spec_scoped_type_arg.rs"]
+mod extends_spec_scoped_type_arg;
 #[path = "classes/local_class_bits_scope.rs"]
 mod local_class_bits_scope;
 #[path = "classes/sibling_foreach_fixes.rs"]
