@@ -5027,7 +5027,7 @@ impl Simulator {
     /// `(handle, rel)` when `handle` is a live class instance. `None` for
     /// module/local/type-scoped names or non-existent handles so the
     /// [`register_coll_name`] Assoc fast path never allocates.
-    fn parse_owned_class_rel<'a>(&self, name: &'a str) -> Option<(usize, &'a str)> {
+    pub(super) fn parse_owned_class_rel<'a>(&self, name: &'a str) -> Option<(usize, &'a str)> {
         let (h_str, rel) = name.split_once('#')?;
         let handle = h_str.parse::<usize>().ok()?;
         self.heap

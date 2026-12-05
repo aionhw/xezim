@@ -63,6 +63,11 @@ module top;
 
     typedef struct { int v[][string]; } st_dyn_t;
 
+    // ---- affected: the same struct held as a class property ----
+    class st_holder;
+        st_dyn_t st;
+    endclass
+
     // ---- controls: same storage, fixed and associative outer ----
     class prop_fixed;
         int v[2][string];
@@ -86,6 +91,7 @@ module top;
     int module_dyn[][string];
 
     // instances
+    st_holder    hst;
     prop_dyn     p1;
     prop_dyn2    p2;
     local_dyn    l1;
@@ -118,6 +124,14 @@ module top;
         s1.v[0]["A"] = 7;
         $display("       struct member, dynamic outer      : size=%0d", s1.v[0].size());
         report("struct member, dynamic outer", s1.v[0].size() == 1);
+
+        hst = new();
+        hst.st.v = new[2];
+        hst.st.v[0]["A"] = 7;
+        $display("       class-held struct member, dyn outer: size=%0d exists=%0d",
+                 hst.st.v[0].size(), hst.st.v[0].exists("A"));
+        report("class-held struct member, dynamic outer",
+               hst.st.v[0].size() == 1 && hst.st.v[0]["A"] == 7);
 
         // --- controls ---
         f1 = new();
@@ -157,11 +171,11 @@ fn dynamic_outer_associative_storage_locations() {
                 .lines()
                 .filter(|line| line.starts_with("PASS:"))
                 .count(),
-            9,
+            10,
             "tier={tier}:\n{output}"
         );
         assert!(
-            output.contains("=== 9 check(s), 0 failure(s) ==="),
+            output.contains("=== 10 check(s), 0 failure(s) ==="),
             "tier={tier}:\n{output}"
         );
         assert!(!output.contains("FAIL:"), "tier={tier}:\n{output}");

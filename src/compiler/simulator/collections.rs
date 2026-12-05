@@ -214,6 +214,77 @@ impl Simulator {
             return Some(Value::from_f64(0.0));
         }
         let Some(dt) = self.assoc_elem_decl_type(name) else {
+            // §7.8.2: a collection MEMBER OF A STRUCT class property
+            // (`<h>#st.v[k]`, `st.v` of `S { int v[][string]; }`) is not a
+            // direct class property, so `assoc_elem_decl_type` cannot resolve
+            // it. Walk the dotted struct sub-path (`st` property of type `S`
+            // → its collection member `v`) to the element type and compute
+            // the default exactly like the direct-property case so an absent
+            // key reads the element type's default (x for a 4-state int, 0
+            // for a 2-state one).
+            if let Some((handle, rel)) = self.parse_owned_class_rel(name)
+                && rel.contains('.')
+                && let Some((root, tail)) = rel.split_once('.')
+            {
+                // `tail` is the dotted path `v[0]`; the struct-typed root
+                // property `root` resolves via the class hierarchy (the leaf
+                // row index on the final member, if any, is an index, not a
+                // further struct member).
+                let mut su = self
+                    .class_member_coll_type(&format!("{handle}#{root}"))
+                    .and_then(|d| self.unpacked_struct_of(d));
+                for seg in tail.split('.') {
+                    let seg_base = seg.split('[').next().unwrap_or(seg);
+                    let Some(cur_su) = su else {
+                        return None;
+                    };
+                    let Some((leaf_dt, dims)) = Self::struct_member_decl(&cur_su, seg_base)
+                    else {
+                        return None;
+                    };
+                    if seg == tail.split('.').last().unwrap()
+                        || Self::coll_kind_of(&dims).is_some()
+                    {
+                        // The final member (or a nested collection member):
+                        // `leaf_dt` is the element type.
+                        let r = self.resolve_dt_ref(&leaf_dt);
+                        let four_state = match r {
+                            DataType::IntegerVector { kind, .. } => !matches!(kind, IVT::Bit),
+                            DataType::IntegerAtom { kind, .. } => {
+                                matches!(kind, IAT::Integer | IAT::Time)
+                            }
+                            _ => !super::elaborate::is_type_two_state_resolved(
+                                r,
+                                &self.module.typedef_types,
+                            ),
+                        };
+                        let w = self
+                            .assoc_elem_width(name)
+                            .or_else(|| self.width_get(name))
+                            .unwrap_or_else(|| {
+                                super::elaborate::resolve_type_width(
+                                    &leaf_dt,
+                                    Some(&self.module.parameters),
+                                    Some(&self.module.typedefs),
+                                )
+                            })
+                            .max(1);
+                        let mut v = if four_state {
+                            Value::new(w)
+                        } else {
+                            Value::zero(w)
+                        };
+                        v.is_signed = super::elaborate::is_type_signed_resolved(
+                            &leaf_dt,
+                            &self.module.typedef_types,
+                        );
+                        return Some(v);
+                    }
+                    // A plain (non-collection) member: descend into its
+                    // struct to keep resolving the dotted tail.
+                    su = self.unpacked_struct_of(&leaf_dt);
+                }
+            }
             if let Some((w, signed, two_state)) = self.integral_queue_elem(name) {
                 let mut v = if two_state {
                     Value::zero(w.max(1))
