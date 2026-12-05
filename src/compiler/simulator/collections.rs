@@ -3044,6 +3044,13 @@ impl Simulator {
     /// an out-of-range index yields `(base_name, None, slice_width)` so
     /// reads produce all-x and writes are dropped (§11.5.1) instead of
     /// corrupting neighboring bits.
+    /// §8.4, §23.9: is `h` a bare name that a property of `this` hides? Its
+    /// selects then belong to the property, not to a same-named design
+    /// variable whose packed tables are keyed by the bare name.
+    pub(super) fn bare_name_hidden_by_this(&self, h: &HierarchicalIdentifier) -> bool {
+        h.root.is_none() && h.path.len() == 1 && self.this_prop_hides(&h.path[0].name.name)
+    }
+
     pub(super) fn packed_nested_select(
         &mut self,
         base_expr: &Expression,
@@ -3056,6 +3063,11 @@ impl Simulator {
             cur = inner;
         }
         let base_name = match &cur.kind {
+            // §8.4, §23.9: a property of `this` hides a same-named design
+            // variable; its select chain must not take that variable's
+            // packed dimensions and value (`PK[1][2]` in a method of a class
+            // declaring `PK` read a module `PK`'s bit).
+            ExprKind::Ident(h) if self.bare_name_hidden_by_this(h) => return None,
             ExprKind::Ident(h) => {
                 let n = self.resolve_hier_name(h);
                 if !self.module.packed_full_dims.contains_key(&*n) && h.path.len() >= 2 {
