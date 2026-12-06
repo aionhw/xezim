@@ -105,15 +105,22 @@ impl Simulator {
         // So is a struct whose members name a type parameter (`typedef
         // struct packed { T inner; logic [3:0] tag; } wrap_t;`) with the
         // members bound: `w.inner` had no width in its layout.
+        // §8.25.1: bind the executing class's specialization arguments in a
+        // class-scoped type reference (`box#(W)::item_t` inside `box`) BEFORE
+        // resolving the specialized class data type, so `spec_res` reflects the
+        // executing specialization's value of `W` (etc.) rather than `evaluating
+        // the unbound `data_type` against the module parameter table and
+        // collapsing the class parameter to 0 (which gave every specialization
+        // the same wrong width).
         let ctx_bound = if tp_concrete.is_none() {
             self.scope_args_bound_in_ctx(data_type)
         } else {
             None
         };
-        let eff_for_spec: &DataType = ctx_bound.as_ref().unwrap_or(data_type);
+        let effective_dt = ctx_bound.as_ref().unwrap_or(data_type);
         let spec_res = if tp_concrete.is_none() {
             super::elaborate::resolve_specialized_class_data_type(
-                eff_for_spec,
+                effective_dt,
                 &self.module.parameters,
                 &self.module,
             )
@@ -129,7 +136,7 @@ impl Simulator {
         let bound_typedef = match tp_concrete.as_deref() {
             Some(c) => self.bound_typedef_dt(c),
             None => self
-                .struct_with_bound_members(eff_for_spec)
+                .struct_with_bound_members(effective_dt)
                 .or_else(|| {
                     // §7.2.1, §8.25: `box#(W)::item_t` read in a method of
                     // `box`: the executing specialization binds `W`, and the

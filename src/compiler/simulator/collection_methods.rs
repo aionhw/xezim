@@ -5443,12 +5443,7 @@ impl Simulator {
                     return Some(Self::int_count(v.to_u64().unwrap_or(0)));
                 }
                 if self.has_dynamic_array(obj_name) {
-                    if let Some(v) =
-                        self.get_signal_value_by_name(&Self::name_with_suffix(obj_name, ".size"))
-                    {
-                        return Some(Self::int_count(v.to_u64().unwrap_or(0)));
-                    }
-                    return Some(Self::int_count(0));
+                    return Some(Self::int_count(self.get_queue_size(obj_name)));
                 }
                 if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
                     return Some(Self::int_count((hi - lo + 1) as u64));

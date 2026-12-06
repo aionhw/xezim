@@ -178,7 +178,8 @@ impl Simulator {
     pub(super) fn stream_operand_elems(
         &mut self,
         p: &Expression,
-        unpack: Option<usize>,
+        unpack: bool,
+        max_bits: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         use crate::ast::expr::RangeKind;
         let inner = match &p.kind {
@@ -234,7 +235,7 @@ impl Simulator {
             Sel::All => self.stream_elem_order(&name),
             Sel::Single(idx) => {
                 let i = self.eval_expr(idx).to_i64()?;
-                self.stream_ranged_elem_names(&name, i, i, unpack)
+                self.stream_ranged_elem_names(&name, i, i, unpack, max_bits)
             }
             Sel::Range { kind, left, right } => {
                 let l = self.eval_expr(left).to_i64()?;
@@ -249,7 +250,7 @@ impl Simulator {
                     RangeKind::IndexedUp => (l, l + r - 1),
                     RangeKind::IndexedDown => (l - r + 1, l),
                 };
-                self.stream_ranged_elem_names(&name, lo, hi, unpack)
+                self.stream_ranged_elem_names(&name, lo, hi, unpack, max_bits)
             }
         }
     }
@@ -274,7 +275,8 @@ impl Simulator {
         name: &str,
         lo: i64,
         hi: i64,
-        unpack: Option<usize>,
+        unpack: bool,
+        max_bits: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
@@ -293,26 +295,25 @@ impl Simulator {
             // Not a 1-D fixed array or dynamic/queue collection.
             return None;
         };
+        let ew = self
+            .lookup_signal_width(&format!("{name}[0]"))
+            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
+            .unwrap_or(8)
+            .max(1);
         let (lo, hi) = if dynamic {
             // Dynamic indices start at 0; an unpack grows the array to the
-            // range's upper bound.
+            // range's upper bound, capped to the remaining stream bits so a
+            // short stream with a large runtime length cannot OOM.
             let lo = lo.max(0);
-            let mut hi = hi;
-            if let Some(bits) = unpack {
-                // §11.4.14.3: a stream with fewer bits than its targets is an
-                // error. A range past the stream's end (its size often read
-                // from the stream itself, `p.payload with [0 +: p.len]`) is
-                // cut to the elements the stream can fill: grown to the range
-                // as written, the array took a size from garbage bits and the
-                // run aborted allocating gigabytes.
-                let ew = self
-                    .lookup_signal_width(&format!("{name}[0]"))
-                    .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
-                    .unwrap_or(8)
-                    .max(1);
-                let fill = i64::try_from(bits / ew as usize).unwrap_or(i64::MAX);
-                if hi >= lo && hi - lo >= fill {
-                    // An object's collection is keyed `<handle>#<member>`.
+            let hi = if unpack
+                && let Some(avail_bits) = max_bits
+                && hi >= lo
+            {
+                let avail_elems = (avail_bits / ew as usize) as i64;
+                if hi - lo + 1 > avail_elems {
+                    // §11.4.14.3: range runs past the stream's end (size often
+                    // read from the stream itself); cut to the elements the
+                    // stream can fill and warn.
                     let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
                     self.warn_system_task_once(
                         "stream-unpack-range",
@@ -322,23 +323,22 @@ impl Simulator {
                              stream fills are written (IEEE 1800-2023 §11.4.14.3, §11.4.14.4)"
                         ),
                     );
-                    hi = lo + fill - 1;
+                    lo + avail_elems - 1
+                } else {
+                    hi
                 }
-                if hi > dh {
-                    self.set_queue_size(name, (hi + 1) as u64);
-                }
+            } else {
+                hi
+            };
+            if unpack && hi > dh {
+                self.set_queue_size(name, (hi + 1) as u64);
             }
             (lo, hi)
-        } else if unpack.is_some() {
+        } else if unpack {
             (lo.max(dl), hi.min(dh))
         } else {
             (lo, hi)
         };
-        let ew = self
-            .lookup_signal_width(&format!("{name}[0]"))
-            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
-            .unwrap_or(8)
-            .max(1);
         // Stream order for a descending decl runs high→low (left bound
         // first), matching the whole-array traversal `stream_elem_order`.
         if lo > hi {

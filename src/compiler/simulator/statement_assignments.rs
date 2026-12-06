@@ -4094,7 +4094,7 @@ impl Simulator {
                 // is streamed", so it may read a target unpacked to its left
                 // by this same statement (`p.payload with [0 +: p.len]`).
                 let ranged = if Self::stream_operand_has_range(e) {
-                    self.stream_operand_elems(e, Some(msb))
+                    self.stream_operand_elems(e, true, Some(msb))
                 } else {
                     None
                 };
