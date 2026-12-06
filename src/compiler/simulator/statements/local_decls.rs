@@ -120,6 +120,12 @@ impl Simulator {
         } else {
             None
         };
+        // §8.25, §8.25.1: `spec_res` folds the specialization's arguments
+        // with the design's parameters only; its width is the local's only
+        // when it gave the type. A local named through the executing class's
+        // own specialization (`box#(W)::item_t v;` in `box`) is bound above
+        // with the object's `W`, which the design's parameters do not hold.
+        let mut spec_res_used = false;
         let bound_typedef = match tp_concrete.as_deref() {
             Some(c) => self.bound_typedef_dt(c),
             None => self
@@ -135,7 +141,11 @@ impl Simulator {
                         .as_ref()
                         .and_then(|b| self.design_specialized_decl_type(b))
                 })
-                .or_else(|| spec_res.as_ref().map(|r| r.data_type.clone()))
+                .or_else(|| {
+                    let res = spec_res.as_ref()?;
+                    spec_res_used = true;
+                    Some(res.data_type.clone())
+                })
                 .or(ctx_bound),
         }
         .or_else(|| {
@@ -159,7 +169,7 @@ impl Simulator {
         let tp_width = tp_concrete
             .as_deref()
             .and_then(|c| self.concrete_type_width(c));
-        let scoped_class_w = if let Some(res) = &spec_res {
+        let scoped_class_w = if let Some(res) = spec_res.as_ref().filter(|_| spec_res_used) {
             Some(res.width)
         } else {
             match data_type {
