@@ -452,3 +452,5 @@ mod compiled_dyn_elem_store;
 mod collection_stream;
 #[path = "collections/class_collection_stream_ranges.rs"]
 mod class_collection_stream_ranges;
+#[path = "collections/stream_unpack_range_past_stream.rs"]
+mod stream_unpack_range_past_stream;
