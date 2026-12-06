@@ -4530,7 +4530,7 @@ impl Simulator {
             // `int f4[2][2][string][int]`) routed per-object as
             // `StructCollKind::Fixed` with a per-level `tail_levels` descriptor;
             // element rows materialize lazily in `extra` on first write so zero
-            // owned `{h}#...` keys land in `ClassMetadataKeys`.
+            // owned `{h}#...` keys land in the global metadata tables.
             for (prop, &(_, arr_w, _)) in &cdef.array_of_coll_properties {
                 if hidden_collections.contains(prop.as_str()) {
                     continue;
