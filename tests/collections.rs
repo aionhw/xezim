@@ -450,3 +450,5 @@ mod dynamic_row_input_foreach;
 mod compiled_dyn_elem_store;
 #[path = "collections/collection_stream.rs"]
 mod collection_stream;
+#[path = "collections/class_collection_stream_ranges.rs"]
+mod class_collection_stream_ranges;
