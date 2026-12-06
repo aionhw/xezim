@@ -178,7 +178,7 @@ impl Simulator {
     pub(super) fn stream_operand_elems(
         &mut self,
         p: &Expression,
-        unpack: bool,
+        unpack: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         use crate::ast::expr::RangeKind;
         let inner = match &p.kind {
@@ -267,13 +267,14 @@ impl Simulator {
     /// whole array and then nonexistent entries (the caller reads a missing
     /// element as its default). Unpacking resizes a dynamic array or queue
     /// to accommodate the range, and writes only the part of the range that
-    /// lies within a fixed-size array.
+    /// lies within a fixed-size array. `unpack` is the number of stream bits
+    /// left for an unpack, None for a pack.
     fn stream_ranged_elem_names(
         &mut self,
         name: &str,
         lo: i64,
         hi: i64,
-        unpack: bool,
+        unpack: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
@@ -295,11 +296,40 @@ impl Simulator {
         let (lo, hi) = if dynamic {
             // Dynamic indices start at 0; an unpack grows the array to the
             // range's upper bound.
-            if unpack && hi > dh {
-                self.set_queue_size(name, (hi + 1) as u64);
+            let lo = lo.max(0);
+            let mut hi = hi;
+            if let Some(bits) = unpack {
+                // §11.4.14.3: a stream with fewer bits than its targets is an
+                // error. A range past the stream's end (its size often read
+                // from the stream itself, `p.payload with [0 +: p.len]`) is
+                // cut to the elements the stream can fill: grown to the range
+                // as written, the array took a size from garbage bits and the
+                // run aborted allocating gigabytes.
+                let ew = self
+                    .lookup_signal_width(&format!("{name}[0]"))
+                    .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
+                    .unwrap_or(8)
+                    .max(1);
+                let fill = i64::try_from(bits / ew as usize).unwrap_or(i64::MAX);
+                if hi >= lo && hi - lo >= fill {
+                    // An object's collection is keyed `<handle>#<member>`.
+                    let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
+                    self.warn_system_task_once(
+                        "stream-unpack-range",
+                        &format!(
+                            "[xezim][warning] streaming unpack: the range [{lo}:{hi}] of '{shown}' \
+                             needs more bits than the stream has left; only the elements the \
+                             stream fills are written (IEEE 1800-2023 §11.4.14.3, §11.4.14.4)"
+                        ),
+                    );
+                    hi = lo + fill - 1;
+                }
+                if hi > dh {
+                    self.set_queue_size(name, (hi + 1) as u64);
+                }
             }
-            (lo.max(0), hi)
-        } else if unpack {
+            (lo, hi)
+        } else if unpack.is_some() {
             (lo.max(dl), hi.min(dh))
         } else {
             (lo, hi)
