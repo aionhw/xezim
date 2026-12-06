@@ -891,8 +891,9 @@ endmodule
     assert!(cache.len() < 8, "{} memoized prefixes", cache.len());
 }
 
-/// §8.7 (#1667): handles are never reused, so the object table drops the
-/// pages whose objects were all reclaimed instead of growing with the run.
+/// §8.7 (#1667): the object table does not grow with the run: a swept
+/// object's handle is reused by the next allocation, so the table stays at
+/// the live-object watermark and keeps few pages resident.
 #[test]
 fn object_table_drops_pages_of_reclaimed_objects() {
     if super::heap_gc::class_gc_mode() == super::heap_gc::ClassGcMode::Off {
@@ -921,7 +922,7 @@ fn object_table_drops_pages_of_reclaimed_objects() {
     assert_eq!(sim.error_count, 0);
     assert!(sim.output.iter().any(|o| o.message.contains("PAGES_PASS")));
     assert!(sim.class_gc_runs > 1, "no collection ran");
-    assert!(sim.heap.len() > 120_000);
+    assert!(sim.heap.len() < 120_000, "{} slots for 120000 objects", sim.heap.len());
     let pages = sim.heap.resident_pages();
     assert!(pages < 60, "{pages} pages resident for {} slots", sim.heap.len());
 }
