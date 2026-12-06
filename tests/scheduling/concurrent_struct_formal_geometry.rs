@@ -120,3 +120,27 @@ fn same_named_members_with_different_shapes_use_the_active_formal_type() {
         .replace(".inner.data", ".data");
     assert_nested_geometry(&source);
 }
+
+#[test]
+fn a_two_state_member_of_a_suspended_same_named_formal_drops_x_and_z() {
+    // §6.11.2: the `bit` member of `write_t req` stores x/z as 0 while the
+    // suspended `read_t req` (an alias of a struct with a `logic` member)
+    // keeps its 4-state bits. Reference-verified.
+    let source = NESTED_SOURCE
+        .replace(
+            "typedef struct {narrow_t inner;} read_t;",
+            "typedef narrow_t read_t;",
+        )
+        .replace(".inner.data", ".data")
+        .replace("req.data[0]=32'hcafebabe;", "req.data[0]=32'hxxzzbabe;");
+    let sim = simulate(&source, 100_000).expect("simulation");
+    let messages: Vec<_> = sim.output.iter().map(|m| m.message.as_str()).collect();
+    assert!(
+        messages.contains(&"READ bits=8 data=101001011100xz10 oob=xxxxxxxx"),
+        "{messages:?}"
+    );
+    assert!(
+        messages.contains(&"RESULT r=101001011100xz10 w=0000babe"),
+        "{messages:?}"
+    );
+}
