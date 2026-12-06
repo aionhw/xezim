@@ -3640,17 +3640,18 @@ impl Simulator {
                 // through a class member (`m[i][j]`, `obj.m[i][j]`): the base
                 // `m[i]` is itself a dynamic array, stored flat under the
                 // instance-scoped row name `<h>#m[i]`.
-                if let Some(row) = self.coll_elem_expr_key(expr) {
-                    if self.has_dynamic_array(&row) {
+                let first_coll_row = self.coll_elem_expr_key(expr);
+                if let Some(row) = first_coll_row.as_deref() {
+                    if self.has_dynamic_array(row) {
                         let j = self.eval_expr(index).to_i64().unwrap_or(0);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
-                            .live_coll_size(&row)
+                            .live_coll_size(row)
                             .is_some_and(|n| j < 0 || j as u64 >= n)
                         {
                             return self
-                                .coll_missing_elem_value(&row)
+                                .coll_missing_elem_value(row)
                                 .unwrap_or_else(|| Value::zero(32));
                         }
                         return self
@@ -3659,9 +3660,14 @@ impl Simulator {
                     }
                     // Associative element of an array-of-collections class
                     // property (`aa[0][key]`).
-                    if self.is_associative_array(&row) {
-                        return self.assoc_read_expr(&row, &row, index, ctx_width);
+                    if self.is_associative_array(row) {
+                        return self.assoc_read_expr(row, row, index, ctx_width);
                     }
+                }
+                if let Some(v) =
+                    self.extra_fixed_oob_elem_read(expr, first_coll_row.as_deref(), ctx_width)
+                {
+                    return v;
                 }
                 // Ascending packed vector bit-select (`logic [0:7] pa; pa[i]`):
                 // label i is the MSB end, so it reads internal bit (W-1)-i
@@ -3777,7 +3783,7 @@ impl Simulator {
                         cur = inner_e.as_ref();
                     }
                     if let ExprKind::Ident(hier) = &cur.kind {
-                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
+                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
                         let oob_default_val = |sim: &Self, arr_name: &str, w: u32| -> Value {
                             if let Some(v) = sim.coll_missing_elem_value(arr_name) {
                                 return v;
@@ -3795,7 +3801,7 @@ impl Simulator {
                                 Value::new(w.max(1))
                             }
                         };
-                        if let Some((shape, w)) = self.module.arrays_nd.get(&*base_name).cloned() {
+                        if let Some((shape, w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                             if rev_idxs.len() == shape.len() {
                                 let mut name = base_name.to_string();
                                 let mut valid = true;
@@ -3863,11 +3869,11 @@ impl Simulator {
                                     }
                                 }
                                 if oob {
-                                    let w = self.widths.get(root.as_ref()).copied().unwrap_or(32);
+                                    let w = self.width_get(root.as_ref()).unwrap_or(32);
                                     return oob_default_val(self, root.as_ref(), w);
                                 }
                                 let rem = rev_idxs.len() - split;
-                                if rem == 2 && let Some(&(rows, cols, w)) = self.module.arrays_2d.get(pref.as_str()) {
+                                if rem == 2 && let Some((rows, cols, w)) = self.array_2d_opt(pref.as_str()) {
                                     let dyn_outer = self.has_dynamic_array(pref.as_str());
                                     if dyn_outer {
                                         self.dollar_bound.push(self.get_queue_size(&pref) as i64 - 1);
@@ -3901,7 +3907,7 @@ impl Simulator {
                                     }
                                     return oob_default_val(self, &pref, w);
                                 }
-                                if let Some((shape, w)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                                if let Some((shape, w)) = self.array_nd_opt(pref.as_str()).map(|(sh, w)| (sh.to_vec(), w))
                                     && rem == shape.len()
                                 {
                                     let mut elem_name = pref.clone();
@@ -3943,8 +3949,8 @@ impl Simulator {
                 } = &expr.kind
                 {
                     if let ExprKind::Ident(hier) = &inner_expr.kind {
-                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.module.arrays_2d.contains_key(n));
-                        if let Some(&(rows, cols, w)) = self.module.arrays_2d.get(&*name) {
+                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
+                        if let Some((rows, cols, w)) = self.array_2d_opt(&*name) {
                             // §7.10.1: in the row select of a queue of
                             // fixed-size rows (`q[$][1]`), `$` is the queue's
                             // last index.

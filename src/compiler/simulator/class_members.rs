@@ -47,9 +47,7 @@ impl Simulator {
                 .then(|| self.instance_assoc_member(&h.path[0].name.name))
                 .flatten()
         })?;
-        (key.contains("::")
-            && (self.module.arrays_2d.contains_key(&key) || self.module.arrays_nd.contains_key(&key)))
-        .then_some(key)
+        (key.contains("::") && self.has_array_2d_or_nd(&key)).then_some(key)
     }
 
     /// §8.9: the shared store key of a static class array of any number of

@@ -257,10 +257,10 @@ impl Simulator {
             let name = self.resolve_hier_name(h);
             let rank = if self.has_array_entry(&*name) {
                 1
-            } else if self.module.arrays_2d.contains_key(&*name) {
+            } else if self.has_array_2d(&*name) {
                 2
             } else {
-                self.module.arrays_nd.get(&*name).map_or(0, |(s, _)| s.len())
+                self.array_nd_opt(&*name).map_or(0, |(s, _)| s.len())
             };
             if rank == 0 || fixed == rank || fixed + usize::from(sliced) > rank {
                 return None;

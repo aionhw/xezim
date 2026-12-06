@@ -597,9 +597,7 @@ impl Simulator {
             // Fallback
             self.sync_table_to_hashmap();
             let width = self
-                .widths
-                .get(name)
-                .copied()
+                .width_get(name)
                 .filter(|w| *w > 0)
                 .unwrap_or(val.width);
             let mut resized = if self.name_is_shortreal(name) {

@@ -4599,6 +4599,7 @@ impl Simulator {
                         || (kind == StructCollKind::Dynamic
                             && self.extra_dyn_of_assoc(name).is_some()))
             }
+            StructCollKind::Fixed | StructCollKind::FixedScalar => false,
         };
         self.register_coll_name(name, kind, elem_w, string_key);
         if extra_routed {
@@ -5056,7 +5057,7 @@ impl Simulator {
     }
 
     /// Get-or-create the per-object `extra` collection for `(handle, rel)`.
-    fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
+    pub(super) fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
         self.heap[handle]
             .as_deref_mut()
             .expect("live class handle")
@@ -5115,7 +5116,7 @@ impl Simulator {
     }
 
     /// Whether the resolved element type is a class handle (not a scalar leaf).
-    fn is_class_type(&self, dt: &crate::ast::types::DataType) -> bool {
+    pub(super) fn is_class_type(&self, dt: &crate::ast::types::DataType) -> bool {
         match dt {
             crate::ast::types::DataType::TypeReference { name, .. } => {
                 // Unspecialized class handle or a `#(T)`-typed class cannot
@@ -5152,36 +5153,18 @@ impl Simulator {
     fn extra_dyn_of_assoc(
         &self,
         name: &str,
-    ) -> Option<(bool, Option<(u32, bool)>, Option<String>, bool)> {
+    ) -> Option<Vec<(bool, Option<(u32, bool)>, bool)>> {
         use crate::ast::types::UnpackedDimension as UD;
         if !name.as_bytes().contains(&b'#') {
             return None;
         }
         let (_mdt, dims, depth) = self.struct_member_path_decl(name)?;
         // Dynamic outer dim, with at least the element row dim following, all
-        // associative: `int d[][key][key2]` (rows are Assoc collections). The
-        // row assoc dimension drives string/integer/class key handling.
-        if dims.len() <= depth + 1
-            || !matches!(dims.get(depth), Some(UD::Unsized(_)))
-            || !dims[depth + 1..]
-                .iter()
-                .all(|d| matches!(d, UD::Associative { .. }))
-        {
+        // associative: `int d[][key][key2]` (rows are Assoc collections).
+        if dims.len() <= depth + 1 || !matches!(dims.get(depth), Some(UD::Unsized(_))) {
             return None;
         }
-        let Some(UD::Associative { data_type, .. }) = dims.get(depth + 1) else {
-            return None;
-        };
-        let string_key = self.string_keyed_dim(&dims[depth + 1]);
-        let (index, key_type) = super::elaborate::assoc_key_type_info(
-            data_type.as_deref(),
-            &self.module.parameters,
-            &self.module.typedefs,
-            &self.module.typedef_types,
-        );
-        let key_is_class =
-            key_type.as_deref().is_some_and(|t| self.module.classes.contains_key(t));
-        Some((string_key, index, key_type, key_is_class))
+        self.assoc_tail_key_meta(&dims[depth + 1..])
     }
 
     /// Put the collection `name` on the §7.8 collection registries, mirroring
@@ -5226,9 +5209,9 @@ impl Simulator {
         if kind == StructCollKind::Dynamic
             && let Some((handle, rel)) = self.parse_owned_class_rel(name)
             && !rel.ends_with(']')
-            && let Some((dyn_string_key, index, _key_type, key_is_class)) =
-                self.extra_dyn_of_assoc(name)
+            && let Some(tail_meta) = self.extra_dyn_of_assoc(name)
         {
+            let (dyn_string_key, index, key_is_class) = tail_meta[0];
             let is_signed = self
                 .struct_member_path_decl(name)
                 .map(|(d, _, _)| Self::decl_is_signed(self.resolve_dt_ref(&d)))
@@ -5244,6 +5227,7 @@ impl Simulator {
             ec.is_signed = is_signed;
             ec.assoc_index_width = index;
             ec.key_is_class = key_is_class;
+            ec.assoc_tail_meta = tail_meta[1..].to_vec();
             self.has_extra_class_colls = true;
             return;
         }
@@ -5268,11 +5252,19 @@ impl Simulator {
             self.has_extra_class_colls = true;
             return;
         }
+        if (kind == StructCollKind::Queue || kind == StructCollKind::Dynamic)
+            && self.has_extra_class_colls
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+        {
+            let _ = self.extract_extra_coll(handle, rel);
+            return;
+        }
         let name = name.to_string();
         let known = match kind {
             StructCollKind::Dynamic => self.has_dynamic_array(&name),
             StructCollKind::Queue => self.has_queue_var(&name),
             StructCollKind::Assoc => self.has_assoc_entry(&name),
+            StructCollKind::Fixed | StructCollKind::FixedScalar => return,
         };
         if known {
             return;
@@ -5303,6 +5295,7 @@ impl Simulator {
                     class_metadata!(self.module.assoc_elem_widths, insert(name, elem_w));
                 }
             }
+            StructCollKind::Fixed | StructCollKind::FixedScalar => {}
         }
     }
 
