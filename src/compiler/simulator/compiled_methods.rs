@@ -611,6 +611,7 @@ impl Simulator {
             cur = cd.extends.clone();
         }
         false
+    }
 
     /// §8.25: whether a function's return type is a class TYPE parameter of
     /// `cname` whose binding on the active specialization is `string`. A
