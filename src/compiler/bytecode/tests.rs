@@ -1167,8 +1167,9 @@ fn method_body_this_member_lowers() {
     );
     let (block, this_reg, _result_reg, _ret_reg) =
         out.expect("simple this.member body should compile all-or-nothing");
-    // `this` occupies the method's first allocated register (slot 0).
-    assert_eq!(this_reg, 0);
+    // `this` takes the first register after register 0, the runtime's bare /
+    // null-receiver sentinel of the collection-element instructions (#1836).
+    assert_eq!(this_reg, 1);
     // Exactly one store and one load of the `acc` member.
     let stores = block
         .instructions
