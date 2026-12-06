@@ -1691,8 +1691,27 @@ impl Simulator {
         let frames = std::mem::take(&mut self.task_cleanup);
         for c in &frames {
             for (name, own) in &c.struct_formal_meta {
-                let same = self.module.struct_members.get(name).map(|m| m.as_slice())
-                    == own.struct_members.as_deref()
+                // §13.5, §7.2.1: two suspended tasks can share a formal name
+                // whose unpacked structs have identical member names (e.g. both
+                // have a single `data` field) yet different declared types or
+                // 2-state/4-state kinds. Compare the declared/typedef/class/
+                // mixed-packed metadata alongside member names and packed
+                // geometry so resuming restores `var_decl_types` and
+                // `var_typedef_types` for the active frame.
+                let same_decl = match (
+                    self.module.var_decl_types.get_shared(name),
+                    own.declared_type.as_ref(),
+                ) {
+                    (Some(a), Some(b)) => std::rc::Rc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                let same = same_decl
+                    && self.var_class_types.get(name) == own.class_type.as_ref()
+                    && self.var_typedef_types.get(name) == own.typedef_type.as_ref()
+                    && self.mixed_packed_vars.contains(name) == own.mixed_packed
+                    && self.module.struct_members.get(name).map(|m| m.as_slice())
+                        == own.struct_members.as_deref()
                     && self
                         .module
                         .packed_struct_fields

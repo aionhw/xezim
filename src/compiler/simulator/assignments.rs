@@ -293,21 +293,49 @@ impl Simulator {
         fn strip_idx(s: &str) -> &str {
             s.split('[').next().unwrap_or(s)
         }
-        let mut root_end = None;
         let first = strip_idx(&name[..dot_pos]);
-        if self.module.var_decl_types.contains_key(first) {
-            root_end = Some(dot_pos);
-        } else {
-            for (idx, _) in name.match_indices('.') {
-                let candidate = strip_idx(&name[..idx]);
-                if self.module.var_decl_types.contains_key(candidate) {
-                    root_end = Some(idx);
-                    break;
-                }
+        // §13.5, §7.2.1: a struct formal or local in the active frame carries
+        // its own typedef in the frame, even if another suspended task shares
+        // the variable name with a different struct type.
+        let mut active_cur = None;
+        if !self.local_stack.is_empty() && self.any_struct_formal_markers {
+            let frames = match self.method_local_base.last() {
+                Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
+                None => &self.local_stack[..],
+            };
+            let mut marker = String::with_capacity(first.len() + 1);
+            marker.push_str(first);
+            marker.push('.');
+            if frames
+                .iter()
+                .rev()
+                .any(|m| m.contains_key(first) || m.contains_key(marker.as_str()))
+                && let Some(t) = self.local_typedef_type_of(first)
+                && let Some(dt) = self.module.typedef_types.get(&t)
+                && matches!(self.resolve_dt_ref(dt), DataType::Struct(_))
+            {
+                active_cur = Some(dt.clone());
             }
         }
-        let end = root_end?;
-        let mut cur = self.module.var_decl_types.get(strip_idx(&name[..end]))?.clone();
+        let (end, mut cur) = if let Some(dt) = active_cur {
+            (dot_pos, dt)
+        } else {
+            let mut root_end = None;
+            if self.module.var_decl_types.contains_key(first) {
+                root_end = Some(dot_pos);
+            } else {
+                for (idx, _) in name.match_indices('.') {
+                    let candidate = strip_idx(&name[..idx]);
+                    if self.module.var_decl_types.contains_key(candidate) {
+                        root_end = Some(idx);
+                        break;
+                    }
+                }
+            }
+            let end = root_end?;
+            let dt = self.module.var_decl_types.get(strip_idx(&name[..end]))?.clone();
+            (end, dt)
+        };
         for seg in name[end + 1..].split('.') {
             let member = strip_idx(seg);
             let next = match self.resolve_dt_ref(&cur) {
