@@ -3375,6 +3375,19 @@ impl Simulator {
                                     result.push_str(&core);
                                     continue;
                                 }
+                                // §21.2.1.7, §8.25 (#1842): an element or
+                                // member select of a class property, from any
+                                // scope, at the owning object's widths.
+                                if matches!(
+                                    arg.kind,
+                                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                                ) || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() > 1)
+                                {
+                                    if let Some(core) = self.render_p_class_prop_path(arg) {
+                                        result.push_str(&core);
+                                        continue;
+                                    }
+                                }
                                 // §21.2.1.7, §13.4.1: a call returning an
                                 // unpacked array prints the elements it
                                 // returns, as the same value in a variable.

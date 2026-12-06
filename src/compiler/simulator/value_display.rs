@@ -486,6 +486,158 @@ impl Simulator {
         })?
     }
 
+    /// §21.2.1.7, §8.25 (#1842): `%p` of an element or member select of a
+    /// class property, from any scope (`b.pa[1]`, `b.po.inner`,
+    /// `h.b.pq[0]`, `pa[1]` in a method): a packed struct sized by the
+    /// owning object's class parameters prints at that specialization's
+    /// widths. `None` (nothing evaluated) for any other operand.
+    pub(super) fn render_p_class_prop_path(&mut self, arg: &Expression) -> Option<String> {
+        if self.no_class_objects() || Self::expr_contains_call(arg) {
+            return None;
+        }
+        // The operand as `(name, selects)` links, outermost first.
+        fn links<'e>(e: &'e Expression, out: &mut Vec<(&'e str, Vec<&'e Expression>)>) -> bool {
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    for seg in &h.path {
+                        out.push((seg.name.name.as_str(), seg.selects.iter().collect()));
+                    }
+                    true
+                }
+                ExprKind::This => {
+                    out.push(("this", Vec::new()));
+                    true
+                }
+                ExprKind::MemberAccess { expr, member } => {
+                    links(expr, out) && {
+                        out.push((member.name.as_str(), Vec::new()));
+                        true
+                    }
+                }
+                ExprKind::Index { expr, index } => {
+                    links(expr, out)
+                        && match out.last_mut() {
+                            Some(last) => {
+                                last.1.push(index);
+                                true
+                            }
+                            None => false,
+                        }
+                }
+                _ => false,
+            }
+        }
+        let mut chain = Vec::new();
+        if !links(arg, &mut chain) || chain.len() < 2 && chain.first()?.1.is_empty() {
+            return None;
+        }
+        // The owning object and the link naming its property: the longest
+        // select-free prefix that evaluates to an object declaring the next
+        // link, rooted at `this`, a class-typed variable, or (in a method)
+        // a bare property of the executing object.
+        let this = self
+            .this_stack
+            .last()
+            .copied()
+            .flatten()
+            .filter(|&h| h != 0);
+        let root = chain[0].0;
+        let root_is_handle = root == "this"
+            || (chain[0].1.is_empty()
+                && !self
+                    .local_stack
+                    .last()
+                    .is_some_and(|l| l.contains_key(root))
+                && self.class_of_var(root).is_some());
+        let mut owner: Option<(usize, usize)> = None;
+        if root_is_handle {
+            for k in (1..chain.len()).rev() {
+                if chain[..k].iter().any(|(_, sel)| !sel.is_empty()) {
+                    continue;
+                }
+                let prefix = if k == 1 && root == "this" {
+                    Expression::new(ExprKind::This, arg.span)
+                } else {
+                    let names: Vec<&str> = chain[..k].iter().map(|(n, _)| *n).collect();
+                    let mut e = super::vpi_model::ident_expr(names[0]);
+                    for n in &names[1..] {
+                        e = Expression::new(
+                            ExprKind::MemberAccess {
+                                expr: Box::new(e),
+                                member: crate::ast::Identifier {
+                                    name: n.to_string(),
+                                    span: arg.span,
+                                },
+                            },
+                            arg.span,
+                        );
+                    }
+                    e
+                };
+                let Some(h) = self.eval_expr(&prefix).to_u64().map(|h| h as usize) else {
+                    continue;
+                };
+                if h != 0 && self.class_prop_declarer(h, chain[k].0).is_some() {
+                    owner = Some((h, k));
+                    break;
+                }
+            }
+        } else if let Some(h) = this
+            && !self
+                .local_stack
+                .last()
+                .is_some_and(|l| l.contains_key(root))
+            && self.class_prop_declarer(h, root).is_some()
+        {
+            owner = Some((h, 0));
+        }
+        let (h, k) = owner?;
+        let prop = chain[k].0;
+        let cd = self.class_prop_declarer(h, prop)?;
+        if cd.static_properties.contains(prop) {
+            return None;
+        }
+        let mut dt = cd.property_types.get(prop)?.clone();
+        // An element of a collection property has the declared element
+        // type; the whole collection takes the collection paths.
+        let is_coll = cd.array_properties.contains_key(prop)
+            || cd.array_nd_properties.contains_key(prop)
+            || cd.queue_properties.contains_key(prop)
+            || cd.assoc_properties.contains_key(prop);
+        let sels = chain[k].1.len();
+        if (is_coll && sels != 1) || (!is_coll && sels != 0) {
+            return None;
+        }
+        let rest: Vec<&str> = chain[k + 1..]
+            .iter()
+            .map(|(n, sel)| sel.is_empty().then_some(*n))
+            .collect::<Option<_>>()?;
+        if !is_coll && rest.is_empty() {
+            return None;
+        }
+        let folded = self.with_object_ctx(h, |sim| {
+            for member in &rest {
+                let su = sim.p_struct_of(&dt)?;
+                dt = su
+                    .members
+                    .iter()
+                    .find(|m| {
+                        m.declarators
+                            .iter()
+                            .any(|d| d.name.name == *member && d.dimensions.is_empty())
+                    })?
+                    .data_type
+                    .clone();
+            }
+            sim.p_class_sized_struct(&dt)
+        })??;
+        let v = self.eval_expr(arg);
+        if v.width != folded.1 {
+            return Some(Self::render_p_value(&v, false));
+        }
+        self.with_object_ctx(h, |sim| sim.render_p_packed(&v, &folded.0))
+    }
+
     /// The packed struct/union `dt` denotes in the executing class context,
     /// its ranges folded under the active specialization, with its width;
     /// `None` unless it comes from a class typedef or has a range the
