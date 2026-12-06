@@ -549,8 +549,7 @@ impl Simulator {
             };
             let root_name = self.resolve_hier_name(root);
             if self.has_array_entry(&*root_name)
-                || self.module.arrays_2d.contains_key(&*root_name)
-                || self.module.arrays_nd.contains_key(&*root_name)
+                || self.has_array_2d_or_nd(&*root_name)
                 || self.has_dynamic_array(&*root_name)
                 || self.has_assoc_entry(&*root_name)
             {
@@ -697,7 +696,7 @@ impl Simulator {
         let Some((lo, hi, _)) = self.array_bounds_opt(name) else {
             return false;
         };
-        let descending = self.module.descending_arrays.contains(name);
+        let descending = self.is_descending_array(name);
         // §7.2, §13.4.1: an unpacked-struct element has member leaves and no
         // value of its own. Its copy goes to a store of its own that records
         // the element type, so the caller copies it member by member too.
@@ -756,8 +755,7 @@ impl Simulator {
             return false;
         }
         if !(self.has_array_entry(&bn)
-            || self.module.arrays_2d.contains_key(&bn)
-            || self.module.arrays_nd.contains_key(&bn)
+            || self.has_array_2d_or_nd(&bn)
             || self.has_dynamic_array(&bn)
             || self.is_associative_array(&bn))
         {
@@ -797,7 +795,7 @@ impl Simulator {
             {
                 // §7.6: whole-array assignment pairs elements in each
                 // declaration's order, including descending/nonzero ranges.
-                let descending = self.module.descending_arrays.contains(&dst);
+                let descending = self.is_descending_array(&dst);
                 if src == Self::RET_STRUCT_SNAP
                     && let Some(su) = self.queue_elem_struct(&src)
                 {
@@ -988,7 +986,7 @@ impl Simulator {
         let (lo, hi, _w) = self.array_bounds_opt(lname)
             .unwrap_or((0, -1, 32));
         let n_vals = all_vals.len();
-        let descending = self.module.descending_arrays.contains(lname);
+        let descending = self.is_descending_array(lname);
         for (i, v) in all_vals.into_iter().enumerate() {
             let idx = if descending { hi - i as i64 } else { lo + i as i64 };
             // Dynamic arrays/queues grow to fit; only fixed
@@ -1029,8 +1027,7 @@ impl Simulator {
         }
         let ln = self.resolve_hier_name(lh);
         if self.has_array_entry(ln.as_ref())
-            || self.module.arrays_2d.contains_key(ln.as_ref())
-            || self.module.arrays_nd.contains_key(ln.as_ref())
+            || self.has_array_2d_or_nd(ln.as_ref())
             || self.is_associative_array(&ln)
         {
             return false;
@@ -1621,10 +1618,10 @@ impl Simulator {
         let mut base = flat;
         let mut selects = 0;
         loop {
-            if self.module.arrays_2d.contains_key(base) {
+            if self.has_array_2d(base) {
                 return selects < 2;
             }
-            if let Some((dims, _)) = self.module.arrays_nd.get(base) {
+            if let Some((dims, _)) = self.array_nd_opt(base) {
                 return selects < dims.len();
             }
             match base.strip_suffix(']').and_then(|b| b.rfind('[')) {
@@ -1642,8 +1639,7 @@ impl Simulator {
     pub(super) fn nd_elem_struct(&self, flat: &str) -> Option<crate::ast::types::StructUnionType> {
         let mut base = flat;
         loop {
-            if self.module.arrays_2d.contains_key(base) || self.module.arrays_nd.contains_key(base)
-            {
+            if self.has_array_2d_or_nd(base) {
                 let dt = self.module.var_decl_types.get(base)?;
                 return self.unpacked_struct_of(dt);
             }
@@ -1770,13 +1766,11 @@ impl Simulator {
         };
         let count = (hi - lo + 1).min(c.hi - c.lo + 1).max(0) as usize;
         let (left, right) = self
-            .module
-            .unpacked_decl_dims
-            .get(&name)
+            .unpacked_decl_dims_opt(&name)
             .and_then(|d| d.first())
             .copied()
             .unwrap_or_else(|| {
-                if self.module.descending_arrays.contains(&name) {
+                if self.is_descending_array(&name) {
                     (hi, lo)
                 } else {
                     (lo, hi)
@@ -1942,7 +1936,7 @@ impl Simulator {
         // §7.6, §11.3.2: parentheses preserve an unpacked row operand.
         // Resolve the copy before scalar probes can consume its selector.
         let rvalue = Self::unparen(rvalue);
-        let row_source = (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+        let row_source = self.has_any_arrays_2d_or_nd()
             && self.is_fixed_row_select(rvalue);
         let frozen_rhs = if row_source && Self::is_effect_select_read(rvalue) {
             self.rewrite_lvalue_index_side_effects(rvalue)
@@ -2040,7 +2034,7 @@ impl Simulator {
         // or a row of one, copies element by element and member by member.
         // Ahead of the element and struct paths below, which took a row
         // (`b[1] = a[0]`) for one element.
-        if (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+        if self.has_any_arrays_2d_or_nd()
             && self.nd_struct_array_root(lvalue)
             && self.copy_multi_dim_array(lvalue, rvalue)
         {
@@ -2098,7 +2092,7 @@ impl Simulator {
                 } else if let Some((lo, hi, _)) = dst_fixed
                     && idx.len() as i64 == hi - lo + 1
                 {
-                    let descending = self.module.descending_arrays.contains(&dst);
+                    let descending = self.is_descending_array(&dst);
                     for (pos, i) in idx.iter().enumerate() {
                         let di = if descending {
                             hi - pos as i64
@@ -3787,7 +3781,7 @@ impl Simulator {
                         .or_else(|| self.queue_elem_struct(&dst))
                 {
                     let n = self.get_queue_size(&src).min((hi - lo + 1) as u64);
-                    let descending = self.module.descending_arrays.contains(&dst);
+                    let descending = self.is_descending_array(&dst);
                     for i in 0..n {
                         let index = if descending { hi - i as i64 } else { lo + i as i64 };
                         self.copy_unpacked_struct(
@@ -3875,8 +3869,8 @@ impl Simulator {
             if let (ExprKind::Ident(lh), ExprKind::Ident(rh)) = (&lbase.kind, &rbase.kind) {
                 let lname = self.resolve_hier_name(lh);
                 let rname = self.resolve_hier_name(rh);
-                let lshape = self.module.arrays_nd.get(&*lname).cloned();
-                let rshape = self.module.arrays_nd.get(&*rname).cloned();
+                let lshape = self.array_nd_opt(&*lname).map(|(s, w)| (s.to_vec(), w));
+                let rshape = self.array_nd_opt(&*rname).map(|(s, w)| (s.to_vec(), w));
                 if let (Some((ls, _)), Some((rs, _))) = (lshape, rshape) {
                     if ls.len() == rs.len() && lrev.len() < ls.len() && lrev.len() == rrev.len() {
                         let given = lrev.len();
@@ -3932,9 +3926,7 @@ impl Simulator {
                 // array from index 2, a 2-D array row by row); elements the
                 // stream does not reach are zero.
                 if !self.has_dynamic_array(&lname)
-                    && (self.has_array_entry(&lname)
-                        || self.module.arrays_2d.contains_key(&lname)
-                        || self.module.arrays_nd.contains_key(&lname))
+                    && (self.has_array_entry(&lname) || self.has_array_2d_or_nd(&lname))
                     && let Some((names, elem_w)) = self.stream_elem_order(&lname)
                 {
                     let sv = self.eval_expr_ctx(rvalue, 0);
@@ -4069,8 +4061,7 @@ impl Simulator {
                         let n = self.resolve_hier_name(h);
                         if self.has_dynamic_array(&*n)
                             || self.has_array_entry(&*n)
-                            || self.module.arrays_2d.contains_key(&*n)
-                            || self.module.arrays_nd.contains_key(&*n)
+                            || self.has_array_2d_or_nd(&*n)
                         {
                             let ew = match self.stream_elem_order(&n) {
                                 Some((_, ew)) if !self.has_dynamic_array(&*n) => ew,
@@ -4969,7 +4960,7 @@ impl Simulator {
         let r_fix = self.fixed_array_operand(rvalue);
         // LHS dynamic array/prop  ←  RHS fixed array
         if let (Some(dst), Some((src, lo, hi))) = (l_dyn.clone(), r_fix) {
-            let desc = self.module.descending_arrays.contains(&src);
+            let desc = self.is_descending_array(&src);
             let n = (hi - lo + 1) as u64;
             // §7.6, §7.2: an unpacked-struct element has no value of its own,
             // only member leaves: copy each element member by member.
@@ -5008,7 +4999,7 @@ impl Simulator {
         // the pattern of those values. It was read as one scalar. Only a
         // design with multidimensional storage has one.
         if r_dyn.is_none()
-            && (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+            && self.has_any_arrays_2d_or_nd()
             && matches!(
                 rvalue.kind,
                 ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -5022,7 +5013,7 @@ impl Simulator {
             return;
         }
         if let (Some((dst, lo, hi)), Some(src)) = (l_fix, r_dyn.clone()) {
-            let desc = self.module.descending_arrays.contains(&dst);
+            let desc = self.is_descending_array(&dst);
             let cap = (hi - lo + 1).max(0) as u64;
             let rsize = self.get_queue_size(&src);
             if rsize != cap {
@@ -5114,8 +5105,8 @@ impl Simulator {
                     let dynamic_dst = self.has_dynamic_array(&*lname);
                     let count = if dynamic_dst { self.get_queue_size(&rname) as usize }
                         else { lsize.min(rsize) };
-                    let l_desc = self.module.descending_arrays.contains(&*lname);
-                    let r_desc = self.module.descending_arrays.contains(&*rname);
+                    let l_desc = self.is_descending_array(&*lname);
+                    let r_desc = self.is_descending_array(&*rname);
                     for i in 0..count {
                         let li = if dynamic_dst { i as i64 } else if l_desc { lhi-i as i64 } else { llo+i as i64 };
                         let ri = if r_desc { rhi-i as i64 } else { rlo+i as i64 };
@@ -5132,7 +5123,7 @@ impl Simulator {
                 if self.has_dynamic_array(&*lname)
                     && !self.has_dynamic_array(&*rname)
                 {
-                    let r_desc = self.module.descending_arrays.contains(&*rname);
+                    let r_desc = self.is_descending_array(&*rname);
                     for i in 0..rsize {
                         let ridx = if r_desc {
                             rhi - i as i64
@@ -5149,8 +5140,8 @@ impl Simulator {
                     return;
                 }
                 let count = lsize.min(rsize);
-                let l_desc = self.module.descending_arrays.contains(&*lname);
-                let r_desc = self.module.descending_arrays.contains(&*rname);
+                let l_desc = self.is_descending_array(&*lname);
+                let r_desc = self.is_descending_array(&*rname);
                 for i in 0..count {
                     let ridx = if r_desc {
                         rhi - i as i64
@@ -5259,7 +5250,7 @@ impl Simulator {
                     let is_dyn = self.has_dynamic_array(&*lname);
                     let (lo, hi, _w) = self.array_bounds_opt(&*lname)
                         .unwrap_or((0, -1, 32));
-                    let descending = self.module.descending_arrays.contains(&*lname);
+                    let descending = self.is_descending_array(&*lname);
                     for (i, item) in items.iter().enumerate() {
                         let idx = if descending {
                             hi - i as i64

@@ -840,6 +840,7 @@ impl Simulator {
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
                         }
+                        ObjectCollection::SparseFixed(_) => {}
                     }
                 }
             }
@@ -868,6 +869,7 @@ impl Simulator {
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
                         }
+                        ObjectCollection::SparseFixed(_) => {}
                     }
                 }
             }

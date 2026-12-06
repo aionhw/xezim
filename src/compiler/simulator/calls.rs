@@ -981,10 +981,13 @@ impl Simulator {
                 // `m[i]` / `obj.m[i]`, which is not the storage name — resolve
                 // the instance-scoped row (`<h>#m[i]`) instead.
                 if let Some(row) = self.coll_elem_expr_key(expr) {
-                    // A queue/dyn row, or an associative element of an
-                    // array-of-collections class property (`aa[0].exists(k)`).
+                    // A queue/dyn row, an associative element of an array-of-
+                    // collections class property (`aa[0].exists(k)`), or a
+                    // fixed subarray row (`c.fv[0].sum()`).
                     if self.has_dynamic_array(&row)
                         || self.has_assoc_entry(&row)
+                        || (self.has_any_arrays_2d_or_nd()
+                            && self.fixed_reduction_dimension(&row).is_some())
                     {
                         if let Some(res) = self.eval_builtin_method(&row, mname, args) {
                             return res;

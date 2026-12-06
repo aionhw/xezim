@@ -4231,13 +4231,11 @@ impl Simulator {
             return None;
         }
         let scoped = format!("{}#{}", handle, prop);
-        if let Some(&(a, b, _)) = self.module.arrays_2d.get(scoped.as_str()) {
+        if let Some((a, b, _)) = self.array_2d_opt(scoped.as_str()) {
             return Some(vec![a, b]);
         }
-        self.module
-            .arrays_nd
-            .get(scoped.as_str())
-            .map(|(sh, _)| sh.clone())
+        self.array_nd_opt(scoped.as_str())
+            .map(|(sh, _)| sh.to_vec())
     }
 
     pub(super) fn respec_member_elem_widths(
@@ -4421,6 +4419,28 @@ impl Simulator {
                         matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
                     })
                 {
+                    continue;
+                }
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_fixed_scalar(prop))
+                    .is_some()
+                {
+                    if let Some(w) = self.spec_member_elem_width(cdef, handle, prop).filter(|&w| w > 0) {
+                        let fill = self.class_bound_array_fill(cdef, handle, prop, w);
+                        if let Some(ec) = self
+                            .heap
+                            .get_mut(handle)
+                            .and_then(|o| o.as_deref_mut())
+                            .and_then(|inst| inst.extra_fixed_scalar_mut(prop))
+                        {
+                            ec.elem_width = w;
+                            ec.fixed_fill = Some(fill);
+                            ec.data = super::class_state::ObjectCollection::Empty;
+                        }
+                    }
                     continue;
                 }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {

@@ -61,7 +61,7 @@ impl Simulator {
             if let Some(ename) = qn {
                 let lo = self.array_bounds_opt(&ename).map_or(0, |a| a.0);
                 let mut idx: Vec<i64> = (lo..lo + self.get_queue_size(&ename) as i64).collect();
-                if self.module.descending_arrays.contains(&ename) {
+                if self.is_descending_array(&ename) {
                     idx.reverse();
                 }
                 for j in idx {
@@ -563,8 +563,7 @@ impl Simulator {
             let pat_se = self.unpacked_pattern(se);
             match &pat_se.kind {
                 ExprKind::Concatenation(parts)
-                    if !self.module.arrays_2d.contains_key(name)
-                        && !self.module.arrays_nd.contains_key(name) =>
+                    if !self.has_array_2d_or_nd(name) =>
                 {
                     // §10.10.3: preserve nested braces as self-determined expressions.
                     let items: Vec<&Expression> = parts.iter().collect();
@@ -643,10 +642,11 @@ impl Simulator {
                         }
                         _ => String::new(),
                     };
-                    if !base_ident.is_empty() && self.module.arrays_2d.contains_key(&base_ident) {
+                    if !base_ident.is_empty()
+                        && let Some(((lo1, hi1), (lo2, hi2), w)) = self.array_2d_opt(&base_ident)
+                    {
                         evaluated_src = true;
                         let iv = self.eval_expr(index).to_index();
-                        let &((lo1, hi1), (lo2, hi2), w) = &self.module.arrays_2d[&base_ident];
                         let dyn_rows = self.has_dynamic_array(&base_ident);
                         let valid_row = iv.filter(|&r| {
                             if dyn_rows {
@@ -657,9 +657,7 @@ impl Simulator {
                         });
                         if let Some(ridx) = valid_row {
                             let col_desc = self
-                                .module
-                                .unpacked_decl_dims
-                                .get(&base_ident)
+                                .unpacked_decl_dims_opt(&base_ident)
                                 .and_then(|dd| dd.get(1))
                                 .is_some_and(|&(l, r)| l > r);
                             let cmin = lo2.min(hi2);
@@ -714,7 +712,7 @@ impl Simulator {
                         resolved_dyn_src = Some(raw);
                     } else if let Some((lo, hi, w)) = self.array_bounds_opt(&raw) {
                         evaluated_src = true;
-                        let desc = self.module.descending_arrays.contains(&raw);
+                        let desc = self.is_descending_array(&raw);
                         let count = (hi - lo + 1).max(0) as u64;
                         let take = count.min(n);
                         let mut vals = Vec::with_capacity(take as usize);
@@ -861,15 +859,11 @@ impl Simulator {
         // whose elements live at `a[i][j]` — default-init
         // those, not a phantom scalar `a[i]`.
         let inner: Option<(Vec<(i64, i64)>, u32)> = self
-            .module
-            .arrays_2d
-            .get(&*name)
-            .map(|&(_, d2, w)| (vec![d2], w))
+            .array_2d_opt(&*name)
+            .map(|(_, d2, w)| (vec![d2], w))
             .or_else(|| {
-                self.module
-                    .arrays_nd
-                    .get(&*name)
-                    .map(|(sh, w)| (sh[1..].to_vec(), *w))
+                self.array_nd_opt(&*name)
+                    .map(|(sh, w)| (sh[1..].to_vec(), w))
             });
         if let Some((shape, w)) = inner {
             let mut suffixes: Vec<String> = vec![String::new()];

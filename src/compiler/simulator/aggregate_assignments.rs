@@ -114,7 +114,7 @@ impl Simulator {
     /// the object's indexed leaf cells, including under a queue or dynamic
     /// outer dimension. Snapshot the RHS before changing any destination.
     pub(super) fn assign_class_scalar_row(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
-        if self.module.arrays_2d.is_empty() || self.no_class_objects() {
+        if !self.has_any_arrays_2d() || self.no_class_objects() {
             return false;
         }
         if !matches!(&lhs.kind, ExprKind::Index { .. })
@@ -132,7 +132,7 @@ impl Simulator {
         if Self::class_storage_owner(&name).is_none() {
             return false;
         }
-        let Some(&(outer, inner, width)) = self.module.arrays_2d.get(&name) else {
+        let Some((outer, inner, width)) = self.array_2d_opt(&name) else {
             return false;
         };
         let Some(dt) = self.class_member_coll_type(&name).cloned() else {
@@ -602,8 +602,7 @@ impl Simulator {
                 }
                 if (self.has_dynamic_array(target)
                     || self.has_array_entry(target)
-                    || self.module.arrays_2d.contains_key(target)
-                    || self.module.arrays_nd.contains_key(target))
+                    || self.has_array_2d_or_nd(target))
                     && self.assign_pattern_aggregate(target, sub)
                 {
                     self.pattern_nba_leaves = capture;
@@ -2458,8 +2457,8 @@ impl Simulator {
                 class_metadata!(self.mixed_packed_vars, insert(vname.clone()));
             }
             let fixed_1d = self.array_bounds_opt(&vname);
-            let fixed_2d = self.module.arrays_2d.get(&vname).copied();
-            let fixed_nd = self.module.arrays_nd.get(&vname).cloned();
+            let fixed_2d = self.array_2d_opt(&vname);
+            let fixed_nd = self.array_nd_opt(&vname).map(|(s, w)| (s.to_vec(), w));
             if fixed_1d.is_some() || fixed_2d.is_some() || fixed_nd.is_some() {
                 let su = match self.resolve_dt(&dt) {
                     DataType::Struct(su) if Self::spreads_member_wise(&su) => su,
@@ -3156,16 +3155,16 @@ impl Simulator {
         {
             return None;
         }
-        if let Some(&(r0, r1, _)) = self.module.arrays_2d.get(name) {
-            return Some(match self.module.unpacked_decl_dims.get(name) {
+        if let Some((r0, r1, _)) = self.array_2d_opt(name) {
+            return Some(match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 2 => d.to_vec(),
                 _ => vec![r0, r1],
             });
         }
-        let (shape, _) = self.module.arrays_nd.get(name)?;
-        Some(match self.module.unpacked_decl_dims.get(name) {
+        let (shape, _) = self.array_nd_opt(name)?;
+        Some(match self.unpacked_decl_dims_opt(name) {
             Some(d) if d.len() == shape.len() => d.to_vec(),
-            _ => shape.clone(),
+            _ => shape.to_vec(),
         })
     }
 
@@ -3227,9 +3226,7 @@ impl Simulator {
     ) -> Option<Vec<(Expression, Value)>> {
         // Only a 2-D or N-D unpacked array has rows (`fixed_unpacked_dims`);
         // most designs have none, and every indexed NBA comes through here.
-        if !matches!(lvalue.kind, ExprKind::Index { .. })
-            || (self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty())
-        {
+        if !matches!(lvalue.kind, ExprKind::Index { .. }) || !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         let targets = self.unpacked_row_suffixes(lvalue)?;
@@ -3772,9 +3769,9 @@ impl Simulator {
     pub(super) fn write_struct_leaf(&mut self, flat: &str, v: Value, is_str: bool) {
         if let Some((h, key)) = flat.split_once('#')
             && let Ok(h) = h.parse::<usize>()
-            && !flat.split_once('[').is_some_and(|(root, _)| {
-                self.module.arrays_2d.contains_key(root) || self.module.arrays_nd.contains_key(root)
-            })
+            && !flat
+                .split_once('[')
+                .is_some_and(|(root, _)| self.has_array_2d_or_nd(root))
             && let Some(Some(inst)) = self.heap.get_mut(h)
             && let Some(old) = inst.read_prop(key)
         {
@@ -3918,7 +3915,7 @@ impl Simulator {
             return;
         }
         // Queue of FIXED arrays: an element is a whole ROW of `[j]` slots.
-        if let Some(&(_, (jlo, jhi), _)) = self.module.arrays_2d.get(src_obj) {
+        if let Some((_, (jlo, jhi), _)) = self.array_2d_opt(src_obj) {
             for j in jlo..=jhi {
                 let v = self
                     .get_signal_value_by_name(&format!("{}[{}]", src, j))
@@ -4127,7 +4124,7 @@ impl Simulator {
     /// some other storage could answer for (a call frame, a forced name, a
     /// packed container, a scope-qualified twin).
     fn plain_queue_cells(&self, obj: &str) -> Result<Option<(usize, u64)>, ()> {
-        if self.module.arrays_2d.contains_key(obj)
+        if self.has_array_2d(obj)
             || (!self.forced_names.is_empty()
                 && self.forced_names.iter().any(|k| {
                     k.starts_with(obj) && k.as_bytes().get(obj.len()) == Some(&b'[')
@@ -5628,7 +5625,7 @@ impl Simulator {
     pub(super) fn pop_row_operand(&mut self, e: &Expression) -> Option<String> {
         const RET_SNAP: &str = "__xz_ret_coll__";
         let (obj, pop) = self.row_queue_pop_call(e)?;
-        let &(_, (jlo, jhi), w) = self.module.arrays_2d.get(&obj)?;
+        let (_, (jlo, jhi), w) = self.array_2d_opt(&obj)?;
         let dt = self.row_queue_elem_type(&obj)?;
         let order: Vec<i64> = match self
             .unpacked_decl_dims_of(&obj)
@@ -5762,7 +5759,7 @@ impl Simulator {
     /// Nothing is evaluated.
     pub(super) fn is_pop_row_call(&mut self, e: &Expression) -> bool {
         self.row_queue_pop_call(e)
-            .is_some_and(|(obj, _)| self.module.arrays_2d.contains_key(&obj))
+            .is_some_and(|(obj, _)| self.has_array_2d(&obj))
     }
 
     /// `queue_pop_call`, or a pop of an object's queue property
@@ -5878,7 +5875,7 @@ impl Simulator {
         // elements at `q[i][j]` — evaluating the row to one packed value
         // would land in a phantom scalar `q[i]` that no read ever visits.
         // Dynamic dimensions can have backing bounds in arrays_2d too.
-        if let Some(&(_, (jlo, jhi), _)) = self.module.arrays_2d.get(obj_name)
+        if let Some((_, (jlo, jhi), _)) = self.array_2d_opt(obj_name)
             && !self.is_queue_or_dyn_row(elem)
         {
             // §10.9.1 / §7.6: the row pairs by position from its declared
@@ -7462,9 +7459,7 @@ impl Simulator {
         // instance's `u.v[2][2]`, a generate block's `g.w`) keeps its shape:
         // the dynamic-array fallback below reclassified it and handed each
         // row a bare pattern.
-        let registered_fixed = self.has_array_entry(base)
-            || self.module.arrays_2d.contains_key(base)
-            || self.module.arrays_nd.contains_key(base);
+        let registered_fixed = self.has_array_entry(base) || self.has_array_2d_or_nd(base);
         // §10.9: a declared packed variable takes a pattern as one value.
         if !registered_fixed
             && self.module.var_decl_types.contains_key(base)
@@ -7514,13 +7509,11 @@ impl Simulator {
             // Each dimension's direction from its declared bounds; without
             // them only the outermost one is known.
             let descending: Vec<bool> = match self
-                .module
-                .unpacked_decl_dims
-                .get(base)
+                .unpacked_decl_dims_opt(base)
                 .filter(|d| d.len() == dims.len())
             {
                 Some(decl) => decl.iter().map(|&(l, r)| l > r).collect(),
-                None => vec![dims.len() == 1 && self.module.descending_arrays.contains(base)],
+                None => vec![dims.len() == 1 && self.is_descending_array(base)],
             };
             self.assign_pattern_array(base, &dims, &dt, items, &descending);
             return true;
@@ -7612,9 +7605,7 @@ impl Simulator {
         };
         // Each remaining dimension's direction from its declared bounds.
         let descending: Vec<bool> = match self
-            .module
-            .unpacked_decl_dims
-            .get(&name)
+            .unpacked_decl_dims_opt(&name)
             .filter(|d| d.len() == dims.len())
         {
             Some(decl) => decl[k..].iter().map(|&(l, r)| l > r).collect(),
@@ -8274,7 +8265,7 @@ impl Simulator {
         let mut bounds: Option<Vec<(i64, i64)>> =
             if *base_idx > 0 || self.has_assoc_entry(base) {
                 None
-            } else if let Some(dd) = self.module.unpacked_decl_dims.get(base) {
+            } else if let Some(dd) = self.unpacked_decl_dims_opt(base) {
                 Some(dd.to_vec())
             } else {
                 self.array_bounds_opt(base)
@@ -8467,8 +8458,7 @@ impl Simulator {
         self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// Does a SUBROUTINE-LOCAL variable `name` of declared type
@@ -8616,7 +8606,7 @@ impl Simulator {
     /// stored at `name`: a module or local array's, or a class member's
     /// (`<handle>#prop`). A dynamic dimension may be listed or left out.
     pub(super) fn unpacked_decl_dims_of(&self, name: &str) -> Option<Vec<(i64, i64)>> {
-        if let Some(d) = self.module.unpacked_decl_dims.get(name) {
+        if let Some(d) = self.unpacked_decl_dims_opt(name) {
             return Some(d.to_vec());
         }
         let (h, prop) = name.split_once('#')?;
@@ -8646,16 +8636,9 @@ impl Simulator {
 
     pub(super) fn render_p_dyn_rows(&mut self, name: &str, sz: u64) -> Option<Vec<String>> {
         let inner: Option<Vec<(i64, i64)>> = self
-            .module
-            .arrays_2d
-            .get(name)
-            .map(|&(_, d2, _)| vec![d2])
-            .or_else(|| {
-                self.module
-                    .arrays_nd
-                    .get(name)
-                    .map(|(sh, _)| sh[1..].to_vec())
-            });
+            .array_2d_opt(name)
+            .map(|(_, d2, _)| vec![d2])
+            .or_else(|| self.array_nd_opt(name).map(|(sh, _)| sh[1..].to_vec()));
         // §7.4.5: the rows are queues or dynamic arrays as declared.
         let dyn_rows = inner.is_none()
             && match self.coll_shape_at(name) {
@@ -8815,8 +8798,7 @@ impl Simulator {
         if self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
         {
             self.p_top_level = false;
         }
@@ -8878,15 +8860,13 @@ impl Simulator {
         }
         // A MULTI-dimensional unpacked array is a nested element list; only the
         // 1-D case was handled, so `int m[2][3]` printed `'{x, x}`.
-        if self.module.arrays_2d.contains_key(name) || self.module.arrays_nd.contains_key(name) {
+        if self.has_array_2d_or_nd(name) {
             let dims = self.foreach_dims(name)?;
             let dt = self.p_elem_type(name)?;
             // Declared bounds give each dimension's direction: `[1:0]`
             // prints element 1 first.
             if let Some(decl) = self
-                .module
-                .unpacked_decl_dims
-                .get(name)
+                .unpacked_decl_dims_opt(name)
                 .filter(|d| d.len() == dims.len())
             {
                 let lists: Vec<Vec<i64>> = decl
@@ -9017,9 +8997,9 @@ impl Simulator {
             if hi >= lo && (hi - lo) < 4096 {
                 // §21.2.1.7: elements print in declared (left to right)
                 // order — a descending `[2:0]` array starts at index 2.
-                let descending = match self.module.unpacked_decl_dims.get(name) {
+                let descending = match self.unpacked_decl_dims_opt(name) {
                     Some(d) if d.len() == 1 => d[0].0 > d[0].1,
-                    _ => self.module.descending_arrays.contains(name),
+                    _ => self.is_descending_array(name),
                 };
                 if descending {
                     let list: Vec<i64> = (lo..=hi).rev().collect();

@@ -609,19 +609,17 @@ impl Simulator {
                 // bounds carried for the `foreach` levels above the row.
                 if cd.array_nd_properties.contains_key(prop) {
                     let dims: Option<Vec<(i64, i64)>> =
-                        if let Some(&(d0, d1, _)) = self.module.arrays_2d.get(&scoped) {
+                        if let Some((d0, d1, _)) = self.array_2d_opt(&scoped) {
                             Some(vec![d0, d1])
-                        } else if let Some((sh, _)) = self.module.arrays_nd.get(&scoped) {
-                            Some(sh.clone())
+                        } else if let Some((sh, _)) = self.array_nd_opt(&scoped) {
+                            Some(sh.to_vec())
                         } else {
                             self.foreach_dims(&scoped)
                         };
                     let w = self
-                        .module
-                        .arrays_2d
-                        .get(&scoped)
+                        .array_2d_opt(&scoped)
                         .map(|t| t.2)
-                        .or_else(|| self.module.arrays_nd.get(&scoped).map(|t| t.1))
+                        .or_else(|| self.array_nd_opt(&scoped).map(|t| t.1))
                         .or_else(|| self.extra_fixed_dims_for(&scoped).map(|t| t.1))
                         .or(spec_w)
                         .unwrap_or(32)
@@ -1156,6 +1154,10 @@ impl Simulator {
         if let Some(row) = self.coll_elem_expr_key(base) {
             if self.has_dynamic_array(&row)
                 || (self.has_extra_class_colls && self.extra_coll_is_fixed_dim(&row))
+                || (self.has_any_arrays_2d_or_nd()
+                    && self
+                        .fixed_reduction_dimension(&row)
+                        .is_some_and(|(_, _, has_rows)| has_rows))
             {
                 let i = self.eval_expr(index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));

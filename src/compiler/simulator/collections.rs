@@ -376,8 +376,8 @@ impl Simulator {
                     .flatten()
             })
             .or_else(|| self.array_bounds_opt(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_2d.get(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_nd.get(name).map(|shape| shape.1));
+            .or_else(|| self.array_2d_opt(name).map(|shape| shape.2))
+            .or_else(|| self.array_nd_opt(name).map(|shape| shape.1));
         let Some(w) = width else {
             return val;
         };
@@ -3338,9 +3338,9 @@ impl Simulator {
         // to a 1-bit select (bit 0) instead of the 32-bit packed slice.
         // Pure packed vectors (num_unpacked == 0) keep the original behavior:
         // the whole object is one flat signal named `base_name`.
-        let num_unpacked = if let Some((d, _)) = self.module.arrays_nd.get(&base_name) {
+        let num_unpacked = if let Some((d, _)) = self.array_nd_opt(&base_name) {
             d.len()
-        } else if self.module.arrays_2d.contains_key(&base_name) {
+        } else if self.has_array_2d(&base_name) {
             2
         } else if self.has_array_entry(&base_name) {
             1
@@ -4022,9 +4022,9 @@ impl Simulator {
                 .unwrap_or(0)
         } else if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some(&((lo, hi), _, _)) = self.module.arrays_2d.get(obj_name) {
+        } else if let Some(((lo, hi), _, _)) = self.array_2d_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some((dims, _)) = self.module.arrays_nd.get(obj_name)
+        } else if let Some((dims, _)) = self.array_nd_opt(obj_name)
             && let Some(&(lo, hi)) = dims.first()
         {
             (hi - lo + 1) as u64
@@ -5171,7 +5171,7 @@ impl Simulator {
                 && !self.module.dynamic_arrays.contains(&an)
                 && !self.is_associative_array(&an)
             {
-                let descending = self.module.descending_arrays.contains(&an);
+                let descending = self.is_descending_array(&an);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {
@@ -5205,15 +5205,13 @@ impl Simulator {
             // A bare array name inside a SUBMODULE process resolves under the
             // process's instance scope, like the synchronous foreach path.
             if !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
             {
                 if let Some(scoped) = self.hint_scoped(&name) {
                     if self.has_array_entry(&scoped)
-                        || self.module.arrays_2d.contains_key(&scoped)
-                        || self.module.arrays_nd.contains_key(&scoped)
+                        || self.has_array_2d_or_nd(&scoped)
                         || self.has_dynamic_array(&scoped)
                         || self.is_associative_array(&scoped)
                     {
@@ -5240,7 +5238,7 @@ impl Simulator {
                 return Some((keys, false, var_scope, Some(name.to_string()), (32, true)));
             }
             if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
-                let descending = self.module.descending_arrays.contains(&*name);
+                let descending = self.is_descending_array(&*name);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {

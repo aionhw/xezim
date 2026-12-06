@@ -106,9 +106,7 @@ impl Simulator {
         ndims: usize,
     ) -> Vec<bool> {
         let mut descs: Vec<bool> = self
-            .module
-            .unpacked_decl_dims
-            .get(name)
+            .unpacked_decl_dims_opt(name)
             .map(|d| d.iter().map(|&(l, r)| l > r).collect())
             .or_else(|| {
                 self.unpacked_decl_dims_of(name)
@@ -206,8 +204,8 @@ impl Simulator {
                 // declared ascending.
                 let ew = self.array_bounds_opt(&name)
                     .map(|(_, _, w)| w)
-                    .or_else(|| self.module.arrays_2d.get(&name).map(|&(_, _, w)| w))
-                    .or_else(|| self.module.arrays_nd.get(&name).map(|(_, w)| *w));
+                    .or_else(|| self.array_2d_opt(&name).map(|(_, _, w)| w))
+                    .or_else(|| self.array_nd_opt(&name).map(|(_, w)| w));
                 if let Some(w) = ew.filter(|&w| w > 1) {
                     rest.push((0, w as i64 - 1));
                     descs.push(!self.module.ascending_packed.contains_key(&name));
@@ -870,7 +868,15 @@ impl Simulator {
                         dims[0] = (0, self.get_queue_size(&an) as i64 - 1);
                     }
                     if dims.len() >= vars.len() {
-                        self.exec_foreach_nested(&dims[..vars.len()], vars, body, None, iterations);
+                        let descs = self.foreach_unpacked_descs(&an, dims.len());
+                        self.exec_foreach_nested_dir(
+                            &dims[..vars.len()],
+                            vars,
+                            body,
+                            None,
+                            Some(&descs[..vars.len()]),
+                            iterations,
+                        );
                         self.auto_loop_vars.truncate(fe_auto_len);
                         self.restore_loop_vars(&fe_saved);
                         return;
@@ -896,7 +902,7 @@ impl Simulator {
                             }
                         } else if dims.len() + pdims.len() >= vars.len() {
                             let mut descs = self.foreach_unpacked_descs(&an, dims.len());
-                            if dims.len() == 1 && self.module.descending_arrays.contains(&an) {
+                            if dims.len() == 1 && self.is_descending_array(&an) {
                                 descs[0] = true;
                             }
                             for &(l, r) in &pdims {
@@ -1059,7 +1065,7 @@ impl Simulator {
                         // §12.7.3: a FIXED class-member array iterates its
                         // declared range, left bound first (`[3:1]`: 3, 2, 1),
                         // whatever stray `.size` a whole-array write left.
-                        let desc = self.module.descending_arrays.contains(&an);
+                        let desc = self.is_descending_array(&an);
                         keys = (0..=(hi - lo))
                             .map(|k| if desc { hi - k } else { lo + k }.to_string())
                             .collect();
@@ -1161,8 +1167,7 @@ impl Simulator {
             // §8.9, §7.4.5: `foreach (Cls::m[i, j])` over a multi-dimensional
             // static array iterates the declaring class's shared store.
             if let Some(key) = self.static_fixed_key_from_hier(hier)
-                && (self.module.arrays_2d.contains_key(&key)
-                    || self.module.arrays_nd.contains_key(&key))
+                && self.has_array_2d_or_nd(&key)
             {
                 name = std::borrow::Cow::Owned(key);
             }
@@ -1199,8 +1204,7 @@ impl Simulator {
             if hier.path.len() >= 2
                 && hier.path.iter().all(|s| s.selects.is_empty())
                 && !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
             {
@@ -1228,10 +1232,7 @@ impl Simulator {
                         h,
                         hier.path.last().map(|s| s.name.name.as_str()).unwrap_or("")
                     );
-                    if self.has_array_entry(&scoped)
-                        || self.module.arrays_2d.contains_key(&scoped)
-                        || self.module.arrays_nd.contains_key(&scoped)
-                    {
+                    if self.has_array_entry(&scoped) || self.has_array_2d_or_nd(&scoped) {
                         name = std::borrow::Cow::Owned(scoped);
                     } else if let Some(pd) = self.class_prop_packed_dims_min1(
                         h,
@@ -1287,15 +1288,13 @@ impl Simulator {
             // reads/writes already do — otherwise the collection
             // lookups all miss and the foreach body never runs.
             if !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
             {
                 if let Some(scoped) = self.hint_scoped(&name) {
                     if self.has_array_entry(&scoped)
-                        || self.module.arrays_2d.contains_key(&scoped)
-                        || self.module.arrays_nd.contains_key(&scoped)
+                        || self.has_array_2d_or_nd(&scoped)
                         || self.has_dynamic_array(&scoped)
                         || self.is_associative_array(&scoped)
                     {
@@ -1312,8 +1311,7 @@ impl Simulator {
             // one registered array ends that way, so this can never pick
             // between same-named arrays in sibling instances.
             if !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
                 && !name.contains('.')
@@ -1506,8 +1504,8 @@ impl Simulator {
                         } else if dims.len() + 1 == vars.len() {
                             let ew = self.array_bounds_opt(&*name)
                                 .map(|(_, _, w)| w)
-                                .or_else(|| self.module.arrays_2d.get(&*name).map(|&(_, _, w)| w))
-                                .or_else(|| self.module.arrays_nd.get(&*name).map(|(_, w)| *w));
+                                .or_else(|| self.array_2d_opt(&*name).map(|(_, _, w)| w))
+                                .or_else(|| self.array_nd_opt(&*name).map(|(_, w)| w));
                             if let Some(w) = ew.filter(|&w| w > 1) {
                                 dims.push((0, w as i64 - 1));
                                 // §12.7.3 left→right: an unrecorded
@@ -1627,8 +1625,7 @@ impl Simulator {
                     && !self.has_dynamic_array(&*name)
                     && !self.is_associative_array(&name)
                     && !self.has_array_entry(&*name)
-                    && !self.module.arrays_2d.contains_key(&*name)
-                    && !self.module.arrays_nd.contains_key(&*name)
+                    && !self.has_array_2d_or_nd(&*name)
                 {
                     // foreach over a STRING iterates its characters
                     // [0..len) by CONTENT length, and must be checked
@@ -1794,7 +1791,7 @@ impl Simulator {
                     }
                 } else if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
                     // Fixed unpacked array: iterate its declared index range.
-                    let descending = self.module.descending_arrays.contains(&*name);
+                    let descending = self.is_descending_array(&*name);
                     let mut idx = lo;
                     while idx <= hi {
                         if self.finished {

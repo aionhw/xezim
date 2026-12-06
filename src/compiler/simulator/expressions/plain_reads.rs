@@ -794,8 +794,7 @@ impl Simulator {
         }
         let r = self.resolve_hier_name(h);
         !(self.has_array_entry(&*r)
-            || self.module.arrays_2d.contains_key(&*r)
-            || self.module.arrays_nd.contains_key(&*r)
+            || self.has_array_2d_or_nd(&*r)
             || self.has_assoc_entry(&*r))
     }
 

@@ -496,7 +496,13 @@ impl Simulator {
                         inst.coll_slot_def(prop)
                             .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Fixed1D { .. }))
                             || inst.extra_coll(prop).is_some_and(|ec| {
-                                matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                                matches!(
+                                    ec.kind,
+                                    Some(
+                                        super::class_state::StructCollKind::Fixed
+                                            | super::class_state::StructCollKind::FixedScalar
+                                    )
+                                )
                             })
                     })
                 {
@@ -3737,6 +3743,70 @@ impl Simulator {
         ec.tail_levels = tail_levels;
     }
 
+    /// True when a bare N-D fixed-size class property in `array_nd_properties`
+    /// is a plain scalar/enum/real/string/packed-struct array with no nested
+    /// collection, unpacked struct, class handle, or type-parameter element type.
+    pub(super) fn class_prop_fixed_scalar_nd(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
+        prop: &str,
+    ) -> bool {
+        use crate::ast::types::{DataType, SimpleType};
+        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
+            return false;
+        }
+        if cdef.array_of_coll_properties.contains_key(prop)
+            || cdef.assoc_properties.contains_key(prop)
+            || cdef.queue_properties.contains_key(prop)
+            || cdef.dynamic_tail_properties.contains_key(prop)
+            || cdef.dynamic_assoc_properties.contains_key(prop)
+            || cdef.prop_coll_shapes.contains_key(prop)
+            || cdef.virtual_iface_properties.contains_key(prop)
+        {
+            return false;
+        }
+        let Some(raw_dt) = cdef.property_types.get(prop) else {
+            return false;
+        };
+        let has_type_params = chain.iter().any(|c| !c.type_param_names.is_empty());
+        let is_type_param = |tn: &str| {
+            chain
+                .iter()
+                .any(|c| c.type_param_names.iter().any(|t| t == tn))
+        };
+        if has_type_params
+            && (matches!(raw_dt, DataType::TypeReference { name, .. }
+                if is_type_param(name.name.name.as_str()))
+                || self
+                    .bind_type_params_in(
+                        raw_dt,
+                        &|name| is_type_param(name).then(|| "int".to_string()),
+                    )
+                    .is_some())
+        {
+            return false;
+        }
+        let decl_dt = self.class_prop_decl_type(cdef, prop).unwrap_or(raw_dt);
+        let end_dt = self.typedef_chain_end(decl_dt);
+        if self.is_class_type(end_dt) {
+            return false;
+        }
+        match end_dt {
+            DataType::IntegerAtom { .. }
+            | DataType::IntegerVector { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_)
+            | DataType::Real { .. }
+            | DataType::Simple {
+                kind: SimpleType::String,
+                ..
+            } => true,
+            DataType::Struct(su) => su.packed && !Self::spreads_member_wise(su),
+            _ => false,
+        }
+    }
+
     /// Build the `(outer_fixed_dims, tail_levels)` descriptor for a Category A
     /// class property (`array_of_coll_properties`, e.g. `int dd[4][string]`,
     /// `int two[2][int][string]`, `int signedarr[2][$]`, `int f4[2][2][string][int]`).
@@ -4905,6 +4975,55 @@ impl Simulator {
                     .and_then(|d| self.param_sized_shape(d, &instance, &classes_to_init))
                     .filter(|sh| sh.len() == shape.len());
                 let shape = own_shape.as_ref().unwrap_or(shape);
+                let (mut fill, elem_su) = self.class_array_elem_fill(cdef, prop, width);
+                if elem_su.is_none()
+                    && self.class_prop_fixed_scalar_nd(cdef, &classes_to_init, prop)
+                {
+                    let elem_dt = self
+                        .class_prop_elem_type(cdef, prop)
+                        .cloned()
+                        .or_else(|| cdef.property_types.get(prop).cloned());
+                    if elem_dt.as_ref().is_some_and(|dt| {
+                        matches!(
+                            self.resolve_dt_ref(dt),
+                            DataType::Simple {
+                                kind: crate::ast::types::SimpleType::String,
+                                ..
+                            }
+                        )
+                    }) {
+                        fill = Value::from_string("");
+                    }
+                    let is_signed = elem_dt.as_ref().is_some_and(|dt| {
+                        matches!(
+                            self.resolve_dt_ref(dt),
+                            DataType::IntegerAtom { .. }
+                                | DataType::IntegerVector { .. }
+                                | DataType::Implicit { .. }
+                                | DataType::Enum(_)
+                                | DataType::Struct(_)
+                        ) && super::elaborate::is_type_signed_resolved(
+                            dt,
+                            &self.module.typedef_types,
+                        )
+                    });
+                    let decl_dims = cdef
+                        .array_prop_decl_dims
+                        .get(prop)
+                        .filter(|dd| dd.len() == shape.len())
+                        .cloned()
+                        .unwrap_or_default();
+                    let ec = instance.extra_collection_mut_or_insert(prop);
+                    ec.kind = Some(super::class_state::StructCollKind::FixedScalar);
+                    ec.fixed_dims = shape.clone();
+                    ec.fixed_decl_dims = decl_dims;
+                    ec.elem_width = width;
+                    ec.is_signed = is_signed;
+                    ec.elem_dt = elem_dt;
+                    ec.fixed_fill = Some(fill);
+                    self.has_extra_class_colls = true;
+                    continue;
+                }
                 self.note_member_decl_dims(cdef, prop, &scoped);
                 if shape.len() == 2 {
                     class_metadata!(
@@ -4919,7 +5038,6 @@ impl Simulator {
                 }
                 let total: i64 = shape.iter().map(|&(lo, hi)| (hi - lo + 1).max(0)).product();
                 // §6.8, §7.4: x for a 4-state element type (see above).
-                let (fill, elem_su) = self.class_array_elem_fill(cdef, prop, width);
                 if total > 0 && total <= 65536 {
                     let mut idx: Vec<i64> = shape.iter().map(|d| d.0).collect();
                     'fill: loop {

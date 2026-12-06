@@ -402,6 +402,7 @@ pub(super) enum ObjectCollection {
         lo: i64,
         elems: Box<[Value]>,
     },
+    SparseFixed(Box<std::collections::HashMap<u64, Value>>),
 }
 
 /// Metadata for one collection nested at a struct/aggregate path (or an
@@ -459,6 +460,149 @@ pub(super) struct ExtraCollection {
     /// Full per-level tail descriptor below `fixed_dims` (ordered `tail[0..]`).
     #[serde(default)]
     pub(super) tail_levels: Vec<ExtraTailLevel>,
+    /// Declared unpacked ranges (`lo, hi` in declaration order, preserving
+    /// descending dimensions like `[3:1]`) for `StructCollKind::FixedScalar`.
+    #[serde(default)]
+    pub(super) fixed_decl_dims: Vec<(i64, i64)>,
+    /// Default element value (§6.8/§7.4) for unwritten cells of
+    /// `StructCollKind::FixedScalar`.
+    #[serde(default)]
+    pub(super) fixed_fill: Option<Value>,
+}
+
+impl ExtraCollection {
+    #[inline]
+    pub(super) fn fixed_scalar_total_len(&self) -> u64 {
+        let mut total: u128 = 1;
+        for &(lo, hi) in &self.fixed_dims {
+            let extent = (hi - lo + 1).max(0) as u128;
+            total = total.saturating_mul(extent);
+        }
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    #[inline]
+    pub(super) fn fixed_scalar_default(&self) -> Value {
+        self.fixed_fill
+            .clone()
+            .unwrap_or_else(|| Value::zero(self.elem_width))
+    }
+
+    #[inline]
+    pub(super) fn fixed_scalar_flat_idx(&self, indices: &[i64]) -> Option<u64> {
+        if indices.len() != self.fixed_dims.len() || self.fixed_dims.is_empty() {
+            return None;
+        }
+        let mut flat: u128 = 0;
+        for (&idx, &(lo, hi)) in indices.iter().zip(&self.fixed_dims) {
+            if idx < lo || idx > hi {
+                return None;
+            }
+            let extent = (hi - lo + 1) as u128;
+            flat = flat.checked_mul(extent)?.checked_add((idx - lo) as u128)?;
+        }
+        u64::try_from(flat).ok()
+    }
+
+    /// Decode a flat row-major cell index back into normalized `(i0, i1, ...)` indices.
+    pub(super) fn fixed_scalar_coords(&self, mut flat: u64) -> Vec<i64> {
+        let mut coords = vec![0i64; self.fixed_dims.len()];
+        for (pos, &(lo, hi)) in self.fixed_dims.iter().enumerate().rev() {
+            let extent = ((hi - lo + 1).max(1)) as u64;
+            let off = (flat % extent) as i64;
+            flat /= extent;
+            coords[pos] = lo + off;
+        }
+        coords
+    }
+
+    pub(super) fn fixed_scalar_get(&self, indices: &[i64]) -> Option<&Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        match &self.data {
+            ObjectCollection::Empty => self.fixed_fill.as_ref(),
+            ObjectCollection::Fixed { elems, .. } => {
+                elems.get(flat as usize).or(self.fixed_fill.as_ref())
+            }
+            ObjectCollection::SparseFixed(map) => map.get(&flat).or(self.fixed_fill.as_ref()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fixed_scalar_contains(&self, indices: &[i64]) -> bool {
+        let Some(flat) = self.fixed_scalar_flat_idx(indices) else {
+            return false;
+        };
+        let total = self.fixed_scalar_total_len();
+        if total <= 65536 {
+            true
+        } else {
+            matches!(&self.data, ObjectCollection::SparseFixed(map) if map.contains_key(&flat))
+        }
+    }
+
+    pub(super) fn fixed_scalar_get_mut(&mut self, indices: &[i64]) -> Option<&mut Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        self.ensure_fixed_scalar_storage();
+        let fill = self.fixed_scalar_default();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => elems.get_mut(flat as usize),
+            ObjectCollection::SparseFixed(map) => Some(map.entry(flat).or_insert(fill)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fixed_scalar_set(&mut self, indices: &[i64], val: Value) -> bool {
+        let Some(flat) = self.fixed_scalar_flat_idx(indices) else {
+            return false;
+        };
+        self.ensure_fixed_scalar_storage();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => {
+                if let Some(slot) = elems.get_mut(flat as usize) {
+                    *slot = val;
+                    true
+                } else {
+                    false
+                }
+            }
+            ObjectCollection::SparseFixed(map) => {
+                map.insert(flat, val);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn fixed_scalar_remove(&mut self, indices: &[i64]) -> Option<Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        let fill = self.fixed_scalar_default();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => {
+                elems.get_mut(flat as usize).map(|slot| std::mem::replace(slot, fill))
+            }
+            ObjectCollection::SparseFixed(map) => map.remove(&flat),
+            _ => None,
+        }
+    }
+
+    fn ensure_fixed_scalar_storage(&mut self) {
+        if matches!(
+            self.data,
+            ObjectCollection::Fixed { .. } | ObjectCollection::SparseFixed(_)
+        ) {
+            return;
+        }
+        let total = self.fixed_scalar_total_len();
+        if total > 0 && total <= 65536 {
+            let fill = self.fixed_scalar_default();
+            self.data = ObjectCollection::Fixed {
+                lo: 0,
+                elems: vec![fill; total as usize].into_boxed_slice(),
+            };
+        } else {
+            self.data = ObjectCollection::SparseFixed(Box::default());
+        }
+    }
 }
 
 /// Per-level collection descriptor for levels below a `StructCollKind::Fixed`
@@ -1404,6 +1548,34 @@ impl ClassInstance {
         matches!(ec.kind, Some(StructCollKind::Fixed))
             .then_some((ec.fixed_dims.as_slice(), ec.elem_width))
     }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar(&self, rel: &str) -> Option<&ExtraCollection> {
+        let ec = self.extra_coll(rel)?;
+        matches!(ec.kind, Some(StructCollKind::FixedScalar)).then_some(ec)
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
+        let ec = self.extra_coll_mut(rel)?;
+        matches!(ec.kind, Some(StructCollKind::FixedScalar)).then_some(ec)
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_dims(&self, rel: &str) -> Option<(&[(i64, i64)], u32)> {
+        let ec = self.extra_fixed_scalar(rel)?;
+        Some((ec.fixed_dims.as_slice(), ec.elem_width))
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_decl_dims(&self, rel: &str) -> Option<&[(i64, i64)]> {
+        let ec = self.extra_fixed_scalar(rel)?;
+        if ec.fixed_decl_dims.is_empty() {
+            Some(ec.fixed_dims.as_slice())
+        } else {
+            Some(ec.fixed_decl_dims.as_slice())
+        }
+    }
     
     #[inline]
     pub(super) fn extra_colls(&self) -> &std::collections::HashMap<String, ExtraCollection> {
@@ -2069,6 +2241,7 @@ pub(super) enum StructCollKind {
     Queue,
     Assoc,
     Fixed,
+    FixedScalar,
 }
 
 /// IEEE 1800-2017 §18.4: a constraint target that is not a bare rand property

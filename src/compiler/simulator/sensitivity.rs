@@ -5143,10 +5143,10 @@ impl Simulator {
         {
             return 0;
         }
-        if let Some((dims, _)) = self.module.arrays_nd.get(bn) {
+        if let Some((dims, _)) = self.array_nd_opt(bn) {
             return dims.len();
         }
-        if self.module.arrays_2d.contains_key(bn) {
+        if self.has_array_2d(bn) {
             return 2;
         }
         if self.has_array_entry(bn) || self.array_first_id.contains_key(bn) {
