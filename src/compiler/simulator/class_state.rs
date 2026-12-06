@@ -445,6 +445,26 @@ pub(super) struct ExtraCollection {
     /// resize (`dynamic_assoc_decl` re-derivation of row width/key) resolves
     /// without landing an owned `{h}#...` key in the global `var_decl_types`.
     pub(super) elem_dt: Option<crate::ast::types::DataType>,
+    /// Per-level associative key metadata `(string_key, assoc_index_width, key_is_class)`
+    /// for nested levels (`tail[1..]`) below a `rows_external && rows_assoc`
+    /// dynamic-of-assoc parent (level 0 rides `string_key`, `assoc_index_width`,
+    /// and `key_is_class` directly on the parent).
+    #[serde(default)]
+    pub(super) assoc_tail_meta: Vec<(bool, Option<(u32, bool)>, bool)>,
+}
+
+impl ExtraCollection {
+    /// Associative key metadata `(string_key, assoc_index_width, key_is_class)`
+    /// at associative nesting level `level` under a `rows_external && rows_assoc`
+    /// parent (`0` for the first associative row, `1..` for nested levels).
+    #[inline]
+    pub(super) fn assoc_level_meta(&self, level: usize) -> (bool, Option<(u32, bool)>, bool) {
+        if level == 0 {
+            (self.string_key, self.assoc_index_width, self.key_is_class)
+        } else {
+            self.assoc_tail_meta[level - 1]
+        }
+    }
 }
 
 /// Per-instance collection storage: the dense `u16`-slotted top-level members
@@ -973,25 +993,27 @@ impl ClassInstance {
     #[inline]
     pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
         if !self.collections.as_deref().is_some_and(|c| c.extra.contains_key(rel)) {
-            // Lazy materialization of an element ROW of a per-object
-            // dynamic-of-assoc parent (`st.d[0]` under `st.d` with
-            // `rows_external && rows_assoc`): inherit the parent's assoc key
-            // metadata so GC key tracing and assoc index widths resolve for the
-            // row without the global class-metadata tables.
-            let seed: Option<(u32, bool, bool, Option<(u32, bool)>)> =
-                match Self::dyn_assoc_parent_rel(rel).and_then(|parent| self.extra_coll(parent)) {
-                    Some(p) if p.rows_external && p.rows_assoc => Some((
-                        p.elem_width,
-                        p.string_key,
-                        p.key_is_class,
-                        p.assoc_index_width,
-                    )),
-                    _ => None,
+            // Lazy materialization of an element row (at any depth) of a
+            // per-object dynamic-of-assoc parent (`v[0]` or `v[0][5]` under `v`
+            // with `rows_external && rows_assoc`): seed the row's assoc key
+            // metadata from the parent's declared level so GC key tracing and
+            // assoc index widths resolve without global class-metadata tables.
+            let seed = self.dyn_assoc_ancestor(rel).map(|(_, level, p)| {
+                let (string_key, assoc_index_width, key_is_class) = p.assoc_level_meta(level);
+                (
+                    p.elem_width,
+                    string_key,
+                    key_is_class,
+                    assoc_index_width,
+                    p.elem_dt.clone(),
+                    p.is_signed,
+                )
+            });
+            let (elem_width, string_key, key_is_class, assoc_index_width, elem_dt, is_signed) =
+                match seed {
+                    Some(s) => s,
+                    None => (0, false, false, None, None, false),
                 };
-            let (elem_width, string_key, key_is_class, assoc_index_width) = match seed {
-                Some(s) => s,
-                None => (0, false, false, None),
-            };
             let row = self
                 .collections
                 .get_or_insert_with(|| Box::new(ClassCollections::default()))
@@ -1004,6 +1026,12 @@ impl ClassInstance {
             row.string_key = string_key;
             row.key_is_class = key_is_class;
             row.assoc_index_width = assoc_index_width;
+            if row.elem_dt.is_none() {
+                row.elem_dt = elem_dt;
+            }
+            if is_signed {
+                row.is_signed = true;
+            }
             row.kind = Some(StructCollKind::Assoc);
             row
         } else {
@@ -1016,16 +1044,72 @@ impl ClassInstance {
         }
     }
 
-    /// Instance-relative parent of a row path (`st.d[0]` -> `st.d`) when the
-    /// bracket contents are a bare unsigned integer index.
-    fn dyn_assoc_parent_rel(rel: &str) -> Option<&str> {
-        let rel = rel.strip_suffix(']')?;
-        let open = rel.rfind('[')?;
-        let idx = &rel[open + 1..];
-        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+    /// Instance-relative `rows_external && rows_assoc` dynamic-of-assoc
+    /// ancestor `(parent_rel, assoc_level, parent_ec)` for an arbitrarily nested
+    /// row path (`v[0]` -> level 0, `v[0][5]` -> level 1, `st.v[0][5]` ->
+    /// level 1). Returns `None` if no ancestor is `rows_external && rows_assoc`,
+    /// if the dynamic selector immediately below the parent is not an unsigned
+    /// integer, if `assoc_level` exceeds the declared associative tail, or if a
+    /// depth >= 2 row's depth-1 row does not exist yet.
+    pub(super) fn dyn_assoc_ancestor<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection)> {
+        let mut cur = rel;
+        let mut first_row = rel;
+        let mut depth = 0usize;
+        loop {
+            let stripped = cur.strip_suffix(']')?;
+            let open = stripped.rfind('[')?;
+            let idx = &stripped[open + 1..];
+            let parent = &stripped[..open];
+            depth += 1;
+            first_row = cur;
+            if let Some(p) = self.extra_coll(parent)
+                && p.rows_external
+                && p.rows_assoc
+            {
+                if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let level = depth - 1;
+                if level > p.assoc_tail_meta.len() {
+                    return None;
+                }
+                if level >= 1 && self.extra_coll(first_row).is_none() {
+                    return None;
+                }
+                return Some((parent, level, p));
+            }
+            cur = parent;
+        }
+    }
+
+    /// Resolved associative metadata `(elem_width, string_key, key_is_class,
+    /// assoc_index_width)` for a materialized `extra` assoc collection OR an
+    /// unmaterialized nested row (`level >= 1`) under a `rows_external &&
+    /// rows_assoc` parent.
+    #[inline]
+    pub(super) fn extra_assoc_meta(
+        &self,
+        rel: &str,
+    ) -> Option<(u32, bool, bool, Option<(u32, bool)>)> {
+        if let Some(ec) = self.extra_coll(rel) {
+            return (matches!(ec.kind, Some(StructCollKind::Assoc))
+                || matches!(ec.data, ObjectCollection::Assoc(_)))
+            .then_some((
+                ec.elem_width,
+                ec.string_key,
+                ec.key_is_class,
+                ec.assoc_index_width,
+            ));
+        }
+        let (_, level, p) = self.dyn_assoc_ancestor(rel)?;
+        if level == 0 {
             return None;
         }
-        Some(&rel[..open])
+        let (string_key, assoc_index_width, key_is_class) = p.assoc_level_meta(level);
+        Some((p.elem_width, string_key, key_is_class, assoc_index_width))
     }
     
     #[inline]

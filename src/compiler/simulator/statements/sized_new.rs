@@ -425,7 +425,7 @@ impl Simulator {
                 .filter(|k| k.starts_with(&prefix))
                 .filter(|k| {
                     k.strip_prefix(&prefix)
-                        .and_then(|rest| rest.strip_suffix(']'))
+                        .and_then(|rest| rest.split(']').next())
                         .and_then(|i| i.parse::<u64>().ok())
                         .is_some_and(|i| i < keep)
                 })

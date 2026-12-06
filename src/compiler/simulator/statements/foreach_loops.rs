@@ -44,7 +44,10 @@ impl Simulator {
             ExprKind::Index { .. } => std::borrow::Cow::Borrowed(array),
             _ => return None,
         };
-        if let Some(name) = self.class_array_of_coll_key(&selected) {
+        if let Some(name) = self.class_array_of_coll_key(&selected).or_else(|| {
+            self.coll_elem_expr_key(&selected)
+                .filter(|n| self.has_dynamic_array(n) || self.is_associative_array(n))
+        }) {
             return Some(name);
         }
         let mut indices = Vec::new();

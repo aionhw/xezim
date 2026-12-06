@@ -3364,49 +3364,57 @@ impl Simulator {
         Some((kind, is_signed))
     }
 
+    /// Associative key metadata `(string_key, assoc_index_width, key_is_class)`
+    /// for each associative dimension in `tail`.
+    pub(super) fn assoc_tail_key_meta(
+        &self,
+        tail: &[crate::ast::types::UnpackedDimension],
+    ) -> Option<Vec<(bool, Option<(u32, bool)>, bool)>> {
+        use crate::ast::types::UnpackedDimension as UD;
+        if tail.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(tail.len());
+        for dim in tail {
+            let UD::Associative { data_type, .. } = dim else {
+                return None;
+            };
+            let string_key = self.string_keyed_dim(dim);
+            let (index, key_type) = super::elaborate::assoc_key_type_info(
+                data_type.as_deref(),
+                &self.module.parameters,
+                &self.module.typedefs,
+                &self.module.typedef_types,
+            );
+            let key_is_class =
+                key_type.as_deref().is_some_and(|t| self.module.classes.contains_key(t));
+            out.push((string_key, index, key_is_class));
+        }
+        Some(out)
+    }
+
     /// Whether an unslotted class-PROPERTY dynamic-of-assoc member
     /// (`int dw[][string]`, `int d2[][Key]`, `int v[][int][string]`) is a
     /// per-object `rows_external && rows_assoc` Dynamic parent whose element
-    /// rows (assoc collections `prop[0]`, `prop[1]`, ...) live in the same
-    /// instance `extra` map. Returns `(string_key, assoc_index_width,
-    /// key_is_class)` derived from the declared assoc tail key type (mirroring
-    /// the struct-member admission in `extra_dyn_of_assoc`). The parent's
-    /// size rides its `extra` Seq-of-zeros counter; each row's own key
-    /// metadata is materialized on first `new[]` by `register_dynamic_assoc_tail`.
+    /// rows (assoc collections `prop[0]`, `prop[0][5]`, ...) live in the same
+    /// instance `extra` map. Returns per-level `(string_key,
+    /// assoc_index_width, key_is_class)` derived from the declared assoc tail
+    /// (mirroring the struct-member admission in `extra_dyn_of_assoc`). The
+    /// parent's size rides its `extra` Seq-of-zeros counter; depth-1 rows
+    /// materialize on first `new[]` by `register_dynamic_assoc_tail`, and
+    /// deeper nested rows lazily on write.
     fn class_prop_dyn_of_assoc_parent(
         &self,
         cdef: &crate::compiler::elaborate::ElaboratedClass,
         prop: &str,
-    ) -> Option<(bool, Option<(u32, bool)>, bool)> {
-        use crate::ast::types::UnpackedDimension as UD;
+    ) -> Option<Vec<(bool, Option<(u32, bool)>, bool)>> {
         // Only a bare (path-free) simple property name; `[`, `.` and `::` names
         // are nested / M3-discarded struct paths.
         if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
             return None;
         }
         let tail = cdef.dynamic_assoc_properties.get(prop)?;
-        // §7.4.5: only a SINGLE associative tail dim is routed per-object
-        // (`int dw[][string]`, `int d2[][Key]`). A deeper tail
-        // (`int v[][int][string]`) needs the full nested assoc key chain to
-        // re-derive on read/resize, which the bare class-property re-derivation
-        // path (`struct_member_path_decl`) cannot supply, so it stays on the
-        // global tables (a residual for M4).
-        if tail.len() != 1 {
-            return None;
-        }
-        let UD::Associative { data_type, .. } = tail.first()? else {
-            return None;
-        };
-        let string_key = self.string_keyed_dim(&tail[0]);
-        let (index, key_type) = super::elaborate::assoc_key_type_info(
-            data_type.as_deref(),
-            &self.module.parameters,
-            &self.module.typedefs,
-            &self.module.typedef_types,
-        );
-        let key_is_class =
-            key_type.as_deref().is_some_and(|t| self.module.classes.contains_key(t));
-        Some((string_key, index, key_is_class))
+        self.assoc_tail_key_meta(tail)
     }
 
     pub(super) fn instantiate_class_with_type_args(
@@ -4146,17 +4154,17 @@ impl Simulator {
                     };
                     ec.rows_external = false;
                     self.has_extra_class_colls = true;
-                } else if let Some((string_key, index, key_is_class)) =
-                    self.class_prop_dyn_of_assoc_parent(cdef, prop)
-                {
+                } else if let Some(tail_meta) = self.class_prop_dyn_of_assoc_parent(cdef, prop) {
                     // §7.5/§7.8: a class-property dynamic-of-assoc member
-                    // (`int dw[][string]`) is routed per-object as a
-                    // `rows_external && rows_assoc` Dynamic parent: its element
-                    // rows (assoc collections `dw[0]`, `dw[1]`, ...) live in
-                    // this instance's `extra` map and die with it, so no owned
-                    // `{h}#dw` / `{h}#dw[i]` metadata keys are produced. The
-                    // parent's size rides its `extra` Seq-of-zeros counter; each
-                    // row's key metadata materializes on `new[]`.
+                    // (`int dw[][string]`, `int v[][int][string]`) is routed
+                    // per-object as a `rows_external && rows_assoc` Dynamic
+                    // parent: its element rows (`dw[0]`, `v[0]`, `v[0][5]`, ...)
+                    // live in this instance's `extra` map and die with it, so no
+                    // owned `{h}#v` / `{h}#v[i]` metadata keys are produced. The
+                    // parent's size rides its `extra` Seq-of-zeros counter; depth-1
+                    // rows materialize on `new[]` and deeper levels lazily on
+                    // write with key metadata seeded from `assoc_tail_meta`.
+                    let (string_key, index, key_is_class) = tail_meta[0];
                     let ec = instance.extra_collection_mut_or_insert(prop);
                     ec.kind = Some(super::class_state::StructCollKind::Dynamic);
                     ec.rows_external = true;
@@ -4168,6 +4176,7 @@ impl Simulator {
                     ec.string_key = string_key;
                     ec.assoc_index_width = index;
                     ec.key_is_class = key_is_class;
+                    ec.assoc_tail_meta = tail_meta[1..].to_vec();
                     if cdef.property_types.get(prop).is_some_and(|dt| {
                         matches!(
                             dt,

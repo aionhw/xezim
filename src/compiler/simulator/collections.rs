@@ -752,6 +752,24 @@ impl Simulator {
             if let Some(w) = self.class_prop_width_of(handle, member) {
                 return Some(w);
             }
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            {
+                if !rel.contains('.') {
+                    let prop = rel.split('[').next().unwrap_or(rel);
+                    if let Some(w) = self.class_prop_width_of(h, prop) {
+                        return Some(w);
+                    }
+                } else if let Some((w, _, _, _)) = self
+                    .heap
+                    .get(h)
+                    .and_then(Option::as_deref)
+                    .and_then(|i| i.extra_assoc_meta(rel))
+                    && w > 0
+                {
+                    return Some(w);
+                }
+            }
             return None;
         }
         let leaf = name.rsplit('.').next().unwrap_or(name);
@@ -2834,12 +2852,11 @@ impl Simulator {
         // `assoc_index_widths` table.
         if name.contains('#')
             && let Some((handle, rel)) = self.parse_class_extra_coll(name)
-            && let Some(&iw) = self
+            && let Some((_, _, _, Some(iw))) = self
                 .heap
                 .get(handle)
                 .and_then(Option::as_deref)
-                .and_then(|i| i.extra_coll(rel))
-                .and_then(|ec| ec.assoc_index_width.as_ref())
+                .and_then(|i| i.extra_assoc_meta(rel))
         {
             return Some(iw);
         }

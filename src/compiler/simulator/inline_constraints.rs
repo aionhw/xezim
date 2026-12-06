@@ -1440,8 +1440,11 @@ impl Simulator {
                 } else {
                     self.dynamic_assoc_dims.get(&key).cloned()
                 };
-                let ks =
-                    self.assoc_key_str(if declared_tail.is_some() { &key } else { &name }, &kv);
+                let ks = if declared_tail.is_some() {
+                    self.assoc_key_str(&key, &kv)
+                } else {
+                    self.nested_level_key(&key, &name, &kv)
+                };
                 let prior = declared_tail.as_ref().map(|_| key.clone());
                 key.push('[');
                 key.push_str(&ks);

@@ -821,22 +821,14 @@ impl Simulator {
         None
     }
 
-    /// When instance-relative `rel` is an element row (`st.d[0]`, trailing
-    /// `]`) whose parent `st.d` is a per-object dynamic-of-assoc collection, the
-    /// parent rel (`st.d`). `None` otherwise.
+    /// When instance-relative `rel` is an element row at any depth (`st.d[0]`,
+    /// `v[0][5]`, trailing `]`) under a per-object `rows_external && rows_assoc`
+    /// dynamic-of-assoc parent, that parent's rel (`st.d`, `v`). `None` otherwise.
     fn extra_dyn_assoc_row_parent<'a>(
-        inst: &crate::compiler::simulator::class_state::ClassInstance,
+        inst: &'a crate::compiler::simulator::class_state::ClassInstance,
         rel: &'a str,
     ) -> Option<&'a str> {
-        let rel = rel.strip_suffix(']')?;
-        let open = rel.rfind('[')?;
-        let idx = &rel[open + 1..];
-        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let parent_rel = &rel[..open];
-        inst.extra_coll(parent_rel).is_some_and(|p| p.rows_external && p.rows_assoc)
-            .then_some(parent_rel)
+        inst.dyn_assoc_ancestor(rel).map(|(parent, _, _)| parent)
     }
 
     /// True when `name` (`<handle>#<rel>`) is an element ROW of a per-object
@@ -966,12 +958,12 @@ impl Simulator {
     pub(super) fn has_assoc_entry(&self, name: &str) -> bool {
         self.module.associative_arrays.contains_key(name)
             || self.slotted_assoc_info(name).is_some()
-            || self.parse_class_extra_coll(name).is_some_and(|(h, rel)| {
-                matches!(
-                    self.heap[h].as_deref().and_then(|i| i.extra_coll(rel)).map(|e| (&e.kind, &e.data)),
-                    Some((Some(StructCollKind::Assoc), _)) | Some((_, ObjectCollection::Assoc(_)))
-                )
-            })
+            || (self.has_extra_class_colls
+                && self.parse_owned_class_rel(name).is_some_and(|(h, rel)| {
+                    self.heap[h]
+                        .as_deref()
+                        .is_some_and(|i| i.extra_assoc_meta(rel).is_some())
+                }))
     }
 
     /// Drop-in replacement for `self.module.associative_arrays.get(name).copied()`
@@ -986,9 +978,10 @@ impl Simulator {
             .or_else(|| self.slotted_assoc_info(name))
             .or_else(|| {
                 self.parse_class_extra_coll(name).and_then(|(h, rel)| {
-                    let ec = self.heap[h].as_deref()?.extra_coll(rel)?;
-                    matches!(ec.kind, Some(StructCollKind::Assoc))
-                        .then_some(ec.string_key)
+                    self.heap[h]
+                        .as_deref()?
+                        .extra_assoc_meta(rel)
+                        .map(|(_, string_key, _, _)| string_key)
                 })
             })
     }
@@ -1772,6 +1765,16 @@ impl Simulator {
             }
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(prefix) {
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_owned_class_rel(prefix)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+            {
+                let rel_brk = Self::name_with_suffix(rel, "[");
+                let rel_dot = Self::name_with_suffix(rel, ".");
+                inst.extra_retain(|k| {
+                    k == rel || k.starts_with(&rel_brk) || k.starts_with(&rel_dot)
+                });
+            }
             self.release_owned_collection_rows(owner, |k| {
                 k == prefix || k.starts_with(&brk) || k.starts_with(&dot)
             });
@@ -1875,6 +1878,14 @@ impl Simulator {
             class_metadata!(self.class_assoc_defaults, remove(name));
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(name) {
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_owned_class_rel(name)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+            {
+                let rel_brk = Self::name_with_suffix(rel, "[");
+                let rel_dot = Self::name_with_suffix(rel, ".");
+                inst.extra_retain(|k| k.starts_with(&rel_brk) || k.starts_with(&rel_dot));
+            }
             self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix));
             for p in compound_prefixes {
                 if !p.starts_with(&prefix) {
