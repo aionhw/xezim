@@ -19,6 +19,8 @@ mod batch20_struct_fixes;
 mod class_struct_percent_p;
 #[path = "classes/class_param_struct_percent_p_shapes.rs"]
 mod class_param_struct_percent_p_shapes;
+#[path = "classes/class_param_struct_property_percent_p.rs"]
+mod class_param_struct_property_percent_p;
 #[path = "classes/solve_before_modulo_distribution.rs"]
 mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
