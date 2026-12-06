@@ -1981,23 +1981,26 @@ impl Simulator {
                 this_handle,
             ),
             Some(n) => {
-                let is_local = self.local_stack.last().is_some_and(|f| {
-                    f.keys().any(|k| {
-                        k.strip_prefix(n)
-                            .is_some_and(|r| r.is_empty() || r.starts_with(['.', '[']))
-                    })
-                });
-                let prop = if is_local {
-                    None
-                } else {
-                    this_class
-                        .as_deref()
-                        .and_then(|c| class_prop(c, this_handle, n))
-                        .map(|t| {
-                            let obj = this_handle.and_then(|h| self.member_handle(h, n));
-                            as_class(t, obj)
+                // A method local shadows a property of the same name. The
+                // frame is scanned only when such a property exists: it holds
+                // a key per member of every local struct, so the scan cost a
+                // member read time in the struct's size (§7.2).
+                let is_local = || {
+                    self.local_stack.last().is_some_and(|f| {
+                        f.keys().any(|k| {
+                            k.strip_prefix(n)
+                                .is_some_and(|r| r.is_empty() || r.starts_with(['.', '[']))
                         })
+                    })
                 };
+                let prop = this_class
+                    .as_deref()
+                    .and_then(|c| class_prop(c, this_handle, n))
+                    .filter(|_| !is_local())
+                    .map(|t| {
+                        let obj = this_handle.and_then(|h| self.member_handle(h, n));
+                        as_class(t, obj)
+                    });
                 match prop {
                     Some(t) => t,
                     None => {
