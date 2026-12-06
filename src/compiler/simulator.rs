@@ -245,6 +245,14 @@ thread_local! {}
 // and Ch6 data types (enums, 2-state/shortreal/lifetimes, strings, events, typedefs, UDNs).
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319c;
 
+/// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
+/// specialization's value parameters, the struct laid out with them).
+type ElemStructMemo = HashMap<String, HashMap<String, ElemStructRows>>;
+type ElemStructRows = Vec<(
+    Vec<(String, Value)>,
+    std::rc::Rc<crate::ast::types::StructUnionType>,
+)>;
+
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
 /// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
@@ -3140,6 +3148,12 @@ pub struct Simulator {
     decl_type_memo: HashMap<String, HashMap<String, Vec<class_state::DeclTypeMemoEntry>>>,
     #[serde(skip)]
     decl_type_memo_gen: u64,
+    /// §7.2.1, §8.25 (#1840): the element struct of a collection property,
+    /// laid out with an object's value parameters (`packed_struct_elem_type`),
+    /// by object class, then member, then the specialization's parameter
+    /// values; valid for `type_tables_gen` of the first field.
+    #[serde(skip)]
+    elem_struct_memo: std::cell::RefCell<(u64, ElemStructMemo)>,
     /// §7.2, §7.4.5, §11.4.11 (#1765): count of struct members copied by the
     /// owning declared-type lookups of the assignment and typing paths.
     #[serde(skip)]

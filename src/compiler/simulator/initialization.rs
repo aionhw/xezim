@@ -5579,6 +5579,7 @@ impl Simulator {
             enum_recv_cache_gen: 0,
             decl_type_memo: HashMap::default(),
             decl_type_memo_gen: 0,
+            elem_struct_memo: std::cell::RefCell::new((0, HashMap::default())),
             type_clone_rows_count: std::cell::Cell::new(0),
             param_table_rows_copied: std::cell::Cell::new(0),
             slice_arg_targets: HashMap::default(),

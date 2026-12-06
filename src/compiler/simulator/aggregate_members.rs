@@ -1445,6 +1445,28 @@ impl Simulator {
         };
         let handle = obj?;
         let inst = self.heap.get(handle)?.as_ref()?;
+        // §8.25 (#1840): an object of a class with value parameters lays the
+        // element struct out with its specialization's values; that layout
+        // depends only on the class, the member and those values, so it is
+        // looked up before the declaration is walked and folded again.
+        let memo_values = !self.instance_value_param_names(&inst.class_name).is_empty();
+        if memo_values {
+            let mut memo = self.elem_struct_memo.borrow_mut();
+            if memo.0 != self.type_tables_gen {
+                *memo = (self.type_tables_gen, HashMap::default());
+            }
+            if let Some(rows) = memo
+                .1
+                .get(inst.class_name.as_str())
+                .and_then(|m| m.get(&member))
+                && let Some((_, su)) = rows
+                    .iter()
+                    .find(|(values, _)| self.instance_value_params_are(Some(handle), values))
+            {
+                return Some((**su).clone());
+            }
+        }
+        let mut memo_type_param = false;
         let mut cur = Some(inst.class_name.to_string());
         let mut guard = 0;
         while let Some(cn) = cur {
@@ -1466,8 +1488,10 @@ impl Simulator {
                     Some(tn) => {
                         let mut tn = tn.clone();
                         // §8.25: an element typed by a class type parameter
-                        // has the type this object bound to it.
+                        // has the type this object bound to it (not a row of
+                        // the memo above, which keys value parameters only).
                         if cd.type_param_names.contains(&tn) {
+                            memo_type_param = true;
                             tn = self.class_prop_type_name(handle, &member)?;
                             self.module.typedef_types.get(tn.as_str())?
                         } else {
@@ -1488,7 +1512,19 @@ impl Simulator {
                 {
                     if !Self::spreads_member_wise(&su) {
                         // §7.2.1, §8.25: laid out with this object's values.
-                        return Some(self.struct_for_object(handle, su));
+                        let su = self.struct_for_object(handle, su);
+                        if memo_values && !memo_type_param {
+                            const ELEM_STRUCT_MEMO_WAYS: usize = 16;
+                            let values = self.instance_value_params(handle);
+                            let class = inst.class_name.to_string();
+                            let mut memo = self.elem_struct_memo.borrow_mut();
+                            let rows = memo.1.entry(class).or_default().entry(member).or_default();
+                            if rows.len() >= ELEM_STRUCT_MEMO_WAYS {
+                                rows.remove(0);
+                            }
+                            rows.push((values, Rc::new(su.clone())));
+                        }
+                        return Some(su);
                     }
                 }
                 return None;
