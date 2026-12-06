@@ -230,6 +230,33 @@ impl Simulator {
         v
     }
 
+    /// §6.11.2, §13.5: whether the frame leaf `key` (`req.data`) is 2-state,
+    /// from the declaration of its root in the active frame, walked member by
+    /// member. A suspended task with a same-named formal of another struct
+    /// type (`write_t req` with `bit` members) replaces the name-keyed tables,
+    /// so those must not decide this activation's 4-state bits. None when the
+    /// frame has no typedef for the root or the path is not a member chain.
+    fn frame_leaf_two_state(&self, key: &str) -> Option<bool> {
+        let mut segs = key.split('.');
+        let root = segs.next()?;
+        let ty = self.declaring_frame_typedef_of(root)?;
+        let mut dt = self.module.typedef_types.get(&ty)?.clone();
+        for seg in segs {
+            if seg.contains('[') {
+                return None;
+            }
+            let (mdt, dims) = self.member_decl_type(&dt, seg)?;
+            if !dims.is_empty() {
+                return None;
+            }
+            dt = mdt;
+        }
+        Some(
+            !self.dt_is_real(&dt)
+                && super::elaborate::is_type_two_state_resolved(&dt, &self.module.typedef_types),
+        )
+    }
+
     /// §6.11.3, §10.7 (#1819): convert `val` to the width, signedness,
     /// real-ness, and 2-state-ness of an existing call-frame struct leaf `p`.
     pub(super) fn fit_frame_leaf(&self, key: &str, p: &Value, val: &Value) -> Value {
@@ -249,7 +276,11 @@ impl Simulator {
             }
         } else if p.width > 0 {
             let mut r = self.fit_member_cell(key, p.width, val);
-            if r.has_xz() && self.name_is_two_state(key) {
+            if r.has_xz()
+                && self
+                    .frame_leaf_two_state(key)
+                    .unwrap_or_else(|| self.name_is_two_state(key))
+            {
                 r = r.to_two_state();
             }
             if !self.member_text_overflows(key, p.width, val) {
