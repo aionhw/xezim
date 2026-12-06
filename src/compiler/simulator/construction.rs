@@ -258,6 +258,24 @@ impl Simulator {
                                         | Some(super::class_state::StructCollKind::Dynamic)
                                 )
                         })
+                    // Per-object `extra`-routed dynamic-of-assoc parent (see
+                    // `class_prop_dyn_of_assoc_parent`, `rows_external &&
+                    // rows_assoc`): `src_inst.clone()` already cloned the parent
+                    // counter and every assoc element row in place, so the
+                    // global owned-table teardown/rebuild below is skipped.
+                    || self
+                        .heap
+                        .get(new_handle)
+                        .and_then(|o| o.as_deref())
+                        .and_then(|inst| inst.extra_coll(prop))
+                        .is_some_and(|ec| {
+                            ec.rows_external
+                                && ec.rows_assoc
+                                && matches!(
+                                    ec.kind,
+                                    Some(super::class_state::StructCollKind::Dynamic)
+                                )
+                        })
                 {
                     // Slotted 1-D sequence: `src_inst.clone()` already cloned
                     // `ObjectCollection::Seq(VecDeque<Value>)` in place.
@@ -3346,6 +3364,51 @@ impl Simulator {
         Some((kind, is_signed))
     }
 
+    /// Whether an unslotted class-PROPERTY dynamic-of-assoc member
+    /// (`int dw[][string]`, `int d2[][Key]`, `int v[][int][string]`) is a
+    /// per-object `rows_external && rows_assoc` Dynamic parent whose element
+    /// rows (assoc collections `prop[0]`, `prop[1]`, ...) live in the same
+    /// instance `extra` map. Returns `(string_key, assoc_index_width,
+    /// key_is_class)` derived from the declared assoc tail key type (mirroring
+    /// the struct-member admission in `extra_dyn_of_assoc`). The parent's
+    /// size rides its `extra` Seq-of-zeros counter; each row's own key
+    /// metadata is materialized on first `new[]` by `register_dynamic_assoc_tail`.
+    fn class_prop_dyn_of_assoc_parent(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        prop: &str,
+    ) -> Option<(bool, Option<(u32, bool)>, bool)> {
+        use crate::ast::types::UnpackedDimension as UD;
+        // Only a bare (path-free) simple property name; `[`, `.` and `::` names
+        // are nested / M3-discarded struct paths.
+        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
+            return None;
+        }
+        let tail = cdef.dynamic_assoc_properties.get(prop)?;
+        // §7.4.5: only a SINGLE associative tail dim is routed per-object
+        // (`int dw[][string]`, `int d2[][Key]`). A deeper tail
+        // (`int v[][int][string]`) needs the full nested assoc key chain to
+        // re-derive on read/resize, which the bare class-property re-derivation
+        // path (`struct_member_path_decl`) cannot supply, so it stays on the
+        // global tables (a residual for M4).
+        if tail.len() != 1 {
+            return None;
+        }
+        let UD::Associative { data_type, .. } = tail.first()? else {
+            return None;
+        };
+        let string_key = self.string_keyed_dim(&tail[0]);
+        let (index, key_type) = super::elaborate::assoc_key_type_info(
+            data_type.as_deref(),
+            &self.module.parameters,
+            &self.module.typedefs,
+            &self.module.typedef_types,
+        );
+        let key_is_class =
+            key_type.as_deref().is_some_and(|t| self.module.classes.contains_key(t));
+        Some((string_key, index, key_is_class))
+    }
+
     pub(super) fn instantiate_class_with_type_args(
         &mut self,
         class_def: &crate::compiler::elaborate::ElaboratedClass,
@@ -4082,6 +4145,40 @@ impl Simulator {
                         _ => None,
                     };
                     ec.rows_external = false;
+                    self.has_extra_class_colls = true;
+                } else if let Some((string_key, index, key_is_class)) =
+                    self.class_prop_dyn_of_assoc_parent(cdef, prop)
+                {
+                    // §7.5/§7.8: a class-property dynamic-of-assoc member
+                    // (`int dw[][string]`) is routed per-object as a
+                    // `rows_external && rows_assoc` Dynamic parent: its element
+                    // rows (assoc collections `dw[0]`, `dw[1]`, ...) live in
+                    // this instance's `extra` map and die with it, so no owned
+                    // `{h}#dw` / `{h}#dw[i]` metadata keys are produced. The
+                    // parent's size rides its `extra` Seq-of-zeros counter; each
+                    // row's key metadata materializes on `new[]`.
+                    let ec = instance.extra_collection_mut_or_insert(prop);
+                    ec.kind = Some(super::class_state::StructCollKind::Dynamic);
+                    ec.rows_external = true;
+                    ec.rows_assoc = true;
+                    ec.elem_dt = cdef.property_types.get(prop).cloned();
+                    if ec.elem_width == 0 {
+                        ec.elem_width = width;
+                    }
+                    ec.string_key = string_key;
+                    ec.assoc_index_width = index;
+                    ec.key_is_class = key_is_class;
+                    if cdef.property_types.get(prop).is_some_and(|dt| {
+                        matches!(
+                            dt,
+                            DataType::IntegerAtom { .. } | DataType::IntegerVector { .. }
+                        ) && super::elaborate::is_type_signed_resolved(
+                            dt,
+                            &self.module.typedef_types,
+                        )
+                    }) {
+                        ec.is_signed = true;
+                    }
                     self.has_extra_class_colls = true;
                 } else {
                     if cdef.property_types.get(prop).is_some_and(|dt| {

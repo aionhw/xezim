@@ -327,3 +327,61 @@ fn dynamic_associative_row_bounds() {
         assert!(!output.contains("T|FAIL"), "tier={tier}:\n{output}");
     }
 }
+
+// Class-property dynamic-of-assoc routing (#1714 E.6 M3): a single-level assoc
+// tail (`int dw[][string]`, `int d2[][Key]`) is stored per-object on the
+// instance `extra` map (no owned `{h}#dw` keys); `new[]` grow/shrink, per-row
+// assoc ops, and class copy (which deep-copies the parent counter and every
+// row) all work and stay byte-for-byte identical across tiers. A deeper assoc
+// tail (`int v[][int][string]`) stays on the global tables but reads correctly.
+const CLASSPROP: &str = r#"class C;
+  int dw[][string];
+  int d2[][int];
+  int v[][int][string];
+endclass
+module classprop;
+  int checked=0; int failed=0;
+  C h; C g;
+  task check(string label, bit ok);
+    checked++;
+    if(ok) $display("P|PASS %s",label);
+    else begin failed++; $display("P|FAIL %s",label); end
+  endtask
+  initial begin
+    h=new;
+    h.dw=new[2]; h.d2=new[2]; h.dw[0]["x"]=4; h.dw[0]["y"]=5; h.dw[1]["z"]=6; h.d2[0][10]=100;
+    check("single-level rows and size",h.dw.size()==2 && h.dw[0]["x"]==4 && h.dw[0].size()==2 && h.dw[1]["z"]==6 && h.d2[0][10]==100);
+    h.dw=new[4](h.dw);
+    check("grow preserves rows and initializes tail",h.dw.size()==4 && h.dw[0]["x"]==4 && h.dw[2].size()==0 && h.dw[3].size()==0);
+    h.dw=new[1](h.dw);
+    check("shrink discards rows",h.dw.size()==1 && h.dw[0]["x"]==4);
+    g=new h;
+    check("class copy deep-copies parent and rows",g.dw.size()==1 && g.dw[0]["x"]==4 && g.d2.size()==2 && g.d2[0][10]==100);
+    g.dw[0]["x"]=99;
+    check("copy rows are detached",h.dw[0]["x"]==4 && g.dw[0]["x"]==99);
+    h.v=new[2]; h.v[0][5]["a"]=11; h.v[1][6]["b"]=22;
+    check("deeper assoc tail reads",h.v.size()==2 && h.v[0][5]["a"]==11 && h.v[1][6]["b"]==22);
+    $display("P|SUMMARY checked=%0d failed=%0d",checked,failed);
+  end
+endmodule
+"#;
+
+#[test]
+fn class_property_dynamic_of_assoc_routing() {
+    for tier in ["0", "1"] {
+        let output = run(CLASSPROP, "classprop", "classprop", tier);
+        assert_eq!(
+            output
+                .lines()
+                .filter(|line| line.starts_with("P|PASS"))
+                .count(),
+            6,
+            "tier={tier}:\n{output}"
+        );
+        assert!(
+            output.contains("P|SUMMARY checked=6 failed=0"),
+            "tier={tier}:\n{output}"
+        );
+        assert!(!output.contains("P|FAIL"), "tier={tier}:\n{output}");
+    }
+}
