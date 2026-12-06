@@ -152,6 +152,107 @@ impl Simulator {
         })
     }
 
+    pub(in crate::compiler::simulator) fn expr_root_is_frame_local(&self, mut expr: &Expression) -> bool {
+        while let ExprKind::Index { expr: inner, .. } = &expr.kind {
+            expr = inner.as_ref();
+        }
+        if let ExprKind::Ident(h) = &expr.kind
+            && h.path.len() == 1
+        {
+            let root = &h.path[0].name.name;
+            return self.frame_scalar_shadows(root)
+                || self.dyn_name_lookup(root).is_some()
+                || self
+                    .formal_dyn
+                    .last()
+                    .is_some_and(|f| f.iter().any(|(n, _)| n == root));
+        }
+        false
+    }
+
+    pub(in crate::compiler::simulator) fn extra_fixed_oob_elem_read(
+        &mut self,
+        expr: &Expression,
+        first_row: Option<&str>,
+        ctx_width: u32,
+    ) -> Option<Value> {
+        if self.heap.len() <= 1 || self.expr_root_is_frame_local(expr) {
+            return None;
+        }
+        if let Some(row) = first_row
+            && let Some(v) = self.extra_fixed_oob_row_default(row, 1, ctx_width)
+        {
+            return Some(v);
+        }
+        if first_row.is_some() {
+            return None;
+        }
+        let mut cur = expr;
+        let mut outer_count = 1usize;
+        while let ExprKind::Index { expr: inner, .. } = &cur.kind {
+            cur = inner.as_ref();
+            outer_count += 1;
+            if let Some(row) = self.coll_elem_expr_key(cur) {
+                return self.extra_fixed_oob_row_default(&row, outer_count, ctx_width);
+            }
+        }
+        None
+    }
+
+    pub(in crate::compiler::simulator) fn extra_fixed_oob_row_default(
+        &self,
+        row: &str,
+        outer_count: usize,
+        ctx_width: u32,
+    ) -> Option<Value> {
+        let (h_str, after_hash) = row.split_once('#')?;
+        let handle_id: usize = h_str.parse().ok()?;
+        let open = after_hash.find('[')?;
+        let prop = &after_hash[..open];
+        let inst = self.heap.get(handle_id)?.as_ref()?;
+        let ec = inst.collections.as_deref()?.extra.get(prop)?;
+        if ec.kind != Some(StructCollKind::Fixed) {
+            return None;
+        }
+        let mut indices = Vec::new();
+        let mut rest = &after_hash[open..];
+        while let Some(tail) = rest.strip_prefix('[') {
+            let close = tail.find(']')?;
+            indices.push(&tail[..close]);
+            rest = &tail[close + 1..];
+        }
+        if !rest.is_empty() {
+            return None;
+        }
+        let total_dims = ec.fixed_dims.len() + ec.tail_levels.len();
+        let total_indices = indices.len() + outer_count;
+        if total_indices < total_dims {
+            return None;
+        }
+        let fixed_checked = ec.fixed_dims.len().min(indices.len());
+        let oob = ec.fixed_dims[..fixed_checked]
+            .iter()
+            .enumerate()
+            .any(|(d, &(lo, hi))| match indices[d].parse::<i64>() {
+                Ok(v) => v < lo || v > hi,
+                Err(_) => true,
+            });
+        if !oob {
+            return None;
+        }
+        let mut sample = format!("{handle_id}#{prop}");
+        for &(lo, _) in &ec.fixed_dims {
+            use std::fmt::Write;
+            let _ = write!(sample, "[{lo}]");
+        }
+        let def = self.assoc_type_default(&sample, ctx_width);
+        if total_indices > total_dims {
+            Some(def.range_select(0, 0))
+        } else {
+            Some(def)
+        }
+    }
+
     pub(in crate::compiler::simulator) fn assoc_type_default(&self, name: &str, ctx_width: u32) -> Value {
         if self.is_string_collection(name) {
             return Value::from_string("");

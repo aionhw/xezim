@@ -4245,7 +4245,54 @@ impl Simulator {
         handle: usize,
         chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
     ) {
-        for cdef in chain {
+        for (ci, cdef) in chain.iter().enumerate() {
+            for prop in cdef.array_of_coll_properties.keys() {
+                let Some(inst) = self.heap.get(handle).and_then(|o| o.as_deref()) else {
+                    continue;
+                };
+                if !inst.extra_coll(prop).is_some_and(|ec| {
+                    matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                }) {
+                    continue;
+                }
+                let updated_tail = self
+                    .class_prop_fixed_of_coll_parent(cdef, prop, inst, chain, ci)
+                    .map(|(_, t)| t);
+                let new_w = self
+                    .spec_member_elem_width(cdef, handle, prop)
+                    .filter(|&w| w > 0);
+                if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                    && let Some(ec) = inst.extra_coll_mut(prop)
+                {
+                    if let Some(w) = new_w {
+                        ec.elem_width = w;
+                    }
+                    if let Some(tail_levels) = updated_tail {
+                        if let Some(super::class_state::ExtraTailLevel::Assoc {
+                            string_key,
+                            assoc_index_width,
+                            key_is_class,
+                        }) = tail_levels.first()
+                        {
+                            ec.string_key = *string_key;
+                            ec.assoc_index_width = *assoc_index_width;
+                            ec.key_is_class = *key_is_class;
+                            ec.assoc_tail_meta = tail_levels[1..]
+                                .iter()
+                                .filter_map(|t| match t {
+                                    super::class_state::ExtraTailLevel::Assoc {
+                                        string_key,
+                                        assoc_index_width,
+                                        key_is_class,
+                                    } => Some((*string_key, *assoc_index_width, *key_is_class)),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                        ec.tail_levels = tail_levels;
+                    }
+                }
+            }
             // §8.25: the default specialization and an explicit binding can
             // have equal widths but different state domains (int/integer).
             for (prop, sig) in &cdef.properties {
@@ -4314,6 +4361,17 @@ impl Simulator {
                 }
             }
             for (prop, &(lo, hi, _)) in &cdef.array_properties {
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(prop))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                    })
+                {
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };
@@ -4341,6 +4399,17 @@ impl Simulator {
                 }
             }
             for (prop, (shape, _)) in &cdef.array_nd_properties {
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(prop))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                    })
+                {
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };
@@ -4376,6 +4445,18 @@ impl Simulator {
                 }
             }
             for (prop, &(width, _)) in &cdef.queue_properties {
+                let root = prop.split('[').next().unwrap_or(prop);
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(root))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                    })
+                {
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };

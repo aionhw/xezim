@@ -1317,16 +1317,19 @@ impl Simulator {
                 insert(dst.to_string(), is_str)
             );
         }
-        if !self.module.assoc_index_widths.contains_key(dst)
-            && let Some(&iw) = self.module.assoc_index_widths.get(src)
+        let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
+        if !dst_extra
+            && !self.module.assoc_index_widths.contains_key(dst)
+            && let Some(iw) = self.assoc_index_width_for(src)
         {
             class_metadata!(
                 self.module.assoc_index_widths,
                 insert(dst.to_string(), iw)
             );
         }
-        if !self.module.assoc_elem_widths.contains_key(dst)
-            && let Some(&ew) = self.module.assoc_elem_widths.get(src)
+        if !dst_extra
+            && !self.module.assoc_elem_widths.contains_key(dst)
+            && let Some(ew) = self.assoc_elem_width(src)
         {
             class_metadata!(self.module.assoc_elem_widths, insert(dst.to_string(), ew));
         }

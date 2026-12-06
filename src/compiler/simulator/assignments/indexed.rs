@@ -469,6 +469,11 @@ impl Simulator {
                 }
                 return changed;
             }
+            if !self.expr_root_is_frame_local(expr)
+                && self.extra_fixed_oob_row_default(&row, 1, 32).is_some()
+            {
+                return false;
+            }
         }
         // §7.8.2: element write into the row of a class-held STRUCT member
         // whose element type is itself an associative array (`h.st.d[0]["x"]`

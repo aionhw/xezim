@@ -4599,6 +4599,7 @@ impl Simulator {
                         || (kind == StructCollKind::Dynamic
                             && self.extra_dyn_of_assoc(name).is_some()))
             }
+            StructCollKind::Fixed => false,
         };
         self.register_coll_name(name, kind, elem_w, string_key);
         if extra_routed {
@@ -5256,6 +5257,7 @@ impl Simulator {
             StructCollKind::Dynamic => self.has_dynamic_array(&name),
             StructCollKind::Queue => self.has_queue_var(&name),
             StructCollKind::Assoc => self.has_assoc_entry(&name),
+            StructCollKind::Fixed => return,
         };
         if known {
             return;
@@ -5286,6 +5288,7 @@ impl Simulator {
                     class_metadata!(self.module.assoc_elem_widths, insert(name, elem_w));
                 }
             }
+            StructCollKind::Fixed => {}
         }
     }
 

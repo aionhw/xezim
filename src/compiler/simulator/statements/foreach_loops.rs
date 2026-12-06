@@ -110,6 +110,10 @@ impl Simulator {
             .unpacked_decl_dims
             .get(name)
             .map(|d| d.iter().map(|&(l, r)| l > r).collect())
+            .or_else(|| {
+                self.unpacked_decl_dims_of(name)
+                    .map(|d| d.iter().map(|&(l, r)| l > r).collect())
+            })
             .unwrap_or_default();
         descs.resize(ndims, false);
         descs

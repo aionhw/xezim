@@ -822,10 +822,13 @@ impl Simulator {
             return Some((handle, rel));
         }
         // An as-yet-unmaterialized element ROW of a per-object dynamic-of-assoc
-        // parent (`{h}#st.d[0]` where `st.d` is `rows_external && rows_assoc`):
-        // the row lives in `extra` once written, but reads/index-checking call
-        // here before any write, so recognize it from the parent metadata.
-        if let Some(_parent_rel) = Self::extra_dyn_assoc_row_parent(inst, rel) {
+        // or fixed-of-collection parent (`{h}#st.d[0]`, `{h}#dd[0]`,
+        // `{h}#signedarr[0]`): the row lives in `extra` once written, but
+        // reads/index-checking call here before any write, so recognize it
+        // from the parent metadata.
+        if Self::extra_dyn_assoc_row_parent(inst, rel).is_some()
+            || inst.fixed_tail_at(rel).is_some()
+        {
             return Some((handle, rel));
         }
         None
@@ -887,16 +890,9 @@ impl Simulator {
         name: &'a str,
     ) -> Option<(usize, &'a str, u32, Option<u32>, bool, bool)> {
         let (handle, rel) = self.parse_class_extra_coll(name)?;
-        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
-        match ec.kind {
-            Some(super::class_state::StructCollKind::Queue) => {
-                Some((handle, rel, ec.elem_width, ec.max_size, ec.is_signed, true))
-            }
-            Some(super::class_state::StructCollKind::Dynamic) => {
-                Some((handle, rel, ec.elem_width, None, ec.is_signed, false))
-            }
-            _ => None,
-        }
+        let (elem_width, max_size, is_signed, is_queue) =
+            self.heap[handle].as_deref()?.extra_seq_meta(rel)?;
+        Some((handle, rel, elem_width, max_size, is_signed, is_queue))
     }
 
     /// Resolve `<handle>#<rel>.size` for a struct/aggregate-nested 1-D sequence.
@@ -932,16 +928,8 @@ impl Simulator {
             return None;
         }
         let (handle, rel) = self.parse_class_extra_coll(&name[..open])?;
-        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
-        if ec.rows_external {
-            return None;
-        }
-        match ec.kind {
-            Some(super::class_state::StructCollKind::Queue | super::class_state::StructCollKind::Dynamic) => {
-                Some((handle, rel, idx, ec.elem_width))
-            }
-            _ => None,
-        }
+        let elem_width = self.heap[handle].as_deref()?.extra_seq_elem_meta(rel)?;
+        Some((handle, rel, idx, elem_width))
     }
 
     /// Parse a top-level slotted class associative array `<handle>#<member>`
@@ -1251,11 +1239,29 @@ impl Simulator {
     }
 
     /// Per-object `(lo, hi, elem_width)` for a struct/aggregate-nested 1-D
-    /// queue/dynamic array, mirroring `slotted_array_bounds`.
+    /// queue/dynamic array or 1-D fixed-outer-of-collection parent, mirroring
+    /// `slotted_array_bounds`.
     #[inline]
     pub(super) fn extra_array_bounds(&self, name: &str) -> Option<(i64, i64, u32)> {
-        let (_, _, elem_width, _, _, _) = self.parse_class_extra_seq(name)?;
-        Some((0, 63, elem_width))
+        if let Some((_, _, elem_width, _, _, _)) = self.parse_class_extra_seq(name) {
+            return Some((0, 63, elem_width));
+        }
+        if let Some((handle, rel)) = self.parse_class_extra_coll(name)
+            && let Some((dims, elem_width)) =
+                self.heap[handle].as_deref()?.extra_fixed_dims(rel)
+            && dims.len() == 1
+        {
+            return Some((dims[0].0, dims[0].1, elem_width));
+        }
+        None
+    }
+
+    /// Fixed outer dimensions `(dims, elem_width)` for a `StructCollKind::Fixed`
+    /// collection routed per-object in `extra`.
+    #[inline]
+    pub(super) fn extra_fixed_dims_for(&self, name: &str) -> Option<(&[(i64, i64)], u32)> {
+        let (handle, rel) = self.parse_class_extra_coll(name)?;
+        self.heap[handle].as_deref()?.extra_fixed_dims(rel)
     }
 
     /// Drop-in replacement for `self.module.arrays.contains_key(name)`.

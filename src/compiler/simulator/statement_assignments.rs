@@ -2486,7 +2486,9 @@ impl Simulator {
                     self.settle_after_proc_write();
                     return;
                 }
-                class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                if !self.has_dynamic_array(&row) {
+                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                }
                 self.fill_sized_new(&row, n_expr, src_expr);
                 self.settle_after_proc_write();
                 return;

@@ -3640,17 +3640,18 @@ impl Simulator {
                 // through a class member (`m[i][j]`, `obj.m[i][j]`): the base
                 // `m[i]` is itself a dynamic array, stored flat under the
                 // instance-scoped row name `<h>#m[i]`.
-                if let Some(row) = self.coll_elem_expr_key(expr) {
-                    if self.has_dynamic_array(&row) {
+                let first_coll_row = self.coll_elem_expr_key(expr);
+                if let Some(row) = first_coll_row.as_deref() {
+                    if self.has_dynamic_array(row) {
                         let j = self.eval_expr(index).to_i64().unwrap_or(0);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
-                            .live_coll_size(&row)
+                            .live_coll_size(row)
                             .is_some_and(|n| j < 0 || j as u64 >= n)
                         {
                             return self
-                                .coll_missing_elem_value(&row)
+                                .coll_missing_elem_value(row)
                                 .unwrap_or_else(|| Value::zero(32));
                         }
                         return self
@@ -3659,9 +3660,14 @@ impl Simulator {
                     }
                     // Associative element of an array-of-collections class
                     // property (`aa[0][key]`).
-                    if self.is_associative_array(&row) {
-                        return self.assoc_read_expr(&row, &row, index, ctx_width);
+                    if self.is_associative_array(row) {
+                        return self.assoc_read_expr(row, row, index, ctx_width);
                     }
+                }
+                if let Some(v) =
+                    self.extra_fixed_oob_elem_read(expr, first_coll_row.as_deref(), ctx_width)
+                {
+                    return v;
                 }
                 // Ascending packed vector bit-select (`logic [0:7] pa; pa[i]`):
                 // label i is the MSB end, so it reads internal bit (W-1)-i

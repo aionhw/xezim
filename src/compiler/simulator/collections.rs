@@ -1257,6 +1257,9 @@ impl Simulator {
             }
             match dims.get(level) {
                 Some(Dim::Queue | Dim::Dyn) => {
+                    if self.has_extra_class_colls && self.parse_class_extra_coll(row).is_some() {
+                        continue;
+                    }
                     class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
                     if matches!(dims.get(level), Some(Dim::Queue)) {
                         class_metadata!(self.module.queue_vars, insert(row.to_string()));
@@ -4008,6 +4011,10 @@ impl Simulator {
         } else if let Some(&((lo, hi), _, _)) = self.module.arrays_2d.get(obj_name) {
             (hi - lo + 1) as u64
         } else if let Some((dims, _)) = self.module.arrays_nd.get(obj_name)
+            && let Some(&(lo, hi)) = dims.first()
+        {
+            (hi - lo + 1) as u64
+        } else if let Some((dims, _)) = self.extra_fixed_dims_for(obj_name)
             && let Some(&(lo, hi)) = dims.first()
         {
             (hi - lo + 1) as u64

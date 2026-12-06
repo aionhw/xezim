@@ -6510,7 +6510,11 @@ impl Simulator {
                     .unpacked_decl_dims
                     .get(aname)
                     .and_then(|d| d.get(dim - 1))
-                    .copied();
+                    .copied()
+                    .or_else(|| {
+                        self.unpacked_decl_dims_of(aname)
+                            .and_then(|d| d.get(dim - 1).copied())
+                    });
                 let (lo, hi, descending) = if let Some((l, r)) = decl_sel {
                     (l.min(r), l.max(r), l >= r)
                 } else if let Some((l, h)) = self.fixed_unpacked_dim_at(aname, dim - 1) {

@@ -122,6 +122,12 @@ impl Simulator {
                     Some(d) if d.len() == shape.len() => (d.to_vec(), *ew),
                     _ => (shape.clone(), *ew),
                 }
+            } else if let Some((shape, ew)) = self.extra_fixed_dims_for(name) {
+                let dims = match self.unpacked_decl_dims_of(name) {
+                    Some(d) if d.len() == shape.len() => d,
+                    _ => shape.to_vec(),
+                };
+                (dims, ew)
             } else {
                 return None;
             };
@@ -838,8 +844,7 @@ impl Simulator {
         if let Some(s) = self.instance_assoc_member(&nm) {
             nm = s;
         }
-        if self.module.arrays_2d.contains_key(&nm)
-            || self.module.arrays_nd.contains_key(&nm)
+        if self.has_fixed_array_dims(&nm)
             || self.is_associative_array(&nm)
             || self
                 .module
@@ -886,6 +891,9 @@ impl Simulator {
         if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(name) {
             return Some(vec![d1, d2]);
         }
+        if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            return Some(shape.to_vec());
+        }
         self.array_bounds_opt(name)
             .map(|(lo, hi, _)| vec![(lo, hi)])
     }
@@ -894,6 +902,7 @@ impl Simulator {
     pub(super) fn has_fixed_array_dims(&self, name: &str) -> bool {
         self.module.arrays_nd.contains_key(name)
             || self.module.arrays_2d.contains_key(name)
+            || self.extra_fixed_dims_for(name).is_some()
             || self.has_array_entry(name)
     }
 
@@ -903,6 +912,8 @@ impl Simulator {
             shape.len()
         } else if self.module.arrays_2d.contains_key(name) {
             2
+        } else if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            shape.len()
         } else if self.has_array_entry(name) {
             1
         } else {
@@ -920,6 +931,8 @@ impl Simulator {
                 1 => Some(d2),
                 _ => None,
             }
+        } else if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            shape.get(idx).copied()
         } else if idx == 0 {
             self.array_bounds_opt(name).map(|(lo, hi, _)| (lo, hi))
         } else {
