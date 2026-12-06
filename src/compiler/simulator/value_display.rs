@@ -558,7 +558,7 @@ impl Simulator {
             ExprKind::Ident(_) | ExprKind::This => {
                 let h = self.eval_expr(&recv).to_u64()? as usize;
                 let inst = self.heap.get(h)?.as_ref()?;
-                (inst.class_name.clone(), inst.spec.clone(), Some(h))
+                (inst.class_name.to_string(), inst.spec().cloned(), Some(h))
             }
             _ => return None,
         };
