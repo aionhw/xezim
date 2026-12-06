@@ -423,21 +423,67 @@ impl Simulator {
     }
 
     /// §21.2.1.7, §8.25 (#1842): an element or member of packed struct type
-    /// `dt` (resolved to `su`) inside a class method, folded under the
-    /// executing specialization when the class's parameters size it and the
-    /// stored value has the folded width — an element of a queue or array
-    /// of a class typedef printed with the typedef's unsized ranges.
-    fn p_class_sized_elem(
+    /// `dt` (resolved to `su`) stored at `name`, folded under the
+    /// specialization of the object that owns the storage (`<h>#member`, a
+    /// class property read from any scope) or else of the executing class,
+    /// when the class's parameters size it and the stored value has the
+    /// folded width — an element of a queue or array of a class typedef
+    /// printed with the typedef's unsized ranges.
+    fn render_p_class_sized_elem(
         &mut self,
+        name: &str,
         dt: &DataType,
         su: &crate::ast::types::StructUnionType,
         v: &Value,
-    ) -> Option<crate::ast::types::StructUnionType> {
-        if !su.packed || !matches!(self.class_context_stack.last(), Some(Some(_))) {
+    ) -> Option<String> {
+        if !su.packed {
+            return None;
+        }
+        if let Some(h) = self.p_storage_owner(name) {
+            return self.render_p_owned_value(h, v, dt);
+        }
+        if !matches!(self.class_context_stack.last(), Some(Some(_))) {
             return None;
         }
         let (folded, w) = self.p_class_sized_struct(dt)?;
-        (w == v.width).then_some(folded)
+        (w == v.width).then(|| self.render_p_packed(v, &folded))
+    }
+
+    /// The object that owns instance-scoped storage `name` (`<h>#member…`)
+    /// when it is not the executing object.
+    fn p_storage_owner(&self, name: &str) -> Option<usize> {
+        let (h, _) = name.split_once('#')?;
+        let h: usize = h.parse().ok()?;
+        self.heap.get(h)?.as_ref()?;
+        (self.this_stack.last().copied().flatten() != Some(h)).then_some(h)
+    }
+
+    /// Run `f` with object `h` as the executing object: its class, its
+    /// specialization and `this`.
+    fn with_object_ctx<R>(&mut self, h: usize, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let (cls, spec) = {
+            let inst = self.heap.get(h)?.as_ref()?;
+            (inst.class_name.to_string(), inst.spec().cloned())
+        };
+        let saved_spec = std::mem::replace(&mut self.current_spec, spec);
+        self.class_context_stack.push(Some(cls));
+        self.this_stack.push(Some(h));
+        let r = f(self);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        self.current_spec = saved_spec;
+        Some(r)
+    }
+
+    /// §21.2.1.7, §8.25 (#1842): `v`, of declared type `dt`, stored in
+    /// object `h`: a packed struct sized by that object's class parameters
+    /// prints at its specialized widths. `None` for any other type, or when
+    /// `v` does not have the folded width.
+    fn render_p_owned_value(&mut self, h: usize, v: &Value, dt: &DataType) -> Option<String> {
+        self.with_object_ctx(h, |sim| {
+            let (folded, w) = sim.p_class_sized_struct(dt)?;
+            (w == v.width).then(|| sim.render_p_packed(v, &folded))
+        })?
     }
 
     /// The packed struct/union `dt` denotes in the executing class context,
@@ -770,8 +816,8 @@ impl Simulator {
                 let resolved = self.resolve_dt(dt);
                 if matches!(resolved, DataType::Struct(ref su) if su.packed) {
                     if let DataType::Struct(su) = resolved {
-                        if let Some(folded) = self.p_class_sized_elem(dt, &su, &v) {
-                            return self.render_p_packed(&v, &folded);
+                        if let Some(s) = self.render_p_class_sized_elem(base, dt, &su, &v) {
+                            return s;
                         }
                         return self.render_p_packed(&v, &su);
                     }
@@ -812,8 +858,8 @@ impl Simulator {
                     let v = self
                         .get_signal_value_by_name(name)
                         .unwrap_or_else(|| Value::zero(1));
-                    if let Some(folded) = self.p_class_sized_elem(dt, &su, &v) {
-                        return self.render_p_packed(&v, &folded);
+                    if let Some(s) = self.render_p_class_sized_elem(name, dt, &su, &v) {
+                        return s;
                     }
                     return self.render_p_packed(&v, &su);
                 }
@@ -1680,7 +1726,9 @@ impl Simulator {
                     let v = self
                         .get_signal_value_by_name(&format!("{}#{}{}", handle, prop, sfx))
                         .unwrap_or_else(|| Value::new(1));
-                    self.render_p_value_typed(&v, dt)
+                    // §8.25 (#1842): at the owning object's specialization.
+                    self.render_p_owned_value(handle, &v, dt)
+                        .unwrap_or_else(|| self.render_p_value_typed(&v, dt))
                 }
             };
         };
