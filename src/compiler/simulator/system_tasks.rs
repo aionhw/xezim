@@ -1762,16 +1762,19 @@ impl Simulator {
         let Some(dt) = self.module.var_decl_types.get(&h.path[0].name.name) else {
             return false;
         };
-        let mut cur = self.resolve_dt(&dt.clone());
+        // Walked by borrow: this runs for every operand and assignment, and
+        // a copy of the declared struct cost it time in the struct's size
+        // (§7.2).
+        let mut cur = self.resolve_dt_ref(dt);
         for seg in &h.path[1..] {
-            let DataType::Struct(su) = &cur else {
+            let DataType::Struct(su) = cur else {
                 return false;
             };
             let next = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .any(|d| d.name.name == seg.name.name)
-                    .then(|| self.resolve_dt(&m.data_type))
+                    .then(|| self.resolve_dt_ref(&m.data_type))
             });
             match next {
                 Some(t) => cur = t,
@@ -1914,52 +1917,48 @@ impl Simulator {
         // A class step carries the live object when one is known, so a
         // property typed by a class type parameter (`T p;`) takes that
         // object's binding (§8.25).
-        enum Ty {
-            Dt(DataType),
+        // Types are borrowed from the design: this walk runs for operands
+        // and assignments, and a copy of a struct type cost it time in the
+        // struct's size (§7.2).
+        enum Ty<'a> {
+            Dt(&'a DataType),
             Class(String, Option<usize>),
         }
         let this_handle = self.this_stack.last().copied().flatten();
         let this_class = this_handle
             .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
             .map(|i| i.class_name.clone());
-        let class_prop = |cn: &str, obj: Option<usize>, prop: &str| -> Option<Ty> {
+        let class_prop = |cn: &str, obj: Option<usize>, prop: &str| {
             let mut cur = Some(cn.to_string());
             while let Some(c) = cur {
                 let cd = self.module.classes.get(&c)?;
                 if let Some(dt) = cd.property_types.get(prop) {
-                    let dt = match dt {
+                    let dt: &DataType = match dt {
                         DataType::TypeReference { name, .. } => {
                             match cd.typedef_targets.get(&name.name.name) {
-                                Some(t) => t.clone(),
-                                None if cd.type_param_names.contains(&name.name.name) => {
-                                    let bound = obj
-                                        .and_then(|h| self.class_prop_type_name(h, prop))
-                                        .and_then(|t| self.module.typedef_types.get(t.as_str()));
-                                    match bound {
-                                        Some(t) => t.clone(),
-                                        None => dt.clone(),
-                                    }
-                                }
-                                None => dt.clone(),
+                                Some(t) => t,
+                                None if cd.type_param_names.contains(&name.name.name) => obj
+                                    .and_then(|h| self.class_prop_type_name(h, prop))
+                                    .and_then(|t| self.module.typedef_types.get(t.as_str()))
+                                    .unwrap_or(dt),
+                                None => dt,
                             }
                         }
-                        other => other.clone(),
+                        other => other,
                     };
-                    return Some(Ty::Dt(self.resolve_dt(&dt)));
+                    return Some(Ty::Dt(self.resolve_dt_ref(dt)));
                 }
                 cur = cd.extends.clone();
             }
             None
         };
-        let as_class = |t: Ty, obj: Option<usize>| -> Ty {
-            match t {
-                Ty::Dt(DataType::TypeReference { ref name, .. })
-                    if self.module.classes.contains_key(&name.name.name) =>
-                {
-                    Ty::Class(name.name.name.clone(), obj)
-                }
-                t => t,
+        let as_class = |t, obj: Option<usize>| match t {
+            Ty::Dt(DataType::TypeReference { name, .. })
+                if self.module.classes.contains_key(&name.name.name) =>
+            {
+                Ty::Class(name.name.name.clone(), obj)
             }
+            t => t,
         };
         let live_class = |h: Option<usize>, declared: &str| -> (String, Option<usize>) {
             match h.and_then(|h| {
@@ -2003,7 +2002,7 @@ impl Simulator {
                     Some(t) => t,
                     None => {
                         if let Some(dt) = self.module.var_decl_types.get(n) {
-                            Ty::Dt(self.resolve_dt(dt))
+                            Ty::Dt(self.resolve_dt_ref(dt))
                         } else if let Some(cn) = self.var_class_types.get(n) {
                             let (cn, h) = live_class(self.peek_local_handle(n), cn);
                             Ty::Class(cn, h)
@@ -2062,12 +2061,12 @@ impl Simulator {
                                 mm.declarators
                                     .iter()
                                     .find(|d| d.name.name == m)
-                                    .map(|d| (mm.data_type.clone(), d.dimensions.len()))
+                                    .map(|d| (&mm.data_type, d.dimensions.len()))
                             }) else {
                                 return false;
                             };
                             dims_left = n;
-                            Ty::Dt(self.resolve_dt(&mdt))
+                            Ty::Dt(self.resolve_dt_ref(mdt))
                         }
                         _ => return false,
                     };
@@ -2100,16 +2099,17 @@ impl Simulator {
         let Some(dt) = self.module.var_decl_types.get(head) else {
             return false;
         };
-        let mut cur = self.resolve_dt(&dt.clone());
+        // Walked by borrow, as `local_struct_member_is_string` (§7.2).
+        let mut cur = self.resolve_dt_ref(dt);
         for seg in segs.chain(std::iter::once(member)) {
-            let DataType::Struct(su) = &cur else {
+            let DataType::Struct(su) = cur else {
                 return false;
             };
             let next = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .any(|d| d.name.name == seg)
-                    .then(|| self.resolve_dt(&m.data_type))
+                    .then(|| self.resolve_dt_ref(&m.data_type))
             });
             match next {
                 Some(t) => cur = t,
