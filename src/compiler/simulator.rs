@@ -243,7 +243,15 @@ thread_local! {}
 // §7.12, §8.3-§8.30, Ch6 (PR #1724, #1776, #1648): array manip bytecode/JIT coverage, slot-indexed
 // ClassObject, VTables, shadowed bare member admission, `this` reg reservation, std::weak_reference,
 // and Ch6 data types (enums, 2-state/shortreal/lifetimes, strings, events, typedefs, UDNs).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319c;
+// §7.2.1, §7.4, §8.25, §8.25.1 (#1840): a collection of, or a method local named through the
+// class's own specialization as, a struct typedef sized by a class value parameter is laid out
+// with the object's values; §6.18, §20.6.2 (#1841): a class struct typedef whose member is
+// another typedef of the class is laid out with that typedef inlined; §6.20.2, §25.9 (#1843): a
+// virtual interface type is keyed by its folded parameter values; §8.13, §8.25.1 (#1844): a base
+// class's type parameter binds to a type named through a specialization in an extends clause;
+// §8.9, §10.4.2 (#1846): a nonblocking assignment to a static class array element is sized by
+// the class's store.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319d;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
