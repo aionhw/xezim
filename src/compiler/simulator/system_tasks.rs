@@ -1762,27 +1762,27 @@ impl Simulator {
         let Some(dt) = self.module.var_decl_types.get(&h.path[0].name.name) else {
             return false;
         };
-        // Walked by borrow: this runs for every operand and assignment, and
-        // a copy of the declared struct cost it time in the struct's size
-        // (§7.2).
-        let mut cur = self.resolve_dt_ref(dt);
+        // §11.4.11/#1765: the whole-path string check runs on every
+        // conditional-member-read execution, so walk the declared types by
+        // borrow (no struct clone per call) — `g.m0` under a ternary must not
+        // copy the enclosing 64-member struct on each iteration.
+        let mut cur: &DataType = self.resolve_dt_ref(dt);
         for seg in &h.path[1..] {
             let DataType::Struct(su) = cur else {
                 return false;
             };
-            let next = su.members.iter().find_map(|m| {
+            let Some(next) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .any(|d| d.name.name == seg.name.name)
                     .then(|| self.resolve_dt_ref(&m.data_type))
-            });
-            match next {
-                Some(t) => cur = t,
-                None => return false,
-            }
+            }) else {
+                return false;
+            };
+            cur = next;
         }
         matches!(
-            cur,
+            *cur,
             DataType::Simple {
                 kind: SimpleType::String,
                 ..
@@ -2005,6 +2005,54 @@ impl Simulator {
                     Some(t) => t,
                     None => {
                         if let Some(dt) = self.module.var_decl_types.get(n) {
+                            if matches!(self.resolve_dt_ref(dt), DataType::Struct(_)) {
+                                // #1765: a root that is a plain struct variable
+                                // (`garr[i].m0`, `gq[i].m0`) walks only through
+                                // struct member declarations; resolve it by borrow
+                                // so the string check does not clone the whole
+                                // (possibly large) struct per iteration.
+                                let mut cur: &DataType = self.resolve_dt_ref(dt);
+                                let mut dims_left = 0usize;
+                                for step in &steps {
+                                    match step {
+                                        None => {
+                                            if dims_left > 0 {
+                                                dims_left -= 1;
+                                            } else if !matches!(cur, DataType::Struct(_)) {
+                                                return false;
+                                            }
+                                        }
+                                        Some(m) => {
+                                            if dims_left > 0 {
+                                                return false;
+                                            }
+                                            let DataType::Struct(su) = cur else {
+                                                return false;
+                                            };
+                                            let Some((mdt, n_dims)) =
+                                                su.members.iter().find_map(|mm| {
+                                                    mm.declarators
+                                                        .iter()
+                                                        .find(|d| d.name.name == *m)
+                                                        .map(|d| (&mm.data_type, d.dimensions.len()))
+                                                })
+                                            else {
+                                                return false;
+                                            };
+                                            dims_left = n_dims;
+                                            cur = self.resolve_dt_ref(mdt);
+                                        }
+                                    }
+                                }
+                                return dims_left == 0
+                                    && matches!(
+                                        *cur,
+                                        DataType::Simple {
+                                            kind: SimpleType::String,
+                                            ..
+                                        }
+                                    );
+                            }
                             Ty::Dt(self.resolve_dt_ref(dt))
                         } else if let Some(cn) = self.var_class_types.get(n) {
                             let (cn, h) = live_class(self.peek_local_handle(n), cn);
@@ -2102,25 +2150,26 @@ impl Simulator {
         let Some(dt) = self.module.var_decl_types.get(head) else {
             return false;
         };
-        // Walked by borrow, as `local_struct_member_is_string` (§7.2).
-        let mut cur = self.resolve_dt_ref(dt);
+        // #1765: the member string-check runs on every conditional-member-read
+        // assignment, so walk declared types by borrow (no whole-struct clone
+        // per call).
+        let mut cur: &DataType = self.resolve_dt_ref(dt);
         for seg in segs.chain(std::iter::once(member)) {
             let DataType::Struct(su) = cur else {
                 return false;
             };
-            let next = su.members.iter().find_map(|m| {
+            let Some(next) = su.members.iter().find_map(|m| {
                 m.declarators
                     .iter()
                     .any(|d| d.name.name == seg)
                     .then(|| self.resolve_dt_ref(&m.data_type))
-            });
-            match next {
-                Some(t) => cur = t,
-                None => return false,
-            }
+            }) else {
+                return false;
+            };
+            cur = next;
         }
         matches!(
-            cur,
+            *cur,
             DataType::Simple {
                 kind: SimpleType::String,
                 ..
