@@ -398,7 +398,7 @@ impl Simulator {
                 // Only a design with multidimensional storage has one.
                 if packed_pattern.is_none()
                     && intra_cycles.is_none()
-                    && (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+                    && self.has_any_arrays_2d_or_nd()
                     && let Some((pattern, release)) =
                         self.unpacked_array_snapshot(rvalue, rvalue.span)
                 {

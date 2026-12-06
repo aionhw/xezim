@@ -2681,8 +2681,7 @@ impl Simulator {
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// The shape of the variable or property `root` (a select-free name) as

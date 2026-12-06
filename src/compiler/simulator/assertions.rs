@@ -193,8 +193,7 @@ impl Simulator {
             if self.signal_name_to_id.contains_key(name.as_str())
                 || self.array_first_id.contains_key(name.as_str())
                 || self.has_array_entry(&name)
-                || self.module.arrays_2d.contains_key(&name)
-                || self.module.arrays_nd.contains_key(&name)
+                || self.has_array_2d_or_nd(&name)
             {
                 return Some(name);
             }
@@ -2513,8 +2512,7 @@ impl Simulator {
             let n = self.resolve_hier_name(h);
             self.array_first_id.contains_key(n.as_ref())
                 || self.has_array_entry(n.as_ref())
-                || self.module.arrays_2d.contains_key(n.as_ref())
-                || self.module.arrays_nd.contains_key(n.as_ref())
+                || self.has_array_2d_or_nd(n.as_ref())
         });
         // §16.5.1: the whole array (`v inside {m}`, `m == '{default: 0}`)
         // reads every cell, each at its sampled value.
@@ -2785,7 +2783,7 @@ impl Simulator {
         }
         // A row of a multi-dimensional array (`m2[1] == m`, the receiver of
         // `m2[1].sum()`) reads each of its cells.
-        if !self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty() {
+        if self.has_any_arrays_2d_or_nd() {
             out.extend(self.sva_row_cells(&name));
         }
         Some(name)
@@ -2801,10 +2799,10 @@ impl Simulator {
         if !rest.ends_with(']') || rest.contains('.') {
             return Vec::new();
         }
-        if !self.module.arrays_2d.contains_key(root) && !self.module.arrays_nd.contains_key(root) {
+        if !self.has_array_2d_or_nd(root) {
             return Vec::new();
         }
-        let Some(dims) = self.module.unpacked_decl_dims.get(root) else {
+        let Some(dims) = self.unpacked_decl_dims_opt(root) else {
             return Vec::new();
         };
         let fixed = rest.matches('[').count() + 1;
@@ -2838,7 +2836,7 @@ impl Simulator {
             return Some((l.min(r), l.max(r)));
         }
         let (root, _) = base.split_once('[')?;
-        let &(_, (l, r), _) = self.module.arrays_2d.get(root)?;
+        let (_, (l, r), _) = self.array_2d_opt(root)?;
         Some((l.min(r), l.max(r)))
     }
 
@@ -3896,8 +3894,7 @@ impl Simulator {
                     return;
                 };
                 if self.has_array_entry(&name)
-                    || self.module.arrays_2d.contains_key(&name)
-                    || self.module.arrays_nd.contains_key(&name)
+                    || self.has_array_2d_or_nd(&name)
                     || self.has_dynamic_array(&name)
                     || self.has_assoc_entry(&name)
                     || self.string_signals.contains(&name)

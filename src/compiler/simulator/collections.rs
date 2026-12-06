@@ -381,8 +381,8 @@ impl Simulator {
                     .flatten()
             })
             .or_else(|| self.array_bounds_opt(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_2d.get(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_nd.get(name).map(|shape| shape.1));
+            .or_else(|| self.array_2d_opt(name).map(|shape| shape.2))
+            .or_else(|| self.array_nd_opt(name).map(|shape| shape.1));
         let Some(w) = width else {
             return val;
         };
@@ -756,6 +756,24 @@ impl Simulator {
             };
             if let Some(w) = self.class_prop_width_of(handle, member) {
                 return Some(w);
+            }
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            {
+                if !rel.contains('.') {
+                    let prop = rel.split('[').next().unwrap_or(rel);
+                    if let Some(w) = self.class_prop_width_of(h, prop) {
+                        return Some(w);
+                    }
+                } else if let Some((w, _, _, _)) = self
+                    .heap
+                    .get(h)
+                    .and_then(Option::as_deref)
+                    .and_then(|i| i.extra_assoc_meta(rel))
+                    && w > 0
+                {
+                    return Some(w);
+                }
             }
             return None;
         }
@@ -1196,6 +1214,12 @@ impl Simulator {
                     match idx.parse::<u64>() {
                         Ok(i) if i < size => {}
                         Ok(i) if i == size && dims[level - 1] == Dim::Queue => {
+                            if self
+                                .queue_max_size_for(parent)
+                                .is_some_and(|m| size >= u64::from(m))
+                            {
+                                return false;
+                            }
                             self.set_queue_size(parent, size + 1);
                             fresh = true;
                         }
@@ -1235,15 +1259,26 @@ impl Simulator {
             // A new row starts empty, whatever an earlier row at this index
             // left behind (`q.delete(); q[0][7] = 2` holds only key 7).
             if fresh {
-                self.assoc_clear(row, true);
-                class_metadata!(self.assoc_tables, remove(row));
-                for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
-                    self.sig_remove(&key);
-                    self.widths.remove(&key);
+                if self.has_extra_class_colls
+                    && let Some((h, rel)) = self.parse_class_extra_coll(row)
+                    && let Some(inst) = self.heap[h].as_deref_mut()
+                {
+                    let rel_prefix = format!("{rel}[");
+                    inst.extra_retain(|k| k == rel || k.starts_with(&rel_prefix));
+                } else {
+                    self.assoc_clear(row, true);
+                    class_metadata!(self.assoc_tables, remove(row));
+                    for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
+                        self.sig_remove(&key);
+                        self.widths.remove(&key);
+                    }
                 }
             }
             match dims.get(level) {
                 Some(Dim::Queue | Dim::Dyn) => {
+                    if self.has_extra_class_colls && self.parse_class_extra_coll(row).is_some() {
+                        continue;
+                    }
                     class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
                     if matches!(dims.get(level), Some(Dim::Queue)) {
                         class_metadata!(self.module.queue_vars, insert(row.to_string()));
@@ -1262,11 +1297,13 @@ impl Simulator {
                     }
                 }
                 Some(Dim::Assoc(k)) => {
-                    let is_str = *k == KeyKind::String;
-                    class_metadata!(
-                        self.module.associative_arrays,
-                        insert(row.to_string(), is_str)
-                    );
+                    if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(row)) {
+                        let is_str = *k == KeyKind::String;
+                        class_metadata!(
+                            self.module.associative_arrays,
+                            insert(row.to_string(), is_str)
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -2839,12 +2876,11 @@ impl Simulator {
         // `assoc_index_widths` table.
         if name.contains('#')
             && let Some((handle, rel)) = self.parse_class_extra_coll(name)
-            && let Some(&iw) = self
+            && let Some((_, _, _, Some(iw))) = self
                 .heap
                 .get(handle)
                 .and_then(Option::as_deref)
-                .and_then(|i| i.extra_coll(rel))
-                .and_then(|ec| ec.assoc_index_width.as_ref())
+                .and_then(|i| i.extra_assoc_meta(rel))
         {
             return Some(iw);
         }
@@ -3307,9 +3343,9 @@ impl Simulator {
         // to a 1-bit select (bit 0) instead of the 32-bit packed slice.
         // Pure packed vectors (num_unpacked == 0) keep the original behavior:
         // the whole object is one flat signal named `base_name`.
-        let num_unpacked = if let Some((d, _)) = self.module.arrays_nd.get(&base_name) {
+        let num_unpacked = if let Some((d, _)) = self.array_nd_opt(&base_name) {
             d.len()
-        } else if self.module.arrays_2d.contains_key(&base_name) {
+        } else if self.has_array_2d(&base_name) {
             2
         } else if self.has_array_entry(&base_name) {
             1
@@ -3991,9 +4027,13 @@ impl Simulator {
                 .unwrap_or(0)
         } else if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some(&((lo, hi), _, _)) = self.module.arrays_2d.get(obj_name) {
+        } else if let Some(((lo, hi), _, _)) = self.array_2d_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some((dims, _)) = self.module.arrays_nd.get(obj_name)
+        } else if let Some((dims, _)) = self.array_nd_opt(obj_name)
+            && let Some(&(lo, hi)) = dims.first()
+        {
+            (hi - lo + 1) as u64
+        } else if let Some((dims, _)) = self.extra_fixed_dims_for(obj_name)
             && let Some(&(lo, hi)) = dims.first()
         {
             (hi - lo + 1) as u64
@@ -4121,7 +4161,13 @@ impl Simulator {
             return;
         }
         if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj_name) {
+            let mut old_len = 0u64;
+            let mut rows_ext = false;
             if let Some(inst) = self.heap[h].as_deref_mut() {
+                if let Some(ec) = inst.extra_coll(rel) {
+                    old_len = ec.seq_len_raw();
+                    rows_ext = ec.rows_external;
+                }
                 if size == 0 {
                     if let Some(seq) = inst.extra_seq_coll_mut(rel) {
                         seq.clear();
@@ -4135,6 +4181,9 @@ impl Simulator {
                         seq.resize(target, Value::zero(elem_width.max(1)));
                     }
                 }
+            }
+            if rows_ext && size < old_len {
+                self.clear_extra_coll_subtree(obj_name, size);
             }
             return;
         }
@@ -4608,10 +4657,14 @@ impl Simulator {
                 d,
                 Dim::Queue
                     | Dim::Dyn
+                    | Dim::Fixed(Some(_))
                     | Dim::Assoc(KeyKind::String | KeyKind::Integral { .. } | KeyKind::Wildcard)
             )
         };
-        if vars.len() > shape.dims.len() || !shape.dims.iter().all(walkable) {
+        if vars.len() > shape.dims.len()
+            || shape.dims.iter().all(|d| matches!(d, Dim::Fixed(_)))
+            || !shape.dims.iter().all(walkable)
+        {
             return false;
         }
         let dims = shape.dims.clone();
@@ -4641,6 +4694,14 @@ impl Simulator {
                 let mut keys = self.assoc_top_level_keys(prefix);
                 keys.sort_by_key(|k| k.parse::<i128>().unwrap_or(0));
                 (keys, Some(ty))
+            }
+            Dim::Fixed(Some((l, r))) => {
+                let order: Vec<String> = if *l > *r {
+                    (*r..=*l).rev().map(|i| i.to_string()).collect()
+                } else {
+                    (*l..=*r).map(|i| i.to_string()).collect()
+                };
+                (order, Some((32, true)))
             }
             // §7.8.6: a row past its parent's size does not exist.
             _ => {
@@ -5115,7 +5176,7 @@ impl Simulator {
                 && !self.module.dynamic_arrays.contains(&an)
                 && !self.is_associative_array(&an)
             {
-                let descending = self.module.descending_arrays.contains(&an);
+                let descending = self.is_descending_array(&an);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {
@@ -5149,15 +5210,13 @@ impl Simulator {
             // A bare array name inside a SUBMODULE process resolves under the
             // process's instance scope, like the synchronous foreach path.
             if !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
             {
                 if let Some(scoped) = self.hint_scoped(&name) {
                     if self.has_array_entry(&scoped)
-                        || self.module.arrays_2d.contains_key(&scoped)
-                        || self.module.arrays_nd.contains_key(&scoped)
+                        || self.has_array_2d_or_nd(&scoped)
                         || self.has_dynamic_array(&scoped)
                         || self.is_associative_array(&scoped)
                     {
@@ -5184,7 +5243,7 @@ impl Simulator {
                 return Some((keys, false, var_scope, Some(name.to_string()), (32, true)));
             }
             if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
-                let descending = self.module.descending_arrays.contains(&*name);
+                let descending = self.is_descending_array(&*name);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {

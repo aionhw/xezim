@@ -840,6 +840,7 @@ impl Simulator {
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
                         }
+                        ObjectCollection::SparseFixed(_) => {}
                     }
                 }
             }
@@ -857,7 +858,7 @@ impl Simulator {
                             }
                         }
                         ObjectCollection::Seq(elems) => {
-                            if !elems.is_empty() {
+                            if !elems.is_empty() && !ec.rows_external {
                                 let name = format!("{handle}#{rel}");
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
@@ -868,6 +869,7 @@ impl Simulator {
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }
                         }
+                        ObjectCollection::SparseFixed(_) => {}
                     }
                 }
             }
@@ -914,6 +916,20 @@ impl Simulator {
         if let Some(owner) = self.live_storage_owner(parent) {
             let (_, member) = parent.split_once('#')?;
             if member.contains(['[', '.']) {
+                if let Some(object) = self.heap[owner].as_ref()
+                    && let Some((_, string_key, key_is_class, assoc_index_width)) =
+                        object.extra_assoc_meta(member)
+                {
+                    if string_key {
+                        return Some(false);
+                    }
+                    if key_is_class {
+                        return Some(true);
+                    }
+                    if assoc_index_width.is_some() {
+                        return Some(false);
+                    }
+                }
                 return named_type
                     .filter(|name| !self.class_member_names().params.contains(*name))
                     .and_then(|name| self.module.classes.contains_key(name).then_some(true));

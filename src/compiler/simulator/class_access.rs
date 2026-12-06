@@ -400,8 +400,7 @@ impl Simulator {
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
         (self.has_array_entry(&q)
-            || self.module.arrays_2d.contains_key(&q)
-            || self.module.arrays_nd.contains_key(&q)
+            || self.has_array_2d_or_nd(&q)
             || self.has_dynamic_array(&q)
             || self.has_assoc_entry(&q))
         .then_some(q)
@@ -630,8 +629,7 @@ impl Simulator {
             if self.signal_name_to_id.contains_key(raw.as_str())
                 || self.sig_contains_key(raw.as_str())
                 || self.has_array_entry(raw.as_str())
-                || self.module.arrays_2d.contains_key(raw.as_str())
-                || self.module.arrays_nd.contains_key(raw.as_str())
+                || self.has_array_2d_or_nd(raw.as_str())
                 || self.has_dynamic_array(raw.as_str())
                 || self.has_assoc_entry(raw.as_str())
                 || self.module.struct_members.contains_key(raw.as_str())
@@ -775,8 +773,7 @@ impl Simulator {
         self.signal_name_to_id.contains_key(name)
             || self.sig_contains_key(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.module.struct_members.contains_key(name)
@@ -907,8 +904,7 @@ impl Simulator {
                         || self.sig_contains_key(bound.as_ref())
                         || self.module.parameters.contains_key(bound.as_ref())
                         || self.has_array_entry(bound.as_ref())
-                        || self.module.arrays_2d.contains_key(bound.as_ref())
-                        || self.module.arrays_nd.contains_key(bound.as_ref())
+                        || self.has_array_2d_or_nd(bound.as_ref())
                         || self.has_dynamic_array(bound.as_ref())
                         || self.has_assoc_entry(bound.as_ref())
                         || self.module.struct_members.contains_key(bound.as_ref())
@@ -931,8 +927,7 @@ impl Simulator {
                 && (self.signal_name_to_id.contains_key(raw.as_str())
                     || self.sig_contains_key(&raw)
                     || self.has_array_entry(&raw)
-                    || self.module.arrays_2d.contains_key(&raw)
-                    || self.module.arrays_nd.contains_key(&raw)
+                    || self.has_array_2d_or_nd(&raw)
                     || self.has_dynamic_array(&raw)
                     || self.has_queue_var(&raw)
                     || self.has_assoc_entry(&raw)
@@ -1279,8 +1274,7 @@ impl Simulator {
         //    the first segment and re-checking.
         let check_known_or_signal = |name: &str, this: &Self| -> bool {
             this.has_array_entry(name)
-                || this.module.arrays_2d.contains_key(name)
-                || this.module.arrays_nd.contains_key(name)
+                || this.has_array_2d_or_nd(name)
                 || this.has_dynamic_array(name)
                 // An UNPACKED STRUCT has no container signal — its leaves are
                 // the storage — so a hierarchical reference to the struct

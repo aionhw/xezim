@@ -170,7 +170,7 @@ impl Simulator {
         rhs: &Expression,
     ) -> Option<Expression> {
         let rhs = Self::unparen(rhs);
-        if (self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty())
+        if !self.has_any_arrays_2d_or_nd()
             || !matches!(rhs.kind, ExprKind::Index { .. })
             || Self::cond_expr_is_effect_free(rhs, false)
         {
@@ -193,10 +193,10 @@ impl Simulator {
             }
             _ => return None,
         };
-        let rank = if self.module.arrays_2d.contains_key(&name) {
+        let rank = if self.has_array_2d(&name) {
             2
         } else {
-            self.module.arrays_nd.get(&name)?.0.len()
+            self.array_nd_opt(&name)?.0.len()
         };
         (rank > selects).then(|| self.freeze_conditional_path(rhs, true))
     }
@@ -209,8 +209,7 @@ impl Simulator {
     ) -> Option<Vec<Value>> {
         let dst = self.array_operand_name(lhs)?;
         if self.is_associative_array(&dst)
-            || self.module.arrays_2d.contains_key(&dst)
-            || self.module.arrays_nd.contains_key(&dst)
+            || self.has_array_2d_or_nd(&dst)
             || self.queue_elem_struct(&dst).is_some()
         {
             return None;

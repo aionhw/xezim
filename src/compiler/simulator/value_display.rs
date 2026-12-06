@@ -1288,8 +1288,7 @@ impl Simulator {
         self.has_dynamic_array(&flat)
             || self.has_assoc_entry(&flat)
             || self.has_array_entry(&flat)
-            || self.module.arrays_2d.contains_key(&flat)
-            || self.module.arrays_nd.contains_key(&flat)
+            || self.has_array_2d_or_nd(&flat)
     }
 
     /// A declared type by its (possibly package-qualified) name.
@@ -1641,10 +1640,10 @@ impl Simulator {
         let scoped = format!("{}#{}", handle, prop);
         let dims: Vec<(i64, i64)> = if let Some((lo, hi, _)) = self.array_bounds_opt(&scoped) {
             vec![(lo, hi)]
-        } else if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(&scoped) {
+        } else if let Some((d1, d2, _)) = self.array_2d_opt(&scoped) {
             vec![d1, d2]
-        } else if let Some((sh, _)) = self.module.arrays_nd.get(&scoped) {
-            sh.clone()
+        } else if let Some((sh, _)) = self.array_nd_opt(&scoped) {
+            sh.to_vec()
         } else {
             return None;
         };
@@ -1652,7 +1651,7 @@ impl Simulator {
             return None;
         }
         // §21.2.1.7: each dimension lists its elements left bound first.
-        let dims = match self.module.unpacked_decl_dims.get(&scoped) {
+        let dims = match self.unpacked_decl_dims_opt(&scoped) {
             Some(dd) if dd.len() == dims.len() => dd.to_vec(),
             _ => dims,
         };
@@ -1696,10 +1695,10 @@ impl Simulator {
         let (handle, property) = self.class_prop_receiver(&base)?;
         let mut storage = format!("{handle}#{property}");
         let dt = self.class_member_coll_type(&storage)?.clone();
-        let mut bounds = if let Some(&(a, b, _)) = self.module.arrays_2d.get(&storage) {
+        let mut bounds = if let Some((a, b, _)) = self.array_2d_opt(&storage) {
             vec![a, b]
         } else {
-            self.module.arrays_nd.get(&storage)?.0.clone()
+            self.array_nd_opt(&storage)?.0.to_vec()
         };
         if indices.len() >= bounds.len() {
             return None;
@@ -2226,14 +2225,7 @@ impl Simulator {
             if let ExprKind::Ident(h) = &a.kind {
                 if h.path.iter().all(|s| s.selects.is_empty()) {
                     let nm = self.resolve_hier_name(h).into_owned();
-                    let shape: Option<(Vec<(i64, i64)>, u32)> =
-                        if let Some((sh, w)) = self.module.arrays_nd.get(&nm) {
-                            Some((sh.clone(), *w))
-                        } else if let Some(&(d1, d2, w)) = self.module.arrays_2d.get(&nm) {
-                            Some((vec![d1, d2], w))
-                        } else {
-                            None
-                        };
+                    let shape = self.array_any_nd_opt(&nm);
                     if let Some((shape, w)) = shape {
                         let w = w.max(1);
                         let mut suffixes: Vec<String> = vec![String::new()];

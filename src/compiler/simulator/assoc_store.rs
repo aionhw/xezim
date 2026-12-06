@@ -476,6 +476,16 @@ impl Simulator {
 
     /// Whether keys of associative array `name` are class handles (for GC tracing).
     pub(super) fn assoc_key_is_class(&self, name: &str) -> bool {
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            && let Some((_, _, key_is_class, _)) = self
+                .heap
+                .get(h)
+                .and_then(Option::as_deref)
+                .and_then(|i| i.extra_assoc_meta(rel))
+        {
+            return key_is_class;
+        }
         if let Some(kn) = self.module.assoc_key_type_names.get(name) {
             return self.module.classes.contains_key(kn.as_str());
         }
@@ -812,31 +822,26 @@ impl Simulator {
             return Some((handle, rel));
         }
         // An as-yet-unmaterialized element ROW of a per-object dynamic-of-assoc
-        // parent (`{h}#st.d[0]` where `st.d` is `rows_external && rows_assoc`):
-        // the row lives in `extra` once written, but reads/index-checking call
-        // here before any write, so recognize it from the parent metadata.
-        if let Some(_parent_rel) = Self::extra_dyn_assoc_row_parent(inst, rel) {
+        // or fixed-of-collection parent (`{h}#st.d[0]`, `{h}#dd[0]`,
+        // `{h}#signedarr[0]`): the row lives in `extra` once written, but
+        // reads/index-checking call here before any write, so recognize it
+        // from the parent metadata.
+        if Self::extra_dyn_assoc_row_parent(inst, rel).is_some()
+            || inst.coll_tail_at(rel).is_some()
+        {
             return Some((handle, rel));
         }
         None
     }
 
-    /// When instance-relative `rel` is an element row (`st.d[0]`, trailing
-    /// `]`) whose parent `st.d` is a per-object dynamic-of-assoc collection, the
-    /// parent rel (`st.d`). `None` otherwise.
+    /// When instance-relative `rel` is an element row at any depth (`st.d[0]`,
+    /// `v[0][5]`, trailing `]`) under a per-object `rows_external && rows_assoc`
+    /// dynamic-of-assoc parent, that parent's rel (`st.d`, `v`). `None` otherwise.
     fn extra_dyn_assoc_row_parent<'a>(
-        inst: &crate::compiler::simulator::class_state::ClassInstance,
+        inst: &'a crate::compiler::simulator::class_state::ClassInstance,
         rel: &'a str,
     ) -> Option<&'a str> {
-        let rel = rel.strip_suffix(']')?;
-        let open = rel.rfind('[')?;
-        let idx = &rel[open + 1..];
-        if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let parent_rel = &rel[..open];
-        inst.extra_coll(parent_rel).is_some_and(|p| p.rows_external && p.rows_assoc)
-            .then_some(parent_rel)
+        inst.dyn_assoc_ancestor(rel).map(|(parent, _, _)| parent)
     }
 
     /// True when `name` (`<handle>#<rel>`) is an element ROW of a per-object
@@ -885,16 +890,9 @@ impl Simulator {
         name: &'a str,
     ) -> Option<(usize, &'a str, u32, Option<u32>, bool, bool)> {
         let (handle, rel) = self.parse_class_extra_coll(name)?;
-        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
-        match ec.kind {
-            Some(super::class_state::StructCollKind::Queue) => {
-                Some((handle, rel, ec.elem_width, ec.max_size, ec.is_signed, true))
-            }
-            Some(super::class_state::StructCollKind::Dynamic) => {
-                Some((handle, rel, ec.elem_width, None, ec.is_signed, false))
-            }
-            _ => None,
-        }
+        let (elem_width, max_size, is_signed, is_queue) =
+            self.heap[handle].as_deref()?.extra_seq_meta(rel)?;
+        Some((handle, rel, elem_width, max_size, is_signed, is_queue))
     }
 
     /// Resolve `<handle>#<rel>.size` for a struct/aggregate-nested 1-D sequence.
@@ -930,16 +928,8 @@ impl Simulator {
             return None;
         }
         let (handle, rel) = self.parse_class_extra_coll(&name[..open])?;
-        let ec = self.heap[handle].as_deref()?.extra_coll(rel)?;
-        if ec.rows_external {
-            return None;
-        }
-        match ec.kind {
-            Some(super::class_state::StructCollKind::Queue | super::class_state::StructCollKind::Dynamic) => {
-                Some((handle, rel, idx, ec.elem_width))
-            }
-            _ => None,
-        }
+        let elem_width = self.heap[handle].as_deref()?.extra_seq_elem_meta(rel)?;
+        Some((handle, rel, idx, elem_width))
     }
 
     /// Parse a top-level slotted class associative array `<handle>#<member>`
@@ -966,12 +956,12 @@ impl Simulator {
     pub(super) fn has_assoc_entry(&self, name: &str) -> bool {
         self.module.associative_arrays.contains_key(name)
             || self.slotted_assoc_info(name).is_some()
-            || self.parse_class_extra_coll(name).is_some_and(|(h, rel)| {
-                matches!(
-                    self.heap[h].as_deref().and_then(|i| i.extra_coll(rel)).map(|e| (&e.kind, &e.data)),
-                    Some((Some(StructCollKind::Assoc), _)) | Some((_, ObjectCollection::Assoc(_)))
-                )
-            })
+            || (self.has_extra_class_colls
+                && self.parse_owned_class_rel(name).is_some_and(|(h, rel)| {
+                    self.heap[h]
+                        .as_deref()
+                        .is_some_and(|i| i.extra_assoc_meta(rel).is_some())
+                }))
     }
 
     /// Drop-in replacement for `self.module.associative_arrays.get(name).copied()`
@@ -986,9 +976,10 @@ impl Simulator {
             .or_else(|| self.slotted_assoc_info(name))
             .or_else(|| {
                 self.parse_class_extra_coll(name).and_then(|(h, rel)| {
-                    let ec = self.heap[h].as_deref()?.extra_coll(rel)?;
-                    matches!(ec.kind, Some(StructCollKind::Assoc))
-                        .then_some(ec.string_key)
+                    self.heap[h]
+                        .as_deref()?
+                        .extra_assoc_meta(rel)
+                        .map(|(_, string_key, _, _)| string_key)
                 })
             })
     }
@@ -1248,11 +1239,282 @@ impl Simulator {
     }
 
     /// Per-object `(lo, hi, elem_width)` for a struct/aggregate-nested 1-D
-    /// queue/dynamic array, mirroring `slotted_array_bounds`.
+    /// queue/dynamic array or 1-D fixed-outer-of-collection parent, mirroring
+    /// `slotted_array_bounds`.
     #[inline]
     pub(super) fn extra_array_bounds(&self, name: &str) -> Option<(i64, i64, u32)> {
-        let (_, _, elem_width, _, _, _) = self.parse_class_extra_seq(name)?;
-        Some((0, 63, elem_width))
+        if let Some((_, _, elem_width, _, _, _)) = self.parse_class_extra_seq(name) {
+            return Some((0, 63, elem_width));
+        }
+        if let Some((handle, rel)) = self.parse_class_extra_coll(name)
+            && let Some((dims, elem_width)) =
+                self.heap[handle].as_deref()?.extra_fixed_dims(rel)
+            && dims.len() == 1
+        {
+            return Some((dims[0].0, dims[0].1, elem_width));
+        }
+        None
+    }
+
+    /// Fixed outer dimensions `(dims, elem_width)` for a `StructCollKind::Fixed`
+    /// collection routed per-object in `extra`.
+    #[inline]
+    pub(super) fn extra_fixed_dims_for(&self, name: &str) -> Option<(&[(i64, i64)], u32)> {
+        let (handle, rel) = self.parse_class_extra_coll(name)?;
+        self.heap[handle].as_deref()?.extra_fixed_dims(rel)
+    }
+
+    /// Dimensions and element width `(dims, elem_width)` for a plain N-D fixed
+    /// scalar class property (`StructCollKind::FixedScalar`) routed in `extra`.
+    #[inline]
+    pub(super) fn extra_fixed_scalar_dims_for(&self, name: &str) -> Option<(&[(i64, i64)], u32)> {
+        if !self.has_extra_class_colls {
+            return None;
+        }
+        let (handle, rel) = self.parse_owned_class_rel(name)?;
+        self.heap.get(handle)?.as_deref()?.extra_fixed_scalar_dims(rel)
+    }
+
+    /// Declared dimension ranges `(lo, hi)` preserving descending declaration
+    /// order for a plain N-D fixed scalar class property.
+    #[inline]
+    pub(super) fn extra_fixed_scalar_decl_dims_for(&self, name: &str) -> Option<&[(i64, i64)]> {
+        if !self.has_extra_class_colls {
+            return None;
+        }
+        let (handle, rel) = self.parse_owned_class_rel(name)?;
+        self.heap.get(handle)?.as_deref()?.extra_fixed_scalar_decl_dims(rel)
+    }
+
+    /// Drop-in replacement for `self.module.unpacked_decl_dims.get(name).map(Vec::as_slice)`.
+    #[inline]
+    pub(super) fn unpacked_decl_dims_opt(&self, name: &str) -> Option<&[(i64, i64)]> {
+        self.module
+            .unpacked_decl_dims
+            .get(name)
+            .map(|d| d.as_slice())
+            .or_else(|| self.extra_fixed_scalar_decl_dims_for(name))
+    }
+
+    /// Drop-in replacement for `self.module.descending_arrays.contains(name)`.
+    #[inline]
+    pub(super) fn is_descending_array(&self, name: &str) -> bool {
+        self.module.descending_arrays.contains(name)
+            || self
+                .extra_fixed_scalar_decl_dims_for(name)
+                .and_then(|d| d.first())
+                .is_some_and(|&(l, r)| l > r)
+    }
+
+    /// Drop-in replacement for `self.module.arrays_2d.get(name).copied()` covering
+    /// both module/local arrays and per-object plain 2-D fixed scalar properties.
+    #[inline]
+    pub(super) fn array_2d_opt(&self, name: &str) -> Option<((i64, i64), (i64, i64), u32)> {
+        if let Some(v) = self.module.arrays_2d.get(name).copied() {
+            return Some(v);
+        }
+        let (dims, w) = self.extra_fixed_scalar_dims_for(name)?;
+        if dims.len() == 2 {
+            Some((dims[0], dims[1], w))
+        } else {
+            None
+        }
+    }
+
+    /// Drop-in replacement for `self.module.arrays_nd.get(name)` covering both
+    /// module/local arrays and per-object plain N-D (>2) fixed scalar properties.
+    #[inline]
+    pub(super) fn array_nd_opt(&self, name: &str) -> Option<(&[(i64, i64)], u32)> {
+        if let Some((dims, w)) = self.module.arrays_nd.get(name) {
+            return Some((dims.as_slice(), *w));
+        }
+        let (dims, w) = self.extra_fixed_scalar_dims_for(name)?;
+        if dims.len() > 2 {
+            Some((dims, w))
+        } else {
+            None
+        }
+    }
+
+    /// Combined `(dims, elem_width)` lookup across `arrays_2d`, `arrays_nd`, and
+    /// per-object `StructCollKind::FixedScalar` properties.
+    #[inline]
+    pub(super) fn array_any_nd_opt(&self, name: &str) -> Option<(Vec<(i64, i64)>, u32)> {
+        if let Some((d0, d1, w)) = self.module.arrays_2d.get(name).copied() {
+            return Some((vec![d0, d1], w));
+        }
+        if let Some((dims, w)) = self.module.arrays_nd.get(name) {
+            return Some((dims.clone(), *w));
+        }
+        let (dims, w) = self.extra_fixed_scalar_dims_for(name)?;
+        Some((dims.to_vec(), w))
+    }
+
+    #[inline]
+    pub(super) fn has_array_2d(&self, name: &str) -> bool {
+        self.array_2d_opt(name).is_some()
+    }
+
+    #[inline]
+    pub(super) fn has_array_nd(&self, name: &str) -> bool {
+        self.array_nd_opt(name).is_some()
+    }
+
+    #[inline]
+    pub(super) fn has_array_2d_or_nd(&self, name: &str) -> bool {
+        self.has_array_2d(name) || self.has_array_nd(name)
+    }
+
+    #[inline]
+    pub(super) fn has_any_arrays_2d(&self) -> bool {
+        !self.module.arrays_2d.is_empty() || self.has_extra_class_colls
+    }
+
+    #[inline]
+    pub(super) fn has_any_arrays_2d_or_nd(&self) -> bool {
+        !self.module.arrays_2d.is_empty()
+            || !self.module.arrays_nd.is_empty()
+            || self.has_extra_class_colls
+    }
+
+    /// Parse `<handle>#<rel>[i0][i1]...` into `(handle, rel, indices, elem_width)`
+    /// for a per-object `StructCollKind::FixedScalar` property. Returns `None` if
+    /// the path does not name a `FixedScalar` property or does not carry the full
+    /// dimensionality of integer bracket indices (out-of-bounds integer indices
+    /// still parse here and are rejected by `fixed_scalar_flat_idx`).
+    pub(super) fn parse_class_extra_fixed_scalar_elem<'a>(
+        &self,
+        name: &'a str,
+    ) -> Option<(usize, &'a str, Vec<i64>, u32)> {
+        if !self.has_extra_class_colls || !name.ends_with(']') {
+            return None;
+        }
+        let (handle, rest) = self.parse_owned_class_rel(name)?;
+        let open = rest.find('[')?;
+        let rel = &rest[..open];
+        let ec = self.heap.get(handle)?.as_deref()?.extra_fixed_scalar(rel)?;
+        let mut s = &rest[open..];
+        let mut indices = Vec::with_capacity(ec.fixed_dims.len());
+        while let Some(inner) = s.strip_prefix('[') {
+            let close = inner.find(']')?;
+            let idx = inner[..close].parse::<i64>().ok()?;
+            indices.push(idx);
+            s = &inner[close + 1..];
+        }
+        if !s.is_empty() || indices.len() != ec.fixed_dims.len() {
+            return None;
+        }
+        Some((handle, rel, indices, ec.elem_width))
+    }
+
+    /// Parse `<handle>#<rel>` or `<handle>#<rel>[i0]...` (with fewer than
+    /// `fixed_dims.len()` indices) for prefix enumeration on `FixedScalar`.
+    pub(super) fn parse_class_extra_fixed_scalar_prefix<'a>(
+        &self,
+        base: &'a str,
+    ) -> Option<(usize, &'a str, Vec<i64>)> {
+        if !self.has_extra_class_colls {
+            return None;
+        }
+        let (handle, rest) = self.parse_owned_class_rel(base)?;
+        let (rel, idx_part) = match rest.find('[') {
+            Some(open) => (&rest[..open], &rest[open..]),
+            None => (rest, ""),
+        };
+        let ec = self.heap.get(handle)?.as_deref()?.extra_fixed_scalar(rel)?;
+        let mut s = idx_part;
+        let mut prefix_indices = Vec::new();
+        while !s.is_empty() {
+            let inner = s.strip_prefix('[')?;
+            let close = inner.find(']')?;
+            let idx = inner[..close].parse::<i64>().ok()?;
+            let dim_idx = prefix_indices.len();
+            let &(lo, hi) = ec.fixed_dims.get(dim_idx)?;
+            if idx < lo || idx > hi {
+                return None;
+            }
+            prefix_indices.push(idx);
+            s = &inner[close + 1..];
+        }
+        if prefix_indices.len() >= ec.fixed_dims.len() {
+            return None;
+        }
+        Some((handle, rel, prefix_indices))
+    }
+
+    fn extra_fixed_scalar_keys_with_prefix(
+        &self,
+        base: &str,
+        ec: &super::class_state::ExtraCollection,
+        prefix_indices: &[i64],
+    ) -> Vec<String> {
+        let total = ec.fixed_scalar_total_len();
+        if total == 0 {
+            return Vec::new();
+        }
+        let rem_dims = &ec.fixed_dims[prefix_indices.len()..];
+        if total <= 65536 {
+            let mut out = Vec::new();
+            let mut idx: Vec<i64> = rem_dims.iter().map(|&(lo, _)| lo).collect();
+            if idx.iter().zip(rem_dims).any(|(&v, &(_, hi))| v > hi) {
+                return out;
+            }
+            'outer: loop {
+                let mut key = base.to_string();
+                for v in &idx {
+                    key = format!("{key}[{v}]");
+                }
+                out.push(key);
+                let mut k = rem_dims.len();
+                loop {
+                    if k == 0 {
+                        break 'outer;
+                    }
+                    k -= 1;
+                    idx[k] += 1;
+                    if idx[k] <= rem_dims[k].1 {
+                        break;
+                    }
+                    idx[k] = rem_dims[k].0;
+                }
+            }
+            return out;
+        }
+        let mut out = Vec::new();
+        if let super::class_state::ObjectCollection::SparseFixed(map) = &ec.data {
+            for &flat in map.keys() {
+                let coords = ec.fixed_scalar_coords(flat);
+                if coords.starts_with(prefix_indices) {
+                    let mut key = base.to_string();
+                    for v in &coords[prefix_indices.len()..] {
+                        key = format!("{key}[{v}]");
+                    }
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
+    /// Element width when `name` refers to a valid (in-bounds) cell of a
+    /// per-object `StructCollKind::FixedScalar` property.
+    #[inline]
+    pub(super) fn extra_fixed_scalar_elem_width(&self, name: &str) -> Option<u32> {
+        let (handle, rel, indices, elem_width) = self.parse_class_extra_fixed_scalar_elem(name)?;
+        let ec = self.heap.get(handle)?.as_deref()?.extra_fixed_scalar(rel)?;
+        ec.fixed_scalar_flat_idx(&indices).map(|_| elem_width)
+    }
+
+    /// True when `name` is an intermediate fixed-size dimension row under a
+    /// `tail_levels`-bearing `extra` parent (e.g. `{h}#da2d[0]`).
+    #[inline]
+    pub(super) fn extra_coll_is_fixed_dim(&self, name: &str) -> bool {
+        let Some((handle, rel)) = self.parse_class_extra_coll(name) else {
+            return false;
+        };
+        self.heap[handle]
+            .as_deref()
+            .is_some_and(|inst| inst.extra_tail_is_fixed(rel))
     }
 
     /// Drop-in replacement for `self.module.arrays.contains_key(name)`.
@@ -1282,19 +1544,29 @@ impl Simulator {
     }
 
     /// Drop-in replacement for `self.widths.get(name).copied()` that also
-    /// serves slotted class 1-D fixed-array element widths.
+    /// serves slotted class 1-D fixed-array and per-object N-D fixed-scalar
+    /// element widths.
     #[inline]
     pub(super) fn width_get(&self, name: &str) -> Option<u32> {
         self.widths
             .get(name)
             .copied()
             .or_else(|| self.slotted_elem_width(name))
+            .or_else(|| self.extra_fixed_scalar_elem_width(name))
     }
 
     /// Drop-in replacement for `self.widths.contains_key(name)`.
     #[inline]
     pub(super) fn width_contains_key(&self, name: &str) -> bool {
-        self.widths.contains_key(name) || self.slotted_elem_width(name).is_some()
+        if self.widths.contains_key(name) || self.slotted_elem_width(name).is_some() {
+            return true;
+        }
+        if let Some((handle, rel, indices, _)) = self.parse_class_extra_fixed_scalar_elem(name)
+            && let Some(ec) = self.heap.get(handle).and_then(|o| o.as_deref()).and_then(|i| i.extra_fixed_scalar(rel))
+        {
+            return ec.fixed_scalar_contains(&indices);
+        }
+        false
     }
 
     /// Read from `self.signals`, transparently serving elements of slotted
@@ -1324,6 +1596,14 @@ impl Simulator {
                 .as_deref()?
                 .extra_seq_coll(rel)?
                 .get(idx as usize);
+        }
+        if let Some((handle, rel, indices, _)) = self.parse_class_extra_fixed_scalar_elem(name) {
+            return self
+                .heap
+                .get(handle)?
+                .as_deref()?
+                .extra_fixed_scalar(rel)?
+                .fixed_scalar_get(&indices);
         }
         self.signals.get(name)
     }
@@ -1357,6 +1637,14 @@ impl Simulator {
                 .as_deref_mut()?
                 .extra_seq_coll_mut(rel)?
                 .get_mut(idx as usize);
+        }
+        if let Some((handle, rel, indices, _)) = self.parse_class_extra_fixed_scalar_elem(name) {
+            return self
+                .heap
+                .get_mut(handle)?
+                .as_deref_mut()?
+                .extra_fixed_scalar_mut(rel)?
+                .fixed_scalar_get_mut(&indices);
         }
         self.signals.get_mut(name)
     }
@@ -1430,6 +1718,50 @@ impl Simulator {
                 return None;
             }
         }
+        if let Some((handle, rel, indices, elem_width)) =
+            self.parse_class_extra_fixed_scalar_elem(&name)
+        {
+            note_store_write(name_bit(rel));
+            let is_string = self
+                .heap
+                .get(handle)
+                .and_then(|o| o.as_deref())
+                .and_then(|i| i.extra_fixed_scalar(rel))
+                .and_then(|ec| ec.elem_dt.as_ref())
+                .is_some_and(|dt| {
+                    matches!(
+                        self.resolve_dt_ref(dt),
+                        crate::ast::types::DataType::Simple {
+                            kind: crate::ast::types::SimpleType::String,
+                            ..
+                        }
+                    )
+                });
+            let inst = self.heap.get_mut(handle)?.as_deref_mut()?;
+            let ec = inst.extra_fixed_scalar_mut(rel)?;
+            let prev = ec.fixed_scalar_get(&indices).cloned();
+            let is_real = ec.fixed_fill.as_ref().is_some_and(|f| f.is_real);
+            let two_state = !is_string
+                && !is_real
+                && ec.fixed_fill.as_ref().is_some_and(|f| !f.has_xz());
+            let is_signed = ec.is_signed;
+            let fitted = if is_string || is_real {
+                val
+            } else {
+                let mut v = if elem_width > 0 {
+                    val.resize_for_assign(elem_width)
+                } else {
+                    val
+                };
+                if two_state {
+                    v = v.to_two_state();
+                }
+                v.is_signed = is_signed;
+                v
+            };
+            ec.fixed_scalar_set(&indices, fitted);
+            return prev;
+        }
         self.signals.insert(name, val)
     }
 
@@ -1488,6 +1820,14 @@ impl Simulator {
             }
             return None;
         }
+        if let Some((handle, rel, indices, _)) = self.parse_class_extra_fixed_scalar_elem(name) {
+            return self
+                .heap
+                .get_mut(handle)?
+                .as_deref_mut()?
+                .extra_fixed_scalar_mut(rel)?
+                .fixed_scalar_remove(&indices);
+        }
         self.signals.remove(name)
     }
 
@@ -1517,6 +1857,14 @@ impl Simulator {
                 .as_deref()
                 .is_some_and(|i| (idx as usize) < i.extra_seq_len(rel));
         }
+        if let Some((handle, rel, indices, _)) = self.parse_class_extra_fixed_scalar_elem(name) {
+            return self
+                .heap
+                .get(handle)
+                .and_then(|o| o.as_deref())
+                .and_then(|i| i.extra_fixed_scalar(rel))
+                .is_some_and(|ec| ec.fixed_scalar_contains(&indices));
+        }
         self.signals.contains_key(name)
     }
 
@@ -1535,6 +1883,14 @@ impl Simulator {
             {
                 let n = self.heap[handle].as_deref().map_or(0, |i| i.extra_seq_len(rel));
                 return (0..n).map(|i| format!("{base}[{i}]")).collect();
+            }
+            if let Some((handle, rel, prefix_indices)) =
+                self.parse_class_extra_fixed_scalar_prefix(base)
+                && let Some(ec) = self.heap[handle]
+                    .as_deref()
+                    .and_then(|i| i.extra_fixed_scalar(rel))
+            {
+                return self.extra_fixed_scalar_keys_with_prefix(base, ec, &prefix_indices);
             }
         }
         self.signals.keys_with_elem_prefix(prefix)
@@ -1557,6 +1913,25 @@ impl Simulator {
                 return self.heap[handle]
                     .as_deref()
                     .is_some_and(|i| i.extra_seq_len(rel) > 0);
+            }
+            if let Some((handle, rel, prefix_indices)) =
+                self.parse_class_extra_fixed_scalar_prefix(base)
+                && let Some(ec) = self.heap[handle]
+                    .as_deref()
+                    .and_then(|i| i.extra_fixed_scalar(rel))
+            {
+                let total = ec.fixed_scalar_total_len();
+                if total == 0 {
+                    return false;
+                }
+                if total <= 65536 {
+                    return true;
+                }
+                return matches!(
+                    &ec.data,
+                    super::class_state::ObjectCollection::SparseFixed(map)
+                        if map.keys().any(|&flat| ec.fixed_scalar_coords(flat).starts_with(&prefix_indices))
+                );
             }
         }
         self.signals.any_key_with_prefix(prefix)
@@ -1602,16 +1977,30 @@ impl Simulator {
             let n = self.heap[handle].as_deref().map_or(0, |i| i.extra_seq_len(rel));
             return (0..n).map(|i| format!("{base}[{i}]")).collect();
         }
+        if let Some((handle, rel, prefix_indices)) =
+            self.parse_class_extra_fixed_scalar_prefix(base)
+            && let Some(ec) = self.heap[handle]
+                .as_deref()
+                .and_then(|i| i.extra_fixed_scalar(rel))
+        {
+            return self.extra_fixed_scalar_keys_with_prefix(base, ec, &prefix_indices);
+        }
         self.signals.elem_keys(base)
     }
 
     /// True when the 1-D struct/aggregate-nested sequence `rel` keeps its
-    /// element cells in the global tables (multi-dim / unpacked-struct-element).
-    fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
-        self.heap[handle]
-            .as_deref()
-            .and_then(|i| i.extra_coll(rel))
-            .is_some_and(|ec| ec.rows_external)
+    /// element cells outside its own `Seq` (multi-dim / unpacked-struct-element).
+    pub(super) fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
+        let Some(inst) = self.heap[handle].as_deref() else {
+            return false;
+        };
+        if let Some(ec) = inst.extra_coll(rel) {
+            return ec.rows_external;
+        }
+        inst.coll_tail_at(rel).is_some_and(|(_, level, p, tail)| {
+            level + 1 < p.tail_levels.len()
+                && matches!(tail, ExtraTailLevel::Queue { .. } | ExtraTailLevel::Dynamic)
+        })
     }
 
     /// Read a scalar element from `name`'s associative table.
@@ -1772,6 +2161,16 @@ impl Simulator {
             }
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(prefix) {
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_owned_class_rel(prefix)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+            {
+                let rel_brk = Self::name_with_suffix(rel, "[");
+                let rel_dot = Self::name_with_suffix(rel, ".");
+                inst.extra_retain(|k| {
+                    k == rel || k.starts_with(&rel_brk) || k.starts_with(&rel_dot)
+                });
+            }
             self.release_owned_collection_rows(owner, |k| {
                 k == prefix || k.starts_with(&brk) || k.starts_with(&dot)
             });
@@ -1875,6 +2274,14 @@ impl Simulator {
             class_metadata!(self.class_assoc_defaults, remove(name));
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(name) {
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_owned_class_rel(name)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+            {
+                let rel_brk = Self::name_with_suffix(rel, "[");
+                let rel_dot = Self::name_with_suffix(rel, ".");
+                inst.extra_retain(|k| k.starts_with(&rel_brk) || k.starts_with(&rel_dot));
+            }
             self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix));
             for p in compound_prefixes {
                 if !p.starts_with(&prefix) {

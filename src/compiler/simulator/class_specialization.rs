@@ -1871,10 +1871,7 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.has_array_entry(&spec_key)
-                || self.module.arrays_2d.contains_key(&spec_key)
-                || self.module.arrays_nd.contains_key(&spec_key)
-            {
+            if self.has_array_entry(&spec_key) || self.has_array_2d_or_nd(&spec_key) {
                 continue;
             }
             self.class_context_stack.push(Some(cname.clone()));
@@ -4222,16 +4219,16 @@ impl Simulator {
     /// §20.6.2: the bits of a multi-dimensional unpacked array `name`
     /// (element bits × every dimension's size), from the 2-D / N-D tables.
     pub(super) fn unpacked_nd_bits(&self, name: &str) -> Option<u64> {
-        if let Some(&((a0, a1), (b0, b1), ew)) = self.module.arrays_2d.get(name) {
+        if let Some(((a0, a1), (b0, b1), ew)) = self.array_2d_opt(name) {
             let n = ((a1 - a0).unsigned_abs() + 1) * ((b1 - b0).unsigned_abs() + 1);
             return Some(n * ew as u64);
         }
-        let (shape, ew) = self.module.arrays_nd.get(name)?;
+        let (shape, ew) = self.array_nd_opt(name)?;
         let n: u64 = shape
             .iter()
             .map(|(l, h)| (h - l).unsigned_abs() + 1)
             .product();
-        Some(n * *ew as u64)
+        Some(n * ew as u64)
     }
 
     /// Value of `pkg::MEMBER` for an enum member declared by package `pkg`

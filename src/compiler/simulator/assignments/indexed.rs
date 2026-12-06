@@ -445,9 +445,17 @@ impl Simulator {
                 let elem = format!("{}[{}]", row, k);
                 // §10.6/§5.7.1: the element takes the row's element width
                 // (a `'1` fill fills every bit of a struct element).
-                let val = match self.array_bounds_opt(&row) {
-                    Some((_, _, w)) if w != val.width || val.is_fill => val.resize_for_assign(w),
-                    _ => val.clone(),
+                let val = if self.is_string_collection(&row) || self.class_coll_holds_strings(&row)
+                {
+                    val.clone()
+                } else {
+                    let fitted = self.fit_queue_push_elem(&row, val.clone());
+                    match self.array_bounds_opt(&row) {
+                        Some((_, _, w)) if w > 0 && (w != fitted.width || fitted.is_fill) => {
+                            fitted.resize_for_assign(w)
+                        }
+                        _ => fitted,
+                    }
                 };
                 let prev = self.get_signal_value_by_name(&elem);
                 let changed = prev.as_ref() != Some(&val);
@@ -468,6 +476,11 @@ impl Simulator {
                     self.touch_queue(&row);
                 }
                 return changed;
+            }
+            if !self.expr_root_is_frame_local(expr)
+                && self.extra_fixed_oob_row_default(&row, 1, 32).is_some()
+            {
+                return false;
             }
         }
         // §7.8.2: element write into the row of a class-held STRUCT member
@@ -904,8 +917,8 @@ impl Simulator {
                 cur = inner_e.as_ref();
             }
             if let ExprKind::Ident(hier) = &cur.kind {
-                let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
-                if let Some((shape, _w)) = self.module.arrays_nd.get(&*base_name).cloned() {
+                let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
+                if let Some((shape, _w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                     if rev_idxs.len() == shape.len() {
                         // §7.4.6: any X/Z or out-of-bounds index writes nothing.
                         let mut name = base_name.to_string();
@@ -991,7 +1004,7 @@ impl Simulator {
                             return false;
                         }
                         let rem = rev_idxs.len() - split;
-                        if rem == 2 && let Some(&(rows, cols, _)) = self.module.arrays_2d.get(pref.as_str()) {
+                        if rem == 2 && let Some((rows, cols, _)) = self.array_2d_opt(pref.as_str()) {
                             let dyn_outer = self.has_dynamic_array(pref.as_str());
                             let (Some(i), Some(j)) = (
                                 self.eval_expr(rev_idxs[1]).to_index(),
@@ -1029,7 +1042,7 @@ impl Simulator {
                             }
                             return changed;
                         }
-                        if let Some((shape, _)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                        if let Some((shape, _)) = self.array_nd_opt(pref.as_str()).map(|(sh, w)| (sh.to_vec(), w))
                             && rem == shape.len()
                         {
                             let mut elem_name = pref.clone();
@@ -1078,9 +1091,9 @@ impl Simulator {
                 // so the id lookup alone dropped `row[i][j][k] = 1` inside a
                 // method (#1331) — fall back to a by-name RMW bit write.
                 if rev_idxs.len() >= 3 {
-                    let depth = match self.module.arrays_nd.get(&*base_name) {
+                    let depth = match self.array_nd_opt(&*base_name) {
                         Some((shape, _)) => shape.len(),
-                        None if self.module.arrays_2d.contains_key(&*base_name) => 2,
+                        None if self.has_array_2d(&*base_name) => 2,
                         None => 0,
                     };
                     if depth >= 2 && rev_idxs.len() == depth + 1 {
@@ -1106,13 +1119,11 @@ impl Simulator {
                             // canonical by-name accessors, defaulting a
                             // never-written element to zero at its declared
                             // width.
-                            let ew = match self.module.arrays_2d.get(&*base_name) {
-                                Some(&(_, _, w)) => w as u32,
+                            let ew = match self.array_2d_opt(&*base_name) {
+                                Some((_, _, w)) => w,
                                 None => self
-                                    .module
-                                    .arrays_nd
-                                    .get(&*base_name)
-                                    .map(|(_, w)| *w as u32)
+                                    .array_nd_opt(&*base_name)
+                                    .map(|(_, w)| w)
                                     .unwrap_or(0),
                             };
                             if let Some(cur) = self
@@ -1166,8 +1177,7 @@ impl Simulator {
                 // Only a plain unpacked array: an `arrays_2d` entry is a
                 // genuine two-dimensional index and is handled below.
                 if self.has_array_entry(&*name)
-                    && !self.module.arrays_2d.contains_key(&*name)
-                    && !self.module.arrays_nd.contains_key(&*name)
+                    && !self.has_array_2d_or_nd(&*name)
                 {
                     let i = self.eval_expr(inner_idx).to_i64().unwrap_or(0);
                     let elem = format!("{}[{}]", name, i);
@@ -1244,7 +1254,7 @@ impl Simulator {
         } = &expr.kind
         {
             if let ExprKind::Ident(hier) = &inner_expr.kind {
-                let mut name = self.multidim_array_store(hier, inner_expr, |s, n| s.module.arrays_2d.contains_key(n));
+                let mut name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
                 // A bare name written from inside a SUBMODULE — e.g. the
                 // body of a `foreach` in an `always_comb`, evaluated from
                 // the settle path where no scope hint is installed and the
@@ -1277,7 +1287,7 @@ impl Simulator {
                         }
                     }
                 }
-                if self.module.arrays_2d.contains_key(&*name) {
+                if let Some(((il, ih), (jl, jh), _)) = self.array_2d_opt(&*name) {
                     // §7.4.5 / §11.5.1: unpacked indices are signed;
                     // an unknown or out-of-bounds index performs no write.
                     let (Some(i), Some(j)) = (
@@ -1286,7 +1296,6 @@ impl Simulator {
                     ) else {
                         return false;
                     };
-                    let &((il, ih), (jl, jh), _) = &self.module.arrays_2d[&*name];
                     let (outer_lo, outer_hi) = if self.has_dynamic_array(&*name) {
                         // The 2-D table's initial allocation is a placeholder;
                         // new[N] sets the live outer dimension (§7.5.1).

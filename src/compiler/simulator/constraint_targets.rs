@@ -609,17 +609,18 @@ impl Simulator {
                 // bounds carried for the `foreach` levels above the row.
                 if cd.array_nd_properties.contains_key(prop) {
                     let dims: Option<Vec<(i64, i64)>> =
-                        if let Some(&(d0, d1, _)) = self.module.arrays_2d.get(&scoped) {
+                        if let Some((d0, d1, _)) = self.array_2d_opt(&scoped) {
                             Some(vec![d0, d1])
+                        } else if let Some((sh, _)) = self.array_nd_opt(&scoped) {
+                            Some(sh.to_vec())
                         } else {
-                            self.module.arrays_nd.get(&scoped).map(|(sh, _)| sh.clone())
+                            self.foreach_dims(&scoped)
                         };
                     let w = self
-                        .module
-                        .arrays_2d
-                        .get(&scoped)
+                        .array_2d_opt(&scoped)
                         .map(|t| t.2)
-                        .or_else(|| self.module.arrays_nd.get(&scoped).map(|t| t.1))
+                        .or_else(|| self.array_nd_opt(&scoped).map(|t| t.1))
+                        .or_else(|| self.extra_fixed_dims_for(&scoped).map(|t| t.1))
                         .or(spec_w)
                         .unwrap_or(32)
                         .max(1);
@@ -1151,7 +1152,13 @@ impl Simulator {
         };
         // Row of a 2-D dynamic array: the base is itself an element key.
         if let Some(row) = self.coll_elem_expr_key(base) {
-            if self.has_dynamic_array(&row) {
+            if self.has_dynamic_array(&row)
+                || (self.has_extra_class_colls && self.extra_coll_is_fixed_dim(&row))
+                || (self.has_any_arrays_2d_or_nd()
+                    && self
+                        .fixed_reduction_dimension(&row)
+                        .is_some_and(|(_, _, has_rows)| has_rows))
+            {
                 let i = self.eval_expr(index).to_i64().unwrap_or(0);
                 return Some(format!("{}[{}]", row, i));
             }
@@ -1286,7 +1293,12 @@ impl Simulator {
             } else {
                 self.resize_coll(&c.scoped, n);
             }
-            class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+            // A per-object-routed class dynamic array (already on the
+            // instance's `extra` map) is not re-registered in the global
+            // table.
+            if !self.has_dynamic_array(&c.scoped) {
+                class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+            }
             if c.nested {
                 for i in 0..n {
                     let row = format!("{}[{}]", c.scoped, i);
@@ -1297,7 +1309,9 @@ impl Simulator {
                         PickedSize::Impossible => return false,
                     };
                     self.resize_coll(&row, m);
-                    class_metadata!(self.module.dynamic_arrays, insert(row));
+                    if !self.has_dynamic_array(&row) {
+                        class_metadata!(self.module.dynamic_arrays, insert(row));
+                    }
                 }
             }
         }
@@ -1344,6 +1358,11 @@ impl Simulator {
     /// empty collections of their own.
     pub(super) fn resize_row_owner(&mut self, c: &RandColl, n: u64) {
         let old = self.get_queue_size(&c.scoped);
+        if self.has_extra_class_colls && self.parse_class_extra_coll(&c.scoped).is_some() {
+            self.clear_extra_coll_subtree(&c.scoped, n);
+            self.set_queue_size(&c.scoped, n);
+            return;
+        }
         for i in n..old {
             let row = format!("{}[{}]", c.scoped, i);
             self.clear_dyn_row(&row);
@@ -1353,8 +1372,10 @@ impl Simulator {
         if c.row_tail == Some(RowTail::Dyn) {
             for i in old.min(n)..n {
                 let row = format!("{}[{}]", c.scoped, i);
-                class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
-                class_metadata!(self.module.arrays, insert(row.clone(), (0, 63, c.width)));
+                if !self.has_dynamic_array(&row) {
+                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                    class_metadata!(self.module.arrays, insert(row.clone(), (0, 63, c.width)));
+                }
                 self.set_queue_size(&row, 0);
             }
         }

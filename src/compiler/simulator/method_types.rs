@@ -635,13 +635,13 @@ impl Simulator {
                         }
                     }
                     if depth == 2 {
-                        if let Some((_, _, w)) = self.module.arrays_2d.get(&*n) {
-                            return *w;
+                        if let Some((_, _, w)) = self.array_2d_opt(&*n) {
+                            return w;
                         }
                     }
-                    if let Some((shape, w)) = self.module.arrays_nd.get(&*n) {
+                    if let Some((shape, w)) = self.array_nd_opt(&*n) {
                         if depth == shape.len() {
-                            return *w;
+                            return w;
                         }
                     }
                     // Multi-D PACKED vector (`logic [1:0][3:0][7:0] foo`):
@@ -658,9 +658,9 @@ impl Simulator {
                     // The unpacked element's width comes from the same
                     // lookup, for the packed-select width below.
                     let (num_unpacked, unpacked_elem_w) =
-                        if let Some((d, w)) = self.module.arrays_nd.get(&*n) {
-                            (d.len(), Some(*w))
-                        } else if let Some(&(_, _, w)) = self.module.arrays_2d.get(&*n) {
+                        if let Some((d, w)) = self.array_nd_opt(&*n) {
+                            (d.len(), Some(w))
+                        } else if let Some((_, _, w)) = self.array_2d_opt(&*n) {
                             (2, Some(w))
                         } else if let Some((_, _, w)) = self.array_bounds_opt(&*n) {
                             (1, Some(w))
