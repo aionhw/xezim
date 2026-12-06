@@ -298,29 +298,14 @@ pub(super) struct DpiExpSig {
 type Unmodelled = String;
 
 impl Simulator {
-    /// The unpacked dimensions of a formal: its own, then its typedef's.
+    /// Bounds of the elaborated unpacked dimensions (IEEE 1800-2023 §35.5.6).
     fn dpi_formal_dims(
         &self,
-        dt: &DataType,
         dims: &[crate::ast::types::UnpackedDimension],
     ) -> Result<Vec<(i64, i64)>, Unmodelled> {
         use crate::ast::types::UnpackedDimension as UD;
-        let mut all: Vec<UD> = dims.to_vec();
-        let mut cur = dt;
-        for _ in 0..64 {
-            let DataType::TypeReference { name, .. } = cur else {
-                break;
-            };
-            if let Some(d) = self.module.typedef_unpacked_dims.get(&name.name.name) {
-                all.extend(d.iter().cloned());
-            }
-            match self.module.typedef_types.get(&name.name.name) {
-                Some(next) => cur = next,
-                None => break,
-            }
-        }
         let norm = crate::compiler::elaborate::normalize_unpacked_dims(
-            &all,
+            dims,
             &self.module.parameters,
             &self.module.typedef_types,
         );
@@ -359,12 +344,9 @@ impl Simulator {
         top: bool,
     ) -> Result<DpiCType, Unmodelled> {
         use crate::ast::types::{IntegerAtomType as IA, IntegerVectorType, RealType, SimpleType};
-        let dims = self.dpi_formal_dims(dt, dims)?;
+        let dims = self.dpi_formal_dims(dims)?;
         if !dims.is_empty() {
             let elem = self.dpi_c_type(dt, &[], false)?;
-            if let DpiCType::Array { .. } = elem {
-                return Err("an array of arrays".to_string());
-            }
             return Ok(DpiCType::Array {
                 elem: Box::new(elem),
                 dims,
@@ -440,7 +422,12 @@ impl Simulator {
                 let mut members = Vec::new();
                 for m in &su.members {
                     for d in &m.declarators {
-                        let t = self.dpi_c_type(&m.data_type, &d.dimensions, false)?;
+                        let dims = crate::compiler::elaborate::struct_member_dims(
+                            &m.data_type,
+                            &d.dimensions,
+                            &self.module.typedef_unpacked_dims,
+                        );
+                        let t = self.dpi_c_type(&m.data_type, &dims, false)?;
                         members.push((d.name.name.clone(), t));
                     }
                 }
@@ -476,6 +463,7 @@ impl Simulator {
         } else {
             return None;
         };
+        let ports = self.module.dpi_export_ports.get(name).unwrap_or(ports);
         let mut sig = DpiExpSig {
             ret: None,
             args: Vec::new(),
@@ -1018,13 +1006,26 @@ impl Simulator {
             (hint, ts)
         });
         let on_fiber = self.dpi_note_export(&name, true);
+        let dpi_ports = self.module.dpi_export_ports.get(&name).cloned();
         let mut is_task = false;
-        if let Some(fd) = self.fn_decl_rc(&name) {
+        if let Some(mut fd) = self.fn_decl_rc(&name) {
+            if let Some(ports) = dpi_ports {
+                std::rc::Rc::make_mut(&mut fd).ports = ports;
+            }
+            if name.starts_with("$unit::") {
+                self.pending_pkg_scope = Some("$unit".to_string());
+            }
             self.dpi_export_depth += 1;
             let r = self.exec_function_call(&fd, &arg_exprs);
             self.dpi_export_depth -= 1;
             ret_val = Some(r);
-        } else if let Some(td) = self.task_decl_rc(&name) {
+        } else if let Some(mut td) = self.task_decl_rc(&name) {
+            if let Some(ports) = dpi_ports {
+                std::rc::Rc::make_mut(&mut td).ports = ports;
+            }
+            if name.starts_with("$unit::") {
+                self.pending_pkg_scope = Some("$unit".to_string());
+            }
             self.dpi_export_depth += 1;
             self.exec_task_call(&td, &arg_exprs);
             self.dpi_export_depth -= 1;

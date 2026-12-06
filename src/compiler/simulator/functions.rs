@@ -268,7 +268,12 @@ impl Simulator {
         let struct_output_writebacks: Vec<(String, Expression)> = Vec::new();
         // §8.6: class methods have automatic lifetime.
         let static_fn = !matches!(fd.lifetime, Some(crate::ast::types::Lifetime::Automatic))
-            && self.module.functions.contains_key(&fd.name.name.name);
+            && (self.module.functions.contains_key(&fd.name.name.name)
+                || pkg_scope.as_deref().is_some_and(|p| {
+                    self.module
+                        .functions
+                        .contains_key(&format!("{p}::{}", fd.name.name.name))
+                }));
         let mut static_outputs = Vec::new();
         // Install scalar formal types after supplied arguments have been
         // evaluated. A caller's variable may have the same bare name.
@@ -446,7 +451,7 @@ impl Simulator {
                 // formal, including writes made before a recursive call.
                 if static_fn && !self.is_virtual_iface_type(&port.data_type) {
                     let (func, name) = (&fd.name.name.name, &port.name.name);
-                    let key = match self.subroutine_decl_scope(func, fd.span, false) {
+                    let key = match pkg_scope.as_deref() {
                         Some(pkg) => format!("{pkg}::{func}::{name}"),
                         None => format!("{func}::{name}"),
                     };
@@ -672,7 +677,12 @@ impl Simulator {
         // Only module-scope functions without an `automatic` qualifier
         // qualify (class methods default to automatic, §8.6).
         let static_ret_key = (!matches!(fd.lifetime, Some(crate::ast::types::Lifetime::Automatic))
-            && self.module.functions.contains_key(&ret_name))
+            && (self.module.functions.contains_key(&ret_name)
+                || pkg_scope.as_deref().is_some_and(|p| {
+                    self.module
+                        .functions
+                        .contains_key(&format!("{p}::{ret_name}"))
+                })))
         .then(|| format!("{}::{}", pkg_scope.as_deref().unwrap_or("-"), ret_name));
         let seeded = static_ret_key
             .as_ref()
@@ -894,11 +904,15 @@ impl Simulator {
         let m_fn_entry = self.subroutine_m_entry(
             &fd.name.name.name,
             fd.span,
-            self.pkg_scope_stack.last().and_then(|p| p.as_deref()),
+            pkg_scope.as_deref().filter(|p| *p != "$unit"),
         );
         let saved_m_scope_fn = std::mem::replace(&mut self.m_scope_stack, m_fn_entry);
         // §6.21: open a static-local sync frame keyed by this subroutine name.
-        let sync_name = self.sync_frame_name(&fd.name.name.name);
+        let sync_label = match pkg_scope.as_deref() {
+            Some(pkg) => format!("{pkg}::{}", fd.name.name.name),
+            None => fd.name.name.name.clone(),
+        };
+        let sync_name = self.sync_frame_name(&sync_label);
         let has_live_outputs = !static_outputs.is_empty();
         self.static_local_syncs.push((sync_name, static_outputs));
         // class-perf free-function tier: a package/module-scope function may
@@ -1195,7 +1209,7 @@ impl Simulator {
             .pending_pkg_scope
             .take()
             .or_else(|| self.subroutine_decl_scope(&td.name.name.name, td.span, true));
-        let mut cleanup = self.bind_task_frame(td, args, None);
+        let mut cleanup = self.bind_task_frame_with_scope(td, args, None, pkg_scope.as_deref());
         self.enter_free_task_scope(td, &mut cleanup);
         self.open_decl_shadow_frame();
         // §23.8/§13.3.2: an instance or free task body resolves names
@@ -3318,6 +3332,16 @@ impl Simulator {
         args: &[Expression],
         method_ctx: Option<(Option<(String, String)>, Option<usize>, String)>,
     ) -> TaskCleanup {
+        self.bind_task_frame_with_scope(td, args, method_ctx, None)
+    }
+
+    pub(super) fn bind_task_frame_with_scope(
+        &mut self,
+        td: &TaskDeclaration,
+        args: &[Expression],
+        method_ctx: Option<(Option<(String, String)>, Option<usize>, String)>,
+        pkg_scope: Option<&str>,
+    ) -> TaskCleanup {
         use crate::ast::types::PortDirection;
         let type_ctx = method_ctx.as_ref().map(|(spec, _, _)| spec.clone());
         let default_spec = type_ctx.clone().flatten();
@@ -3690,7 +3714,10 @@ impl Simulator {
                         // formal. An NBA to it may mature after the copy-out.
                         if static_task && !vif_formal_indices.contains(&i) {
                             let task = &td.name.name.name;
-                            let key = match self.subroutine_decl_scope(task, td.span, true) {
+                            let resolved_pkg = pkg_scope
+                                .map(str::to_string)
+                                .or_else(|| self.subroutine_decl_scope(task, td.span, true));
+                            let key = match resolved_pkg {
                                 Some(pkg) => format!("{pkg}::{task}::{name}"),
                                 None => format!("{task}::{name}"),
                             };
@@ -3949,7 +3976,14 @@ impl Simulator {
         self.commit_formal_dyn(formal_dyn);
         self.push_local_frame_typed(locals, frame_types);
         // §6.21: open a static-local sync frame keyed by this task name.
-        let sync_name = self.sync_frame_name(&td.name.name.name);
+        let task_sync_label = match pkg_scope
+            .map(str::to_string)
+            .or_else(|| self.subroutine_decl_scope(&td.name.name.name, td.span, true))
+        {
+            Some(pkg) => format!("{pkg}::{}", td.name.name.name),
+            None => td.name.name.name.clone(),
+        };
+        let sync_name = self.sync_frame_name(&task_sync_label);
         self.static_local_syncs.push((sync_name, static_outputs));
         // LRM §25.9: virtual-interface formals. When a formal's
         // declared data type names a known interface, register an
@@ -4082,7 +4116,7 @@ impl Simulator {
         self.return_flag = false;
         let prev_static = self.current_static_task.take();
         if matches!(td.lifetime, Some(crate::ast::types::Lifetime::Static)) {
-            self.current_static_task = Some(td.name.name.name.clone());
+            self.current_static_task = Some(task_sync_label);
         }
         // §6.21: an `automatic` task's locals are per-invocation — they need
         // the same per-call array isolation class methods get (see the

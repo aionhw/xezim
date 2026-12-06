@@ -1060,6 +1060,7 @@ pub(super) struct ProcessContext {
     pub(super) local_gen_stack: Vec<u64>,
     pub(super) local_type_stack: Vec<(HashMap<String, String>, HashMap<String, String>)>,
     pub(super) class_context_stack: Vec<Option<String>>,
+    pub(super) pkg_scope_stack: Vec<Option<String>>,
     /// §8.25: a suspended static task retains its specialization and the
     /// enclosing bindings, independently of other processes running next.
     pub(super) current_spec: Option<(String, String)>,

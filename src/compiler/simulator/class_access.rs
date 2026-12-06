@@ -1139,7 +1139,10 @@ impl Simulator {
                 // (no class) names that package's own parameter or variable
                 // too — `p2::helper` returning `Q` reads `p2::Q`.
                 .or_else(|| {
-                    self.pkg_scope_stack.last().and_then(|p| p.as_ref()).map(|p| p.as_str())
+                    self.pkg_scope_stack
+                        .last()
+                        .and_then(|p| p.as_deref())
+                        .filter(|p| *p != "$unit")
                 })
                 .map(ToOwned::to_owned);
             if let Some(pkg) = pkg {

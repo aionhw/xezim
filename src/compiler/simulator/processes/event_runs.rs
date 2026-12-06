@@ -67,6 +67,7 @@ impl Simulator {
     ) {
         self.requeue_slot_batches();
         let saved_hint = self.name_resolve_hint.borrow().clone();
+        let saved_pkg_scope = std::mem::take(&mut self.pkg_scope_stack);
         if !self.in_edge_block {
             self.apply_nba();
         }
@@ -83,9 +84,11 @@ impl Simulator {
             // `done` may evaluate the waiting task's own expressions: give it
             // the task's scope back from the processes the last slot ran.
             *self.name_resolve_hint.borrow_mut() = saved_hint.clone();
+            self.pkg_scope_stack = saved_pkg_scope.clone();
             if done(self) {
                 break;
             }
+            self.pkg_scope_stack.clear();
             let next = [
                 self.event_queue.next_time(),
                 self.clock_generators
@@ -139,6 +142,7 @@ impl Simulator {
             }
         }
         *self.name_resolve_hint.borrow_mut() = saved_hint;
+        self.pkg_scope_stack = saved_pkg_scope;
     }
 
     /// A scheduler is starting nested inside a process that an enclosing
@@ -202,6 +206,7 @@ impl Simulator {
         let saved_pid = self.current_pid;
         let saved_break = self.break_flag;
         let saved_return = self.return_flag;
+        let saved_pkg_scope = std::mem::take(&mut self.pkg_scope_stack);
         // §4.4.2.3: `#0` continuations parked by earlier same-batch
         // processes must resume in THIS time slot, not drift to a later nt.
         self.promote_inactive_to_active();
@@ -436,6 +441,7 @@ impl Simulator {
         self.current_pid = saved_pid;
         self.break_flag = saved_break;
         self.return_flag = saved_return;
+        self.pkg_scope_stack = saved_pkg_scope;
     }
 
     /// Reset `name_resolve_hint` to the CURRENT process's own instance

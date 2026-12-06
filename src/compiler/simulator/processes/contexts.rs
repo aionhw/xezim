@@ -11,6 +11,7 @@ impl Simulator {
             local_gen_stack: self.local_gen_stack.clone(),
             local_type_stack: self.local_type_stack.clone(),
             class_context_stack: self.class_context_stack.clone(),
+            pkg_scope_stack: self.pkg_scope_stack.clone(),
             current_spec: self.current_spec.clone(),
             spec_scope_stack: self.spec_scope_stack.clone(),
             cg_this: self.cg_this,
@@ -79,6 +80,7 @@ impl Simulator {
             && self.local_gen_stack.is_empty()
             && self.local_type_stack.is_empty()
             && self.class_context_stack.is_empty()
+            && self.pkg_scope_stack.is_empty()
             && self.current_spec.is_none()
             && self.spec_scope_stack.is_empty()
             && self.cg_this.is_none()
@@ -117,6 +119,7 @@ impl Simulator {
             local_gen_stack: std::mem::take(&mut self.local_gen_stack),
             local_type_stack: std::mem::take(&mut self.local_type_stack),
             class_context_stack: std::mem::take(&mut self.class_context_stack),
+            pkg_scope_stack: std::mem::take(&mut self.pkg_scope_stack),
             current_spec: self.current_spec.take(),
             spec_scope_stack: std::mem::take(&mut self.spec_scope_stack),
             cg_this: self.cg_this.take(),
@@ -148,6 +151,7 @@ impl Simulator {
         self.local_gen_stack = ctx.local_gen_stack;
         self.local_type_stack = ctx.local_type_stack;
         self.class_context_stack = ctx.class_context_stack;
+        self.pkg_scope_stack = ctx.pkg_scope_stack;
         self.current_spec = ctx.current_spec;
         self.spec_scope_stack = ctx.spec_scope_stack;
         self.cg_this = ctx.cg_this;

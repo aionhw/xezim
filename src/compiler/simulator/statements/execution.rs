@@ -1402,6 +1402,7 @@ impl Simulator {
                         // hint across the whole nested-delay window.
                         let saved_hint_nested = self.name_resolve_hint.borrow().clone();
                         let delay = self.eval_delay_ticks(d);
+                        let saved_pkg_scope = std::mem::take(&mut self.pkg_scope_stack);
                         // §4.4/§4.5: the NBA region of the CURRENT timestamp
                         // runs after every active-region process at that
                         // timestamp has evaluated its RHS. Flushing here is
@@ -1474,6 +1475,7 @@ impl Simulator {
                         // change itself.
                         self.run_postponed_region();
                         *self.name_resolve_hint.borrow_mut() = saved_hint_nested;
+                        self.pkg_scope_stack = saved_pkg_scope;
                         // The activation goes on after a delay, not at an event control.
                         if !self.settling && delay > 0 {
                             self.delay_resumed.insert(self.current_pid);

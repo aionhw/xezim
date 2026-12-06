@@ -1542,7 +1542,9 @@ impl Simulator {
             if !original.name.scopes.is_empty() {
                 continue;
             }
-            if let Some(items) = rewritten.get(&original.name.name.name) {
+            if !key.starts_with("$unit::")
+                && let Some(items) = rewritten.get(&original.name.name.name)
+            {
                 let mut fd = original.clone();
                 fd.items = items.clone();
                 module.functions.insert(key, fd);
@@ -1552,11 +1554,16 @@ impl Simulator {
             // count each routine, prepared or not, so the names do not depend
             // on which bodies are still deferred.
             ordinal += 1;
+            let label = if key.starts_with("$unit::") {
+                format!("__xezim_unit_fn_{}", original.name.name.name)
+            } else {
+                original.name.name.name.clone()
+            };
             let ptr = std::sync::Arc::as_ptr(original.items.as_arc()) as usize;
             let automatic = original.lifetime == Some(crate::ast::types::Lifetime::Automatic);
             if !needs_prepare(
                 &original.items,
-                &original.name.name.name,
+                &label,
                 automatic,
                 addressed,
                 &mut selected_memo,
@@ -1573,7 +1580,7 @@ impl Simulator {
                     module,
                     &mut fd.items,
                     &fd.ports,
-                    &fd.name.name.name,
+                    &label,
                     ordinal,
                     &mut allocate,
                     &mut initialize,
@@ -1586,7 +1593,9 @@ impl Simulator {
                 continue;
             }
             routines.insert(fd.name.name.name.clone());
-            rewritten.insert(fd.name.name.name.clone(), fd.items.clone());
+            if !key.starts_with("$unit::") {
+                rewritten.insert(fd.name.name.name.clone(), fd.items.clone());
+            }
             module.functions.insert(key, fd);
         }
         let mut tasks: Vec<_> = module.tasks.keys().cloned().collect();
@@ -1599,11 +1608,16 @@ impl Simulator {
                 continue;
             }
             ordinal += 1;
+            let label = if key.starts_with("$unit::") {
+                format!("__xezim_unit_task_{}", original.name.name.name)
+            } else {
+                original.name.name.name.clone()
+            };
             let ptr = std::sync::Arc::as_ptr(original.items.as_arc()) as usize;
             let automatic = original.lifetime == Some(crate::ast::types::Lifetime::Automatic);
             if !needs_prepare(
                 &original.items,
-                &original.name.name.name,
+                &label,
                 automatic,
                 addressed,
                 &mut selected_memo,
@@ -1620,7 +1634,7 @@ impl Simulator {
                     module,
                     &mut td.items,
                     &td.ports,
-                    &td.name.name.name,
+                    &label,
                     ordinal,
                     &mut allocate,
                     &mut initialize,

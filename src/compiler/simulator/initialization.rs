@@ -2699,6 +2699,9 @@ impl Simulator {
                     Self::materialize_task_fields(&mut module.tasks, &mut module.deferred_task_bodies, &module.packages, &key);
                     if let Some(td) = module.tasks.get_mut(&key) {
                         let mut st = wrap(&td.items, td.span);
+                        let scope = key
+                            .strip_prefix("$unit::")
+                            .map(|b| format!("__xezim_unit_task_{b}"));
                         let changed = crate::ast::cache::without_scope_caches(|| {
                             Self::rename_nested_shadowed(
                                 &mut st,
@@ -2707,7 +2710,7 @@ impl Simulator {
                                 &mut n,
                                 "b",
                                 1,
-                                &key,
+                                scope.as_deref().unwrap_or(&key),
                                 &mut Vec::new(),
                             )
                         });
@@ -2726,6 +2729,9 @@ impl Simulator {
                     Self::materialize_fn_fields(&mut module.functions, &mut module.deferred_function_bodies, &module.packages, &key);
                     if let Some(fd) = module.functions.get(&key) {
                         let mut st = wrap(&fd.items, fd.span);
+                        let scope = key
+                            .strip_prefix("$unit::")
+                            .map(|b| format!("__xezim_unit_fn_{b}"));
                         let changed = crate::ast::cache::without_scope_caches(|| {
                             Self::rename_nested_shadowed(
                                 &mut st,
@@ -2734,7 +2740,7 @@ impl Simulator {
                                 &mut n,
                                 "b",
                                 1,
-                                &key,
+                                scope.as_deref().unwrap_or(&key),
                                 &mut Vec::new(),
                             )
                         });
@@ -3241,7 +3247,7 @@ impl Simulator {
                 let Some((pkg, base)) = key.split_once("::") else {
                     continue;
                 };
-                if module.packages.contains(pkg) {
+                if module.packages.contains(pkg) || pkg == "$unit" {
                     pkg_ambiguous_names.insert(base.to_string());
                 }
             }
