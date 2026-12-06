@@ -523,6 +523,9 @@ fn dpi_typedef_vec_test() {
     );
 }
 
+#[path = "dpi_typedef_array_formals.rs"]
+mod dpi_typedef_array_formals;
+
 /// IEEE 1800-2017 §38.36 timed and synchronization callbacks, plus the string
 /// value formats a 4-state VPI client deposits with.
 ///
