@@ -311,6 +311,23 @@ impl Simulator {
             return val;
         };
         let Some(dt) = self.module.var_decl_types.get(name) else {
+            // §6.11.3, §7.2, §10.7 (#1820): an array member of a block-local
+            // unpacked struct or struct-array element (`arr[1].sb[0]`,
+            // `loc.v8[0]`) has no `var_decl_types[name]` entry, but its leaf
+            // is registered in `signals`, `widths`, and `signed_signals`.
+            if elem_name.contains('.')
+                && !self.signal_name_to_id.contains_key(elem_name)
+                && let Some(prev) = self.sig_get(elem_name)
+                && !prev.is_real
+                && !self.member_cell_is_string(elem_name)
+            {
+                let mut f = val.resize_for_assign(w);
+                if f.has_xz() && self.name_is_two_state(elem_name) {
+                    f = f.to_two_state();
+                }
+                f.is_signed = self.signed_signals.contains(elem_name);
+                return f;
+            }
             return val;
         };
         // Integral element types only: a class handle or an unpacked struct
@@ -413,8 +430,12 @@ impl Simulator {
         expr: &Expression,
         index: &Expression,
     ) -> Option<Value> {
-        let (packed, _) = self.assoc_elem_select_dims(expr)?;
+        let (packed, _, is_string) = self.assoc_elem_select_dims(expr)?;
         let elem = self.eval_expr(expr);
+        if is_string {
+            let idx_val = self.eval_expr(index);
+            return Some(Self::sv_index_read(&elem, &idx_val));
+        }
         let Some(dims) = packed else {
             return Some(match self.eval_expr(index).to_index() {
                 Some(i) if i >= 0 && (i as u32) < elem.width => elem.bit_select(i as usize),
@@ -449,7 +470,7 @@ impl Simulator {
         right: &Expression,
         kind: RangeKind,
     ) -> Option<Value> {
-        let (Some(dims), _) = self.assoc_elem_select_dims(expr)? else {
+        let (Some(dims), _, _) = self.assoc_elem_select_dims(expr)? else {
             return None;
         };
         if dims.len() < 2 {
@@ -486,7 +507,7 @@ impl Simulator {
     fn assoc_elem_select_dims(
         &mut self,
         expr: &Expression,
-    ) -> Option<(Option<Vec<(i64, i64)>>, usize)> {
+    ) -> Option<(Option<Vec<(i64, i64)>>, usize, bool)> {
         let mut root = expr;
         let mut keys = 0usize;
         while let ExprKind::Index { expr: inner, .. } = &root.kind {
@@ -546,7 +567,91 @@ impl Simulator {
         if packed.is_none() && extra > 0 {
             return None;
         }
-        Some((packed, extra))
+        let is_string = extra == 0
+            && (self.is_string_collection(&name)
+                || self
+                    .assoc_elem_decl_type(&name)
+                    .is_some_and(|dt| self.dt_is_string(dt)));
+        Some((packed, extra, is_string))
+    }
+
+    /// §6.16.3, §7.4, §13.5 (#1827): whether `expr` in `expr[index]` is a fully
+    /// indexed element of an unpacked array or collection of `string`s
+    /// (including instance-scoped arrays `u.csa[1]`, array formals `a[0]`, and
+    /// typedef-of-string arrays).
+    pub(super) fn string_array_elem_receiver(&self, expr: &Expression) -> bool {
+        let mut root = expr;
+        let mut depth = 0usize;
+        while let ExprKind::Index { expr: inner, .. } = &root.kind {
+            root = inner;
+            depth += 1;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return false;
+        };
+        if !h.path.iter().all(|s| s.selects.is_empty()) {
+            return false;
+        }
+        let raw = self.resolve_hier_name(h);
+        let bare = (h.path.len() == 1).then(|| h.path[0].name.name.as_str());
+        let scoped = if h.root.is_none() {
+            self.hint_scoped(&raw)
+        } else {
+            None
+        };
+        let mut candidates: Vec<&str> = Vec::with_capacity(3);
+        if let Some(ref s) = scoped {
+            candidates.push(s.as_str());
+        }
+        candidates.push(raw.as_ref());
+        if let Some(b) = bare {
+            if !candidates.contains(&b) {
+                candidates.push(b);
+            }
+        }
+        for name in candidates {
+            let ndims = if let Some((shape, 0)) = self.coll_shape_at(name) {
+                Some(shape.dims.len())
+            } else if let Some(dims) = self.module.unpacked_decl_dims.get(name) {
+                Some(dims.len())
+            } else if let Some((shape, _)) = self.module.arrays_nd.get(name) {
+                Some(shape.len())
+            } else if self.module.arrays_2d.contains_key(name) {
+                Some(2)
+            } else if self.has_array_entry(name)
+                || self.has_dynamic_array(name)
+                || self.is_associative_array(name)
+            {
+                Some(1)
+            } else {
+                None
+            };
+            if ndims != Some(depth) {
+                continue;
+            }
+            let is_str = self.string_signals.contains(name)
+                || self
+                    .module
+                    .var_decl_types
+                    .get(name)
+                    .is_some_and(|dt| self.dt_is_string(dt))
+                || bare.is_some_and(|b| {
+                    (name == b || self.dyn_name_lookup(b) == Some(name))
+                        && (self.frame_name_is_string(b)
+                            || self
+                                .module
+                                .var_decl_types
+                                .get(b)
+                                .is_some_and(|dt| self.dt_is_string(dt)))
+                });
+            if is_str {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn assoc_elem_width(&self, name: &str) -> Option<u32> {

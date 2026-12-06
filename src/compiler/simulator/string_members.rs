@@ -27,6 +27,10 @@ impl Simulator {
         work.extend(self.module.var_decl_types.values().cloned());
         for cd in self.module.classes.values() {
             work.extend(cd.property_types.values().cloned());
+            work.extend(cd.typedef_targets.values().cloned());
+        }
+        for fd in self.module.functions.values() {
+            work.push(fd.return_type.clone());
         }
         let mut seen: HashSet<String> = HashSet::default();
         let mut budget = 65536usize;
@@ -43,13 +47,7 @@ impl Simulator {
                 continue;
             }
             for m in &su.members {
-                let is_str = matches!(
-                    self.resolve_dt_ref(&m.data_type),
-                    DataType::Simple {
-                        kind: crate::ast::types::SimpleType::String,
-                        ..
-                    }
-                );
+                let is_str = self.typedef_chain_is_string(&m.data_type);
                 for d in &m.declarators {
                     let e = kinds.entry(d.name.name.clone()).or_default();
                     if is_str {

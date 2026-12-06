@@ -713,6 +713,11 @@ impl Simulator {
         if let Some(v) = self.missing_struct_elem_member(expr, &member.name) {
             return v;
         }
+        // §6.8, §7.2.2 (#1804): an unwritten member of a static fixed array
+        // of unpacked structs reads its declared type default.
+        if let Some(v) = self.unwritten_static_elem_member(expr, &member.name) {
+            return v;
+        }
         // Unpacked-struct element member read (`arr[i].field` for assoc,
         // dynamic/queue, or fixed unpacked-struct arrays): must run BEFORE
         // `self.eval_expr(expr)` + packed layout guessing below, because an

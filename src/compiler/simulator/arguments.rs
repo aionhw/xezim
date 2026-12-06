@@ -230,6 +230,37 @@ impl Simulator {
         v
     }
 
+    /// §6.11.3, §10.7 (#1819): convert `val` to the width, signedness,
+    /// real-ness, and 2-state-ness of an existing call-frame struct leaf `p`.
+    pub(super) fn fit_frame_leaf(&self, key: &str, p: &Value, val: &Value) -> Value {
+        if p.is_real {
+            if self.name_is_shortreal(key) {
+                Value::from_f64(val.to_f64() as f32 as f64)
+            } else if !val.is_real {
+                Value::from_f64(val.to_f64())
+            } else {
+                val.clone()
+            }
+        } else if val.is_real {
+            if p.width > 0 {
+                Self::real_into_slot(p, val.to_f64())
+            } else {
+                val.clone()
+            }
+        } else if p.width > 0 {
+            let mut r = self.fit_member_cell(key, p.width, val);
+            if r.has_xz() && self.name_is_two_state(key) {
+                r = r.to_two_state();
+            }
+            if !self.member_text_overflows(key, p.width, val) {
+                r.is_signed = p.is_signed;
+            }
+            r
+        } else {
+            val.clone()
+        }
+    }
+
     /// §21.2.1.2 / §6.12.2: an integral format letter (`%d`, `%h`, `%o`,
     /// `%b`, `%c`) applied to a REAL argument prints the real converted to an
     /// integer: rounded to the nearest (ties away from zero) 32-bit signed
@@ -1740,6 +1771,16 @@ impl Simulator {
                 }
             }
         }
+        // §6.8, §6.11.3, §13.5 (#1821): a pure `output` unpacked-struct formal
+        // starts each leaf at its member type's default (0 for 2-state, x for
+        // 4-state, declared signedness) rather than unsigned x.
+        let mut output_seeds: HashMap<String, Value> = if !copies_in {
+            let mut raw = Vec::new();
+            self.unpacked_struct_leaf_defaults(port_name, &su, 0, &mut raw);
+            raw.into_iter().map(|(k, v, _)| (k, v)).collect()
+        } else {
+            HashMap::default()
+        };
         let mut leaf_pos = 0usize;
         let mut backs = Vec::new();
         for (key, caller_expr, w, is_real) in leaves {
@@ -1754,10 +1795,10 @@ impl Simulator {
                 locals.insert(key.clone(), v);
                 leaf_pos += 1;
             } else {
-                let seed = if is_real {
-                    Value::from_f64(0.0)
-                } else {
-                    Value::new(w)
+                let seed = match output_seeds.remove(&key) {
+                    Some(d) if d.is_real == is_real && (is_real || d.width == w || w == 0) => d,
+                    _ if is_real => Value::from_f64(0.0),
+                    _ => Value::new(w),
                 };
                 locals.insert(key.clone(), seed);
             }
@@ -1833,6 +1874,14 @@ impl Simulator {
             || !Self::cond_expr_is_effect_free(index, false)
         {
             return None;
+        }
+        // §7.2, §7.4.2 (#1801): 2-D+ unpacked array member of a struct in a
+        // class property's queue, dynamic array, or associative array.
+        if !self.no_class_objects()
+            && let Some(leaf) = self.class_elem_member_leaf(base, index)
+            && (self.signal_name_to_id.contains_key(leaf.as_str()) || self.sig_contains_key(&leaf))
+        {
+            return Some(leaf);
         }
         let mut cur = base;
         while let ExprKind::Index { expr, index } = &cur.kind {

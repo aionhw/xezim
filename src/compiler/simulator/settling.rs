@@ -938,10 +938,26 @@ impl Simulator {
                         }
                     }
                 }
+                let rhs_is_call = matches!(rhs.kind, ExprKind::Call { .. });
+                if rhs_is_call {
+                    self.pending_ret_collection = None;
+                }
                 let val = match self.eval_pattern_for_lvalue(lhs, rhs) {
                     Some(v) => v.resize(w),
                     None => self.eval_expr_ctx(rhs, w).resize(w),
                 };
+                if rhs_is_call
+                    && *explicit_delay == 0
+                    && delay_exprs.is_none()
+                    && self.pending_ret_collection.is_some()
+                    && self.assign_pending_ret_collection(lhs)
+                {
+                    self.timescale_scope_override = saved_ts;
+                    *self.name_resolve_hint.borrow_mut() = saved_hint;
+                    self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
+                    self.prof_settle_ca_count += 1;
+                    return;
+                }
                 let runtime = delay_exprs.as_deref().map(|exprs| self.eval_driver_delays(exprs));
                 self.timescale_scope_override = saved_ts;
                 let delay = if let Some([Some(rise), _, _]) = runtime {

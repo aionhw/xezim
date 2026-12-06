@@ -1722,7 +1722,7 @@ impl<'a> BytecodeCompiler<'a> {
                     Arc::from("VarDecl_local_coll"),
                 ))));
                 self.local_coll_names.insert(decl.name.name.clone());
-                if Self::dt_is_string(data_type) {
+                if self.decl_is_string(data_type, None) {
                     self.local_coll_strings.insert(decl.name.name.clone());
                     self.local_coll_elems.remove(&decl.name.name);
                 } else {

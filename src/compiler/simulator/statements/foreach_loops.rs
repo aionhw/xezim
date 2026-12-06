@@ -2093,13 +2093,14 @@ impl Simulator {
     /// member/select chain `array` and return `(decl_dt, elem_dt, remaining_udims,
     /// is_struct_member, unpacked_chain)`. Returns `None` if the chain cannot
     /// be typed through declarations.
-    fn struct_member_chain_decl(
+    pub(in crate::compiler::simulator) fn struct_member_chain_decl(
         &self,
         array: &Expression,
     ) -> Option<(
         DataType,
         DataType,
         Vec<crate::ast::types::UnpackedDimension>,
+        bool,
         bool,
         bool,
     )> {
@@ -2157,6 +2158,7 @@ impl Simulator {
         let mut cur_dt: Option<DataType> = None;
         let mut cur_class: Option<String> = None;
         let mut cur_udims: Vec<UD> = Vec::new();
+        let mut via_class = root_is_this;
 
         if root_is_this {
             let hd = self.this_stack.last().copied().flatten()?;
@@ -2241,6 +2243,7 @@ impl Simulator {
                 {
                     cur_dt = Some(dt);
                     cur_udims = udims;
+                    via_class = true;
                     resolved_root = true;
                 }
             }
@@ -2338,6 +2341,7 @@ impl Simulator {
                         cur_class = Some(cn);
                     }
                     if let Some(cn) = cur_class.take() {
+                        via_class = true;
                         let (pdt, pudims) = self.foreach_class_prop_decl(&cn, &fname)?;
                         cur_dt = Some(pdt);
                         cur_udims = pudims;
@@ -2372,7 +2376,14 @@ impl Simulator {
 
         let decl_dt = cur_dt?;
         let elem_dt = self.resolve_dt(&decl_dt);
-        Some((decl_dt, elem_dt, cur_udims, is_struct_member, unpacked_chain))
+        Some((
+            decl_dt,
+            elem_dt,
+            cur_udims,
+            is_struct_member,
+            unpacked_chain,
+            via_class,
+        ))
     }
 
     /// §12.7.3, §6.16 (#1794, #1813, #1814, #1815): character length of a
@@ -2386,7 +2397,7 @@ impl Simulator {
     ) -> Option<usize> {
         if let Some(leaf) = Self::foreach_member_leaf(array)
             && self.class_member_names().struct_members.contains(leaf)
-            && let Some((_, elem_dt, udims, is_struct_member, _)) =
+            && let Some((_, elem_dt, udims, is_struct_member, _, _)) =
                 self.struct_member_chain_decl(array)
             && is_struct_member
         {
@@ -2431,7 +2442,7 @@ impl Simulator {
         if !self.class_member_names().struct_members.contains(leaf) {
             return None;
         }
-        let (decl_dt, elem_dt, udims, is_struct_member, unpacked_chain) =
+        let (decl_dt, elem_dt, udims, is_struct_member, unpacked_chain, _) =
             self.struct_member_chain_decl(array)?;
         if !is_struct_member || !unpacked_chain {
             return None;
@@ -2493,7 +2504,7 @@ impl Simulator {
         if !self.class_member_names().struct_members.contains(leaf) {
             return false;
         }
-        let Some((_, elem_dt, udims, is_struct_member, unpacked_chain)) =
+        let Some((_, elem_dt, udims, is_struct_member, unpacked_chain, _)) =
             self.struct_member_chain_decl(array)
         else {
             return false;

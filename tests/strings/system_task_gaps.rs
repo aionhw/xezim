@@ -718,18 +718,19 @@ endmodule
     assert_eq!(u(&sim, "n"), 0, "$countdrivers returns 0");
     assert_eq!(u(&sim, "m0"), 0x5A, "$sreadmemh leaves memory unchanged");
     let warned = sim.warned_system_task_names();
-    for name in [
-        "$sreadmemh",
-        "$countdrivers",
-        "$key",
-        "$log",
-        "$list",
-        "$getpattern",
-    ] {
+    for name in ["$sreadmemh", "$key", "$log", "$getpattern"] {
         assert!(
             warned.contains(&name.to_string()),
             "missing stub warning for {}: {:?}",
             name,
+            warned
+        );
+    }
+    for implemented in ["$countdrivers", "$list"] {
+        assert!(
+            !warned.contains(&implemented.to_string()),
+            "implemented task {} should no longer warn as stub: {:?}",
+            implemented,
             warned
         );
     }

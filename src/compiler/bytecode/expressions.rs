@@ -1784,6 +1784,29 @@ impl<'a> BytecodeCompiler<'a> {
                         return None;
                     }
                 }
+                // §6.16, §6.16.3, §7.4 (#1827): a character select `sa[i][j]`
+                // on an element of an array/collection of strings reads byte `j`
+                // (0 out of range, signed `byte`), not bit `j`.
+                if let Some(exact) = self.string_array_elem_select_base(expr) {
+                    if exact {
+                        let src = self.compile_expr(expr, 0)?;
+                        let idx = self.compile_expr(index, 32)?;
+                        let dest = self.alloc_reg();
+                        self.emit(Insn::StrOp(
+                            dest,
+                            StrOpKind::GetC,
+                            Box::new(vec![src, idx]),
+                        ));
+                        return Some(dest);
+                    }
+                    if let Some(dest) =
+                        self.emit_expr_fallback(whole, ctx_width, "string_array_elem_index")
+                    {
+                        return Some(dest);
+                    }
+                    self.bail("string_array_elem_index");
+                    return None;
+                }
                 // §6.16, §6.16.3 (#1829): character select on a scalar
                 // `string` class property (`o.s[i]`, `this.s[i]`, `s[i]`) in a
                 // compiled class method emits `StrOpKind::GetC` (8-bit byte).

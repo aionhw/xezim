@@ -13,6 +13,8 @@
 
 #[path = "misc/always_timing_lint_forms.rs"]
 mod always_timing_lint_forms;
+#[path = "misc/batch20_standalone_fixes.rs"]
+mod batch20_standalone_fixes;
 #[path = "misc/stop_batch_exit_and_message.rs"]
 mod stop_batch_exit_and_message;
 #[path = "misc/cache_scope_regressions.rs"]

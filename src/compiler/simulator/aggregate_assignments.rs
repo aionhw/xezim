@@ -624,6 +624,15 @@ impl Simulator {
                 if self.assign_whole_struct_item(target, &su, e) {
                     return;
                 }
+                // §7.2, §10.9.2, §13.4.1 (#1823): a call returning an unpacked
+                // struct, `q.pop_front()`/`q.pop_back()`, a conditional of
+                // struct operands, or a class struct property / collection
+                // element is evaluated ONCE as a whole struct value and split
+                // across `target`'s leaves instead of entering the per-leaf
+                // `default:` spread.
+                if self.assign_struct_value_item(target, dt, &su, e) {
+                    return;
+                }
                 let synthetic = [AssignmentPatternItem::Default(e.clone())];
                 self.assign_pattern_into_struct(target, &su, &synthetic);
                 return;
@@ -637,6 +646,197 @@ impl Simulator {
             self.set_signal_value_by_name(target, value);
         } else {
             self.write_pattern_leaf(target, value);
+        }
+    }
+
+    /// §7.2, §10.9.2, §13.4.1 (#1823): assign a whole unpacked-struct item
+    /// that is a call, `pop_front()`/`pop_back()`, conditional, or class
+    /// property/collection element into `target` without re-evaluating per leaf.
+    fn assign_struct_value_item(
+        &mut self,
+        target: &str,
+        dt: &DataType,
+        su: &crate::ast::types::StructUnionType,
+        e: &Expression,
+    ) -> bool {
+        let e = Self::unparen(e);
+        match &e.kind {
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                if !self.expr_is_struct_pattern_item(then_expr, su)
+                    && !self.expr_is_struct_pattern_item(else_expr, su)
+                {
+                    return false;
+                }
+                let capture = self.pattern_nba_leaves.take();
+                let cv = self.eval_expr(condition);
+                self.pattern_nba_leaves = capture;
+                if cv.has_xz() {
+                    if let Some(merged) = self.selected_aggregate_rhs(None, e) {
+                        self.assign_pattern_or_leaf(target, dt, &merged);
+                        return true;
+                    }
+                    return false;
+                }
+                let chosen = if cv.is_nonzero() == Some(true) {
+                    then_expr
+                } else {
+                    else_expr
+                };
+                self.assign_pattern_or_leaf(target, dt, chosen);
+                true
+            }
+            ExprKind::Call { func, args } => {
+                // Case 1: `q.pop_front()` / `q.pop_back()` on a struct queue.
+                if args.is_empty() {
+                    let pop_pair: Option<(Expression, &str)> = match &func.kind {
+                        ExprKind::MemberAccess { expr: qexpr, member }
+                            if matches!(member.name.as_str(), "pop_front" | "pop_back") =>
+                        {
+                            Some(((**qexpr).clone(), member.name.as_str()))
+                        }
+                        ExprKind::Ident(h)
+                            if h.path.len() >= 2
+                                && matches!(
+                                    h.path.last().map(|s| s.name.name.as_str()),
+                                    Some("pop_front" | "pop_back")
+                                ) =>
+                        {
+                            let m = h.path.last().unwrap().name.name.as_str();
+                            Some((Self::hier_receiver_expr(h, func.span), m))
+                        }
+                        _ => None,
+                    };
+                    if let Some((qexpr, method)) = pop_pair {
+                        let qn = self.expr_assoc_name(&qexpr).or_else(|| {
+                            if let ExprKind::Ident(qh) = &qexpr.kind {
+                                let nm = self.resolve_hier_name(qh).into_owned();
+                                Some(self.instance_assoc_member(&nm).unwrap_or(nm))
+                            } else {
+                                self.flat_member_name(&qexpr)
+                            }
+                        });
+                        if let Some(qn) = qn
+                            && self.has_dynamic_array(&qn)
+                            && self.queue_elem_struct(&qn).is_some()
+                        {
+                            let capture = self.pattern_nba_leaves.take();
+                            let n = self.get_queue_size(&qn);
+                            let vals: Vec<(String, Option<Value>)> = if n > 0 {
+                                let idx = if method == "pop_front" { 0 } else { n - 1 };
+                                let elem_src = format!("{qn}[{idx}]");
+                                let mut leaves = Vec::new();
+                                self.unpacked_struct_leaves(target, e, su, 0, &mut leaves);
+                                let v: Vec<_> = leaves
+                                    .into_iter()
+                                    .map(|(k, _, _, _)| {
+                                        let sv = self.get_signal_value_by_name(&format!(
+                                            "{elem_src}{}",
+                                            &k[target.len()..]
+                                        ));
+                                        (k, sv)
+                                    })
+                                    .collect();
+                                // Copy dynamic struct members before pop removes them.
+                                for (sfx, kind, mdt, sk) in self.struct_coll_members(su) {
+                                    let d = format!("{target}.{sfx}");
+                                    if !self.ensure_struct_member_coll(&d) {
+                                        self.register_struct_member_coll_as(&d, kind, &mdt, sk);
+                                    }
+                                    self.clear_coll(&d, kind);
+                                    self.copy_coll(&d, &format!("{elem_src}.{sfx}"), kind);
+                                }
+                                v
+                            } else {
+                                Vec::new()
+                            };
+                            let _ = self.eval_call(func, args);
+                            self.pattern_nba_leaves = capture;
+                            for (k, v) in vals {
+                                if let Some(v) = v {
+                                    self.write_pattern_leaf(&k, v);
+                                }
+                            }
+                            return true;
+                        }
+                    }
+                }
+                // Case 2: call returning an unpacked struct (free function,
+                // method call, static method `C::make()`).
+                let returns_unpacked = self
+                    .call_return_type(func)
+                    .or_else(|| self.call_return_datatype(e))
+                    .is_some_and(|rdt| self.unpacked_struct_of(&rdt).is_some());
+                if !returns_unpacked {
+                    return false;
+                }
+                let capture = self.pattern_nba_leaves.take();
+                let packed = self.eval_expr(e);
+                let leaves = self.split_packed_struct(target, su, &packed);
+                self.pattern_nba_leaves = capture;
+                for (k, v) in leaves {
+                    self.write_pattern_leaf(&k, v);
+                }
+                self.copy_ret_struct_colls(target, su);
+                true
+            }
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {
+                if self.no_class_objects() {
+                    return false;
+                }
+                let capture = self.pattern_nba_leaves.take();
+                let packed = self.try_read_whole_struct_class_prop(e).or_else(|| {
+                    let path = self.class_struct_element_path(e)?;
+                    let coll = path.split('[').next()?;
+                    self.queue_elem_struct(coll)?;
+                    Some(self.pack_struct_elem_ref(e, su))
+                });
+                let Some(packed) = packed else {
+                    self.pattern_nba_leaves = capture;
+                    return false;
+                };
+                let leaves = self.split_packed_struct(target, su, &packed);
+                self.pattern_nba_leaves = capture;
+                for (k, v) in leaves {
+                    self.write_pattern_leaf(&k, v);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_is_struct_pattern_item(
+        &mut self,
+        e: &Expression,
+        su: &crate::ast::types::StructUnionType,
+    ) -> bool {
+        let e = Self::unparen(e);
+        match &e.kind {
+            ExprKind::AssignmentPattern(_) => true,
+            ExprKind::Call { func, .. } => self
+                .call_return_type(func)
+                .or_else(|| self.call_return_datatype(e))
+                .is_some_and(|rdt| self.unpacked_struct_of(&rdt).is_some()),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.expr_is_struct_pattern_item(then_expr, su)
+                    || self.expr_is_struct_pattern_item(else_expr, su)
+            }
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {
+                self.flat_member_name(e)
+                    .is_some_and(|f| self.struct_storage_exists(&f, su))
+                    || (!self.no_class_objects()
+                        && (self.class_prop_receiver(e).is_some()
+                            || self.class_struct_element_path(e).is_some()))
+            }
+            _ => false,
         }
     }
 
@@ -1357,7 +1557,39 @@ impl Simulator {
         {
             return true;
         }
+        // §7.2, §10.9.1 (#1818): assignment pattern written directly to a
+        // fixed-array member of an unpacked struct held by a class property
+        // (`b.vals = '{1, 2, 3}`, `k.bs[1].vals = '{...}`).
+        if let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind
+            && !items.is_empty()
+            && !self.no_class_objects()
+            && trailing_member
+                .is_some_and(|m| self.class_member_names().struct_members.contains(m))
+            && let Some((elem_dt, lists)) = self.class_struct_array_member(lvalue)
+        {
+            self.assign_class_member_elems(stmt, lvalue, &elem_dt, &lists, rvalue);
+            return true;
+        }
         false
+    }
+
+    /// §7.2, §10.9.1 (#1818): when `lvalue` names a fixed unpacked-array
+    /// member of a member-wise unpacked struct reached through a class
+    /// property (`this`, bare property, or handle), return its element type
+    /// and per-dimension index lists.
+    fn class_struct_array_member(&self, lvalue: &Expression) -> Option<(DataType, Vec<Vec<i64>>)> {
+        let (decl_dt, _, udims, is_struct_member, unpacked_chain, via_class) =
+            self.struct_member_chain_decl(lvalue)?;
+        if !is_struct_member
+            || !unpacked_chain
+            || !via_class
+            || udims.is_empty()
+            || Self::coll_kind_of(&udims).is_some()
+        {
+            return None;
+        }
+        let lists = self.member_dim_indices(&udims)?;
+        Some((decl_dt, lists))
     }
 
     /// `aa[k].q = rhs`, `q[i].d = rhs`: a whole assignment to a dynamic member

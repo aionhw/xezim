@@ -4558,6 +4558,18 @@ impl Simulator {
                             return Value::from_u64(n * ew as u64, 32);
                         }
                     }
+                    // §20.6.2, §20.7 (#1805): `$bits` of an unpacked-array
+                    // member of a struct element in a class array or static
+                    // struct property (`$bits(h.ia[1].tail)`, `$bits(C::one.tail)`).
+                    if let Some((elem_dt, udims)) = self.operand_decl_walk(arg)
+                        && !udims.is_empty()
+                    {
+                        let ew = self.struct_or_type_bits(&elem_dt);
+                        if ew > 0 {
+                            let n: u64 = udims.iter().map(|&(l, r)| l.abs_diff(r) + 1).product();
+                            return Value::from_u64(ew * n, 32);
+                        }
+                    }
                     Value::from_u64(self.eval_expr(arg).width as u64, 32)
                 } else {
                     Value::zero(32)
@@ -5891,17 +5903,11 @@ impl Simulator {
                 }
                 Value::zero(32)
             }
-            // §20.14 `$countdrivers(net, …)` — driver counting is not
-            // modeled (xezim resolves multiple drivers at settle time
-            // without retaining per-driver identity). Returns 0 ("no
-            // contention") and warns once.
-            "$countdrivers" => {
-                self.warn_system_task_once(
-                    "$countdrivers",
-                    "Warning: $countdrivers is not modeled — returning 0",
-                );
-                Value::zero(1)
-            }
+            // §20.14 (#1839): `$countdrivers(net, …)` inspects the net's
+            // resolved drivers (continuous assigns + `$__wres*` trees +
+            // retained `comb_writer_counts`), populates optional output args,
+            // and returns 1 when more than one active 0/1/x driver exists.
+            "$countdrivers" => self.eval_countdrivers(args),
             // §20.15 `$q_full(q_id, status)`: system FUNCTION returning 0/1
             // and writing the status code to its second argument.
             "$q_full" => {
@@ -6224,7 +6230,10 @@ impl Simulator {
                 return 1;
             }
         }
-        if let Some(q) = self.query_operand_decl_dims(arg) {
+        if let Some(q) = self
+            .query_operand_decl_dims(arg)
+            .or_else(|| self.query_elem_member_decl_dims(arg))
+        {
             return if unpacked_only {
                 q.unpacked as i64
             } else {
@@ -6502,6 +6511,7 @@ impl Simulator {
             }
             if let Some(q) = self
                 .query_operand_decl_dims(arg)
+                .or_else(|| self.query_elem_member_decl_dims(arg))
                 .filter(|q| q.unpacked >= n_unpacked && (!q.dims.is_empty() || q.whole.is_some()))
             {
                 return Self::type_query_value(sn, &q, dim);
@@ -6596,6 +6606,7 @@ impl Simulator {
         }
         if let Some(q) = self
             .query_operand_decl_dims(arg)
+            .or_else(|| self.query_elem_member_decl_dims(arg))
             .filter(|q| !q.dims.is_empty() || q.whole.is_some())
         {
             return Self::type_query_value(sn, &q, dim);

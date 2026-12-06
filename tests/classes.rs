@@ -13,6 +13,8 @@
 
 #[path = "classes/array_equality_class.rs"]
 mod array_equality_class;
+#[path = "classes/batch20_struct_fixes.rs"]
+mod batch20_struct_fixes;
 #[path = "classes/class_struct_percent_p.rs"]
 mod class_struct_percent_p;
 #[path = "classes/solve_before_modulo_distribution.rs"]

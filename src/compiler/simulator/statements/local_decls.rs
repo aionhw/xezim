@@ -47,13 +47,7 @@ impl Simulator {
                 Value::from_f64(raw.to_f64())
             };
         }
-        if matches!(
-            self.resolve_dt_ref(data_type),
-            crate::ast::types::DataType::Simple {
-                kind: crate::ast::types::SimpleType::String,
-                ..
-            }
-        ) {
+        if self.dt_is_string(data_type) {
             return raw;
         }
         let mut v = if raw.is_real {
@@ -66,6 +60,27 @@ impl Simulator {
         }
         v.is_signed = signed;
         v
+    }
+
+    fn typedef_string_decl_type(&self, dt: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return None;
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() {
+            return None;
+        }
+        if !self.dt_is_string(dt) {
+            return None;
+        }
+        Some(DataType::Simple {
+            kind: crate::ast::types::SimpleType::String,
+            span: crate::ast::Span::dummy(),
+        })
     }
 
     fn resolve_var_decl_shape<'a>(
@@ -90,9 +105,15 @@ impl Simulator {
         // So is a struct whose members name a type parameter (`typedef
         // struct packed { T inner; logic [3:0] tag; } wrap_t;`) with the
         // members bound: `w.inner` had no width in its layout.
+        let ctx_bound = if tp_concrete.is_none() {
+            self.scope_args_bound_in_ctx(data_type)
+        } else {
+            None
+        };
+        let eff_for_spec: &DataType = ctx_bound.as_ref().unwrap_or(data_type);
         let spec_res = if tp_concrete.is_none() {
             super::elaborate::resolve_specialized_class_data_type(
-                data_type,
+                eff_for_spec,
                 &self.module.parameters,
                 &self.module,
             )
@@ -102,9 +123,9 @@ impl Simulator {
         let bound_typedef = match tp_concrete.as_deref() {
             Some(c) => self.bound_typedef_dt(c),
             None => self
-                .struct_with_bound_members(data_type)
-                .or_else(|| self.scope_args_bound_in_ctx(data_type))
-                .or_else(|| spec_res.as_ref().map(|r| r.data_type.clone())),
+                .struct_with_bound_members(eff_for_spec)
+                .or_else(|| spec_res.as_ref().map(|r| r.data_type.clone()))
+                .or(ctx_bound),
         }
         .or_else(|| {
             // §7.2.1, §8.25: a packed struct named through a specialization
@@ -114,8 +135,14 @@ impl Simulator {
             self.design_specialized_decl_type(data_type)
         });
         let resolved_dt: std::borrow::Cow<'a, DataType> = match bound_typedef {
-            Some(dt) => std::borrow::Cow::Owned(dt),
-            None => std::borrow::Cow::Borrowed(data_type),
+            Some(dt) => match self.typedef_string_decl_type(&dt) {
+                Some(sdt) => std::borrow::Cow::Owned(sdt),
+                None => std::borrow::Cow::Owned(dt),
+            },
+            None => match self.typedef_string_decl_type(data_type) {
+                Some(sdt) => std::borrow::Cow::Owned(sdt),
+                None => std::borrow::Cow::Borrowed(data_type),
+            },
         };
         let data_type: &DataType = resolved_dt.as_ref();
         let tp_width = tp_concrete
@@ -747,14 +774,16 @@ impl Simulator {
                 self.claim_local_meta(&d.name.name, stmt);
             }
         }
+        let ctx_bound_udims = self.scope_args_bound_in_ctx(data_type);
         let spec_udims: Vec<crate::ast::types::UnpackedDimension> =
             super::elaborate::resolve_specialized_class_data_type(
-                data_type,
+                ctx_bound_udims.as_ref().unwrap_or(data_type),
                 &self.module.parameters,
                 &self.module,
             )
             .map(|r| r.unpacked_dims)
             .unwrap_or_default();
+        let orig_data_type = data_type;
         let (resolved_dt, shape) = self.resolve_var_decl_shape(data_type);
         let data_type: &DataType = resolved_dt.as_ref();
         let VarDeclShape {
@@ -783,10 +812,16 @@ impl Simulator {
         let explicit_static = matches!(lifetime, Some(crate::ast::types::Lifetime::Static));
         let in_class_method = matches!(self.class_context_stack.last(), Some(Some(_)));
         // §6.18/§6.20.3: resolve typedef'd / type-param unpacked dims once per decl.
+        let typedef_dims_dt = if matches!(data_type, crate::ast::types::DataType::TypeReference { .. })
+        {
+            data_type
+        } else {
+            orig_data_type
+        };
         let typedef_dims: Vec<crate::ast::types::UnpackedDimension> = if !spec_udims.is_empty() {
             spec_udims
         } else if !plain_class {
-            if let crate::ast::types::DataType::TypeReference { name, .. } = data_type {
+            if let crate::ast::types::DataType::TypeReference { name, .. } = typedef_dims_dt {
                 let tn = &name.name.name;
                 let concrete = self
                     .resolve_type_param_binding(tn)

@@ -637,12 +637,101 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return None;
         }
-        let set = self.string_signals?;
+        let Some(set) = self.string_signals else {
+            let sig_id = self.lookup_signal_id(hier)?;
+            if self.signal_widths.get(sig_id).copied() == Some(1024) {
+                return Some(false);
+            }
+            return None;
+        };
         let (sig_id, exact) = self.resolve_string_signal_id(hier)?;
         if self.signal_widths.get(sig_id).copied() != Some(1024) {
             return None;
         }
         if exact {
+            return Some(true);
+        }
+        if hier
+            .path
+            .last()
+            .is_some_and(|s| set.contains(s.name.name.as_str()))
+        {
+            return Some(false);
+        }
+        None
+    }
+
+    /// §6.16, §6.16.3, §7.4 (#1827): classify `base` in `base[index]` when
+    /// `base` is an indexed element of an unpacked array/collection of strings
+    /// (1 or 2 `Index` levels over an `Ident`):
+    /// - `Some(true)`: known string-array element (safe to emit `StrOpKind::GetC`).
+    /// - `Some(false)`: ambiguous (bare-segment match or missing string registry;
+    ///   fall back to the interpreter for this select).
+    /// - `None`: not a string-array element.
+    pub(super) fn string_array_elem_select_base(&self, base: &Expression) -> Option<bool> {
+        let mut root = base;
+        let mut depth = 0usize;
+        while let ExprKind::Index { expr: inner, .. } = &root.kind {
+            root = inner;
+            depth += 1;
+            if depth > 2 {
+                return None;
+            }
+        }
+        if depth == 0 {
+            return None;
+        }
+        let ExprKind::Ident(hier) = &root.kind else {
+            return None;
+        };
+        if !hier.path.iter().all(|s| s.selects.is_empty()) {
+            return None;
+        }
+        if depth == 1 && hier.path.len() == 1 {
+            let nm = hier.path[0].name.name.as_str();
+            if let Some(bank) = self.local_array_regs.get(nm) {
+                return matches!(bank.element, Some(LocalKind::Str)).then_some(true);
+            }
+            if self.local_coll_names.contains(nm) {
+                return self.local_coll_strings.contains(nm).then_some(true);
+            }
+            if self.local_var_regs.contains_key(nm)
+                || (self.method_mode && self.bare_member_names.contains(nm))
+            {
+                return None;
+            }
+        }
+        if self.is_assoc_target(hier) || self.packed_elem_width_of(hier).is_some() {
+            return None;
+        }
+        let (key, elem_w) = if depth == 1 {
+            if self.arrays_2d_entry(hier).is_some() {
+                return None;
+            }
+            let key = self.lookup_array_name(hier)?;
+            if self.is_dynamic_collection(&key) {
+                return None;
+            }
+            let elem_w = self
+                .array_first_id
+                .and_then(|m| m.get(key.as_str()))
+                .and_then(|&(first, _, _)| self.signal_widths.get(first).copied())
+                .or_else(|| self.arrays.get(&key).map(|&(_, _, w)| w))?;
+            (key, elem_w)
+        } else {
+            let (key, (_, _, elem_w)) = self.arrays_2d_entry(hier)?;
+            if self.is_dynamic_collection(&key) {
+                return None;
+            }
+            (key, elem_w)
+        };
+        if elem_w != 1024 {
+            return None;
+        }
+        let Some(set) = self.string_signals else {
+            return Some(false);
+        };
+        if set.contains(key.as_str()) {
             return Some(true);
         }
         if hier

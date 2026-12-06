@@ -564,26 +564,9 @@ impl Simulator {
                 let prev = self.frame_get(&key).cloned();
                 let is_sr = self.name_is_shortreal(&key);
                 let fitted = match prev.as_ref() {
-                    Some(p) if p.is_real => {
-                        if is_sr {
-                            Value::from_f64(val.to_f64() as f32 as f64)
-                        } else if !val.is_real {
-                            Value::from_f64(val.to_f64())
-                        } else {
-                            val.clone()
-                        }
-                    }
-                    // §6.16: a `string` member keeps a longer text whole.
-                    Some(p) if !p.is_real && !val.is_real && p.width > 0 => {
-                        let mut r = self.fit_member_cell(&key, p.width, val);
-                        if r.has_xz() && self.name_is_two_state(&key) {
-                            r = r.to_two_state();
-                        }
-                        r
-                    }
-                    Some(p) if !p.is_real && val.is_real => Self::real_into_slot(p, val.to_f64()),
-                    _ if is_sr => Value::from_f64(val.to_f64() as f32 as f64),
-                    _ => val.clone(),
+                    Some(p) => self.fit_frame_leaf(&key, p, val),
+                    None if is_sr => Value::from_f64(val.to_f64() as f32 as f64),
+                    None => val.clone(),
                 };
                 let changed = prev.as_ref() != Some(&fitted);
                 // §13.5.2: a leaf of a `ref` struct formal aliased to the
@@ -719,36 +702,50 @@ impl Simulator {
                                 self.string_signals.contains(&s.name.name)
                                     || self.p_local_is_string(&s.name.name)
                             });
-                            let prev_is_real = self.local_stack[last_idx]
-                                .get(&joined)
-                                .is_some_and(|p| p.is_real);
-                            let fitted = if prev_is_real && !is_str {
-                                if self.name_is_shortreal(&joined) {
-                                    Value::from_f64(val.to_f64() as f32 as f64)
-                                } else if !val.is_real {
-                                    Value::from_f64(val.to_f64())
-                                } else {
-                                    val.clone()
-                                }
-                            } else if !val.is_real && !is_str {
-                                if let Some(target_w) = self.width_get(&joined) {
-                                    if val.width != target_w || val.is_fill {
-                                        self.fit_member_cell(&joined, target_w, val)
+                            // §6.11.3, §10.7 (#1819): a subroutine-local struct,
+                            // formal, or return variable leaf carries a `<base>.`
+                            // marker in the frame; take width & signedness from
+                            // the leaf's typed slot value.
+                            let has_struct_marker = self.any_struct_formal_markers && !is_str && {
+                                let marker = format!("{}.", hier.path[0].name.name);
+                                self.local_stack[last_idx].contains_key(marker.as_str())
+                            };
+                            let fitted = if has_struct_marker
+                                && let Some(p) = self.local_stack[last_idx].get(&joined)
+                            {
+                                self.fit_frame_leaf(&joined, p, val)
+                            } else {
+                                let prev_is_real = self.local_stack[last_idx]
+                                    .get(&joined)
+                                    .is_some_and(|p| p.is_real);
+                                if prev_is_real && !is_str {
+                                    if self.name_is_shortreal(&joined) {
+                                        Value::from_f64(val.to_f64() as f32 as f64)
+                                    } else if !val.is_real {
+                                        Value::from_f64(val.to_f64())
                                     } else {
                                         val.clone()
                                     }
+                                } else if !val.is_real && !is_str {
+                                    if let Some(target_w) = self.width_get(&joined) {
+                                        if val.width != target_w || val.is_fill {
+                                            self.fit_member_cell(&joined, target_w, val)
+                                        } else {
+                                            val.clone()
+                                        }
+                                    } else {
+                                        val.clone()
+                                    }
+                                } else if val.is_real
+                                    && !is_str
+                                    && let Some(p) = self.local_stack[last_idx].get(&joined)
+                                    && !p.is_real
+                                {
+                                    // §6.12.2: a real into an integral leaf rounds.
+                                    Self::real_into_slot(p, val.to_f64())
                                 } else {
                                     val.clone()
                                 }
-                            } else if val.is_real
-                                && !is_str
-                                && let Some(p) = self.local_stack[last_idx].get(&joined)
-                                && !p.is_real
-                            {
-                                // §6.12.2: a real into an integral leaf rounds.
-                                Self::real_into_slot(p, val.to_f64())
-                            } else {
-                                val.clone()
                             };
                             self.local_stack[last_idx].insert(joined, fitted);
                             return true;
@@ -2829,6 +2826,7 @@ impl Simulator {
                                     }
                                     _ => val.clone(),
                                 };
+                                let fitted = self.fit_coll_elem_leaf(&flat_s, fitted);
                                 let changed = prev.as_ref() != Some(&fitted);
                                 self.set_signal_value_by_name(&flat_s, fitted);
                                 if self.has_any_assoc_arrays() && flat_s.contains("].") {
@@ -2855,7 +2853,17 @@ impl Simulator {
                         let is_shortreal = self.name_is_shortreal(flat.as_str());
                         let last_idx = self.local_stack.len() - 1;
                         if self.local_stack[last_idx].contains_key(flat.as_str()) {
-                            let fitted = if is_shortreal {
+                            let has_struct_marker = self.any_struct_formal_markers
+                                && !self.member_cell_is_string(flat.as_str())
+                                && flat.split_once('.').is_some_and(|(root, _)| {
+                                    let marker = format!("{root}.");
+                                    self.local_stack[last_idx].contains_key(marker.as_str())
+                                });
+                            let fitted = if has_struct_marker
+                                && let Some(p) = self.local_stack[last_idx].get(flat.as_str())
+                            {
+                                self.fit_frame_leaf(flat.as_str(), p, val)
+                            } else if is_shortreal {
                                 Value::from_f64(val.to_f64() as f32 as f64)
                             } else if !val.is_real {
                                 if let Some(target_w) = self.width_get(flat.as_str()) {
@@ -3122,7 +3130,7 @@ impl Simulator {
                 if let Some(flat) = self.flat_member_name(lhs) {
                     if flat.contains('.') && self.sig_contains_key(flat.as_str()) {
                         let prev = self.sig_get(flat.as_str()).cloned();
-                        let fitted = match prev.as_ref() {
+                        let mut fitted = match prev.as_ref() {
                             Some(p) if p.is_real => {
                                 if self.name_is_shortreal(&flat) {
                                     Value::from_f64(val.to_f64() as f32 as f64)
@@ -3132,13 +3140,22 @@ impl Simulator {
                                     Value::from_f64(val.to_f64())
                                 }
                             }
-                            Some(p) if !p.is_real && !val.is_real => val.resize_for_assign(p.width),
+                            Some(p) if !p.is_real && !val.is_real => {
+                                let mut r = self.fit_member_cell(&flat, p.width, val);
+                                if r.has_xz() && self.name_is_two_state(&flat) {
+                                    r = r.to_two_state();
+                                }
+                                r
+                            }
                             // §6.12.2: a real into an integral leaf rounds.
                             Some(p) if !p.is_real && val.is_real => {
                                 Self::real_into_slot(p, val.to_f64())
                             }
                             _ => val.clone(),
                         };
+                        if let Some(signed) = self.local_struct_leaf_signed(&flat, &fitted) {
+                            fitted.is_signed = signed;
+                        }
                         let changed = prev.as_ref() != Some(&fitted);
                         self.sig_insert(flat, fitted);
                         return changed;

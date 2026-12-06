@@ -730,18 +730,29 @@ impl Simulator {
         // §13.4 / §6.21: a non-string formal shadows any string flag its name
         // carries from another scope for the duration of this frame, the way
         // a non-string local declaration does.
-        for port in fd.ports.iter() {
-            if !Self::is_string_data_type(&port.data_type) {
+        let mut formal_string_mask: u64 = 0;
+        for (i, port) in fd.ports.iter().enumerate() {
+            let is_str = self.dt_is_string(&port.data_type);
+            if is_str && i < 64 {
+                formal_string_mask |= 1u64 << i;
+            }
+            if !is_str {
                 self.forget_string_flag(&port.name.name);
             }
         }
-        if Self::is_string_data_type(&fd.return_type) {
+        let ret_is_string = self.dt_is_string(&fd.return_type);
+        if ret_is_string {
             if class_metadata!(self.string_signals, insert(ret_name.clone())) {
                 frame_string_signals.push(ret_name.clone());
             }
         }
-        for port in fd.ports.iter() {
-            if Self::is_string_data_type(&port.data_type) {
+        for (i, port) in fd.ports.iter().enumerate() {
+            let is_str = if i < 64 {
+                (formal_string_mask & (1u64 << i)) != 0
+            } else {
+                self.dt_is_string(&port.data_type)
+            };
+            if is_str {
                 if class_metadata!(self.string_signals, insert(port.name.name.clone())) {
                     frame_string_signals.push(port.name.name.clone());
                 }
@@ -1028,7 +1039,7 @@ impl Simulator {
         }
         if !result.is_real
             && !unpacked_struct_ret
-            && !Self::is_string_data_type(&fd.return_type)
+            && !ret_is_string
             && !self.is_event_data_type(&fd.return_type)
             && !matches!(
                 fd.return_type,
@@ -1906,7 +1917,7 @@ impl Simulator {
                 // global `string_signals` set, where a later task's same-named
                 // enum formal read as text (`256 >= 16` compared false). Take
                 // just that flag back when the activation ends.
-                if Self::is_string_data_type(dt)
+                if self.dt_is_string(dt)
                     && !self.string_signals.contains(name)
                     && let Some(top) = self.decl_shadow_log.last_mut()
                     && !top.fresh_strings.iter().any(|n| n == name)

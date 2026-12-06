@@ -1097,6 +1097,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Index { expr: base, .. }
                 if self.string_local_reg(base).is_some()
                     || self.module_string_select_base(base).is_some()
+                    || self.string_array_elem_select_base(base).is_some()
                     || self.string_member_select_base(base)
                     || self.member_string_coll_elem_base(base) =>
             {

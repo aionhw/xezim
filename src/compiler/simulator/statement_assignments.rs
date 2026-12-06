@@ -3637,10 +3637,22 @@ impl Simulator {
                 //    — writing the bare name lost `component::m_name =
                 //    {m_parent.get_full_name(), ".", get_name()}`, leaving
                 //    every non-top component's get_full_name() empty.
-                if let Some(slot) = self
-                    .local_stack
-                    .last_mut()
-                    .and_then(|f| f.get_mut(&*lname))
+                // §13.5.2 (#1825): an aliased `ref` formal (bound to caller
+                // storage in `ref_alias_stack`) must write through to the
+                // caller via `assign_value` -> `ref_alias_write`, not take the
+                // frame-slot shortcut (whose copy is not copied back on exit).
+                let is_ref_aliased = lh.root.is_none()
+                    && lh.path.len() == 1
+                    && lh.path[0].selects.is_empty()
+                    && self
+                        .ref_alias_stack
+                        .last()
+                        .is_some_and(|m| m.contains_key(lh.path[0].name.name.as_str()));
+                if !is_ref_aliased
+                    && let Some(slot) = self
+                        .local_stack
+                        .last_mut()
+                        .and_then(|f| f.get_mut(&*lname))
                 {
                     *slot = sval;
                     // §13.4.2: this direct frame write still updates the

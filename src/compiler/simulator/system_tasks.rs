@@ -4,6 +4,13 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Resolved declared-type node for the `#1830` string-select chain walker.
+enum StringChainTy {
+    String,
+    Class(String),
+    Struct(crate::ast::types::StructUnionType),
+}
+
 impl Simulator {
     pub(super) fn exec_expr_stmt(&mut self, expr: &Expression) {
         match &expr.kind {
@@ -1132,16 +1139,17 @@ impl Simulator {
                     "Warning: $getpattern ignored — pattern loading is not supported",
                 );
             }
-            // §20.14 $countdrivers in statement position (function form lives
-            // in the expression dispatcher; both warn once and yield 0).
+            // §20.14 (#1839) `$countdrivers` in statement position populates
+            // its optional output arguments identically to the function form.
             "$countdrivers" => {
-                self.warn_system_task_once(
-                    name,
-                    "Warning: $countdrivers is not modeled — returning 0",
-                );
+                let _ = self.eval_countdrivers(args);
             }
-            "$key" | "$nokey" | "$log" | "$nolog" | "$input" | "$scope" | "$showscopes"
-            | "$showvars" | "$list" => {
+            // §21.2 / IEEE 1364 §17.5 (#1839): scope & variable inspection tasks.
+            "$scope" => self.exec_scope_task(args),
+            "$showscopes" => self.exec_showscopes_task(args),
+            "$showvars" => self.exec_showvars_task(args),
+            "$list" => self.exec_list_task(args),
+            "$key" | "$nokey" | "$log" | "$nolog" | "$input" => {
                 let msg = format!("Warning: {} ignored — interactive task not supported", name);
                 self.warn_system_task_once(name, &msg);
             }
@@ -2272,7 +2280,10 @@ impl Simulator {
             }
             _ => return false,
         };
-        if !self.class_member_names().string_props.contains(leaf) {
+        let is_str_prop = !self.module.classes.is_empty()
+            && self.class_member_names().string_props.contains(leaf);
+        let is_str_member = self.string_member_names.contains_key(leaf);
+        if !is_str_prop && !is_str_member {
             return false;
         }
         let norm = match &expr.kind {
@@ -2282,7 +2293,254 @@ impl Simulator {
             _ => std::borrow::Cow::Borrowed(expr),
         };
         let _ = selects;
-        self.string_char_receiver_is_scalar(&norm)
+        let is_bare_ident =
+            matches!(&norm.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty());
+        // §6.16, §6.16.3, §7.2, §13.4 (#1830): walk the declared-type chain
+        // for struct members, call-rooted chains (`get().n.t`, `mkst().name`,
+        // `Box::mk().n.t`, `get_inner().t`), and indexed struct arrays/queues
+        // (`h.parr[1].name`, `h.q[0].name`, `h.sa[1].names[1]`). A bare
+        // one-segment local/property identifier uses `string_char_receiver_is_scalar`
+        // so renamed local collections (`local_dyn`) are never misclassified.
+        if !is_bare_ident && self.string_chain_scalar(&norm) {
+            return true;
+        }
+        if is_str_prop {
+            return self.string_char_receiver_is_scalar(&norm);
+        }
+        false
+    }
+
+    /// §6.16, §6.16.3, §7.2, §13.4 (#1830): whether `expr` evaluates to a
+    /// scalar `string` reached through a chain of class properties, unpacked
+    /// struct members, unpacked array/collection selects, and/or call return
+    /// types (walking declarations without evaluating any call).
+    fn string_chain_scalar(&mut self, expr: &Expression) -> bool {
+        matches!(self.string_chain_ty(expr), Some((StringChainTy::String, 0)))
+    }
+
+    fn string_chain_ty(&mut self, expr: &Expression) -> Option<(StringChainTy, usize)> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.string_chain_ty(inner),
+            ExprKind::This => {
+                let cls = self
+                    .this_stack
+                    .last()
+                    .copied()
+                    .flatten()
+                    .and_then(|hd| {
+                        self.heap
+                            .get(hd)
+                            .and_then(|c| c.as_ref())
+                            .map(|i| i.class_name.to_string())
+                    })
+                    .or_else(|| self.class_context_stack.last().cloned().flatten())?;
+                Some((StringChainTy::Class(cls), 0))
+            }
+            ExprKind::Index { expr: base, .. } => {
+                let (ty, dims) = self.string_chain_ty(base)?;
+                dims.checked_sub(1).map(|d| (ty, d))
+            }
+            ExprKind::Call { .. } => {
+                let dt = self.call_return_datatype(expr)?;
+                self.chain_ty_of(&dt, 0)
+            }
+            ExprKind::MemberAccess { expr: recv, member } => {
+                let (base_ty, dims) = self.string_chain_ty(recv)?;
+                if dims != 0 {
+                    return None;
+                }
+                self.chain_member(base_ty, &member.name)
+            }
+            ExprKind::Ident(h) => {
+                let first = h.path.first()?;
+                let (mut ty, mut dims) = self.chain_root(&first.name.name)?;
+                dims = dims.checked_sub(first.selects.len())?;
+                for seg in &h.path[1..] {
+                    if dims != 0 {
+                        return None;
+                    }
+                    (ty, dims) = self.chain_member(ty, &seg.name.name)?;
+                    dims = dims.checked_sub(seg.selects.len())?;
+                }
+                Some((ty, dims))
+            }
+            _ => None,
+        }
+    }
+
+    fn chain_ty_of(&self, dt: &DataType, extra_dims: usize) -> Option<(StringChainTy, usize)> {
+        let td_dims = match dt {
+            DataType::TypeReference { name, .. } => self
+                .typedef_unpacked_dims_of(&name.name.name)
+                .map(|d| d.len())
+                .unwrap_or(0),
+            _ => 0,
+        };
+        let dims = extra_dims + td_dims;
+        if self.dt_is_string(dt) {
+            return Some((StringChainTy::String, dims));
+        }
+        if let Some(su) = self.unpacked_struct_of(dt) {
+            return Some((StringChainTy::Struct(su), dims));
+        }
+        if let DataType::TypeReference { name, .. } = self.resolve_dt_ref(dt) {
+            if let Some(cls) = self.class_through_typedefs(&name.name.name) {
+                return Some((StringChainTy::Class(cls), dims));
+            }
+        }
+        None
+    }
+
+    fn chain_root(&self, name: &str) -> Option<(StringChainTy, usize)> {
+        // 1. Class property of the running method's class (unless shadowed by a local).
+        if !self.method_local_shadows(name) {
+            let cls = self
+                .this_stack
+                .last()
+                .copied()
+                .flatten()
+                .and_then(|hd| {
+                    self.heap
+                        .get(hd)
+                        .and_then(|c| c.as_ref())
+                        .map(|i| i.class_name.to_string())
+                })
+                .or_else(|| self.class_context_stack.last().cloned().flatten());
+            if let Some(c) = cls {
+                if let Some(res) = self.class_prop_chain_ty(&c, name) {
+                    return Some(res);
+                }
+            }
+        }
+        // 2. Frame-local class handle (formal/local) or live handle in local_stack.
+        if let Some(cls) = self.local_class_type_of(name) {
+            let dims = self.unpacked_dims_of(name);
+            return Some((StringChainTy::Class(cls), dims));
+        }
+        if let Some(hd) = self.peek_local_handle(name).filter(|&h| h != 0) {
+            if let Some(inst) = self.heap.get(hd).and_then(|c| c.as_ref()) {
+                return Some((StringChainTy::Class(inst.class_name.to_string()), 0));
+            }
+        }
+        // 3. Module / scoped / local variable declared type (respecting
+        //    per-call `local_dyn` renames for local/formal collections).
+        let dyn_key = self.dyn_name_lookup(name);
+        let scoped = self.hint_scoped(name);
+        let store_name = dyn_key
+            .or_else(|| {
+                scoped
+                    .as_deref()
+                    .filter(|s| self.module.var_decl_types.contains_key(*s))
+            })
+            .unwrap_or(name);
+        let dt_opt = self
+            .module
+            .var_decl_types
+            .get(store_name)
+            .or_else(|| self.module.var_decl_types.get(name));
+        if let Some(dt) = dt_opt {
+            let dims = if self.has_queue_var(store_name)
+                || self.has_dynamic_array(store_name)
+                || self.has_assoc_entry(store_name)
+            {
+                1
+            } else {
+                self.unpacked_dims_of(store_name)
+            };
+            if let Some(res) = self.chain_ty_of(dt, dims) {
+                return Some(res);
+            }
+        }
+        // 4. Live class handle in module signals (e.g. class handle var).
+        if let Some(v) = self.get_signal_value_by_name(store_name) {
+            if let Some(hd) = v.to_u64().map(|h| h as usize).filter(|&h| h != 0) {
+                if let Some(inst) = self.heap.get(hd).and_then(|c| c.as_ref()) {
+                    return Some((StringChainTy::Class(inst.class_name.to_string()), 0));
+                }
+            }
+        }
+        // 5. Class name itself (static property `C::prop`).
+        if self.module.classes.contains_key(name) {
+            return Some((StringChainTy::Class(name.to_string()), 0));
+        }
+        None
+    }
+
+    fn chain_member(&self, base: StringChainTy, member: &str) -> Option<(StringChainTy, usize)> {
+        match base {
+            StringChainTy::String => None,
+            StringChainTy::Struct(su) => {
+                let m = su
+                    .members
+                    .iter()
+                    .find(|m| m.declarators.iter().any(|d| d.name.name == member))?;
+                let d = m.declarators.iter().find(|d| d.name.name == member)?;
+                self.chain_ty_of(&m.data_type, d.dimensions.len())
+            }
+            StringChainTy::Class(cls) => self.class_prop_chain_ty(&cls, member),
+        }
+    }
+
+    fn class_prop_chain_ty(&self, cls: &str, prop: &str) -> Option<(StringChainTy, usize)> {
+        let mut cur: Option<&str> = Some(cls);
+        for _ in 0..64 {
+            let c = cur?;
+            let cd = self
+                .module
+                .classes
+                .get(c)
+                .or_else(|| self.module.classes.get(c.split('#').next().unwrap_or(c)))?;
+            let static_coll = cd.static_collections.iter().any(|(n, ..)| n == prop);
+            let static_fixed = cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop);
+            let has_prop = cd.property_types.contains_key(prop)
+                || cd.properties.contains_key(prop)
+                || cd.static_properties.contains(prop)
+                || static_coll
+                || static_fixed;
+            if has_prop {
+                let dims = if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                    d.len() + 1
+                } else if let Some(d) = cd.param_sized_props.get(prop) {
+                    d.len()
+                } else if let Some((d, _)) = cd.array_nd_properties.get(prop) {
+                    d.len()
+                } else if cd.array_properties.contains_key(prop)
+                    || cd.queue_properties.contains_key(prop)
+                    || cd.assoc_properties.contains_key(prop)
+                    || static_coll
+                    || static_fixed
+                {
+                    1
+                } else {
+                    0
+                };
+                if cd.string_properties.contains(prop)
+                    || self.class_prop_typedef_is_string(cd, prop)
+                {
+                    return Some((StringChainTy::String, dims));
+                }
+                if let Some(dt) = cd.property_types.get(prop) {
+                    if let Some(res) = self.chain_ty_of(dt, dims) {
+                        return Some(res);
+                    }
+                }
+                if let Some(sig) = cd.properties.get(prop) {
+                    if let Some(tn) = sig.type_name.as_deref() {
+                        if let Some(c2) = self.class_through_typedefs(tn) {
+                            return Some((StringChainTy::Class(c2), dims));
+                        }
+                        if let Some(dt) = self.module.typedef_types.get(tn) {
+                            if let Some(res) = self.chain_ty_of(dt, dims) {
+                                return Some(res);
+                            }
+                        }
+                    }
+                }
+                return None;
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
     }
 
     pub(super) fn string_char_receiver_is_scalar(&mut self, expr: &Expression) -> bool {
@@ -4158,5 +4416,492 @@ impl Simulator {
                 self.child_finished(pid);
             }
         }
+    }
+
+    /// Check whether any process, task, or function in the design invokes
+    /// `$countdrivers` so `comb_compilation` only retains driver ASTs on demand.
+    pub(super) fn design_uses_countdrivers(&self) -> bool {
+        fn expr_has(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::SystemCall { name, args } => {
+                    name == "$countdrivers" || args.iter().any(expr_has)
+                }
+                ExprKind::Paren(inner)
+                | ExprKind::Unary { operand: inner, .. }
+                | ExprKind::MemberAccess { expr: inner, .. } => expr_has(inner),
+                ExprKind::Index { expr, index } => expr_has(expr) || expr_has(index),
+                ExprKind::RangeSelect {
+                    expr, left, right, ..
+                } => expr_has(expr) || expr_has(left) || expr_has(right),
+                ExprKind::Binary { left, right, .. } => expr_has(left) || expr_has(right),
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => expr_has(condition) || expr_has(then_expr) || expr_has(else_expr),
+                ExprKind::Concatenation(parts) => parts.iter().any(expr_has),
+                ExprKind::Replication { count, exprs } => {
+                    expr_has(count) || exprs.iter().any(expr_has)
+                }
+                ExprKind::Call { func, args } => expr_has(func) || args.iter().any(expr_has),
+                _ => false,
+            }
+        }
+        fn stmt_has(s: &Statement) -> bool {
+            match &s.kind {
+                StatementKind::Expr(e) => expr_has(e),
+                StatementKind::BlockingAssign { lvalue, rvalue, .. }
+                | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
+                    expr_has(lvalue) || expr_has(rvalue)
+                }
+                StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                    stmts.iter().any(stmt_has)
+                }
+                StatementKind::If {
+                    condition,
+                    then_stmt,
+                    else_stmt,
+                    ..
+                } => {
+                    expr_has(condition)
+                        || stmt_has(then_stmt)
+                        || else_stmt.as_deref().is_some_and(stmt_has)
+                }
+                StatementKind::For {
+                    condition,
+                    step,
+                    body,
+                    ..
+                } => {
+                    condition.as_ref().is_some_and(expr_has)
+                        || step.iter().any(expr_has)
+                        || stmt_has(body)
+                }
+                StatementKind::While { condition, body }
+                | StatementKind::DoWhile { condition, body } => {
+                    expr_has(condition) || stmt_has(body)
+                }
+                StatementKind::Repeat { count, body } => expr_has(count) || stmt_has(body),
+                StatementKind::Forever { body } | StatementKind::Foreach { body, .. } => {
+                    stmt_has(body)
+                }
+                StatementKind::TimingControl { stmt, .. } | StatementKind::Wait { stmt, .. } => {
+                    stmt_has(stmt)
+                }
+                StatementKind::Case { expr, items, .. } => {
+                    expr_has(expr)
+                        || items
+                            .iter()
+                            .any(|it| it.patterns.iter().any(expr_has) || stmt_has(&it.stmt))
+                }
+                StatementKind::Return(Some(e)) => expr_has(e),
+                StatementKind::VarDecl { declarators, .. } => declarators
+                    .iter()
+                    .any(|d| d.init.as_deref().is_some_and(expr_has)),
+                _ => false,
+            }
+        }
+        self.module.initial_blocks.iter().any(|b| stmt_has(&b.stmt))
+            || self.module.final_blocks.iter().any(|b| stmt_has(&b.stmt))
+            || self.module.always_blocks.iter().any(|a| stmt_has(&a.stmt))
+            || self
+                .module
+                .functions
+                .values()
+                .any(|f| f.items.iter().any(stmt_has))
+            || self
+                .module
+                .tasks
+                .values()
+                .any(|t| t.items.iter().any(stmt_has))
+    }
+
+    pub(super) fn collect_wres_driver_exprs(e: &Expression, out: &mut Vec<Expression>) {
+        match &e.kind {
+            ExprKind::Paren(inner) => Self::collect_wres_driver_exprs(inner, out),
+            ExprKind::SystemCall { name, args }
+                if matches!(
+                    name.as_str(),
+                    "$__wres" | "$__wres_tri" | "$__wres_pull" | "$__wand" | "$__wor"
+                ) =>
+            {
+                for a in args {
+                    Self::collect_wres_driver_exprs(a, out);
+                }
+            }
+            _ => out.push(e.clone()),
+        }
+    }
+
+    /// §20.14 (#1839): `$countdrivers(net [, net_is_forced [, number_of_01x_drivers
+    /// [, number_of_0_drivers [, number_of_1_drivers [, number_of_x_drivers]]]]])`.
+    /// Inspects the net's resolved continuous-assignment drivers (flattening
+    /// `$__wres*` / `$__wand` / `$__wor` trees) and retained combinational
+    /// writer counts (`comb_writer_counts`), writes any supplied output
+    /// arguments, and returns 1 if more than one active 0/1/x driver exists.
+    pub(super) fn eval_countdrivers(&mut self, args: &[Expression]) -> Value {
+        let Some(net_arg) = args.first() else {
+            return Value::zero(1);
+        };
+        let (base_expr, bit_idx): (&Expression, Option<i64>) = match &net_arg.kind {
+            ExprKind::Index { expr, index } => {
+                let iv = self.eval_expr(index);
+                (expr.as_ref(), (!iv.has_xz()).then(|| iv.to_i64()).flatten())
+            }
+            _ => (net_arg, None),
+        };
+        let raw_name: Option<String> = match &base_expr.kind {
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                Some(self.resolve_hier_name(h).into_owned())
+            }
+            _ => self.flat_member_name(base_expr),
+        };
+        let Some(raw_name) = raw_name else {
+            return Value::zero(1);
+        };
+        let top_prefix = format!("{}.", self.module.name);
+        let stripped = raw_name
+            .strip_prefix(&top_prefix)
+            .unwrap_or(&raw_name)
+            .to_string();
+        let resolved_name = if self.signal_name_to_id.contains_key(stripped.as_str()) {
+            stripped
+        } else if let Some(scoped) = self.hint_scoped(&stripped)
+            && self.signal_name_to_id.contains_key(scoped.as_str())
+        {
+            scoped
+        } else {
+            stripped
+        };
+        let canon_name = self
+            .module
+            .alias_canon
+            .get(&resolved_name)
+            .cloned()
+            .unwrap_or_else(|| resolved_name.clone());
+        let sig_id = self
+            .signal_name_to_id
+            .get(canon_name.as_str())
+            .or_else(|| self.signal_name_to_id.get(resolved_name.as_str()))
+            .copied();
+
+        let forced = sig_id.is_some_and(|id| self.forced_signals.contains_key(&id));
+        let driver_exprs: Vec<(Expression, Option<usize>)> = sig_id
+            .and_then(|id| self.net_driver_exprs.get(&id))
+            .map(|list| {
+                list.iter()
+                    .filter_map(|(d, lhs_bit)| match (bit_idx, lhs_bit) {
+                        (Some(want), Some(lb)) => (*lb == want).then(|| (d.clone(), Some(0))),
+                        (Some(want), None) => {
+                            usize::try_from(want).ok().map(|b| (d.clone(), Some(b)))
+                        }
+                        (None, Some(_)) => Some((d.clone(), Some(0))),
+                        (None, None) => Some((d.clone(), None)),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut n0: u32 = 0;
+        let mut n1: u32 = 0;
+        let mut nx: u32 = 0;
+        let mut n01x: u32 = 0;
+
+        if !driver_exprs.is_empty() {
+            for (d, sel_bit) in driver_exprs {
+                let dv = self.eval_expr(&d);
+                let bpos = sel_bit.unwrap_or(0);
+                let bit = if bpos < dv.width as usize {
+                    dv.get_bit(bpos)
+                } else {
+                    LogicBit::Z
+                };
+                match bit {
+                    LogicBit::Zero => {
+                        n0 += 1;
+                        n01x += 1;
+                    }
+                    LogicBit::One => {
+                        n1 += 1;
+                        n01x += 1;
+                    }
+                    LogicBit::X => {
+                        nx += 1;
+                        n01x += 1;
+                    }
+                    LogicBit::Z => {}
+                }
+            }
+        } else if let Some(id) = sig_id {
+            let wc = self.comb_writer_counts.get(&id).copied().unwrap_or(0);
+            if wc > 0 {
+                let cur = &self.signal_table[id];
+                let bpos = bit_idx.and_then(|b| usize::try_from(b).ok()).unwrap_or(0);
+                let bit = if bpos < cur.width as usize {
+                    cur.get_bit(bpos)
+                } else {
+                    LogicBit::Z
+                };
+                match bit {
+                    LogicBit::Zero => {
+                        n0 += wc;
+                        n01x += wc;
+                    }
+                    LogicBit::One => {
+                        n1 += wc;
+                        n01x += wc;
+                    }
+                    LogicBit::X => {
+                        nx += wc;
+                        n01x += wc;
+                    }
+                    LogicBit::Z => {}
+                }
+            }
+        }
+
+        let assign_opt = |sim: &mut Self, idx: usize, v: u32| {
+            if let Some(a) = args.get(idx)
+                && !matches!(a.kind, ExprKind::Empty)
+            {
+                sim.assign_value(a, &Value::from_u64(v as u64, 32));
+            }
+        };
+        assign_opt(self, 1, u32::from(forced));
+        assign_opt(self, 2, n01x);
+        assign_opt(self, 3, n0);
+        assign_opt(self, 4, n1);
+        assign_opt(self, 5, nx);
+
+        Value::from_u64(u64::from(n01x > 1), 1)
+    }
+
+    fn current_interactive_scope_rel(&self) -> String {
+        if let Some(ref s) = self.interactive_scope {
+            return s.clone();
+        }
+        self.process_scope_hint
+            .get(&self.current_pid)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn resolve_scope_arg_rel(&mut self, arg: &Expression) -> Option<String> {
+        let raw = match &arg.kind {
+            ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                self.resolve_hier_name(h).into_owned()
+            }
+            ExprKind::StringLiteral(s) => s.clone(),
+            _ => return None,
+        };
+        let top = &self.module.name;
+        if raw == *top || raw.is_empty() {
+            return Some(String::new());
+        }
+        let top_prefix = format!("{top}.");
+        let cand = raw.strip_prefix(&top_prefix).unwrap_or(&raw);
+        if self.module.instances.iter().any(|i| i.path == cand) {
+            return Some(cand.to_string());
+        }
+        let cur = self.current_interactive_scope_rel();
+        if !cur.is_empty() {
+            let nested = format!("{cur}.{cand}");
+            if self.module.instances.iter().any(|i| i.path == nested) {
+                return Some(nested);
+            }
+        }
+        None
+    }
+
+    fn full_scope_display(&self, rel: &str) -> String {
+        if rel.is_empty() {
+            self.module.name.clone()
+        } else {
+            format!("{}.{}", self.module.name, rel)
+        }
+    }
+
+    /// §21.2 / IEEE 1364 §17.5 (#1839): `$scope(hierarchical_name)` sets the
+    /// current interactive scope for `$showscopes`, `$showvars`, and `$list`.
+    fn exec_scope_task(&mut self, args: &[Expression]) {
+        if let Some(arg) = args.first()
+            && let Some(rel) = self.resolve_scope_arg_rel(arg)
+        {
+            self.interactive_scope = Some(rel);
+        }
+    }
+
+    /// §21.2.3 (#1839): `$showscopes` / `$showscopes(n)` lists child scopes
+    /// (or all descendant scopes when `n != 0`) below the current scope.
+    fn exec_showscopes_task(&mut self, args: &[Expression]) {
+        let recursive = args
+            .first()
+            .map(|a| self.eval_expr(a).to_i64().unwrap_or(0) != 0)
+            .unwrap_or(false);
+        let cur_rel = self.current_interactive_scope_rel();
+        let cur_full = self.full_scope_display(&cur_rel);
+        let mut lines: Vec<(String, String)> = Vec::new();
+        if recursive {
+            let cur_def = if cur_rel.is_empty() {
+                self.module.name.clone()
+            } else {
+                self.module
+                    .instances
+                    .iter()
+                    .find(|i| i.path == cur_rel)
+                    .map(|i| i.def_name.to_string())
+                    .unwrap_or_else(|| self.module.name.clone())
+            };
+            lines.push((cur_full.clone(), format!("module {} {}", cur_def, cur_full)));
+        }
+        let prefix = if cur_rel.is_empty() {
+            String::new()
+        } else {
+            format!("{cur_rel}.")
+        };
+        for inst in &self.module.instances {
+            let matches = if recursive {
+                cur_rel.is_empty() || inst.path.starts_with(&prefix)
+            } else {
+                inst.parent == cur_rel
+            };
+            if matches {
+                let full = self.full_scope_display(&inst.path);
+                lines.push((
+                    full.clone(),
+                    format!("module {} {}", inst.def_name, full),
+                ));
+            }
+        }
+        lines.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, line) in lines {
+            self.record_output(line.clone());
+            self.stdout_writeln(&line);
+        }
+    }
+
+    fn dump_scope_vars(&mut self, scope_rel: &str) {
+        let prefix = if scope_rel.is_empty() {
+            String::new()
+        } else {
+            format!("{scope_rel}.")
+        };
+        let mut rows: Vec<(String, String)> = Vec::new();
+        let n = self.signal_table.len();
+        for id in 0..n {
+            let nm = self.name_for_id(id);
+            if nm.starts_with("__") || nm.contains(".__") {
+                continue;
+            }
+            let local_tail = if prefix.is_empty() {
+                if nm.contains('.') {
+                    continue;
+                }
+                nm
+            } else {
+                let Some(rest) = nm.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if rest.contains('.') {
+                    continue;
+                }
+                rest
+            };
+            let kind = if self.module.nets.contains(nm) {
+                "wire"
+            } else {
+                "reg"
+            };
+            let val = &self.signal_table[id];
+            let w = val.width;
+            let full = self.full_scope_display(nm);
+            let vstr = if val.is_real {
+                format!("{}", val.to_f64())
+            } else if w <= 1 {
+                val.to_bin_string()
+            } else {
+                format!("{}'b{}", w, val.to_bin_string())
+            };
+            let line = if w > 1 {
+                format!("{} ({} [{}:0]) = {}", full, kind, w - 1, vstr)
+            } else {
+                format!("{} ({}) = {}", full, kind, vstr)
+            };
+            rows.push((local_tail.to_string(), line));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, line) in rows {
+            self.record_output(line.clone());
+            self.stdout_writeln(&line);
+        }
+    }
+
+    /// §21.2.1 (#1839): `$showvars` / `$showvars(list_of_variables_or_scopes)`
+    /// prints the current value of every signal in the current scope, or of
+    /// each specified variable or scope subtree.
+    fn exec_showvars_task(&mut self, args: &[Expression]) {
+        if args.is_empty() {
+            let scope_rel = self.current_interactive_scope_rel();
+            self.dump_scope_vars(&scope_rel);
+            return;
+        }
+        for arg in args {
+            if let Some(rel) = self.resolve_scope_arg_rel(arg) {
+                self.dump_scope_vars(&rel);
+                continue;
+            }
+            let name = match &arg.kind {
+                ExprKind::Ident(h) => self.resolve_hier_name(h).into_owned(),
+                _ => self.flat_member_name(arg).unwrap_or_default(),
+            };
+            let val = self.eval_expr(arg);
+            let kind = if self.module.nets.contains(name.as_str()) {
+                "wire"
+            } else {
+                "reg"
+            };
+            let w = val.width;
+            let vstr = if val.is_real {
+                format!("{}", val.to_f64())
+            } else if w <= 1 {
+                val.to_bin_string()
+            } else {
+                format!("{}'b{}", w, val.to_bin_string())
+            };
+            let full = self.full_scope_display(
+                name.strip_prefix(&format!("{}.", self.module.name))
+                    .unwrap_or(&name),
+            );
+            let line = if w > 1 {
+                format!("{} ({} [{}:0]) = {}", full, kind, w - 1, vstr)
+            } else {
+                format!("{} ({}) = {}", full, kind, vstr)
+            };
+            self.record_output(line.clone());
+            self.stdout_writeln(&line);
+        }
+    }
+
+    /// IEEE 1364 §17.5 (#1839): `$list` / `$list(scope)` prints the module
+    /// definition and scope summary for the current or named scope.
+    fn exec_list_task(&mut self, args: &[Expression]) {
+        let rel = args
+            .first()
+            .and_then(|a| self.resolve_scope_arg_rel(a))
+            .unwrap_or_else(|| self.current_interactive_scope_rel());
+        let full = self.full_scope_display(&rel);
+        let def = if rel.is_empty() {
+            self.module.name.clone()
+        } else {
+            self.module
+                .instances
+                .iter()
+                .find(|i| i.path == rel)
+                .map(|i| i.def_name.to_string())
+                .unwrap_or_else(|| self.module.name.clone())
+        };
+        let line = format!("module {} ({})", def, full);
+        self.record_output(line.clone());
+        self.stdout_writeln(&line);
     }
 }

@@ -1235,6 +1235,9 @@ impl Simulator {
         // 4 GB. Streaming drain releases per-CA allocations as we iterate.
         let cas = std::mem::take(&mut self.module.continuous_assigns);
         let pending_ca = std::mem::take(&mut self.module.pending_cont_assign);
+        // §20.14 (#1839): retain flattened per-net continuous driver ASTs only
+        // when the design actually invokes `$countdrivers`.
+        let record_net_drivers = self.design_uses_countdrivers();
         // Hoisted out of the loop to reuse capacity across iterations.
         // Avoids ~2 × N HashMap allocs/drops where N = cont_assign count
         // (63K on c906, 501K on c910). Clear() preserves the bucket array.
@@ -1835,22 +1838,49 @@ impl Simulator {
                 None
             };
 
-            // Resolve write targets, retrying with scope_hint for bare names.
-            let wids: Vec<usize> = writes
-                .iter()
-                .filter_map(|w| {
-                    if let Some(&id) = self.signal_name_to_id.get(w.as_str()) {
-                        return Some(id);
+            // Resolve write targets, retrying with scope_hint for bare names,
+            // and expanding whole unpacked-array targets (e.g. `assign arr = f()`,
+            // #1834) to their element signal IDs so downstream readers of
+            // `arr[i]` and scope-hint recovery see the driven cells.
+            let mut wids: Vec<usize> = Vec::new();
+            for w in &writes {
+                if let Some(&id) = self.signal_name_to_id.get(w.as_str()) {
+                    wids.push(id);
+                    continue;
+                }
+                if let Some(scope) = &scope_hint {
+                    let qualified = format!("{}.{}", scope, w);
+                    if let Some(&id) = self.signal_name_to_id.get(qualified.as_str()) {
+                        wids.push(id);
+                        continue;
                     }
-                    if let Some(scope) = &scope_hint {
-                        let qualified = format!("{}.{}", scope, w);
-                        if let Some(&id) = self.signal_name_to_id.get(qualified.as_str()) {
-                            return Some(id);
-                        }
+                }
+                let top_prefix = format!("{}.", self.module.name);
+                if let Some(Some(ids)) =
+                    self.whole_array_read_ids(w, &[scope_hint.as_deref()], &top_prefix)
+                {
+                    Self::extend_new_ids(&mut wids, ids);
+                }
+            }
+            if record_net_drivers && !wids.is_empty() {
+                let bit_sel = match &ca.lhs.kind {
+                    ExprKind::Index { index, .. } => {
+                        super::elaborate::const_eval_i64_with_params(
+                            index,
+                            Some(&self.module.parameters),
+                        )
                     }
-                    None
-                })
-                .collect();
+                    _ => None,
+                };
+                let mut flat_drivers = Vec::new();
+                Self::collect_wres_driver_exprs(&ca.rhs, &mut flat_drivers);
+                for &wid in &wids {
+                    let slot = self.net_driver_exprs.entry(wid).or_default();
+                    for d in &flat_drivers {
+                        slot.push((d.clone(), bit_sel));
+                    }
+                }
+            }
 
             // An unpacked array element is its own net. Use its cell
             // name for the delayed write, so it cannot be mistaken for a
@@ -3196,6 +3226,12 @@ impl Simulator {
                     }
                 }
             }
+            // §20.14 (#1839): retain per-net combinational writer counts for
+            // `$countdrivers` before `writers_by_sig` is dropped.
+            self.comb_writer_counts = writers_by_sig
+                .iter()
+                .map(|(&sid, ws)| (sid, ws.len() as u32))
+                .collect();
             // Build forward graph: for each entry B, predecessors = writers of its read signals.
             // Store successors as a compact CSR adjacency list. The previous
             // `Vec<Vec<usize>>` paid a Vec header for every comb entry and

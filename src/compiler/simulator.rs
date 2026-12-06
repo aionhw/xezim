@@ -243,7 +243,7 @@ thread_local! {}
 // §7.12, §8.3-§8.30, Ch6 (PR #1724, #1776, #1648): array manip bytecode/JIT coverage, slot-indexed
 // ClassObject, VTables, shadowed bare member admission, `this` reg reservation, std::weak_reference,
 // and Ch6 data types (enums, 2-state/shortreal/lifetimes, strings, events, typedefs, UDNs).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319b;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319c;
 
 /// Depth at which `run_process_stmts` loop handlers switch from recursing to
 /// trampolining via the event queue. ~2.9KB/frame overflows an 8MB stack near
@@ -803,6 +803,18 @@ pub struct Simulator {
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
     /// Signals currently under force/release control (LRM §9.3.1).
     forced_signals: HashMap<usize, Value>,
+    /// Per-signal combinational writer counts retained from `writers_by_sig`
+    /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
+    #[serde(skip)]
+    pub(super) comb_writer_counts: HashMap<usize, u32>,
+    /// Per-net flattened driver expressions `(expr, bit_sel_opt)` captured in
+    /// `comb_compilation` only when the design calls `$countdrivers` (§20.14, #1839).
+    #[serde(skip)]
+    pub(super) net_driver_exprs: HashMap<usize, Vec<(Expression, Option<i64>)>>,
+    /// Current scope selected by `$scope` for `$showscopes`/`$showvars`/`$list`
+    /// (§21.2, #1839).
+    #[serde(skip)]
+    pub(super) interactive_scope: Option<String>,
     /// Annex N seed of a no-seed `$random` (§20.15.1); starts at 0.
     annex_n_seed: i32,
     /// Whether any collection of collections is declared (a recorded

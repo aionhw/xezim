@@ -4297,30 +4297,65 @@ impl Simulator {
         self.class_prop_type_named(ctx, &h.path[0].name.name)
     }
 
-    /// The declared return class of a call receiver: a free function
-    /// (`get_null().m()`) or a method of a live object (`h.nullh().m()`).
-    fn call_return_class(&mut self, expr: &Expression) -> Option<String> {
+    /// §13.4, §8.11, §23.9 (#1830): the declared return `DataType` of a call
+    /// expression without evaluating it (a method of the class in scope, a free
+    /// function, a static method `C::mk()`, or a method of a receiver).
+    pub(super) fn call_return_datatype(&mut self, expr: &Expression) -> Option<DataType> {
         let ExprKind::Call { func, .. } = &expr.kind else {
             return None;
         };
-        let dt = match &func.kind {
-            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => self
-                .fn_decl_rc(&h.path[0].name.name)
-                .map(|fd| fd.return_type.clone())?,
+        match &func.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = &h.path[0].name.name;
+                if let Some(ctx) = self.class_context_stack.last().and_then(|c| c.as_deref()) {
+                    if let Some(dt) = self.class_method_return_type(ctx, name) {
+                        return Some(dt);
+                    }
+                }
+                self.fn_decl_rc(name).map(|fd| fd.return_type.clone())
+            }
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
+                let method = &h.path.last()?.name.name;
+                if h.path.len() == 2 {
+                    let head = &h.path[0].name.name;
+                    if self.module.classes.contains_key(head) {
+                        if let Some(dt) = self.class_method_return_type(head, method) {
+                            return Some(dt);
+                        }
+                    }
+                    let pkg_fn = format!("{head}::{method}");
+                    if let Some(fd) = self.fn_decl_rc(&pkg_fn) {
+                        return Some(fd.return_type.clone());
+                    }
+                }
                 let recv = Expression::new(ExprKind::Ident(hier_prefix(h)), func.span);
                 let cls = self.receiver_class_of(&recv)?;
-                self.class_method_return_type(&cls, &h.path.last()?.name.name)?
+                self.class_method_return_type(&cls, method)
             }
             ExprKind::MemberAccess { expr: recv, member } => {
-                let cls = self.receiver_class_of(recv)?;
-                self.class_method_return_type(&cls, &member.name)?
+                let cls = match &recv.kind {
+                    ExprKind::Ident(rh)
+                        if rh.path.len() == 1
+                            && rh.path[0].selects.is_empty()
+                            && self.module.classes.contains_key(&rh.path[0].name.name) =>
+                    {
+                        rh.path[0].name.name.clone()
+                    }
+                    ExprKind::Call { .. } => self.call_return_class(recv)?,
+                    _ => self.receiver_class_of(recv)?,
+                };
+                self.class_method_return_type(&cls, &member.name)
             }
-            _ => return None,
-        };
-        match dt {
+            _ => None,
+        }
+    }
+
+    /// The declared return class of a call receiver: a free function
+    /// (`get_null().m()`) or a method of a live object (`h.nullh().m()`).
+    fn call_return_class(&mut self, expr: &Expression) -> Option<String> {
+        match self.call_return_datatype(expr)? {
             crate::ast::types::DataType::TypeReference { name, .. } => Some(name.name.name),
             _ => None,
         }

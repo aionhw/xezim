@@ -13,6 +13,8 @@
 
 #[path = "strings/assoc_in_always_ff_and_string_element_methods.rs"]
 mod assoc_in_always_ff_and_string_element_methods;
+#[path = "strings/batch20_string_fixes.rs"]
+mod batch20_string_fixes;
 #[path = "strings/call_time_defaults_and_string_queries.rs"]
 mod call_time_defaults_and_string_queries;
 #[path = "strings/class_member_string_queue_element_via_path.rs"]

@@ -370,12 +370,12 @@ impl Simulator {
             })?;
         match sel {
             Sel::All => {
-                if !self.module.dynamic_arrays.contains(&name)
-                    && !self.module.queue_vars.contains(&name)
-                    && !self.module.associative_arrays.contains_key(&name)
+                if !self.has_dynamic_array(&name)
+                    && !self.has_queue_var(&name)
+                    && !self.has_assoc_entry(&name)
                     && !self.module.arrays_2d.contains_key(&name)
                     && !self.module.arrays_nd.contains_key(&name)
-                    && let Some(&(alo, ahi, ew)) = self.module.arrays.get(&name)
+                    && let Some((alo, ahi, ew)) = self.array_bounds_opt(&name)
                 {
                     let ew = ew.max(1);
                     let (lo, hi) = (alo.min(ahi), alo.max(ahi));
@@ -446,7 +446,7 @@ impl Simulator {
                     }
                     return Some(Value::concat_refs(vals.iter()));
                 }
-                if self.module.dynamic_arrays.contains(&name)
+                if self.has_dynamic_array(&name)
                     && !self.module.arrays_2d.contains_key(&name)
                     && !self.module.arrays_nd.contains_key(&name)
                 {
@@ -458,7 +458,7 @@ impl Simulator {
                     }
                     let ew = self
                         .lookup_signal_width(&buf)
-                        .or_else(|| self.module.arrays.get(&name).map(|t| t.2))
+                        .or_else(|| self.array_bounds_opt(&name).map(|t| t.2))
                         .unwrap_or(8)
                         .max(1);
                     let mut vals = Vec::with_capacity(len);
@@ -504,10 +504,10 @@ impl Simulator {
     }
 
     fn stream_ranged_packed(&mut self, name: &str, lo: i64, hi: i64) -> Option<Value> {
-        let dynamic = self.module.dynamic_arrays.contains(name);
+        let dynamic = self.has_dynamic_array(name);
         let descending = if dynamic {
             false
-        } else if let Some(&(alo, ahi, _)) = self.module.arrays.get(name) {
+        } else if let Some((alo, ahi, _)) = self.array_bounds_opt(name) {
             let (l0, r0) = match self.module.unpacked_decl_dims.get(name) {
                 Some(d) if d.len() == 1 => d[0],
                 _ if self.module.descending_arrays.contains(name) => (ahi, alo),
@@ -525,7 +525,7 @@ impl Simulator {
         }
         let ew = self
             .lookup_signal_width(&buf)
-            .or_else(|| self.module.arrays.get(name).map(|t| t.2))
+            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
             .unwrap_or(8)
             .max(1);
         if lo > hi {

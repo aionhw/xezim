@@ -686,7 +686,8 @@ impl Simulator {
                         let fitted = if elem.contains("::") {
                             self.fit_struct_leaf_store(&elem, val)
                         } else {
-                            self.fit_block_local_array_elem(&base, &elem, val.clone())
+                            let f = self.fit_block_local_array_elem(&base, &elem, val.clone());
+                            self.fit_coll_elem_leaf(&elem, f)
                         };
                         let prev = self.get_signal_value_by_name(&elem);
                         let changed = prev.as_ref() != Some(&fitted);
@@ -698,6 +699,7 @@ impl Simulator {
                     // instance (`<h>#q[0].arr[i]`).
                     if let Some(elem) = self.class_coll_elem_leaf(&base, i) {
                         let fitted = self.fit_struct_leaf_store(&elem, val);
+                        let fitted = self.fit_coll_elem_leaf(&elem, fitted);
                         let prev = self.get_signal_value_by_name(&elem);
                         let changed = prev.as_ref() != Some(&fitted);
                         self.set_signal_value_by_name(&elem, fitted);
@@ -1313,6 +1315,15 @@ impl Simulator {
                     return changed;
                 }
             }
+        }
+        // §7.2, §7.4.2 (#1801): store into a 2-D+ unpacked array member of a
+        // struct in a class property's queue, dynamic array, or associative array.
+        if !self.no_class_objects()
+            && matches!(expr.kind, ExprKind::Index { .. })
+            && self.multidim_members != Some(false)
+            && let Some(changed) = self.assign_class_elem_member_leaf(expr, index, val)
+        {
+            return changed;
         }
         // §7.4.2: an element of a struct member with two or more unpacked
         // dimensions is its own leaf (see `struct_member_elem_leaf`).

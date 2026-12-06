@@ -3013,11 +3013,13 @@ impl Simulator {
                 {
                     return v;
                 }
-                // §6.16, §6.16.3 (#1829): character select `h.s[i]`, `this.s[i]`,
-                // `C::st[i]`, `h.q[k][i]` on a `string` class property or
-                // string-collection property element returns signed `byte` (0 out
+                // §6.16, §6.16.3 (#1829, #1830): character select `h.s[i]`,
+                // `this.s[i]`, `C::st[i]`, `h.q[k][i]`, `h.parr[1].name[0]`,
+                // `get().n.t[1]`, `mkst().name[1]` returns signed `byte` (0 out
                 // of range), not bit `i` of the 1024-bit container.
-                if !self.module.classes.is_empty() && self.string_prop_char_receiver(expr) {
+                if (!self.module.classes.is_empty() || !self.string_member_names.is_empty())
+                    && self.string_prop_char_receiver(expr)
+                {
                     let s = self.eval_expr(expr);
                     let iv = self.eval_expr(index);
                     let bytes = s.sv_string_bytes();
@@ -4391,6 +4393,11 @@ impl Simulator {
                             let idx_val = self.eval_expr(index);
                             return Self::sv_index_read(&base, &idx_val);
                         }
+                    }
+                    if self.string_array_elem_receiver(expr) {
+                        let base = self.eval_expr(expr);
+                        let idx_val = self.eval_expr(index);
+                        return Self::sv_index_read(&base, &idx_val);
                     }
                 }
                 // `s.arr[i]` READ where `arr` is an UNPACKED ARRAY MEMBER of

@@ -1208,6 +1208,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn dt_is_string(dt: &crate::ast::types::DataType) -> bool {
         matches!(
             dt,

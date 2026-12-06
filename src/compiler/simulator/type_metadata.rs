@@ -1782,6 +1782,75 @@ impl Simulator {
     /// §6.18, §6.12: whether a declared type is `real`, `shortreal` or
     /// `realtime`, directly or through any chain of typedefs (a package or
     /// class scope included), or is a class type parameter the running
+    /// §6.16, §6.18 (#1828): whether `dt` is `string` or a typedef chain
+    /// (without packed dimensions or type arguments) that resolves to `string`.
+    pub(super) fn typedef_chain_is_string(&self, dt: &DataType) -> bool {
+        let mut cur = dt;
+        for _ in 0..16 {
+            match cur {
+                DataType::Simple {
+                    kind: crate::ast::types::SimpleType::String,
+                    ..
+                } => return true,
+                DataType::TypeReference {
+                    name,
+                    dimensions,
+                    type_args,
+                    ..
+                } if dimensions.is_empty() && type_args.is_empty() => {
+                    let next = if name.has_scope() {
+                        let q = name.qualified();
+                        self.module
+                            .typedef_types
+                            .get(&q)
+                            .or_else(|| self.module.typedef_types.get(&name.name.name))
+                    } else {
+                        self.module.typedef_types.get(&name.name.name)
+                    };
+                    match next {
+                        Some(t) => cur = t,
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// §6.16, §6.18 (#1828): string counterpart of `dt_is_real` — true for
+    /// `string`, a typedef chain resolving to `string`, or a class-scope
+    /// typedef / bound type parameter resolving to `string`.
+    pub(super) fn dt_is_string(&self, dt: &DataType) -> bool {
+        match dt {
+            DataType::Simple {
+                kind: crate::ast::types::SimpleType::String,
+                ..
+            } => true,
+            DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } if dimensions.is_empty() && type_args.is_empty() => {
+                if !name.has_scope()
+                    && let Some(ctx) = self.class_context_stack.last().and_then(|c| c.as_deref())
+                {
+                    if let Some(td) = self.class_local_typedef(ctx, &name.name.name) {
+                        return !matches!(td, DataType::TypeReference { name: n, .. }
+                            if n.name.name == name.name.name)
+                            && self.dt_is_string(td);
+                    }
+                    if self.frame_formal_is_string_in(dt, ctx) {
+                        return true;
+                    }
+                }
+                self.typedef_chain_is_string(dt)
+            }
+            _ => false,
+        }
+    }
+
     /// specialization binds to one (§8.25). Every place that classifies a
     /// variable, member, formal, return value or cast target as real asks
     /// here, so an alias behaves as the type it names.
@@ -2308,6 +2377,319 @@ impl Simulator {
         })
     }
 
+    /// §7.4.5, §20.7 (#1805): walk the declared types of an array-query operand
+    /// through selects and class/struct member steps (e.g. `h.ia[1].tail`,
+    /// `holder::sa[1].tail`, `holder::one.tail`, `this.ia[1].tail`, `ia[1].tail`).
+    /// Returns `(element_dt, fixed_unpacked_dims)` when the walk traverses at
+    /// least one struct member below the root, ends at a non-class type, and
+    /// every remaining unpacked dimension is fixed.
+    pub(super) fn operand_decl_walk(
+        &self,
+        arg: &Expression,
+    ) -> Option<(DataType, Vec<(i64, i64)>)> {
+        enum Step<'a> {
+            Field(&'a str),
+            Select,
+        }
+        let mut steps: Vec<Step<'_>> = Vec::new();
+        let mut cur = arg;
+        let root_name: Option<&str>;
+        let mut root_is_this = false;
+        loop {
+            match &cur.kind {
+                ExprKind::Paren(inner) => cur = inner,
+                ExprKind::Index { expr, .. } => {
+                    steps.push(Step::Select);
+                    cur = expr;
+                }
+                ExprKind::MemberAccess { expr, member } => {
+                    steps.push(Step::Field(member.name.as_str()));
+                    cur = expr;
+                }
+                ExprKind::This => {
+                    root_is_this = true;
+                    root_name = None;
+                    break;
+                }
+                ExprKind::Ident(h) if !h.path.is_empty() => {
+                    for seg in h.path[1..].iter().rev() {
+                        for _ in &seg.selects {
+                            steps.push(Step::Select);
+                        }
+                        steps.push(Step::Field(seg.name.name.as_str()));
+                    }
+                    for _ in &h.path[0].selects {
+                        steps.push(Step::Select);
+                    }
+                    if h.root.is_none() && h.path[0].name.name == "this" {
+                        root_is_this = true;
+                        root_name = None;
+                    } else {
+                        root_name = Some(h.path[0].name.name.as_str());
+                    }
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        steps.reverse();
+        if steps.is_empty() {
+            return None;
+        }
+        let mut cur_dt: Option<DataType> = None;
+        let mut cur_class: Option<String> = None;
+        let mut cur_dims: Vec<Option<(i64, i64)>> = Vec::new();
+        if root_is_this {
+            let ctx = self
+                .this_stack
+                .last()
+                .copied()
+                .flatten()
+                .and_then(|h| {
+                    self.heap
+                        .get(h)
+                        .and_then(|o| o.as_ref())
+                        .map(|i| i.class_name.to_string())
+                })
+                .or_else(|| self.class_context_stack.last().cloned().flatten())?;
+            cur_class = Some(ctx);
+        } else {
+            let r = root_name?;
+            let in_frame = self.name_in_method_frame(r);
+            if in_frame {
+                if let Some(c) = self.local_class_type_of(r) {
+                    cur_class = Some(c);
+                } else if let Some(t) = self.local_typedef_type_of(r)
+                    && let Some(dt) = self.module.typedef_types.get(&t)
+                {
+                    cur_dt = Some(dt.clone());
+                } else if let Some(dt) = self.module.var_decl_types.get(r) {
+                    cur_dt = Some(dt.clone());
+                }
+            }
+            if cur_class.is_none() && cur_dt.is_none() && !in_frame {
+                let ctx = self
+                    .this_stack
+                    .last()
+                    .copied()
+                    .flatten()
+                    .and_then(|h| {
+                        self.heap
+                            .get(h)
+                            .and_then(|o| o.as_ref())
+                            .map(|i| i.class_name.to_string())
+                    })
+                    .or_else(|| self.class_context_stack.last().cloned().flatten());
+                if let Some(cn) = ctx
+                    && let Some((dt, dims)) = self.class_member_walk_type(&cn, r)
+                {
+                    cur_dt = Some(dt);
+                    cur_dims = dims;
+                }
+            }
+            if cur_class.is_none() && cur_dt.is_none() {
+                if self.module.classes.contains_key(r) {
+                    cur_class = Some(r.to_string());
+                } else if let Some(c) = self.var_class_types.get(r) {
+                    cur_class = Some(c.clone());
+                } else if let Some(dt) = self.module.var_decl_types.get(r) {
+                    cur_dt = Some(dt.clone());
+                    if let Some(dd) = self.module.unpacked_decl_dims.get(r) {
+                        cur_dims = dd.iter().copied().map(Some).collect();
+                    } else if self.module.dynamic_arrays.contains(r)
+                        || self.module.queue_vars.contains(r)
+                        || self.is_associative_array(r)
+                    {
+                        cur_dims = vec![None];
+                    } else if let Some(&(lo, hi, _)) = self.module.arrays.get(r) {
+                        let pair = if self.module.descending_arrays.contains(r) {
+                            (hi, lo)
+                        } else {
+                            (lo, hi)
+                        };
+                        cur_dims = vec![Some(pair)];
+                    }
+                } else if let Some(hd) = self.eval_ident_handle(r).filter(|&h| h != 0)
+                    && let Some(inst) = self.heap.get(hd).and_then(|o| o.as_ref())
+                {
+                    cur_class = Some(inst.class_name.to_string());
+                } else {
+                    return None;
+                }
+            }
+        }
+        let mut saw_struct_member = false;
+        for step in steps {
+            match step {
+                Step::Select => {
+                    if cur_dims.is_empty() {
+                        return None;
+                    }
+                    cur_dims.remove(0);
+                }
+                Step::Field(fname) => {
+                    if !cur_dims.is_empty() {
+                        return None;
+                    }
+                    if cur_class.is_none()
+                        && let Some(DataType::TypeReference { name, .. }) = cur_dt.as_ref()
+                    {
+                        let base = name
+                            .name
+                            .name
+                            .split('#')
+                            .next()
+                            .unwrap_or(&name.name.name);
+                        if self.module.classes.contains_key(base) {
+                            cur_class = Some(base.to_string());
+                        }
+                    }
+                    if let Some(cn) = cur_class.take() {
+                        let (pdt, pdims) = self.class_member_walk_type(&cn, fname)?;
+                        cur_dt = Some(pdt);
+                        cur_dims = pdims;
+                    } else {
+                        let dt = cur_dt.as_ref()?;
+                        let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+                            return None;
+                        };
+                        if !Self::spreads_member_wise(su) {
+                            return None;
+                        }
+                        let (mdt, mdims) = su.members.iter().find_map(|m| {
+                            m.declarators
+                                .iter()
+                                .find(|d| d.name.name == fname)
+                                .map(|d| (m.data_type.clone(), d.dimensions.clone()))
+                        })?;
+                        let eff = self.member_dims(&mdt, &mdims);
+                        let dims: Vec<Option<(i64, i64)>> = eff
+                            .iter()
+                            .map(|d| self.fixed_dim_bounds(d))
+                            .collect();
+                        cur_dt = Some(mdt);
+                        cur_dims = dims;
+                        saw_struct_member = true;
+                    }
+                }
+            }
+        }
+        if !saw_struct_member {
+            return None;
+        }
+        let dt = cur_dt?;
+        if let DataType::TypeReference { name, .. } = &dt
+            && self.module.classes.contains_key(&name.name.name)
+        {
+            return None;
+        }
+        let mut fixed_udims = Vec::with_capacity(cur_dims.len());
+        for d in cur_dims {
+            fixed_udims.push(d?);
+        }
+        Some((dt, fixed_udims))
+    }
+
+    fn name_in_method_frame(&self, name: &str) -> bool {
+        let frames = match self.method_local_base.last() {
+            Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
+            None => &self.local_stack[..],
+        };
+        let marker = format!("{name}.");
+        frames
+            .iter()
+            .rev()
+            .any(|m| m.contains_key(name) || m.contains_key(marker.as_str()))
+    }
+
+    fn class_member_walk_type(
+        &self,
+        cn: &str,
+        prop: &str,
+    ) -> Option<(DataType, Vec<Option<(i64, i64)>>)> {
+        let mut cur: Option<&str> = Some(cn);
+        for _ in 0..64 {
+            let c = cur?;
+            let cd = self
+                .module
+                .classes
+                .get(c)
+                .or_else(|| self.module.classes.get(c.split('#').next().unwrap_or(c)))?;
+            let static_coll = cd.static_collections.iter().any(|(n, ..)| n == prop);
+            let static_fixed = cd
+                .static_fixed_arrays
+                .iter()
+                .find(|(n, ..)| n == prop)
+                .map(|(_, lo, hi, _)| (*lo, *hi));
+            if let Some(dt) = cd.property_types.get(prop) {
+                let dims: Vec<Option<(i64, i64)>> =
+                    if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                        let mut v: Vec<Option<(i64, i64)>> =
+                            d.iter().map(|&(lo, hi)| Some((lo, hi))).collect();
+                        v.push(None);
+                        v
+                    } else if let Some(d) = cd.param_sized_props.get(prop) {
+                        d.iter().map(|dim| self.fixed_dim_bounds(dim)).collect()
+                    } else if let Some((d, _)) = cd.array_nd_properties.get(prop) {
+                        d.iter().map(|&(l, r)| Some((l, r))).collect()
+                    } else if let Some(&(lo, hi, _)) = cd.array_properties.get(prop) {
+                        vec![Some((lo, hi))]
+                    } else if let Some((lo, hi)) = static_fixed {
+                        vec![Some((lo, hi))]
+                    } else if cd.queue_properties.contains_key(prop)
+                        || cd.assoc_properties.contains_key(prop)
+                        || static_coll
+                    {
+                        vec![None]
+                    } else {
+                        Vec::new()
+                    };
+                return Some((dt.clone(), dims));
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// §7.4.5, §20.7 (#1805): `TypeQueryDims` for an unpacked-array member of
+    /// a struct element reached through a class array or static struct property.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn query_elem_member_decl_dims(
+        &self,
+        arg: &Expression,
+    ) -> Option<super::elaborate::TypeQueryDims> {
+        let (dt, mut udims) = self.operand_decl_walk(arg)?;
+        let inner = super::elaborate::type_query_dims_of(
+            &dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+            Some(&self.module.typedef_types),
+        );
+        let unpacked = udims.len();
+        udims.extend(inner.dims);
+        Some(super::elaborate::TypeQueryDims {
+            dims: udims,
+            unpacked,
+            whole: inner.whole,
+            is_string: inner.is_string,
+        })
+    }
+
+    /// Total bit width of a scalar, packed, or unpacked-struct element type
+    /// for `$bits` (§20.6.2, #1805).
+    pub(super) fn struct_or_type_bits(&mut self, dt: &DataType) -> u64 {
+        if let Some(su) = self.unpacked_struct_of(dt) {
+            let fields = self.struct_leaf_layout("X", &su);
+            return fields.iter().map(|(_, _, w, _)| *w as u64).sum();
+        }
+        super::elaborate::resolve_type_width(
+            dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        ) as u64
+    }
+
     /// A `TypeReference` naming class `cn`.
     pub(super) fn class_type_ref(cn: &str) -> DataType {
         let span = crate::ast::Span::dummy();
@@ -2681,6 +3063,29 @@ impl Simulator {
         s
     }
 
+    /// §6.11.3, §7.2, §10.7, §13.4.1 (#1822): registered signedness of a
+    /// block-local unpacked struct leaf stored directly in `signals` (with a
+    /// `widths` entry, not in `signal_name_to_id`, not a call-frame leaf, not
+    /// real or string).
+    pub(super) fn local_struct_leaf_signed(&self, flat: &str, val: &Value) -> Option<bool> {
+        if val.is_real
+            || self.signal_name_to_id.contains_key(flat)
+            || !flat.contains('.')
+            || self.local_stack.last().is_some_and(|f| f.contains_key(flat))
+            || self.real_signals.contains(flat)
+            || self.string_signals.contains(flat)
+            || self.member_cell_is_string(flat)
+        {
+            return None;
+        }
+        self.widths.get(flat)?;
+        let cur = self.sig_get(flat)?;
+        if cur.is_real {
+            return None;
+        }
+        Some(self.signed_signals.contains(flat))
+    }
+
     /// Write one flattened leaf, honouring the declared width / signedness /
     /// real-ness when the signal is registered. An associative-array element
     /// has no pre-registered signal, so it is created at its natural width.
@@ -2704,6 +3109,10 @@ impl Simulator {
             resized.is_signed = self.signal_signed[id];
             self.set_signal_value_by_name(flat, resized);
             return;
+        }
+        let mut val = self.fit_coll_elem_leaf(flat, val);
+        if let Some(signed) = self.local_struct_leaf_signed(flat, &val) {
+            val.is_signed = signed;
         }
         self.set_signal_value_by_name(flat, val);
     }

@@ -780,22 +780,35 @@ impl Simulator {
         let _ = self.try_bind_virtual_iface(caller, &synth);
     }
 
-    /// §13.5.2 / §25.9: output writeback also replaces an old binding with
-    /// null. A zero-valued non-vif actual retains ordinary value semantics.
+    /// §13.5.2 / §25.9 (#1848): output/inout writeback binds the caller actual
+    /// (including a class property `c.vif`) using either the callee's tracked
+    /// alias or a non-zero virtual-interface token stored in `value`, and
+    /// replaces an old binding with null when explicitly cleared. A zero-valued
+    /// non-vif actual retains ordinary value semantics.
     pub(super) fn vif_writeback(
         &mut self,
         caller: &Expression,
         value: &Value,
         bound: Option<&str>,
     ) {
-        if bound == Some("")
+        let eff_bound: Option<String> = bound
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                value
+                    .to_u64()
+                    .filter(|&t| t != 0)
+                    .and_then(|t| self.iface_by_token(t))
+                    .map(str::to_string)
+            });
+        if let Some(inst) = eff_bound {
+            self.vif_bind_actual(caller, &inst);
+        } else if bound == Some("")
             || (bound.is_none() && value.to_u64() == Some(0) && self.vif_operand(caller).is_some())
         {
             let null = Expression::new(ExprKind::Null, caller.span);
             self.bind_static_vif(caller, &null);
             self.try_bind_virtual_iface(caller, &null);
-        } else if let Some(bound) = bound {
-            self.vif_bind_actual(caller, bound);
         }
         self.assign_value(caller, value);
     }
@@ -2011,9 +2024,26 @@ impl Simulator {
                     return Some(p);
                 }
                 let oh = self.eval_ident_handle(head).unwrap_or(0);
+                let member = &h.path[1].name.name;
                 self.virtual_iface_bindings
-                    .get(&(oh, h.path[1].name.name.clone()))
+                    .get(&(oh, member.clone()))
                     .map(|(b, _)| b.clone())
+                    .or_else(|| {
+                        self.prop_vif_bindings
+                            .get(&oh)
+                            .and_then(|m| m.get(member))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        self.heap
+                            .get(oh)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| inst.read_prop(member))
+                            .and_then(|v| v.to_u64())
+                            .filter(|&t| t != 0)
+                            .and_then(|t| self.iface_by_token(t))
+                            .map(str::to_string)
+                    })
             }
             ExprKind::MemberAccess { expr, member } => {
                 if let ExprKind::Ident(h) = &expr.kind {
@@ -2051,6 +2081,22 @@ impl Simulator {
                 self.virtual_iface_bindings
                     .get(&(oh, member.name.clone()))
                     .map(|(b, _)| b.clone())
+                    .or_else(|| {
+                        self.prop_vif_bindings
+                            .get(&oh)
+                            .and_then(|m| m.get(&member.name))
+                            .cloned()
+                    })
+                    .or_else(|| {
+                        self.heap
+                            .get(oh)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|inst| inst.read_prop(&member.name))
+                            .and_then(|v| v.to_u64())
+                            .filter(|&t| t != 0)
+                            .and_then(|t| self.iface_by_token(t))
+                            .map(str::to_string)
+                    })
             }
             // `a.b.d` / `g[0].a.d` — a nested interface instance.
             ExprKind::Ident(_) => self
