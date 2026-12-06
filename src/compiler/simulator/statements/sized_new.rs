@@ -217,8 +217,56 @@ impl Simulator {
 
     /// Drop every element of the row collection `row` (`<h>#d[i]`).
     pub(in crate::compiler::simulator) fn clear_dyn_row(&mut self, row: &str) {
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(row)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(ec) = inst.extra_coll_mut(rel)
+        {
+            let ext = ec.rows_external;
+            if let super::class_state::ObjectCollection::Seq(q) = &mut ec.data {
+                q.clear();
+            }
+            if ext {
+                self.clear_extra_coll_subtree(row, 0);
+            }
+            return;
+        }
         for key in self.sig_keys_with_elem_prefix(&format!("{}[", row)) {
             self.sig_remove(&key);
+        }
+    }
+
+    /// Prune per-object `extra` child rows at index `>= keep` under `root`
+    /// (`{h}#<rel>`). When `keep == 0`, drops every descendant under `{rel}[`.
+    pub(in crate::compiler::simulator) fn clear_extra_coll_subtree(
+        &mut self,
+        root: &str,
+        keep: u64,
+    ) {
+        let Some((h, rel)) = self.parse_owned_class_rel(root) else {
+            return;
+        };
+        let Some(inst) = self.heap.get_mut(h).and_then(Option::as_deref_mut) else {
+            return;
+        };
+        let prefix = format!("{rel}[");
+        if keep == 0 {
+            inst.extra_retain(|k| k.starts_with(&prefix));
+        } else {
+            let drop_keys: Vec<String> = inst
+                .extra_colls()
+                .keys()
+                .filter(|k| {
+                    k.strip_prefix(&prefix)
+                        .and_then(|rest| rest.split(']').next())
+                        .and_then(|i| i.parse::<u64>().ok())
+                        .is_some_and(|i| i >= keep)
+                })
+                .cloned()
+                .collect();
+            if !drop_keys.is_empty() {
+                inst.extra_retain(|k| drop_keys.iter().any(|d| d == k));
+            }
         }
     }
 
@@ -252,10 +300,17 @@ impl Simulator {
         let dt = self
             .class_member_coll_type(&key)
             .or_else(|| self.module.var_decl_types.get(&key))?;
-        if matches!(
-            super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
-            DataType::TypeReference { .. }
-        ) {
+        let resolved_dt =
+            super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
+        if matches!(resolved_dt, DataType::TypeReference { .. })
+            && !(self.is_class_type(resolved_dt)
+                && self.coll_shape_at(&key).is_some_and(|(shape, depth)| {
+                    matches!(
+                        shape.dims.get(depth + 1),
+                        Some(super::elaborate::Dim::Dyn | super::elaborate::Dim::Queue)
+                    )
+                }))
+        {
             return None;
         }
         // Associative outers (`int aa[string][]`) are sized by the caller's
@@ -413,25 +468,12 @@ impl Simulator {
         // directly; they never landed in the global signals/metadata tables.
         if let Some((h, rel)) = self.parse_owned_class_rel(root)
             && !rel.ends_with(']')
-            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(inst) = self.heap[h].as_deref()
             && let Some(p) = inst.extra_coll(rel)
             && p.rows_external
             && p.rows_assoc
         {
-            let prefix = format!("{rel}[");
-            let keep_keys: Vec<String> = inst
-                .extra_colls()
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .filter(|k| {
-                    k.strip_prefix(&prefix)
-                        .and_then(|rest| rest.split(']').next())
-                        .and_then(|i| i.parse::<u64>().ok())
-                        .is_some_and(|i| i < keep)
-                })
-                .cloned()
-                .collect();
-            inst.extra_retain(|k| k.starts_with(&prefix) && !keep_keys.iter().any(|s| s == k));
+            self.clear_extra_coll_subtree(root, keep);
             return;
         }
         if let Some(owner) = StorageOwner::of(root) {
@@ -740,6 +782,27 @@ impl Simulator {
                 }
             }
             self.set_queue_size(name, n);
+            return;
+        }
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            && self.extra_seq_rows_external(h, rel)
+            && !self.heap[h]
+                .as_deref()
+                .and_then(|inst| inst.extra_coll(rel))
+                .is_some_and(|ec| ec.rows_assoc)
+        {
+            let self_copy = src.as_deref() == Some(name);
+            let keep = src
+                .as_deref()
+                .map_or(0, |sn| self.get_queue_size(sn).min(n));
+            self.clear_extra_coll_subtree(name, if self_copy { keep } else { 0 });
+            self.set_queue_size(name, n);
+            if let Some(sn) = src.as_deref().filter(|_| !self_copy) {
+                for i in 0..keep {
+                    self.queue_copy_elem(sn, i, name, i);
+                }
+            }
             return;
         }
         // §7.4.5: a class member `T d[][]` (dynamic rows): each element is

@@ -1630,3 +1630,5 @@ mod class_typedef_packed_array_local;
 mod batch21_class_struct_foreach_fixes;
 #[path = "classes/fixed_outer_coll.rs"]
 mod fixed_outer_coll;
+#[path = "classes/multi_dyn_queue_coll.rs"]
+mod multi_dyn_queue_coll;

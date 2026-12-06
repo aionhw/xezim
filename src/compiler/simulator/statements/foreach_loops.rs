@@ -783,7 +783,8 @@ impl Simulator {
                 // §12.7.3 `foreach (m[i, j])` over a DYNAMIC ARRAY OF
                 // (`<h>#m[i].size`), so the two dimensions cannot be
                 // iterated as a rectangle.
-                if vars.len() >= 2
+                if vars.len() == 2
+                    && self.coll_shape_at(&an).is_none()
                     && self.sig_contains_key(&format!("{}.size", an))
                     && self.has_dynamic_array(&format!("{}[0]", an))
                 {
@@ -954,14 +955,27 @@ impl Simulator {
                         }
                     }
                 }
+                // §7.8, §12.7.3: `foreach (m[i, j])` over an associative
+                // array of associative arrays (`int m[int][string]`) walks
+                // each level's own keys. The single-var key scan below
+                // visited the outer keys only and left `j` unset.
+                // §12.7.3: a declared collection of collections walks each
+                // level as its declaration names it. Run BEFORE `is_assoc_of_queue`
+                // so a multi-dim shaped collection (e.g. `int ddd[][][]`) never
+                // collapses into a 2-var fallback.
+                if vars.len() >= 2 && self.foreach_shaped(&an, vars, body, iterations) {
+                    self.auto_loop_vars.truncate(fe_auto_len);
+                    self.restore_loop_vars(&fe_saved);
+                    if !self.return_flag && self.disable_target.is_none() {
+                        self.break_flag = false;
+                    }
+                    return;
+                }
                 // §7.9.1/§7.10: `foreach (all[outer, inner])` over an
-                // ASSOCIATIVE ARRAY OF QUEUES (`T all[key][$]`). The
-                // outer index walks the (sparse) assoc keys, the inner
-                // index walks each key's queue. Unlike the
-                // dynamic-array-of-dynamic-arrays branch above, the
-                // keys are not a dense [0,N) range, so iterate the
-                // collected top-level keys and each key's `.size`.
-                if vars.len() >= 2 {
+                // ASSOCIATIVE ARRAY OF QUEUES (`T all[key][$]`) without a
+                // walkable CollShape. The outer index walks the (sparse)
+                // assoc keys, the inner index walks each key's queue.
+                if vars.len() == 2 && self.is_associative_array(&an) {
                     let akeys = self.assoc_top_level_keys(&an);
                     let is_assoc_of_queue = !akeys.is_empty()
                         && akeys.iter().all(|k| {
@@ -1012,20 +1026,6 @@ impl Simulator {
                         }
                         return;
                     }
-                }
-                // §7.8, §12.7.3: `foreach (m[i, j])` over an associative
-                // array of associative arrays (`int m[int][string]`) walks
-                // each level's own keys. The single-var key scan below
-                // visited the outer keys only and left `j` unset.
-                // §12.7.3: a declared collection of collections walks each
-                // level as its declaration names it.
-                if vars.len() >= 2 && self.foreach_shaped(&an, vars, body, iterations) {
-                    self.auto_loop_vars.truncate(fe_auto_len);
-                    self.restore_loop_vars(&fe_saved);
-                    if !self.return_flag && self.disable_target.is_none() {
-                        self.break_flag = false;
-                    }
-                    return;
                 }
                 if vars.len() >= 2 && self.is_assoc_of_assoc(&an) {
                     self.foreach_assoc_levels(&an, &an, vars, 0, body, iterations);

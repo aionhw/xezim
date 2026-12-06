@@ -277,21 +277,51 @@ impl Simulator {
                                     Some(super::class_state::StructCollKind::Dynamic)
                                 )
                         })
-                    // Per-object `extra`-routed fixed-of-collection parent
-                    // (Category A, e.g. `signedarr[2][$]`): `src_inst.clone()`
-                    // already cloned the parent and any materialized element
-                    // rows in place.
-                    || self
-                        .heap
-                        .get(new_handle)
-                        .and_then(|o| o.as_deref())
-                        .and_then(|inst| {
+                    // Per-object `extra`-routed fixed-of-collection (Category A)
+                    // or multi-dim dynamic/queue-of-collection (Category B)
+                    // parent: `src_inst.clone()` already cloned the parent and
+                    // any materialized element rows in place. Rewrite cloned
+                    // `Compound` prefixes if the tail contains any Assoc level.
+                    || {
+                        let extra_info = self
+                            .heap
+                            .get(new_handle)
+                            .and_then(|o| o.as_deref())
+                            .and_then(|inst| {
+                                let root = prop.split('[').next().unwrap_or(prop);
+                                inst.extra_coll(root)
+                            })
+                            .and_then(|ec| {
+                                let is_fixed = matches!(
+                                    ec.kind,
+                                    Some(super::class_state::StructCollKind::Fixed)
+                                );
+                                let is_cat_b = ec.rows_external
+                                    && !ec.tail_levels.is_empty()
+                                    && matches!(
+                                        ec.kind,
+                                        Some(
+                                            super::class_state::StructCollKind::Dynamic
+                                                | super::class_state::StructCollKind::Queue
+                                        )
+                                    );
+                                (is_fixed || is_cat_b).then(|| {
+                                    ec.rows_assoc
+                                        || ec.tail_levels.iter().any(|t| {
+                                            matches!(t, super::class_state::ExtraTailLevel::Assoc { .. })
+                                        })
+                                })
+                            });
+                        if let Some(has_assoc) = extra_info {
                             let root = prop.split('[').next().unwrap_or(prop);
-                            inst.extra_coll(root)
-                        })
-                        .is_some_and(|ec| {
-                            matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
-                        })
+                            if has_assoc && rewritten_fixed_roots.insert(root.to_string()) {
+                                self.rewrite_cloned_extra_compounds(src_handle, new_handle, root);
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 {
                     // Slotted 1-D sequence: `src_inst.clone()` already cloned
                     // `ObjectCollection::Seq(VecDeque<Value>)` in place.
@@ -354,13 +384,17 @@ impl Simulator {
                     .and_then(|o| o.as_deref())
                     .and_then(|inst| inst.extra_coll(root))
                     .and_then(|ec| {
-                        (ec.rows_external && ec.rows_assoc).then_some(ec.kind).flatten()
+                        (ec.rows_external && (ec.rows_assoc || !ec.tail_levels.is_empty()))
+                            .then_some(ec.kind)
+                            .flatten()
                     });
                 if matches!(
                     extra_kind,
                     Some(
                         super::class_state::StructCollKind::Assoc
                             | super::class_state::StructCollKind::Fixed
+                            | super::class_state::StructCollKind::Dynamic
+                            | super::class_state::StructCollKind::Queue
                     )
                 ) {
                     // Per-object `extra`-routed assoc-of-assoc (Category C) or
@@ -3613,34 +3647,22 @@ impl Simulator {
         Some(out)
     }
 
-    /// Build the `(outer_fixed_dims, tail_levels)` descriptor for a Category A
-    /// class property (`array_of_coll_properties`, e.g. `int dd[4][string]`,
-    /// `int two[2][int][string]`, `int signedarr[2][$]`, `int f4[2][2][string][int]`).
-    pub(super) fn class_prop_fixed_of_coll_parent(
+    /// Build per-level `ExtraTailLevel` descriptors for the tail dimensions
+    /// `[outer_len..]` of a Category A (`Fixed`) or Category B (`Dynamic`/`Queue`)
+    /// multi-dim collection property.
+    fn build_extra_tail_levels(
         &self,
         cdef: &crate::compiler::elaborate::ElaboratedClass,
         prop: &str,
+        shape: &super::elaborate::CollShape,
+        outer_len: usize,
+        first_queue_cap: Option<u32>,
         instance: &super::class_state::ClassInstance,
         chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
         ci: usize,
-    ) -> Option<(Vec<(i64, i64)>, Vec<super::class_state::ExtraTailLevel>)> {
+    ) -> Option<Vec<super::class_state::ExtraTailLevel>> {
         use super::class_state::ExtraTailLevel;
         use super::elaborate::Dim;
-        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
-            return None;
-        }
-        let (outer_shape, _, coll_kind) = cdef.array_of_coll_properties.get(prop)?;
-        let shape = cdef.prop_coll_shapes.get(prop)?;
-        let outer_len = outer_shape.len();
-        if outer_len == 0 || shape.dims.len() <= outer_len {
-            return None;
-        }
-        if !shape.dims[..outer_len]
-            .iter()
-            .all(|d| matches!(d, Dim::Fixed(_)))
-        {
-            return None;
-        }
         let chain_refs: Vec<&crate::compiler::elaborate::ElaboratedClass> =
             chain.iter().map(|c| c.as_ref()).collect();
         let mut tail_levels = Vec::with_capacity(shape.dims.len() - outer_len);
@@ -3648,15 +3670,9 @@ impl Simulator {
             let abs_dim = outer_len + i;
             let level = match dim {
                 Dim::Queue => {
-                    let max_size = shape.queue_max_size_at(abs_dim).or_else(|| {
-                        if i == 0
-                            && let super::elaborate::CollDimKind::Queue(cap) = coll_kind
-                        {
-                            *cap
-                        } else {
-                            None
-                        }
-                    });
+                    let max_size = shape
+                        .queue_max_size_at(abs_dim)
+                        .or_else(|| if i == 0 { first_queue_cap } else { None });
                     ExtraTailLevel::Queue { max_size }
                 }
                 Dim::Dyn => ExtraTailLevel::Dynamic,
@@ -3683,7 +3699,156 @@ impl Simulator {
             };
             tail_levels.push(level);
         }
+        Some(tail_levels)
+    }
+
+    /// Populate `rows_external`, `rows_assoc`, `assoc_tail_meta`, and `tail_levels`
+    /// on a parent `ExtraCollection` from its resolved `tail_levels`.
+    pub(super) fn apply_extra_tail_levels(
+        ec: &mut super::class_state::ExtraCollection,
+        tail_levels: Vec<super::class_state::ExtraTailLevel>,
+    ) {
+        ec.rows_external = true;
+        ec.rows_assoc = matches!(
+            tail_levels.first(),
+            Some(super::class_state::ExtraTailLevel::Assoc { .. })
+        );
+        if let Some(super::class_state::ExtraTailLevel::Assoc {
+            string_key,
+            assoc_index_width,
+            key_is_class,
+        }) = tail_levels.first()
+        {
+            ec.string_key = *string_key;
+            ec.assoc_index_width = *assoc_index_width;
+            ec.key_is_class = *key_is_class;
+            ec.assoc_tail_meta = tail_levels[1..]
+                .iter()
+                .filter_map(|t| match t {
+                    super::class_state::ExtraTailLevel::Assoc {
+                        string_key,
+                        assoc_index_width,
+                        key_is_class,
+                    } => Some((*string_key, *assoc_index_width, *key_is_class)),
+                    _ => None,
+                })
+                .collect();
+        }
+        ec.tail_levels = tail_levels;
+    }
+
+    /// Build the `(outer_fixed_dims, tail_levels)` descriptor for a Category A
+    /// class property (`array_of_coll_properties`, e.g. `int dd[4][string]`,
+    /// `int two[2][int][string]`, `int signedarr[2][$]`, `int f4[2][2][string][int]`).
+    pub(super) fn class_prop_fixed_of_coll_parent(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        prop: &str,
+        instance: &super::class_state::ClassInstance,
+        chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
+        ci: usize,
+    ) -> Option<(Vec<(i64, i64)>, Vec<super::class_state::ExtraTailLevel>)> {
+        use super::elaborate::Dim;
+        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':')) {
+            return None;
+        }
+        let (outer_shape, _, coll_kind) = cdef.array_of_coll_properties.get(prop)?;
+        let shape = cdef.prop_coll_shapes.get(prop)?;
+        let outer_len = outer_shape.len();
+        if outer_len == 0 || shape.dims.len() <= outer_len {
+            return None;
+        }
+        if !shape.dims[..outer_len]
+            .iter()
+            .all(|d| matches!(d, Dim::Fixed(_)))
+        {
+            return None;
+        }
+        let first_queue_cap = match coll_kind {
+            super::elaborate::CollDimKind::Queue(cap) => *cap,
+            _ => None,
+        };
+        let tail_levels = self.build_extra_tail_levels(
+            cdef,
+            prop,
+            shape,
+            outer_len,
+            first_queue_cap,
+            instance,
+            chain,
+            ci,
+        )?;
         Some((outer_shape.clone(), tail_levels))
+    }
+
+    /// Build `(outer_kind, tail_levels)` for a Category B class property
+    /// (`int d[][]`, `int dq[][$]`, `int ddd[][][]`, `int qq[$][$]`,
+    /// `int qqq[$][string]`, `q_t tq[]`, `int da2d[][2][string]`). Keeps M3/M4
+    /// (`dynamic_assoc_properties`), type-parameter-bound elements/keys,
+    /// unpacked member-wise structs, and dynamic-of-fixed-scalar arrays on their
+    /// existing paths.
+    pub(super) fn class_prop_dyn_of_coll_parent(
+        &self,
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        prop: &str,
+        instance: &super::class_state::ClassInstance,
+        chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
+        ci: usize,
+    ) -> Option<(
+        super::class_state::StructCollKind,
+        Vec<super::class_state::ExtraTailLevel>,
+    )> {
+        use crate::ast::types::DataType;
+        use super::elaborate::{Dim, KeyKind};
+        if prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':'))
+            || cdef.dynamic_assoc_properties.contains_key(prop)
+        {
+            return None;
+        }
+        let shape = cdef.prop_coll_shapes.get(prop)?;
+        if shape.dims.len() < 2 {
+            return None;
+        }
+        let kind = match shape.dims.first()? {
+            Dim::Dyn => super::class_state::StructCollKind::Dynamic,
+            Dim::Queue => super::class_state::StructCollKind::Queue,
+            _ => return None,
+        };
+        if !shape.dims[1..]
+            .iter()
+            .any(|d| matches!(d, Dim::Dyn | Dim::Queue | Dim::Assoc(_)))
+        {
+            return None;
+        }
+        let raw_dt = cdef.property_types.get(prop)?;
+        let has_type_params = chain.iter().any(|c| !c.type_param_names.is_empty());
+        let is_type_param =
+            |tn: &str| chain.iter().any(|c| c.type_param_names.iter().any(|t| t == tn));
+        if has_type_params {
+            if matches!(raw_dt, DataType::TypeReference { name, .. } if is_type_param(name.name.name.as_str()))
+                || self
+                    .bind_type_params_in(raw_dt, &|name| is_type_param(name).then(|| "int".to_string()))
+                    .is_some()
+            {
+                return None;
+            }
+            if shape.dims[1..].iter().any(|d| {
+                matches!(d, Dim::Assoc(KeyKind::Typed(tn)) if is_type_param(tn))
+            }) {
+                return None;
+            }
+        }
+        let decl_dt = self.class_prop_decl_type(cdef, prop).unwrap_or(raw_dt);
+        let end_dt = self.typedef_chain_end(decl_dt);
+        if matches!(end_dt, DataType::Struct(su) if !su.packed || Self::spreads_member_wise(su)) {
+            return None;
+        }
+        if matches!(end_dt, DataType::TypeReference { .. }) && !self.is_class_type(end_dt) {
+            return None;
+        }
+        let tail_levels =
+            self.build_extra_tail_levels(cdef, prop, shape, 1, None, instance, chain, ci)?;
+        Some((kind, tail_levels))
     }
 
     pub(super) fn instantiate_class_with_type_args(
@@ -4338,36 +4503,10 @@ impl Simulator {
                 let ec = instance.extra_collection_mut_or_insert(prop);
                 ec.kind = Some(super::class_state::StructCollKind::Fixed);
                 ec.fixed_dims = fixed_dims;
-                ec.rows_external = true;
-                ec.rows_assoc = matches!(
-                    tail_levels.first(),
-                    Some(super::class_state::ExtraTailLevel::Assoc { .. })
-                );
                 ec.elem_dt = cdef.property_types.get(prop).cloned();
                 ec.elem_width = width;
                 ec.is_signed = is_signed;
-                if let Some(super::class_state::ExtraTailLevel::Assoc {
-                    string_key,
-                    assoc_index_width,
-                    key_is_class,
-                }) = tail_levels.first()
-                {
-                    ec.string_key = *string_key;
-                    ec.assoc_index_width = *assoc_index_width;
-                    ec.key_is_class = *key_is_class;
-                    ec.assoc_tail_meta = tail_levels[1..]
-                        .iter()
-                        .filter_map(|t| match t {
-                            super::class_state::ExtraTailLevel::Assoc {
-                                string_key,
-                                assoc_index_width,
-                                key_is_class,
-                            } => Some((*string_key, *assoc_index_width, *key_is_class)),
-                            _ => None,
-                        })
-                        .collect();
-                }
-                ec.tail_levels = tail_levels;
+                Self::apply_extra_tail_levels(ec, tail_levels);
                 self.has_extra_class_colls = true;
             }
             for (prop, &is_str) in &cdef.assoc_properties {
@@ -4533,7 +4672,41 @@ impl Simulator {
                 // so no owned `{h}#...` global metadata keys are produced and
                 // the collection dies with the object. `ObjectCollection::Empty`
                 // starts length 0 without a `.size` signal or heap allocation.
-                if cdef.dynamic_tail_properties.contains_key(prop) {
+                if let Some((kind, tail_levels)) = self.class_prop_dyn_of_coll_parent(
+                    cdef,
+                    prop,
+                    &instance,
+                    &classes_to_init,
+                    ci,
+                ) {
+                    let is_signed = cdef
+                        .property_types
+                        .get(prop)
+                        .is_some_and(|dt| {
+                            let decl_dt = self.class_prop_decl_type(cdef, prop).unwrap_or(dt);
+                            let end_dt = self.typedef_chain_end(decl_dt);
+                            matches!(
+                                end_dt,
+                                DataType::IntegerAtom { .. }
+                                    | DataType::IntegerVector { .. }
+                                    | DataType::Enum(_)
+                            ) && super::elaborate::is_type_signed_resolved(
+                                end_dt,
+                                &self.module.typedef_types,
+                            )
+                        });
+                    let ec = instance.extra_collection_mut_or_insert(prop);
+                    ec.kind = Some(kind);
+                    ec.elem_dt = cdef.property_types.get(prop).cloned();
+                    ec.elem_width = width;
+                    ec.is_signed = is_signed;
+                    ec.max_size = match kind {
+                        super::class_state::StructCollKind::Queue => capacity,
+                        _ => None,
+                    };
+                    Self::apply_extra_tail_levels(ec, tail_levels);
+                    self.has_extra_class_colls = true;
+                } else if cdef.dynamic_tail_properties.contains_key(prop) {
                     // The object is not on the heap yet: its value parameters
                     // are read from the instance being built.
                     let mut overrides: HashMap<String, Value> = HashMap::default();

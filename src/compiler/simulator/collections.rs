@@ -1209,6 +1209,12 @@ impl Simulator {
                     match idx.parse::<u64>() {
                         Ok(i) if i < size => {}
                         Ok(i) if i == size && dims[level - 1] == Dim::Queue => {
+                            if self
+                                .queue_max_size_for(parent)
+                                .is_some_and(|m| size >= u64::from(m))
+                            {
+                                return false;
+                            }
                             self.set_queue_size(parent, size + 1);
                             fresh = true;
                         }
@@ -1248,11 +1254,19 @@ impl Simulator {
             // A new row starts empty, whatever an earlier row at this index
             // left behind (`q.delete(); q[0][7] = 2` holds only key 7).
             if fresh {
-                self.assoc_clear(row, true);
-                class_metadata!(self.assoc_tables, remove(row));
-                for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
-                    self.sig_remove(&key);
-                    self.widths.remove(&key);
+                if self.has_extra_class_colls
+                    && let Some((h, rel)) = self.parse_class_extra_coll(row)
+                    && let Some(inst) = self.heap[h].as_deref_mut()
+                {
+                    let rel_prefix = format!("{rel}[");
+                    inst.extra_retain(|k| k == rel || k.starts_with(&rel_prefix));
+                } else {
+                    self.assoc_clear(row, true);
+                    class_metadata!(self.assoc_tables, remove(row));
+                    for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
+                        self.sig_remove(&key);
+                        self.widths.remove(&key);
+                    }
                 }
             }
             match dims.get(level) {
@@ -4142,7 +4156,13 @@ impl Simulator {
             return;
         }
         if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj_name) {
+            let mut old_len = 0u64;
+            let mut rows_ext = false;
             if let Some(inst) = self.heap[h].as_deref_mut() {
+                if let Some(ec) = inst.extra_coll(rel) {
+                    old_len = ec.seq_len_raw();
+                    rows_ext = ec.rows_external;
+                }
                 if size == 0 {
                     if let Some(seq) = inst.extra_seq_coll_mut(rel) {
                         seq.clear();
@@ -4156,6 +4176,9 @@ impl Simulator {
                         seq.resize(target, Value::zero(elem_width.max(1)));
                     }
                 }
+            }
+            if rows_ext && size < old_len {
+                self.clear_extra_coll_subtree(obj_name, size);
             }
             return;
         }
@@ -4629,10 +4652,14 @@ impl Simulator {
                 d,
                 Dim::Queue
                     | Dim::Dyn
+                    | Dim::Fixed(Some(_))
                     | Dim::Assoc(KeyKind::String | KeyKind::Integral { .. } | KeyKind::Wildcard)
             )
         };
-        if vars.len() > shape.dims.len() || !shape.dims.iter().all(walkable) {
+        if vars.len() > shape.dims.len()
+            || shape.dims.iter().all(|d| matches!(d, Dim::Fixed(_)))
+            || !shape.dims.iter().all(walkable)
+        {
             return false;
         }
         let dims = shape.dims.clone();
@@ -4662,6 +4689,14 @@ impl Simulator {
                 let mut keys = self.assoc_top_level_keys(prefix);
                 keys.sort_by_key(|k| k.parse::<i128>().unwrap_or(0));
                 (keys, Some(ty))
+            }
+            Dim::Fixed(Some((l, r))) => {
+                let order: Vec<String> = if *l > *r {
+                    (*r..=*l).rev().map(|i| i.to_string()).collect()
+                } else {
+                    (*l..=*r).map(|i| i.to_string()).collect()
+                };
+                (order, Some((32, true)))
             }
             // §7.8.6: a row past its parent's size does not exist.
             _ => {

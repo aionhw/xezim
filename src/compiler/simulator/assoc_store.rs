@@ -827,7 +827,7 @@ impl Simulator {
         // reads/index-checking call here before any write, so recognize it
         // from the parent metadata.
         if Self::extra_dyn_assoc_row_parent(inst, rel).is_some()
-            || inst.fixed_tail_at(rel).is_some()
+            || inst.coll_tail_at(rel).is_some()
         {
             return Some((handle, rel));
         }
@@ -1264,6 +1264,18 @@ impl Simulator {
         self.heap[handle].as_deref()?.extra_fixed_dims(rel)
     }
 
+    /// True when `name` is an intermediate fixed-size dimension row under a
+    /// `tail_levels`-bearing `extra` parent (e.g. `{h}#da2d[0]`).
+    #[inline]
+    pub(super) fn extra_coll_is_fixed_dim(&self, name: &str) -> bool {
+        let Some((handle, rel)) = self.parse_class_extra_coll(name) else {
+            return false;
+        };
+        self.heap[handle]
+            .as_deref()
+            .is_some_and(|inst| inst.extra_tail_is_fixed(rel))
+    }
+
     /// Drop-in replacement for `self.module.arrays.contains_key(name)`.
     #[inline]
     pub(super) fn has_array_entry(&self, name: &str) -> bool {
@@ -1615,12 +1627,18 @@ impl Simulator {
     }
 
     /// True when the 1-D struct/aggregate-nested sequence `rel` keeps its
-    /// element cells in the global tables (multi-dim / unpacked-struct-element).
+    /// element cells outside its own `Seq` (multi-dim / unpacked-struct-element).
     pub(super) fn extra_seq_rows_external(&self, handle: usize, rel: &str) -> bool {
-        self.heap[handle]
-            .as_deref()
-            .and_then(|i| i.extra_coll(rel))
-            .is_some_and(|ec| ec.rows_external)
+        let Some(inst) = self.heap[handle].as_deref() else {
+            return false;
+        };
+        if let Some(ec) = inst.extra_coll(rel) {
+            return ec.rows_external;
+        }
+        inst.coll_tail_at(rel).is_some_and(|(_, level, p, tail)| {
+            level + 1 < p.tail_levels.len()
+                && matches!(tail, ExtraTailLevel::Queue { .. } | ExtraTailLevel::Dynamic)
+        })
     }
 
     /// Read a scalar element from `name`'s associative table.

@@ -857,7 +857,7 @@ impl Simulator {
                             }
                         }
                         ObjectCollection::Seq(elems) => {
-                            if !elems.is_empty() {
+                            if !elems.is_empty() && !ec.rows_external {
                                 let name = format!("{handle}#{rel}");
                                 self.trace_named_storage(&mut trace, &name, elems.iter())?;
                             }

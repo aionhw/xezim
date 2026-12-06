@@ -211,9 +211,6 @@ impl Simulator {
         let prop = &after_hash[..open];
         let inst = self.heap.get(handle_id)?.as_ref()?;
         let ec = inst.collections.as_deref()?.extra.get(prop)?;
-        if ec.kind != Some(StructCollKind::Fixed) {
-            return None;
-        }
         let mut indices = Vec::new();
         let mut rest = &after_hash[open..];
         while let Some(tail) = rest.strip_prefix('[') {
@@ -224,33 +221,96 @@ impl Simulator {
         if !rest.is_empty() {
             return None;
         }
-        let total_dims = ec.fixed_dims.len() + ec.tail_levels.len();
-        let total_indices = indices.len() + outer_count;
-        if total_indices < total_dims {
-            return None;
-        }
-        let fixed_checked = ec.fixed_dims.len().min(indices.len());
-        let oob = ec.fixed_dims[..fixed_checked]
-            .iter()
-            .enumerate()
-            .any(|(d, &(lo, hi))| match indices[d].parse::<i64>() {
-                Ok(v) => v < lo || v > hi,
-                Err(_) => true,
+        if ec.kind == Some(StructCollKind::Fixed) {
+            let total_dims = ec.fixed_dims.len() + ec.tail_levels.len();
+            let total_indices = indices.len() + outer_count;
+            if total_indices < total_dims {
+                return None;
+            }
+            let fixed_checked = ec.fixed_dims.len().min(indices.len());
+            let oob = ec.fixed_dims[..fixed_checked]
+                .iter()
+                .enumerate()
+                .any(|(d, &(lo, hi))| match indices[d].parse::<i64>() {
+                    Ok(v) => v < lo || v > hi,
+                    Err(_) => true,
+                });
+            if !oob {
+                return None;
+            }
+            let mut sample = format!("{handle_id}#{prop}");
+            for &(lo, _) in &ec.fixed_dims {
+                use std::fmt::Write;
+                let _ = write!(sample, "[{lo}]");
+            }
+            let def = self.assoc_type_default(&sample, ctx_width);
+            return Some(if total_indices > total_dims {
+                def.range_select(0, 0)
+            } else {
+                def
             });
-        if !oob {
-            return None;
         }
-        let mut sample = format!("{handle_id}#{prop}");
-        for &(lo, _) in &ec.fixed_dims {
-            use std::fmt::Write;
-            let _ = write!(sample, "[{lo}]");
+        if ec.rows_external
+            && !ec.tail_levels.is_empty()
+            && matches!(ec.kind, Some(StructCollKind::Dynamic | StructCollKind::Queue))
+        {
+            let total_dims = 1 + ec.tail_levels.len();
+            let total_indices = indices.len() + outer_count;
+            if total_indices < total_dims {
+                return None;
+            }
+            let mut oob = match indices.first().and_then(|s| s.parse::<u64>().ok()) {
+                Some(i) => i >= ec.seq_len_raw(),
+                None => true,
+            };
+            if !oob && indices.len() > 1 {
+                let mut sub_rel = format!("{prop}[{}]", indices[0]);
+                for d in 1..indices.len() {
+                    let Some(tail) = ec.tail_levels.get(d - 1) else {
+                        break;
+                    };
+                    match tail {
+                        super::class_state::ExtraTailLevel::Fixed { lo, hi } => {
+                            let (l, h) = ((*lo).min(*hi), (*lo).max(*hi));
+                            if indices[d]
+                                .parse::<i64>()
+                                .is_err_and(|_| true)
+                                || !indices[d]
+                                    .parse::<i64>()
+                                    .is_ok_and(|v| (l..=h).contains(&v))
+                            {
+                                oob = true;
+                                break;
+                            }
+                        }
+                        super::class_state::ExtraTailLevel::Dynamic
+                        | super::class_state::ExtraTailLevel::Queue { .. } => {
+                            let sub_len = inst
+                                .extra_coll(&sub_rel)
+                                .map_or(0, super::class_state::ExtraCollection::seq_len_raw);
+                            if !indices[d].parse::<u64>().is_ok_and(|i| i < sub_len) {
+                                oob = true;
+                                break;
+                            }
+                        }
+                        super::class_state::ExtraTailLevel::Assoc { .. } => break,
+                    }
+                    use std::fmt::Write;
+                    let _ = write!(sub_rel, "[{}]", indices[d]);
+                }
+            }
+            if !oob {
+                return None;
+            }
+            let sample = format!("{handle_id}#{prop}");
+            let def = self.assoc_type_default(&sample, ctx_width);
+            return Some(if total_indices > total_dims {
+                def.range_select(0, 0)
+            } else {
+                def
+            });
         }
-        let def = self.assoc_type_default(&sample, ctx_width);
-        if total_indices > total_dims {
-            Some(def.range_select(0, 0))
-        } else {
-            Some(def)
-        }
+        None
     }
 
     pub(in crate::compiler::simulator) fn assoc_type_default(&self, name: &str, ctx_width: u32) -> Value {

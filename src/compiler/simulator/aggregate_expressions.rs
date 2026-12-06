@@ -6358,7 +6358,11 @@ impl Simulator {
                         }
                         Dim::Dyn | Dim::Queue => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 let sz = if row.is_empty() {
                                     0
                                 } else {
@@ -6370,7 +6374,11 @@ impl Simulator {
                         }
                         Dim::Assoc(_) => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 return if row.is_empty() {
                                     Self::signed_x32()
                                 } else {
@@ -6471,36 +6479,40 @@ impl Simulator {
             let aname = aname.as_ref();
             if let Some(shape) = self.coll_shape_of(aname).cloned() {
                 if dim <= shape.dims.len() {
-                    return match &shape.dims[dim - 1] {
-                        Dim::Fixed(Some((l, r))) => {
-                            let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                            let result = match sn {
-                                "$left" => *l,
-                                "$right" => *r,
-                                "$low" => lo,
-                                "$high" => hi,
-                                "$size" => hi - lo + 1,
-                                "$increment" => if *l >= *r { 1 } else { -1 },
-                                _ => 0,
-                            };
-                            Self::signed_int32(result)
-                        }
-                        Dim::Dyn | Dim::Queue => {
-                            if dim == 1 {
-                                Self::dynamic_query_result(sn, self.get_queue_size(aname))
-                            } else {
-                                Self::signed_x32()
+                    let unresolved_fixed = matches!(shape.dims[dim - 1], Dim::Fixed(None))
+                        && self.extra_fixed_dims_for(aname).is_some();
+                    if !unresolved_fixed {
+                        return match &shape.dims[dim - 1] {
+                            Dim::Fixed(Some((l, r))) => {
+                                let (lo, hi) = ((*l).min(*r), (*l).max(*r));
+                                let result = match sn {
+                                    "$left" => *l,
+                                    "$right" => *r,
+                                    "$low" => lo,
+                                    "$high" => hi,
+                                    "$size" => hi - lo + 1,
+                                    "$increment" => if *l >= *r { 1 } else { -1 },
+                                    _ => 0,
+                                };
+                                Self::signed_int32(result)
                             }
-                        }
-                        Dim::Assoc(_) => {
-                            if dim == 1 {
-                                self.eval_assoc_dim_query(sn, aname)
-                            } else {
-                                Self::signed_x32()
+                            Dim::Dyn | Dim::Queue => {
+                                if dim == 1 {
+                                    Self::dynamic_query_result(sn, self.get_queue_size(aname))
+                                } else {
+                                    Self::signed_x32()
+                                }
                             }
-                        }
-                        Dim::Fixed(None) => Self::signed_x32(),
-                    };
+                            Dim::Assoc(_) => {
+                                if dim == 1 {
+                                    self.eval_assoc_dim_query(sn, aname)
+                                } else {
+                                    Self::signed_x32()
+                                }
+                            }
+                            Dim::Fixed(None) => Self::signed_x32(),
+                        };
+                    }
                 }
             }
             let n_unpacked = self.unpacked_dim_count(aname);

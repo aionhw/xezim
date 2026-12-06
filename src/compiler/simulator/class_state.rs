@@ -493,6 +493,16 @@ impl ExtraCollection {
             self.assoc_tail_meta[level - 1]
         }
     }
+
+    /// Current element count when this collection holds a `Seq` (including a
+    /// `rows_external` dynamic/queue parent's length counter), `0` otherwise.
+    #[inline]
+    pub(super) fn seq_len_raw(&self) -> u64 {
+        match &self.data {
+            ObjectCollection::Seq(q) => q.len() as u64,
+            _ => 0,
+        }
+    }
 }
 
 /// Per-instance collection storage: the dense `u16`-slotted top-level members
@@ -1039,7 +1049,7 @@ impl ClassInstance {
                 elem_dt: Option<crate::ast::types::DataType>,
                 is_signed: bool,
             }
-            let seed = if let Some((_, level, p, tail)) = self.fixed_tail_at(rel) {
+            let seed = if let Some((_, level, p, tail)) = self.coll_tail_at(rel) {
                 let nested = level + 1 < p.tail_levels.len();
                 let next_assoc = matches!(
                     p.tail_levels.get(level + 1),
@@ -1146,7 +1156,22 @@ impl ClassInstance {
     /// parent_ec, tail_desc)` for an instance-relative row path (`dd[0]`,
     /// `two[0][5]`, `signedarr[0]`, `f4[0][1]["a"]`) when all leading fixed
     /// indices parse and lie within `parent_ec.fixed_dims`.
+    #[allow(dead_code)]
     pub(super) fn fixed_tail_at<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection, &'a ExtraTailLevel)> {
+        self.coll_tail_at(rel)
+            .filter(|(_, _, p, _)| matches!(p.kind, Some(StructCollKind::Fixed)))
+    }
+
+    /// Resolve a `tail_levels`-bearing parent (`StructCollKind::Fixed` or a
+    /// `rows_external` `StructCollKind::Dynamic` / `Queue` Category B parent)
+    /// `(parent_rel, tail_level, parent_ec, tail_desc)` for an
+    /// instance-relative row path (`dd[0]`, `d[0]`, `ddd[0][1]`, `da2d[0][1]`,
+    /// `qqq[0]`, ...), validating every leading fixed/dynamic/queue selector
+    /// against its bounds/current length.
+    pub(super) fn coll_tail_at<'a>(
         &'a self,
         rel: &'a str,
     ) -> Option<(&'a str, usize, &'a ExtraCollection, &'a ExtraTailLevel)> {
@@ -1157,27 +1182,75 @@ impl ClassInstance {
             let open = stripped.rfind('[')?;
             let parent = &stripped[..open];
             depth += 1;
-            if let Some(p) = self.extra_coll(parent)
-                && matches!(p.kind, Some(StructCollKind::Fixed))
-            {
-                let f = p.fixed_dims.len();
-                if f == 0 || depth < f {
-                    return None;
-                }
-                let mut rest = &rel[parent.len()..];
-                for &(lo, hi) in &p.fixed_dims {
-                    rest = rest.strip_prefix('[')?;
-                    let close = rest.find(']')?;
-                    let idx_val = rest[..close].parse::<i64>().ok()?;
-                    let (l, h) = (lo.min(hi), lo.max(hi));
-                    if !(l..=h).contains(&idx_val) {
+            if let Some(p) = self.extra_coll(parent) {
+                if matches!(p.kind, Some(StructCollKind::Fixed)) {
+                    let f = p.fixed_dims.len();
+                    if f == 0 || depth < f {
                         return None;
                     }
-                    rest = &rest[close + 1..];
+                    let mut rest = &rel[parent.len()..];
+                    for &(lo, hi) in &p.fixed_dims {
+                        rest = rest.strip_prefix('[')?;
+                        let close = rest.find(']')?;
+                        let idx_val = rest[..close].parse::<i64>().ok()?;
+                        let (l, h) = (lo.min(hi), lo.max(hi));
+                        if !(l..=h).contains(&idx_val) {
+                            return None;
+                        }
+                        rest = &rest[close + 1..];
+                    }
+                    let level = depth - f;
+                    let tail = p.tail_levels.get(level)?;
+                    return Some((parent, level, p, tail));
                 }
-                let level = depth - f;
-                let tail = p.tail_levels.get(level)?;
-                return Some((parent, level, p, tail));
+                if p.rows_external
+                    && !p.tail_levels.is_empty()
+                    && matches!(p.kind, Some(StructCollKind::Dynamic | StructCollKind::Queue))
+                {
+                    let level = depth - 1;
+                    let tail = p.tail_levels.get(level)?;
+                    let mut pos = parent.len();
+                    let rest = &rel[pos..];
+                    let seg0_open = rest.strip_prefix('[')?;
+                    let seg0_close = seg0_open.find(']')?;
+                    let idx0 = seg0_open[..seg0_close].parse::<u64>().ok()?;
+                    if idx0 >= p.seq_len_raw() {
+                        return None;
+                    }
+                    pos += 1 + seg0_close + 1;
+                    for k in 1..depth {
+                        let sub_rel = &rel[..pos];
+                        let sub_rest = &rel[pos..];
+                        let seg_open = sub_rest.strip_prefix('[')?;
+                        let seg_close = seg_open.find(']')?;
+                        let seg = &seg_open[..seg_close];
+                        match &p.tail_levels[k - 1] {
+                            ExtraTailLevel::Fixed { lo, hi } => {
+                                let idx_val = seg.parse::<i64>().ok()?;
+                                let (l, h) = ((*lo).min(*hi), (*lo).max(*hi));
+                                if !(l..=h).contains(&idx_val) {
+                                    return None;
+                                }
+                            }
+                            ExtraTailLevel::Dynamic | ExtraTailLevel::Queue { .. } => {
+                                let idx_k = seg.parse::<u64>().ok()?;
+                                let sub_len = self
+                                    .extra_coll(sub_rel)
+                                    .map_or(0, ExtraCollection::seq_len_raw);
+                                if idx_k >= sub_len {
+                                    return None;
+                                }
+                            }
+                            ExtraTailLevel::Assoc { .. } => {
+                                if self.extra_coll(sub_rel).is_none() {
+                                    return None;
+                                }
+                            }
+                        }
+                        pos += 1 + seg_close + 1;
+                    }
+                    return Some((parent, level, p, tail));
+                }
             }
             cur = parent;
         }
@@ -1186,18 +1259,17 @@ impl ClassInstance {
     /// Instance-relative `rows_external && rows_assoc` parent `(parent_rel,
     /// assoc_level, parent_ec)` for an arbitrarily nested row path (`v[0]` ->
     /// level 0, `v[0][5]` -> level 1, `dd[0]` -> level 0, `f4[0][1]["a"]` ->
-    /// level 1). Returns `None` if no ancestor is `rows_external && rows_assoc`,
+    /// level 1, `qqq[0]` -> level 0, `da2d[0][1]` -> level 1). Returns `None`
+    /// if no ancestor is `rows_external` with an `Assoc` tail at that level,
     /// if a fixed/dynamic selector is invalid/OOB, or if `assoc_level` exceeds
     /// the declared associative tail.
     pub(super) fn dyn_assoc_ancestor<'a>(
         &'a self,
         rel: &'a str,
     ) -> Option<(&'a str, usize, &'a ExtraCollection)> {
-        if let Some((parent, level, p, tail)) = self.fixed_tail_at(rel) {
-            return (p.rows_external
-                && p.rows_assoc
-                && matches!(tail, ExtraTailLevel::Assoc { .. }))
-            .then_some((parent, level, p));
+        if let Some((parent, level, p, tail)) = self.coll_tail_at(rel) {
+            return (p.rows_external && matches!(tail, ExtraTailLevel::Assoc { .. }))
+                .then_some((parent, level, p));
         }
         let mut cur = rel;
         let mut depth = 0usize;
@@ -1211,6 +1283,7 @@ impl ClassInstance {
             if let Some(p) = self.extra_coll(parent)
                 && p.rows_external
                 && p.rows_assoc
+                && p.tail_levels.is_empty()
                 && !matches!(p.kind, Some(StructCollKind::Fixed))
             {
                 let is_assoc_parent = matches!(p.kind, Some(StructCollKind::Assoc));
@@ -1234,8 +1307,7 @@ impl ClassInstance {
 
     /// Resolved associative metadata `(elem_width, string_key, key_is_class,
     /// assoc_index_width)` for a materialized `extra` assoc collection OR an
-    /// unmaterialized row (`level >= 1`, or `level == 0` under a `Fixed` parent)
-    /// under a `rows_external && rows_assoc` parent.
+    /// unmaterialized row under a `rows_external` parent.
     #[inline]
     pub(super) fn extra_assoc_meta(
         &self,
@@ -1251,6 +1323,19 @@ impl ClassInstance {
                 ec.assoc_index_width,
             ));
         }
+        if let Some((
+            _,
+            _,
+            p,
+            ExtraTailLevel::Assoc {
+                string_key,
+                assoc_index_width,
+                key_is_class,
+            },
+        )) = self.coll_tail_at(rel)
+        {
+            return Some((p.elem_width, *string_key, *key_is_class, *assoc_index_width));
+        }
         let (_, level, p) = self.dyn_assoc_ancestor(rel)?;
         if level == 0 && !matches!(p.kind, Some(StructCollKind::Fixed)) {
             return None;
@@ -1261,7 +1346,7 @@ impl ClassInstance {
 
     /// Resolved sequence metadata `(elem_width, max_size, is_signed, is_queue)`
     /// for a materialized `extra` queue/dynamic collection OR an unmaterialized
-    /// queue/dynamic row under a `StructCollKind::Fixed` parent.
+    /// queue/dynamic row under a `tail_levels`-bearing parent.
     #[inline]
     pub(super) fn extra_seq_meta(&self, rel: &str) -> Option<(u32, Option<u32>, bool, bool)> {
         if let Some(ec) = self.extra_coll(rel) {
@@ -1273,7 +1358,7 @@ impl ClassInstance {
                 _ => None,
             };
         }
-        let (_, _, p, tail) = self.fixed_tail_at(rel)?;
+        let (_, _, p, tail) = self.coll_tail_at(rel)?;
         match tail {
             ExtraTailLevel::Queue { max_size } => {
                 Some((p.elem_width, *max_size, p.is_signed, true))
@@ -1284,7 +1369,7 @@ impl ClassInstance {
     }
 
     /// Element width when `rel` is a leaf (non-`rows_external`) `Queue`/`Dynamic`
-    /// collection in `extra` or an unmaterialized leaf row under `Fixed`.
+    /// collection in `extra` or an unmaterialized leaf row under `tail_levels`.
     #[inline]
     pub(super) fn extra_seq_elem_meta(&self, rel: &str) -> Option<u32> {
         if let Some(ec) = self.extra_coll(rel) {
@@ -1295,10 +1380,20 @@ impl ClassInstance {
                 ))
             .then_some(ec.elem_width);
         }
-        let (_, level, p, tail) = self.fixed_tail_at(rel)?;
+        let (_, level, p, tail) = self.coll_tail_at(rel)?;
         (level + 1 == p.tail_levels.len()
             && matches!(tail, ExtraTailLevel::Queue { .. } | ExtraTailLevel::Dynamic))
         .then_some(p.elem_width)
+    }
+
+    /// True when `rel` is an intermediate fixed-size dimension row under a
+    /// `tail_levels`-bearing parent (e.g. `da2d[0]` of `int da2d[][2][string]`).
+    #[inline]
+    pub(super) fn extra_tail_is_fixed(&self, rel: &str) -> bool {
+        matches!(
+            self.coll_tail_at(rel),
+            Some((_, _, _, ExtraTailLevel::Fixed { .. }))
+        )
     }
 
     /// Fixed outer dimensions and element width when `rel` is a `StructCollKind::Fixed`

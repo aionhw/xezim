@@ -445,9 +445,17 @@ impl Simulator {
                 let elem = format!("{}[{}]", row, k);
                 // §10.6/§5.7.1: the element takes the row's element width
                 // (a `'1` fill fills every bit of a struct element).
-                let val = match self.array_bounds_opt(&row) {
-                    Some((_, _, w)) if w != val.width || val.is_fill => val.resize_for_assign(w),
-                    _ => val.clone(),
+                let val = if self.is_string_collection(&row) || self.class_coll_holds_strings(&row)
+                {
+                    val.clone()
+                } else {
+                    let fitted = self.fit_queue_push_elem(&row, val.clone());
+                    match self.array_bounds_opt(&row) {
+                        Some((_, _, w)) if w > 0 && (w != fitted.width || fitted.is_fill) => {
+                            fitted.resize_for_assign(w)
+                        }
+                        _ => fitted,
+                    }
                 };
                 let prev = self.get_signal_value_by_name(&elem);
                 let changed = prev.as_ref() != Some(&val);

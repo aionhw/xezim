@@ -5057,7 +5057,7 @@ impl Simulator {
     }
 
     /// Get-or-create the per-object `extra` collection for `(handle, rel)`.
-    fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
+    pub(super) fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
         self.heap[handle]
             .as_deref_mut()
             .expect("live class handle")
@@ -5250,6 +5250,13 @@ impl Simulator {
             ec.is_signed = is_signed;
             ec.max_size = max_size;
             self.has_extra_class_colls = true;
+            return;
+        }
+        if (kind == StructCollKind::Queue || kind == StructCollKind::Dynamic)
+            && self.has_extra_class_colls
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+        {
+            let _ = self.extract_extra_coll(handle, rel);
             return;
         }
         let name = name.to_string();

@@ -297,6 +297,20 @@ impl Simulator {
             } else {
                 None
             };
+            let grow_extra = !full
+                && self.parse_class_extra_seq(name).is_some_and(|(h, rel, ew, ..)| {
+                    if self.extra_seq_rows_external(h, rel) {
+                        if let Some(inst) = self.heap[h].as_deref_mut() {
+                            let seq = inst.extra_seq_coll_or_default(rel);
+                            if seq.len() <= size as usize {
+                                seq.resize(size as usize + 1, Value::zero(ew.max(1)));
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                });
             if index < end && (full || !self.queue_shift_fast(name, index, end, true)) {
                 for i in (index..end).rev() {
                     self.queue_move_elem(name, i, i + 1);
@@ -311,6 +325,9 @@ impl Simulator {
             if self.queue_elem_ids.contains_key(name) {
                 let final_len = if full { size } else { size + 1 };
                 self.qref_track_insert(name, index as usize, final_len as usize);
+            }
+            if grow_extra {
+                return;
             }
         }
         self.set_queue_size(name, size + 1);

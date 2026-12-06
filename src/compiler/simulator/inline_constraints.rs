@@ -946,6 +946,7 @@ impl Simulator {
             .coll_shapes
             .get(name)
             .or_else(|| self.local_coll_shapes.get(name))
+            .or_else(|| self.root_coll_shape(name))
     }
 
     #[inline]
