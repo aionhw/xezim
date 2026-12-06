@@ -476,6 +476,16 @@ impl Simulator {
 
     /// Whether keys of associative array `name` are class handles (for GC tracing).
     pub(super) fn assoc_key_is_class(&self, name: &str) -> bool {
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            && let Some((_, _, key_is_class, _)) = self
+                .heap
+                .get(h)
+                .and_then(Option::as_deref)
+                .and_then(|i| i.extra_assoc_meta(rel))
+        {
+            return key_is_class;
+        }
         if let Some(kn) = self.module.assoc_key_type_names.get(name) {
             return self.module.classes.contains_key(kn.as_str());
         }

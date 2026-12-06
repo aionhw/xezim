@@ -1275,11 +1275,13 @@ impl Simulator {
                     }
                 }
                 Some(Dim::Assoc(k)) => {
-                    let is_str = *k == KeyKind::String;
-                    class_metadata!(
-                        self.module.associative_arrays,
-                        insert(row.to_string(), is_str)
-                    );
+                    if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(row)) {
+                        let is_str = *k == KeyKind::String;
+                        class_metadata!(
+                            self.module.associative_arrays,
+                            insert(row.to_string(), is_str)
+                        );
+                    }
                 }
                 _ => {}
             }

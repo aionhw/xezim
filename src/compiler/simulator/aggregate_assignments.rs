@@ -1396,7 +1396,10 @@ impl Simulator {
                     }
                     super::assoc_store::AssocEntry::Compound(_) => {
                         let dst_prefix = format!("{dst}[{}]", ak.to_canon_string());
-                        if !self.sig_contains_key(&dst_prefix) {
+                        if !(self.has_extra_class_colls
+                            && self.parse_class_extra_assoc_row(&dst_prefix))
+                            && !self.sig_contains_key(&dst_prefix)
+                        {
                             self.sig_insert(dst_prefix.clone(), Value::zero(1));
                         }
                         dst_entries.insert(ak, super::assoc_store::AssocEntry::Compound(dst_prefix));
@@ -1420,12 +1423,25 @@ impl Simulator {
             );
         }
         let nested_prefix = format!("{src}[");
-        let nested_tables: Vec<(String, super::assoc_store::AssocTable)> = self
+        let mut nested_tables: Vec<(String, super::assoc_store::AssocTable)> = self
             .assoc_tables
             .iter()
             .filter(|(k, _)| k.starts_with(&nested_prefix))
             .map(|(k, t)| (format!("{dst}{}", &k[src.len()..]), t.clone()))
             .collect();
+        if self.has_extra_class_colls
+            && let Some((sh, srel)) = self.parse_class_extra_coll(src)
+            && let Some(inst) = self.heap.get(sh).and_then(Option::as_deref)
+        {
+            let srel_prefix = format!("{srel}[");
+            for (rel, ec) in inst.extra_colls() {
+                if let Some(rest) = rel.strip_prefix(&srel_prefix)
+                    && let super::class_state::ObjectCollection::Assoc(t) = &ec.data
+                {
+                    nested_tables.push((format!("{dst}[{rest}"), (**t).clone()));
+                }
+            }
+        }
         for (dk, mut tbl) in nested_tables {
             for entry in tbl.entries.values_mut() {
                 if let super::assoc_store::AssocEntry::Compound(cp) = entry
@@ -1434,7 +1450,7 @@ impl Simulator {
                     *cp = format!("{dst}{}", &cp[src.len()..]);
                 }
             }
-            class_metadata!(self.assoc_tables, insert(dk, tbl));
+            self.assoc_table_insert(dk, tbl);
         }
         let nested_assoc: Vec<(String, bool)> = self
             .module
@@ -1444,7 +1460,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_assoc {
-            class_metadata!(self.module.associative_arrays, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                class_metadata!(self.module.associative_arrays, insert(dk, v));
+            }
         }
         let nested_iw: Vec<(String, (u32, bool))> = self
             .module
@@ -1454,7 +1472,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_iw {
-            class_metadata!(self.module.assoc_index_widths, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                class_metadata!(self.module.assoc_index_widths, insert(dk, v));
+            }
         }
         let nested_ew: Vec<(String, u32)> = self
             .module
@@ -1464,7 +1484,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_ew {
-            class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
+            }
         }
         let nested_dyn: Vec<String> = self
             .module

@@ -1056,7 +1056,6 @@ impl ClassInstance {
         rel: &'a str,
     ) -> Option<(&'a str, usize, &'a ExtraCollection)> {
         let mut cur = rel;
-        let mut first_row = rel;
         let mut depth = 0usize;
         loop {
             let stripped = cur.strip_suffix(']')?;
@@ -1064,19 +1063,22 @@ impl ClassInstance {
             let idx = &stripped[open + 1..];
             let parent = &stripped[..open];
             depth += 1;
-            first_row = cur;
+            let first_row = cur;
             if let Some(p) = self.extra_coll(parent)
                 && p.rows_external
                 && p.rows_assoc
             {
-                if idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()) {
+                let is_assoc_parent = matches!(p.kind, Some(StructCollKind::Assoc));
+                if !is_assoc_parent
+                    && (idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()))
+                {
                     return None;
                 }
-                let level = depth - 1;
+                let level = if is_assoc_parent { depth } else { depth - 1 };
                 if level > p.assoc_tail_meta.len() {
                     return None;
                 }
-                if level >= 1 && self.extra_coll(first_row).is_none() {
+                if depth >= 2 && self.extra_coll(first_row).is_none() {
                     return None;
                 }
                 return Some((parent, level, p));

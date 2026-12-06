@@ -810,6 +810,7 @@ impl Simulator {
                             .as_bytes()
                             .iter()
                             .any(|&b| b == b'[' || b == b'.' || b == b':')
+                        && !Self::is_assoc_of_assoc_prop(cdef, p)
                 })
                 .map(|(p, &is_str)| (p, is_str))
                 .collect();
@@ -927,6 +928,24 @@ impl Simulator {
             coll_slots,
             meta_id: std::cell::Cell::new(0),
         }
+    }
+
+    /// True when `prop` on `cdef` is a bare (path-free) associative-array
+    /// property whose element is recursively associative (Category C: every
+    /// declared dimension is `Dim::Assoc`, with `dims.len() >= 2`).
+    pub(super) fn is_assoc_of_assoc_prop(
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        prop: &str,
+    ) -> bool {
+        !prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':'))
+            && cdef.assoc_properties.contains_key(prop)
+            && cdef.prop_coll_shapes.get(prop).is_some_and(|sh| {
+                sh.dims.len() >= 2
+                    && sh
+                        .dims
+                        .iter()
+                        .all(|d| matches!(d, crate::compiler::elaborate::Dim::Assoc(_)))
+            })
     }
 
     /// Return `Some((elem_width, is_signed))` when queue/dynamic-array property
