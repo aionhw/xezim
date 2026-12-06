@@ -1162,10 +1162,7 @@ impl Simulator {
             _ => return false,
         };
         if !self.ensure_row(cell) {
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(cell.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(cell.to_string(), is_str);
         }
         self.assign_whole_coll(cell, elem_dt, e);
         true
@@ -1277,10 +1274,7 @@ impl Simulator {
         let snap = Self::RET_ASSOC_SNAP;
         if src != snap {
             let is_str = self.is_string_keyed_array(src);
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(snap.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(snap.to_string(), is_str);
             self.copy_assoc_entries(snap, src);
         }
         self.pending_ret_collection = Some(snap.to_string());
@@ -1318,59 +1312,47 @@ impl Simulator {
         if !self.has_assoc_entry(dst)
             && let Some(is_str) = self.assoc_string_keyed_opt(src)
         {
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(dst.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(dst.to_string(), is_str);
         }
         let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
         if !dst_extra
             && !self.module.assoc_index_widths.contains_key(dst)
             && let Some(iw) = self.assoc_index_width_for(src)
         {
-            class_metadata!(
-                self.module.assoc_index_widths,
-                insert(dst.to_string(), iw)
-            );
+            self.module.assoc_index_widths.insert(dst.to_string(), iw);
         }
         if !dst_extra
             && !self.module.assoc_elem_widths.contains_key(dst)
             && let Some(ew) = self.assoc_elem_width(src)
         {
-            class_metadata!(self.module.assoc_elem_widths, insert(dst.to_string(), ew));
+            self.module.assoc_elem_widths.insert(dst.to_string(), ew);
         }
         if !dst_extra
             && !self.module.assoc_key_type_names.contains_key(dst)
             && let Some(kt) = self.module.assoc_key_type_names.get(src).cloned()
         {
-            class_metadata!(
-                self.module.assoc_key_type_names,
-                insert(dst.to_string(), kt)
-            );
+            self.module.assoc_key_type_names.insert(dst.to_string(), kt);
         }
         if !dst_extra && self.module.wildcard_assoc_arrays.contains(src) {
-            class_metadata!(self.module.wildcard_assoc_arrays, insert(dst.to_string()));
+            self.module.wildcard_assoc_arrays.insert(dst.to_string());
         }
         if !dst_extra
             && !self.module.assoc_key_struct_types.contains_key(dst)
             && let Some(ks) = self.module.assoc_key_struct_types.get(src).cloned()
         {
-            class_metadata!(
-                self.module.assoc_key_struct_types,
-                insert(dst.to_string(), ks)
-            );
+            self.module.assoc_key_struct_types.insert(dst.to_string(), ks);
         }
         if !dst_extra
             && !self.module.two_state_signals.contains(dst)
             && self.module.two_state_signals.contains(src)
         {
-            class_metadata!(self.module.two_state_signals, insert(dst.to_string()));
+            self.module.two_state_signals.insert(dst.to_string());
         }
         if !dst_extra
             && !self.module.var_decl_types.contains_key(dst)
             && let Some(dt) = self.module.var_decl_types.get(src).cloned()
         {
-            class_metadata!(self.module.var_decl_types, insert(dst.to_string(), dt));
+            self.module.var_decl_types.insert(dst.to_string(), dt);
         }
         // §7.9.9: every element, including the member leaves of an
         // unpacked-struct element (`src[k].x`), which do not end in `]`.
@@ -1396,7 +1378,7 @@ impl Simulator {
             self.sig_insert(k, v);
         }
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
-            class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
+            self.module.assoc_defaults.insert(dst.to_string(), d);
         }
         let mut table_any = false;
         if let Some(src_table) = self.assoc_table(src).cloned() {
@@ -1474,7 +1456,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_assoc {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                class_metadata!(self.module.associative_arrays, insert(dk, v));
+                self.module.associative_arrays.insert(dk, v);
             }
         }
         let nested_iw: Vec<(String, (u32, bool))> = self
@@ -1486,7 +1468,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_iw {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                class_metadata!(self.module.assoc_index_widths, insert(dk, v));
+                self.module.assoc_index_widths.insert(dk, v);
             }
         }
         let nested_ew: Vec<(String, u32)> = self
@@ -1498,7 +1480,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_ew {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
+                self.module.assoc_elem_widths.insert(dk, v);
             }
         }
         let nested_dyn: Vec<String> = self
@@ -1510,7 +1492,7 @@ impl Simulator {
             .collect();
         for dk in nested_dyn {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                class_metadata!(self.module.dynamic_arrays, insert(dk));
+                self.module.dynamic_arrays.insert(dk);
             }
         }
         let nested_q: Vec<String> = self
@@ -1522,7 +1504,7 @@ impl Simulator {
             .collect();
         for dk in nested_q {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                class_metadata!(self.module.queue_vars, insert(dk));
+                self.module.queue_vars.insert(dk);
             }
         }
         let nested_qmax: Vec<(String, u32)> = self
@@ -1534,7 +1516,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_qmax {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                class_metadata!(self.module.queue_max_sizes, insert(dk, v));
+                self.module.queue_max_sizes.insert(dk, v);
             }
         }
         let nested_arr: Vec<(String, (i64, i64, u32))> = self
@@ -1546,7 +1528,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_arr {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                class_metadata!(self.module.arrays, insert(dk, v));
+                self.module.arrays.insert(dk, v);
             }
         }
         if sig_any || table_any {
@@ -2454,7 +2436,7 @@ impl Simulator {
             // members default to 0 as well (§7.2.1, §7.4) — seeded per
             // element leaf (`arr[1].a`), never on the container name.
             if self.packed_type_is_mixed(&dt) {
-                class_metadata!(self.mixed_packed_vars, insert(vname.clone()));
+                self.mixed_packed_vars.insert(vname.clone());
             }
             let fixed_1d = self.array_bounds_opt(&vname);
             let fixed_2d = self.array_2d_opt(&vname);
@@ -2664,12 +2646,9 @@ impl Simulator {
         if let DataType::Struct(su) = self.resolve_dt_in_ctx(dt) {
             let mut ts = HashSet::default();
             self.collect_two_state_leaves(&su, "", &mut ts);
-            class_metadata!(
-                self.mixed_local_two_state,
-                insert(name.to_string(), std::sync::Arc::new(ts))
-            );
+            self.mixed_local_two_state.insert(name.to_string(), std::sync::Arc::new(ts));
         } else {
-            class_metadata!(self.mixed_local_two_state, remove(name));
+            self.mixed_local_two_state.remove(name);
         }
     }
 
@@ -2952,7 +2931,7 @@ impl Simulator {
                                 self.widths.insert(leaf.clone(), v.width);
                             }
                             if signed && !is_real {
-                                class_metadata!(self.signed_signals, insert(leaf.clone()));
+                                self.signed_signals.insert(leaf.clone());
                             }
                         }
                         self.set_signal_value_by_name(&leaf, v);
@@ -3717,7 +3696,7 @@ impl Simulator {
                         continue;
                     }
                     if !self.ensure_struct_member_coll(&d) {
-                        class_metadata!(self.module.dynamic_arrays, insert(d.clone()));
+                        self.module.dynamic_arrays.insert(d.clone());
                     }
                     let n = self.get_queue_size(&sname);
                     for j in 0..n {
@@ -3985,12 +3964,9 @@ impl Simulator {
     pub(super) fn store_assoc_elem(&mut self, elem: &str, src: &str) {
         if !(self.has_extra_class_colls && self.parse_class_extra_coll(elem).is_some()) {
             let is_str = self.is_string_keyed_array(src);
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(elem.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(elem.to_string(), is_str);
             if let Some(w) = self.module.assoc_elem_widths.get(src).copied() {
-                class_metadata!(self.module.assoc_elem_widths, insert(elem.to_string(), w));
+                self.module.assoc_elem_widths.insert(elem.to_string(), w);
             }
         }
         self.copy_assoc_entries(elem, src);
@@ -4996,11 +4972,11 @@ impl Simulator {
             let _ = self.extract_extra_coll(h, rel);
             return;
         }
-        class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
+        self.module.dynamic_arrays.insert(row.to_string());
         let shape = self.array_bounds_opt(like).unwrap_or((0, 63, 32));
-        class_metadata!(self.module.arrays, insert(row.to_string(), shape));
+        self.module.arrays.insert(row.to_string(), shape);
         if self.has_queue_var(like) {
-            class_metadata!(self.module.queue_vars, insert(row.to_string()));
+            self.module.queue_vars.insert(row.to_string());
         }
         self.set_queue_size(row, 0);
     }
@@ -5660,9 +5636,9 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{RET_SNAP}[{pos}]"), v.clone());
         }
         self.set_queue_size(RET_SNAP, row.len() as u64);
-        class_metadata!(self.module.arrays, insert(RET_SNAP.to_string(), (0, -1, w)));
-        class_metadata!(self.module.dynamic_arrays, insert(RET_SNAP.to_string()));
-        class_metadata!(self.module.var_decl_types, insert(RET_SNAP.to_string(), dt));
+        self.module.arrays.insert(RET_SNAP.to_string(), (0, -1, w));
+        self.module.dynamic_arrays.insert(RET_SNAP.to_string());
+        self.module.var_decl_types.insert(RET_SNAP.to_string(), dt);
         Some(RET_SNAP.to_string())
     }
 
@@ -7476,7 +7452,7 @@ impl Simulator {
                 let pet = self.p_elem_type(base);
                 pet.is_some()
             } {
-                class_metadata!(self.module.dynamic_arrays, insert(base.to_string()));
+                self.module.dynamic_arrays.insert(base.to_string());
                 let exprs = self.pattern_ordered(items);
                 if exprs.is_empty() {
                     return false;

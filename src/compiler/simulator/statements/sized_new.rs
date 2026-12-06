@@ -425,25 +425,13 @@ impl Simulator {
             return;
         }
         if let Some(index) = index {
-            class_metadata!(
-                self.module.assoc_index_widths,
-                insert(name.to_string(), index)
-            );
+            self.module.assoc_index_widths.insert(name.to_string(), index);
         }
         if let Some(key_type) = key_type {
-            class_metadata!(
-                self.module.assoc_key_type_names,
-                insert(name.to_string(), key_type)
-            );
+            self.module.assoc_key_type_names.insert(name.to_string(), key_type);
         }
-        class_metadata!(
-            self.module.var_decl_types,
-            insert(name.to_string(), dt.clone())
-        );
-        class_metadata!(
-            self.dynamic_assoc_dims,
-            insert(name.to_string(), tail.to_vec())
-        );
+        self.module.var_decl_types.insert(name.to_string(), dt.clone());
+        self.dynamic_assoc_dims.insert(name.to_string(), tail.to_vec());
     }
 
     /// Discard rows outside the retained prefix, including every nested key
@@ -461,7 +449,7 @@ impl Simulator {
                 .and_then(|i| i.parse::<u64>().ok())
                 .is_some_and(|i| i >= keep)
         };
-        use crate::compiler::simulator::heap_gc::{ClassMetadataField, StorageOwner};
+        use crate::compiler::simulator::heap_gc::StorageOwner;
         // A per-object `rows_external && rows_assoc` Dynamic parent (`{h}#st.d`)
         // keeps its element rows as per-object Assoc collections in the same
         // instance `extra` map (`st.d[i]`), so a shrink must reset those rows
@@ -489,27 +477,21 @@ impl Simulator {
                 self.widths.remove(&key);
             }
         }
-        let metadata = &mut self.class_metadata_keys;
         macro_rules! discard_rows {
-            ($($kind:ident => $first:ident$(.$field:ident)*),* $(,)?) => {
-                $(self.$first$(.$field)*.retain(|key, _| {
-                    if discard(key) {
-                        metadata.forget(ClassMetadataField::$kind, key);
-                        false
-                    } else {
-                        true
-                    }
-                });)*
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(if !self.$first$(.$field)*.is_empty() {
+                    self.$first$(.$field)*.retain(|key, _| !discard(key));
+                })*
             };
         }
         discard_rows!(
-            ModuleAssociativeArrays => module.associative_arrays,
-            ModuleAssocIndexWidths => module.assoc_index_widths,
-            ModuleAssocKeyTypeNames => module.assoc_key_type_names,
-            ModuleAssocElemWidths => module.assoc_elem_widths,
-            ModuleVarDeclTypes => module.var_decl_types,
-            DynamicAssocDims => dynamic_assoc_dims,
-            AssocTables => assoc_tables,
+            module.associative_arrays,
+            module.assoc_index_widths,
+            module.assoc_key_type_names,
+            module.assoc_elem_widths,
+            module.var_decl_types,
+            dynamic_assoc_dims,
+            assoc_tables,
         );
     }
 
@@ -750,14 +732,8 @@ impl Simulator {
             {
                 ec.elem_dt = Some(dt.clone());
             } else {
-                class_metadata!(
-                    self.module.var_decl_types,
-                    insert(name.to_string(), dt.clone())
-                );
-                class_metadata!(
-                    self.dynamic_assoc_dims,
-                    insert(name.to_string(), tail.clone())
-                );
+                self.module.var_decl_types.insert(name.to_string(), dt.clone());
+                self.dynamic_assoc_dims.insert(name.to_string(), tail.clone());
             }
             let keep = src
                 .as_deref()
@@ -813,8 +789,8 @@ impl Simulator {
             for i in if self_copy { keep } else { 0 }..n {
                 let row = format!("{}[{}]", name, i);
                 self.clear_dyn_row(&row);
-                class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
-                class_metadata!(self.module.arrays, insert(row.clone(), (0, 63, w)));
+                self.module.dynamic_arrays.insert(row.clone());
+                self.module.arrays.insert(row.clone(), (0, 63, w));
                 self.set_queue_size(&row, 0);
             }
             // §7.5.1: each kept row of another array is copied with its size

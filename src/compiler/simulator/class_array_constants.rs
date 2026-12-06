@@ -627,11 +627,11 @@ impl Simulator {
             arr.elems.clone(),
         );
         let scoped = format!("{}#{}", handle, leaf);
-        class_metadata!(self.module.arrays, insert(scoped.clone(), (lo, hi, width)));
+        self.module.arrays.insert(scoped.clone(), (lo, hi, width));
         if descending {
-            class_metadata!(self.module.descending_arrays, insert(scoped.clone()));
+            self.module.descending_arrays.insert(scoped.clone());
         } else {
-            class_metadata!(self.module.descending_arrays, remove(&scoped));
+            self.module.descending_arrays.remove(&scoped);
         }
         self.widths.insert(scoped.clone(), width);
         for (offset, value) in elems.into_iter().enumerate() {
@@ -819,21 +819,12 @@ impl Simulator {
             })
             .filter(|f| !f.is_empty());
         if let Some(fields) = fields {
-            class_metadata!(
-                self.module.packed_struct_fields,
-                insert(key.to_string(), fields)
-            );
+            self.module.packed_struct_fields.insert(key.to_string(), fields);
         }
         if shape.len() == 2 {
-            class_metadata!(
-                self.module.arrays_2d,
-                insert(key.to_string(), (shape[0], shape[1], width))
-            );
+            self.module.arrays_2d.insert(key.to_string(), (shape[0], shape[1], width));
         } else {
-            class_metadata!(
-                self.module.arrays_nd,
-                insert(key.to_string(), (shape.to_vec(), width))
-            );
+            self.module.arrays_nd.insert(key.to_string(), (shape.to_vec(), width));
         }
         let total: i64 = shape.iter().map(|&(lo, hi)| (hi - lo + 1).max(0)).product();
         if total <= 0 || total > 65536 {

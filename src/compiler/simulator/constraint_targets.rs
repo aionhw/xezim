@@ -1297,7 +1297,7 @@ impl Simulator {
             // instance's `extra` map) is not re-registered in the global
             // table.
             if !self.has_dynamic_array(&c.scoped) {
-                class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+                self.module.dynamic_arrays.insert(c.scoped.clone());
             }
             if c.nested {
                 for i in 0..n {
@@ -1310,7 +1310,7 @@ impl Simulator {
                     };
                     self.resize_coll(&row, m);
                     if !self.has_dynamic_array(&row) {
-                        class_metadata!(self.module.dynamic_arrays, insert(row));
+                        self.module.dynamic_arrays.insert(row);
                     }
                 }
             }
@@ -1373,8 +1373,8 @@ impl Simulator {
             for i in old.min(n)..n {
                 let row = format!("{}[{}]", c.scoped, i);
                 if !self.has_dynamic_array(&row) {
-                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
-                    class_metadata!(self.module.arrays, insert(row.clone(), (0, 63, c.width)));
+                    self.module.dynamic_arrays.insert(row.clone());
+                    self.module.arrays.insert(row.clone(), (0, 63, c.width));
                 }
                 self.set_queue_size(&row, 0);
             }

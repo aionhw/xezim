@@ -3028,14 +3028,14 @@ impl Simulator {
         } else {
             self.array_elem_sign_width(arr)
         };
-        class_metadata!(self.module.dynamic_arrays, insert(tmp.clone()));
-        class_metadata!(self.module.arrays, insert(tmp.clone(), (0, -1, ew)));
+        self.module.dynamic_arrays.insert(tmp.clone());
+        self.module.arrays.insert(tmp.clone(), (0, -1, ew));
         if signed {
-            class_metadata!(self.signed_signals, insert(tmp.clone()));
+            self.signed_signals.insert(tmp.clone());
         }
         if index_form {
             if self.is_associative_array(arr) && self.is_string_keyed_array(arr) {
-                class_metadata!(self.string_signals, insert(tmp.clone()));
+                self.string_signals.insert(tmp.clone());
             } else {
                 let dt = crate::ast::types::DataType::IntegerAtom {
                     kind: crate::ast::types::IntegerAtomType::Int,
@@ -3046,20 +3046,20 @@ impl Simulator {
                     }),
                     span: crate::ast::Span::new(0, 0),
                 };
-                class_metadata!(self.module.var_decl_types, insert(tmp.clone(), dt));
+                self.module.var_decl_types.insert(tmp.clone(), dt);
             }
         } else {
             if self.is_string_collection(arr) || self.class_coll_holds_strings(arr) {
-                class_metadata!(self.string_signals, insert(tmp.clone()));
+                self.string_signals.insert(tmp.clone());
             }
             if let Some(dt) = self.coll_elem_decl_type(arr) {
-                class_metadata!(self.module.var_decl_types, insert(tmp.clone(), dt));
+                self.module.var_decl_types.insert(tmp.clone(), dt);
             }
             if let Some(fields) = self.module.packed_struct_fields.get(arr).cloned() {
-                class_metadata!(self.module.packed_struct_fields, insert(tmp.clone(), fields));
+                self.module.packed_struct_fields.insert(tmp.clone(), fields);
             }
             if let Some(cls) = self.module.array_elem_class.get(arr).cloned() {
-                class_metadata!(self.module.array_elem_class, insert(tmp.clone(), cls));
+                self.module.array_elem_class.insert(tmp.clone(), cls);
             }
         }
         self.materialize_locator(&tmp, arr, method, picks);
@@ -3079,7 +3079,7 @@ impl Simulator {
                 }
             }
             if !rows.is_empty() {
-                class_metadata!(self.local_coll_elems, insert(tmp.clone(), rows));
+                self.local_coll_elems.insert(tmp.clone(), rows);
             }
         }
         self.cleanup_chained_locator_temps();
@@ -4509,10 +4509,7 @@ impl Simulator {
         // unpacked struct writes member leaves (and the writeback copies them
         // back) — without it a `ref rec_t items[$]` came back with the right
         // SIZE and every member blank.
-        class_metadata!(
-            self.module.var_decl_types,
-            insert(pname.to_string(), queue_data_type.clone())
-        );
+        self.module.var_decl_types.insert(pname.to_string(), queue_data_type.clone());
         let resolved_dt = Self::resolve_type_ref(queue_data_type, &self.module.typedef_types);
         if let crate::ast::types::DataType::Struct(su) = resolved_dt {
             if !su.packed {
@@ -4520,10 +4517,7 @@ impl Simulator {
                 // recover per-field `is_real` (real fields) via struct_field_layout.
                 if let crate::ast::types::DataType::TypeReference { name: tn, .. } = queue_data_type
                 {
-                    class_metadata!(
-                        self.var_typedef_types,
-                        insert(pname.to_string(), tn.name.name.clone())
-                    );
+                    self.var_typedef_types.insert(pname.to_string(), tn.name.name.clone());
                 }
                 // Collect struct fields with cumulative offsets. SV packs
                 // struct members with the LAST member at the LSB.
@@ -4540,10 +4534,7 @@ impl Simulator {
                         offset += fw;
                     }
                 }
-                class_metadata!(
-                    self.module.packed_struct_fields,
-                    insert(pname.to_string(), fields)
-                );
+                self.module.packed_struct_fields.insert(pname.to_string(), fields);
             }
         }
         if let Some(parts) = literal_elems {
@@ -4551,8 +4542,8 @@ impl Simulator {
             let width = elem_width_override
                 .or_else(|| self.declared_collection_elem_width(queue_data_type))
                 .unwrap_or(32);
-            class_metadata!(self.module.arrays, insert(key.clone(), (0, -1, width)));
-            class_metadata!(self.module.dynamic_arrays, insert(key.clone()));
+            self.module.arrays.insert(key.clone(), (0, -1, width));
+            self.module.dynamic_arrays.insert(key.clone());
             // §10.10: a queue or array operand of `{..}` contributes all of
             // its elements (`{jal}`, `{q, X}`).
             if matches!(arg.kind, ExprKind::Concatenation(_))
@@ -4594,8 +4585,8 @@ impl Simulator {
             let w = elem_width_override
                 .or_else(|| self.declared_collection_elem_width(queue_data_type))
                 .unwrap_or(w);
-            class_metadata!(self.module.arrays, insert(key.clone(), (0, -1, w)));
-            class_metadata!(self.module.dynamic_arrays, insert(key.clone()));
+            self.module.arrays.insert(key.clone(), (0, -1, w));
+            self.module.dynamic_arrays.insert(key.clone());
             let n = vals.len() as u64;
             for (j, v) in vals.into_iter().enumerate() {
                 self.set_signal_value_by_name(&format!("{}[{}]", key, j), v);
@@ -4618,8 +4609,8 @@ impl Simulator {
         {
             let key = self.formal_dyn_key(pname, queue_data_type);
             self.register_formal_shape(&key, dims);
-            class_metadata!(self.module.arrays, insert(key.clone(), (0, -1, 32)));
-            class_metadata!(self.module.dynamic_arrays, insert(key.clone()));
+            self.module.arrays.insert(key.clone(), (0, -1, 32));
+            self.module.dynamic_arrays.insert(key.clone());
             self.vif_tokens_stored = true;
             for (j, inst) in insts.iter().enumerate() {
                 self.set_signal_value_by_name(
@@ -4685,8 +4676,8 @@ impl Simulator {
                 })
                 .collect()
         };
-        class_metadata!(self.module.arrays, insert(key.clone(), (0, -1, w)));
-        class_metadata!(self.module.dynamic_arrays, insert(key.clone()));
+        self.module.arrays.insert(key.clone(), (0, -1, w));
+        self.module.dynamic_arrays.insert(key.clone());
         if let Some(su) = &elem_struct {
             for j in 0..size {
                 let cidx = caller_elem_idx(j);
@@ -4760,7 +4751,7 @@ impl Simulator {
                 | DataType::Enum(_)
         );
         if !plain {
-            class_metadata!(self.module.var_decl_types, insert(key.clone(), dt.clone()));
+            self.module.var_decl_types.insert(key.clone(), dt.clone());
         }
         if let Some(dims) = super::elaborate::packed_full_dims_chained(
             dt,
@@ -4769,20 +4760,14 @@ impl Simulator {
         )
         .filter(|dims| dims.len() > 1)
         {
-            class_metadata!(self.module.packed_full_dims, insert(key.clone(), dims));
+            self.module.packed_full_dims.insert(key.clone(), dims);
             if let Some(width) = self.ast_decl_elem_width(dt) {
-                class_metadata!(
-                    self.module.packed_signal_elem_widths,
-                    insert(key.clone(), width)
-                );
+                self.module.packed_signal_elem_widths.insert(key.clone(), width);
             }
         }
         if let crate::ast::types::DataType::TypeReference { name: tn, .. } = dt {
             if self.module.classes.contains_key(&tn.name.name) {
-                class_metadata!(
-                    self.module.array_elem_class,
-                    insert(key.clone(), tn.name.name.clone())
-                );
+                self.module.array_elem_class.insert(key.clone(), tn.name.name.clone());
             }
         }
         key
@@ -5143,13 +5128,13 @@ impl Simulator {
         // The size may live in the compact table rather than `signals`.
         let sz = self.get_queue_size(param);
         if let Some(e) = self.array_bounds_opt(param) {
-            class_metadata!(self.module.arrays, insert(tmp.clone(), e));
+            self.module.arrays.insert(tmp.clone(), e);
         }
         if self.has_dynamic_array(param) {
-            class_metadata!(self.module.dynamic_arrays, insert(tmp.clone()));
+            self.module.dynamic_arrays.insert(tmp.clone());
         }
         if let Some(dt) = self.module.var_decl_types.get(param).cloned() {
-            class_metadata!(self.module.var_decl_types, insert(tmp.clone(), dt));
+            self.module.var_decl_types.insert(tmp.clone(), dt);
         }
         for j in 0..sz {
             let (d, s2) = (format!("{}[{}]", tmp, j), format!("{}[{}]", param, j));
@@ -5223,8 +5208,8 @@ impl Simulator {
         for k in stale {
             self.sig_remove(&k);
         }
-        class_metadata!(self.module.arrays, insert(caller.to_string(), (0, -1, w)));
-        class_metadata!(self.module.dynamic_arrays, insert(caller.to_string()));
+        self.module.arrays.insert(caller.to_string(), (0, -1, w));
+        self.module.dynamic_arrays.insert(caller.to_string());
         // §7.2: an element of an UNPACKED-struct queue is a set of member
         // leaves, not one value — copying `q[j]` alone moved nothing, so a
         // `ref pkt_t q[$]` came back with the right SIZE and every member

@@ -1053,7 +1053,7 @@ impl Simulator {
                 _ => unreachable!(),
             };
         }
-        class_metadata!(self.assoc_tables, entry(name.to_string())).or_default()
+        self.assoc_tables.entry(name.to_string()).or_default()
     }
 
     #[inline]
@@ -1072,7 +1072,7 @@ impl Simulator {
             }
             return;
         }
-        class_metadata!(self.assoc_tables, insert(name, table));
+        self.assoc_tables.insert(name, table);
     }
 
     #[inline]
@@ -2270,10 +2270,12 @@ impl Simulator {
             Vec::new()
         };
         if clear_default {
-            class_metadata!(self.module.assoc_defaults, remove(name));
-            class_metadata!(self.class_assoc_defaults, remove(name));
+            self.module.assoc_defaults.remove(name);
+            self.class_assoc_defaults.remove(name);
         }
+        let had_compound = !compound_prefixes.is_empty();
         if let Some(owner) = super::heap_gc::StorageOwner::of(name) {
+            let had_sig_rows = self.signals.any_key_with_prefix(&prefix);
             if self.has_extra_class_colls
                 && let Some((h, rel)) = self.parse_owned_class_rel(name)
                 && let Some(inst) = self.heap[h].as_deref_mut()
@@ -2282,7 +2284,17 @@ impl Simulator {
                 let rel_dot = Self::name_with_suffix(rel, ".");
                 inst.extra_retain(|k| k.starts_with(&rel_brk) || k.starts_with(&rel_dot));
             }
-            self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix));
+            if had_compound
+                || had_sig_rows
+                || self.parse_class_assoc_slot(name).is_none()
+                || self.assoc_elem_colls.contains(name)
+                || self.queue_elem_struct(name).is_some()
+            {
+                self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix));
+            } else {
+                self.signals.release_matching_storage(owner, &|k| k.starts_with(&prefix));
+                self.widths.release_matching_storage(owner, &|k| k.starts_with(&prefix));
+            }
             for p in compound_prefixes {
                 if !p.starts_with(&prefix) {
                     self.assoc_delete_compound_prefix(&p);
@@ -2483,7 +2495,7 @@ impl Simulator {
         let mut string_leaves = HashSet::default();
         self.collect_struct_string_leaves(elem_prefix, su, &mut string_leaves);
         for sk in &string_leaves {
-            class_metadata!(self.string_signals, insert(sk.clone()));
+            self.string_signals.insert(sk.clone());
         }
         if !already_exists {
             let seeds = self.struct_return_leaf_seeds(elem_prefix, su);
@@ -2549,7 +2561,7 @@ impl Simulator {
 
     /// Lazily allocate unique per-element IDs for queue `qname` when binding a `ref` formal (§7.10.3).
     pub(super) fn ensure_queue_elem_ids(&mut self, qname: &str, size: usize) -> &mut VecDeque<u64> {
-        let ids = class_metadata!(self.queue_elem_ids, entry(qname.to_string()))
+        let ids = self.queue_elem_ids.entry(qname.to_string())
             .or_insert_with(VecDeque::new);
         while ids.len() < size {
             let id = self.next_qref_id;
@@ -2602,7 +2614,7 @@ impl Simulator {
     }
 
     pub(super) fn detach_all_qrefs(&mut self, qname: &str) {
-        let Some(ids) = class_metadata!(self.queue_elem_ids, remove(qname)) else {
+        let Some(ids) = self.queue_elem_ids.remove(qname) else {
             return;
         };
         for (i, id) in ids.into_iter().enumerate() {

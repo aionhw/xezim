@@ -542,10 +542,7 @@ impl Simulator {
                     frame_types
                         .0
                         .insert(port.name.name.clone(), type_name.clone());
-                    class_metadata!(
-                        self.var_class_types,
-                        insert(port.name.name.clone(), type_name)
-                    );
+                    self.var_class_types.insert(port.name.name.clone(), type_name);
                     self.note_formal_type_args(&port.name.name, type_args);
                 } else if self.module.enum_members.contains_key(&type_name)
                     || self.module.typedefs.contains_key(&type_name)
@@ -553,10 +550,7 @@ impl Simulator {
                     frame_types
                         .1
                         .insert(port.name.name.clone(), type_name.clone());
-                    class_metadata!(
-                        self.var_typedef_types,
-                        insert(port.name.name.clone(), type_name)
-                    );
+                    self.var_typedef_types.insert(port.name.name.clone(), type_name);
                 } else if let Some(concrete) = self.resolve_type_param_binding(&type_name) {
                     // The formal is typed with a class TYPE PARAMETER
                     // (`IMP imp` inside a parameterized class, e.g. the
@@ -582,10 +576,7 @@ impl Simulator {
                         frame_types
                             .0
                             .insert(port.name.name.clone(), concrete.clone());
-                        class_metadata!(
-                            self.var_class_types,
-                            insert(port.name.name.clone(), concrete)
-                        );
+                        self.var_class_types.insert(port.name.name.clone(), concrete);
                     }
                 }
             }
@@ -643,9 +634,9 @@ impl Simulator {
             ),
         };
         if ret_signed {
-            class_metadata!(self.signed_signals, insert(ret_name.clone()));
+            self.signed_signals.insert(ret_name.clone());
         } else {
-            class_metadata!(self.signed_signals, remove(&ret_name));
+            self.signed_signals.remove(&ret_name);
         }
         // §13.4.1: the return variable is a VARIABLE of the return type — its
         // initial value is the type default: x for a 4-state type, 0 for a
@@ -703,12 +694,12 @@ impl Simulator {
             // also key the typedef width table).
             if self.module.classes.contains_key(&type_name) {
                 frame_types.0.insert(ret_name.clone(), type_name.clone());
-                class_metadata!(self.var_class_types, insert(ret_name.clone(), type_name));
+                self.var_class_types.insert(ret_name.clone(), type_name);
             } else if self.module.enum_members.contains_key(&type_name)
                 || self.module.typedefs.contains_key(&type_name)
             {
                 frame_types.1.insert(ret_name.clone(), type_name.clone());
-                class_metadata!(self.var_typedef_types, insert(ret_name.clone(), type_name));
+                self.var_typedef_types.insert(ret_name.clone(), type_name);
             }
         }
         // Mark string-typed return var / params for character indexing.
@@ -742,7 +733,7 @@ impl Simulator {
         }
         let ret_is_string = self.dt_is_string(&fd.return_type);
         if ret_is_string {
-            if class_metadata!(self.string_signals, insert(ret_name.clone())) {
+            if self.string_signals.insert(ret_name.clone()) {
                 frame_string_signals.push(ret_name.clone());
             }
         }
@@ -753,7 +744,7 @@ impl Simulator {
                 self.dt_is_string(&port.data_type)
             };
             if is_str {
-                if class_metadata!(self.string_signals, insert(port.name.name.clone())) {
+                if self.string_signals.insert(port.name.name.clone()) {
                     frame_string_signals.push(port.name.name.clone());
                 }
             }
@@ -968,11 +959,11 @@ impl Simulator {
         // at entry), so this frame's non-string locals can't leak a `remove`.
         self.close_decl_shadow_frame();
         for n in &frame_string_signals {
-            class_metadata!(self.string_signals, remove(n));
+            self.string_signals.remove(n);
         }
         if let Some(removed) = self.string_signals_removed.pop() {
             for n in removed {
-                class_metadata!(self.string_signals, insert(n));
+                self.string_signals.insert(n);
             }
         }
         for (name, _) in output_bindings.iter().chain(&default_output_bindings) {
@@ -1150,10 +1141,10 @@ impl Simulator {
                 // `module.associative_arrays` entry wrong).
                 match prior {
                     Some(v) => {
-                        class_metadata!(self.module.associative_arrays, insert(param.clone(), v));
+                        self.module.associative_arrays.insert(param.clone(), v);
                     }
                     None => {
-                        class_metadata!(self.module.associative_arrays, remove(&param));
+                        self.module.associative_arrays.remove(&param);
                     }
                 }
                 continue;
@@ -1401,10 +1392,10 @@ impl Simulator {
                 continue; // identity binding — the keys ARE the caller's
             }
             self.assoc_clear(&param_name, true);
-            class_metadata!(self.assoc_tables, remove(&param_name));
-            class_metadata!(self.module.associative_arrays, remove(&param_name));
+            self.assoc_tables.remove(&param_name);
+            self.module.associative_arrays.remove(&param_name);
             if !self.module.assoc_defaults.is_empty() {
-                class_metadata!(self.module.assoc_defaults, remove(&param_name));
+                self.module.assoc_defaults.remove(&param_name);
             }
         }
         self.writeback_array_args(&staged_arrays);
@@ -1845,34 +1836,26 @@ impl Simulator {
 
     pub(super) fn clear_formal_metadata(&mut self, name: &str) {
         self.meta_note(name);
-        class_metadata!(self.module.var_decl_types, remove(name));
-        class_metadata!(self.module.struct_members, remove(name));
-        class_metadata!(self.module.packed_struct_fields, remove(name));
+        self.module.var_decl_types.remove(name);
+        self.module.struct_members.remove(name);
+        self.module.packed_struct_fields.remove(name);
         self.clear_formal_elem_widths(name);
-        class_metadata!(self.module.packed_full_dims, remove(name));
-        class_metadata!(self.var_class_types, remove(name));
-        class_metadata!(self.var_typedef_types, remove(name));
-        class_metadata!(self.mixed_packed_vars, remove(name));
-        class_metadata!(self.mixed_local_two_state, remove(name));
+        self.module.packed_full_dims.remove(name);
+        self.var_class_types.remove(name);
+        self.var_typedef_types.remove(name);
+        self.mixed_packed_vars.remove(name);
+        self.mixed_local_two_state.remove(name);
     }
 
     /// The `packed_signal_elem_widths` part of `clear_formal_metadata`.
     pub(super) fn clear_formal_elem_widths(&mut self, name: &str) {
         self.meta_note(name);
         if self.elem_base_has_dotted(name) {
-            let metadata = &mut self.class_metadata_keys;
             self.module.packed_signal_elem_widths.retain(|key, _| {
-                let keep = key.as_str() != name
+                key.as_str() != name
                     && !key
                         .strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with('.'));
-                if !keep {
-                    metadata.forget(
-                        super::heap_gc::ClassMetadataField::ModulePackedSignalElemWidths,
-                        key,
-                    );
-                }
-                keep
+                        .is_some_and(|rest| rest.starts_with('.'))
             });
             // Every `name.…` key is gone; later calls for this base take the
             // fast path again. (Deeper stale prefixes like `name.sub` may
@@ -1881,7 +1864,7 @@ impl Simulator {
                 set.remove(name);
             }
         } else {
-            class_metadata!(self.module.packed_signal_elem_widths, remove(name));
+            self.module.packed_signal_elem_widths.remove(name);
         }
     }
 
@@ -2023,28 +2006,28 @@ impl Simulator {
         let packed_element_widths = if self.elem_base_has_dotted(name) {
             let snap = self.snapshot_formal_parts(name).packed_element_widths;
             for (k, _) in &snap {
-                class_metadata!(self.module.packed_signal_elem_widths, remove(k));
+                self.module.packed_signal_elem_widths.remove(k);
             }
             snap
         } else {
-            class_metadata!(self.module.packed_signal_elem_widths, remove_entry(name))
+            self.module.packed_signal_elem_widths.remove_entry(name)
                 .into_iter()
                 .collect()
         };
         FormalMetadataSnapshot {
             name: name.to_string(),
             parts: FormalMetaParts {
-                declared_type: class_metadata!(self.module.var_decl_types, remove(name)),
-                struct_members: class_metadata!(self.module.struct_members, remove(name))
+                declared_type: self.module.var_decl_types.remove(name),
+                struct_members: self.module.struct_members.remove(name)
                     .map(|m| m.to_vec()),
-                packed_fields: class_metadata!(self.module.packed_struct_fields, remove(name))
+                packed_fields: self.module.packed_struct_fields.remove(name)
                     .map(|f| f.to_vec()),
                 packed_element_widths,
-                packed_dimensions: class_metadata!(self.module.packed_full_dims, remove(name))
+                packed_dimensions: self.module.packed_full_dims.remove(name)
                     .map(|d| d.to_vec()),
-                class_type: class_metadata!(self.var_class_types, remove(name)),
-                typedef_type: class_metadata!(self.var_typedef_types, remove(name)),
-                mixed_packed: class_metadata!(self.mixed_packed_vars, remove(name)),
+                class_type: self.var_class_types.remove(name),
+                typedef_type: self.var_typedef_types.remove(name),
+                mixed_packed: self.mixed_packed_vars.remove(name),
             },
         }
     }
@@ -2072,7 +2055,7 @@ impl Simulator {
             return;
         }
         for n in &frame.fresh_strings {
-            class_metadata!(self.string_signals, remove(n));
+            self.string_signals.remove(n);
         }
         for n in &frame.fresh_names {
             self.drop_fresh_local_geometry(n);
@@ -2106,11 +2089,11 @@ impl Simulator {
         }
         drop(self.take_formal_metadata(name));
         self.widths.remove(name);
-        class_metadata!(self.signed_signals, remove(name));
-        class_metadata!(self.real_signals, remove(name));
-        class_metadata!(self.string_signals, remove(name));
-        class_metadata!(self.mixed_packed_vars, remove(name));
-        class_metadata!(self.mixed_local_two_state, remove(name));
+        self.signed_signals.remove(name);
+        self.real_signals.remove(name);
+        self.string_signals.remove(name);
+        self.mixed_packed_vars.remove(name);
+        self.mixed_local_two_state.remove(name);
     }
 
     /// A declared type whose registration is only its width and signedness:
@@ -2141,19 +2124,19 @@ impl Simulator {
                 }
             }
             if d.signed {
-                class_metadata!(self.signed_signals, insert(name.clone()));
+                self.signed_signals.insert(name.clone());
             } else {
-                class_metadata!(self.signed_signals, remove(&name));
+                self.signed_signals.remove(&name);
             }
             if d.real {
-                class_metadata!(self.real_signals, insert(name.clone()));
+                self.real_signals.insert(name.clone());
             } else {
-                class_metadata!(self.real_signals, remove(&name));
+                self.real_signals.remove(&name);
             }
             if d.string {
-                class_metadata!(self.string_signals, insert(name));
+                self.string_signals.insert(name);
             } else {
-                class_metadata!(self.string_signals, remove(&name));
+                self.string_signals.remove(&name);
             }
             self.restore_formal_metadata(d.meta);
         }
@@ -2175,34 +2158,31 @@ impl Simulator {
                     Some(value) => match self.$field.get_mut(name) {
                         Some(slot) => *slot = value,
                         None => {
-                            class_metadata!(self.$field, insert(name.to_owned(), value));
+                            self.$field.insert(name.to_owned(), value);
                         }
                     },
                     None => {
-                        class_metadata!(self.$field, remove(name));
+                        self.$field.remove(name);
                     }
                 }
             };
         }
         match saved.declared_type {
             Some(ty) => {
-                class_metadata!(
-                    self.module.var_decl_types,
-                    insert_shared(name.to_string(), ty)
-                );
+                self.module.var_decl_types.insert_shared(name.to_string(), ty);
             }
             None => {
-                class_metadata!(self.module.var_decl_types, remove(name));
+                self.module.var_decl_types.remove(name);
             }
         }
         macro_rules! put_shared {
             ($field:ident, $saved:expr) => {
                 match $saved {
                     Some(value) => {
-                        class_metadata!(self.module.$field, insert(name.to_owned(), value));
+                        self.module.$field.insert(name.to_owned(), value);
                     }
                     None => {
-                        class_metadata!(self.module.$field, remove(name));
+                        self.module.$field.remove(name);
                     }
                 }
             };
@@ -2216,29 +2196,29 @@ impl Simulator {
                 Some((key, width)) => match self.module.packed_signal_elem_widths.get_mut(name) {
                     Some(slot) => *slot = width,
                     None => {
-                        class_metadata!(self.module.packed_signal_elem_widths, insert(key, width));
+                        self.module.packed_signal_elem_widths.insert(key, width);
                     }
                 },
                 None => {
-                    class_metadata!(self.module.packed_signal_elem_widths, remove(name));
+                    self.module.packed_signal_elem_widths.remove(name);
                 }
             }
         } else {
             self.clear_formal_elem_widths(name);
             for (key, width) in elem_widths {
                 self.note_elem_width_key(&key);
-                class_metadata!(self.module.packed_signal_elem_widths, insert(key, width));
+                self.module.packed_signal_elem_widths.insert(key, width);
             }
         }
         put_shared!(packed_full_dims, saved.packed_dimensions);
         put!(var_class_types, saved.class_type);
         put!(var_typedef_types, saved.typedef_type);
         if saved.mixed_packed {
-            class_metadata!(self.mixed_packed_vars, insert(name.to_string()));
+            self.mixed_packed_vars.insert(name.to_string());
             self.refresh_mixed_local_two_state(name);
         } else {
-            class_metadata!(self.mixed_packed_vars, remove(name));
-            class_metadata!(self.mixed_local_two_state, remove(name));
+            self.mixed_packed_vars.remove(name);
+            self.mixed_local_two_state.remove(name);
         }
     }
 
@@ -2260,11 +2240,11 @@ impl Simulator {
         match dims {
             Some(d) if self.module.packed_full_dims.get(name).map(|x| x.as_slice()) != Some(d.as_slice()) => {
                 self.meta_note(name);
-                class_metadata!(self.module.packed_full_dims, insert(name.to_string(), d));
+                self.module.packed_full_dims.insert(name.to_string(), d);
             }
             None if self.module.packed_full_dims.contains_key(name) => {
                 self.meta_note(name);
-                class_metadata!(self.module.packed_full_dims, remove(name));
+                self.module.packed_full_dims.remove(name);
             }
             _ => {}
         }
@@ -2288,15 +2268,9 @@ impl Simulator {
         if let Some(members) = super::elaborate::struct_member_names(dt, &self.module.typedef_types)
             && !members.is_empty()
         {
-            class_metadata!(
-                self.module.struct_members,
-                insert(name.to_string(), members)
-            );
+            self.module.struct_members.insert(name.to_string(), members);
         }
-        class_metadata!(
-            self.module.var_decl_types,
-            insert(name.to_string(), dt.clone())
-        );
+        self.module.var_decl_types.insert(name.to_string(), dt.clone());
         if let DataType::TypeReference {
             name: type_name,
             type_args,
@@ -2308,12 +2282,12 @@ impl Simulator {
             // WIDTH table, which misfiled class-typed formals into the
             // typedef maps (`class_of_var` missed them).
             if self.module.classes.contains_key(&type_name) {
-                class_metadata!(self.var_class_types, insert(name.to_string(), type_name));
+                self.var_class_types.insert(name.to_string(), type_name);
                 self.note_formal_type_args(name, type_args);
             } else if self.module.enum_members.contains_key(&type_name)
                 || self.module.typedefs.contains_key(&type_name)
             {
-                class_metadata!(self.var_typedef_types, insert(name.to_string(), type_name));
+                self.var_typedef_types.insert(name.to_string(), type_name);
             }
         }
         if !no_unpacked_dims {
@@ -2326,12 +2300,9 @@ impl Simulator {
             )
             .filter(|dims| dims.len() > 1)
             {
-                class_metadata!(self.module.packed_full_dims, insert(name.to_string(), dims));
+                self.module.packed_full_dims.insert(name.to_string(), dims);
                 if let Some(width) = self.ast_decl_elem_width(dt) {
-                    class_metadata!(
-                        self.module.packed_signal_elem_widths,
-                        insert(name.to_string(), width)
-                    );
+                    self.module.packed_signal_elem_widths.insert(name.to_string(), width);
                 }
             }
             return;
@@ -2342,10 +2313,7 @@ impl Simulator {
         if Self::type_is_plain_scalar(dt) || self.plain_class_ref(dt).is_some() {
             if let Some(fdims) = super::elaborate::packed_full_dims_of(dt, &self.module.parameters)
             {
-                class_metadata!(
-                    self.module.packed_full_dims,
-                    insert(name.to_string(), fdims)
-                );
+                self.module.packed_full_dims.insert(name.to_string(), fdims);
             }
             return;
         }
@@ -2362,10 +2330,7 @@ impl Simulator {
                 &self.module.typedefs,
             )
         }) {
-            class_metadata!(
-                self.module.packed_signal_elem_widths,
-                insert(name.to_string(), ew)
-            );
+            self.module.packed_signal_elem_widths.insert(name.to_string(), ew);
         }
         if let Some(fdims) = super::elaborate::packed_full_dims_of(dt, &self.module.parameters)
             .or_else(|| super::elaborate::packed_full_dims_of(&dt1, &self.module.parameters))
@@ -2378,10 +2343,7 @@ impl Simulator {
             })
             .or_else(|| self.struct_array_full_dims(dt))
         {
-            class_metadata!(
-                self.module.packed_full_dims,
-                insert(name.to_string(), fdims)
-            );
+            self.module.packed_full_dims.insert(name.to_string(), fdims);
         }
         if let DataType::Struct(su) = self.resolve_dt_in_ctx(dt) {
             for m in &su.members {
@@ -2395,16 +2357,13 @@ impl Simulator {
                     let key = format!("{}.{}", name, mdecl.name.name);
                     if let Some(ew) = ew {
                         self.note_elem_width_key(&key);
-                        class_metadata!(
-                            self.module.packed_signal_elem_widths,
-                            insert(key.clone(), ew)
-                        );
+                        self.module.packed_signal_elem_widths.insert(key.clone(), ew);
                     }
                     // §7.4.1: every dimension, so `a.f0[i][j][k]` of a
                     // typedef-element member selects an element at each index.
                     if let Some(fd) = &fd {
                         self.meta_note(&key);
-                        class_metadata!(self.module.packed_full_dims, insert(key, fd.clone()));
+                        self.module.packed_full_dims.insert(key, fd.clone());
                     }
                 }
             }
@@ -2417,16 +2376,13 @@ impl Simulator {
                 .get(name)
                 .is_none_or(|cur| cur.as_slice() != fields.as_slice())
         {
-            class_metadata!(
-                self.module.packed_struct_fields,
-                insert(name.to_string(), fields)
-            );
+            self.module.packed_struct_fields.insert(name.to_string(), fields);
         }
         if self.packed_type_is_mixed(dt) {
-            class_metadata!(self.mixed_packed_vars, insert(name.to_string()));
+            self.mixed_packed_vars.insert(name.to_string());
             self.set_mixed_local_two_state(name, dt);
         } else {
-            class_metadata!(self.mixed_local_two_state, remove(name));
+            self.mixed_local_two_state.remove(name);
         }
     }
 
@@ -3486,10 +3442,7 @@ impl Simulator {
                 let base = b.split('#').next().unwrap_or(b);
                 if self.module.classes.contains_key(base) {
                     frame_types.0.insert(port.name.name.clone(), b.to_string());
-                    class_metadata!(
-                        self.var_class_types,
-                        insert(port.name.name.clone(), b.to_string())
-                    );
+                    self.var_class_types.insert(port.name.name.clone(), b.to_string());
                 } else if self.module.enum_members.contains_key(b)
                     || self.module.typedefs.contains_key(b)
                 {
