@@ -92,3 +92,17 @@ fn c9_processes_more() {
         &[],
     );
 }
+
+// §9.4.1 (#1717): X/Z bits in a delay expression → zero delay, even when the
+// module timescale forces the delay onto an integer-vs-real scale factor.
+#[test]
+fn c9_delay_xz() {
+    check(
+        "c09_delay_xz",
+        include_str!("sv/c09_delay_xz.sv"),
+        "c09dz",
+        Order::Exact,
+        &["T|9.4.1a|x=0", "T|9.4.1b|z=0", "T|9.4.1c|plain=1000"],
+        &[],
+    );
+}
