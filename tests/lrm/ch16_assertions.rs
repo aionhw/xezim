@@ -997,3 +997,45 @@ fn c16_assertions_more() {
         ],
     );
 }
+
+// §16.9.5 (#1717): standalone sequence declarations are evaluated as clocked
+// monitors; their names behave like named events (`@(seq)`, `seq.triggered`).
+#[test]
+fn c16_9_5_standalone_sequence_events() {
+    check(
+        "16.9.5_standalone_sequence_events",
+        include_str!("sv/c16seq.sv"),
+        "c16seq",
+        Order::Exact,
+        &[
+            "T|s_a|fire t=9",
+            "T|s_a|fire t=15",
+            "T|s_a|fire t=21",
+            "T|s_ab|wait t=27",
+            "T|done",
+        ],
+        &["T|never|fire"],
+    );
+}
+
+// §16.5.1 (#1717): a standalone sequence sample is taken in the Preponed
+// region, so a body signal driven in the Active region of the same slot as
+// the clock edge is ignored (`@(sa)` matches on the preponed high sample at
+// t=10 even though the live value is already low).
+#[test]
+fn c16_5_1_sequence_preponed_sample() {
+    check(
+        "16.5.1_sequence_preponed_sample",
+        include_str!("sv/c16seq_preponed.sv"),
+        "c16sp",
+        Order::Exact,
+        &[
+            "T|prep|sa t=6 clk=1 a=1",
+            "T|prep|sa t=10 clk=1 a=0",
+            "T|prep|sa t=14 clk=1 a=1",
+            "T|done",
+        ],
+        &[],
+    );
+}
+

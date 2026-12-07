@@ -2169,6 +2169,17 @@ impl Simulator {
         if self.finished {
             return;
         }
+        // §16.9.5 (#1717): a standalone sequence monitor matched this slot and
+        // toggled its backing signal in the Observed region. Dispatch that
+        // edge now so `@(seq)` event waiters park up and resume in-slot (the
+        // slot's own edge pass already ran before the Observed region).
+        if self.seq_monitor_wake {
+            self.seq_monitor_wake = false;
+            self.check_edges();
+            if self.finished {
+                return;
+            }
+        }
         // LRM §14.3 clocking-block input snapshot — refresh per-cycle
         // sample state so subsequent `cb.<sig>` reads see the pre-edge
         // value (`#1step` input skew).

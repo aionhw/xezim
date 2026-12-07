@@ -1346,6 +1346,21 @@ pub struct Simulator {
     /// edge-detect the clock signal each loop iteration; `pending`
     /// queues consequents deferred by `|=>` or `##N`.
     sva_sites: Vec<SvaClockedSite>,
+    /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
+    /// canonical event name its match fires (`fire_named_event`), keyed by
+    /// the site's `stat_key`. Not saved: monitors re-register on restore.
+    #[serde(skip)]
+    seq_monitor_names: std::collections::HashMap<usize, String>,
+    /// §16.9.5 (#1717): sequence-monitor event names whose matches settled
+    /// during this `tick_sva_sites_inner` pass, fired after the site loop
+    /// releases its borrows (`fire_named_event` needs `&mut self`).
+    #[serde(skip)]
+    seq_monitor_fired: Vec<String>,
+    /// §16.9.5 (#1717): one or more sequence monitors matched this slot, so
+    /// the event loop must run an edge pass right after the Observed region
+    /// to wake `@(seq)` waiters (parked on the backing signal) in-slot.
+    #[serde(skip)]
+    seq_monitor_wake: bool,
     /// §16.10: the local variables of the attempt thread being evaluated,
     /// read through slot markers (see `sva_bind_locals`).
     sva_lv: Vec<Value>,

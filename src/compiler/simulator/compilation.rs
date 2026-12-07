@@ -1941,6 +1941,10 @@ impl Simulator {
         self.m_block_scope = saved_block_scope;
         self.m_block_scope_id = saved_block_scope_id;
         self.m_block_active = saved_block_active;
+        // §16.9.5 (#1717): standalone (not-by-an-assertion) sequence and
+        // property declarations are evaluated as clocked monitors so their
+        // names are real events (`@(seq)`, `seq.triggered`/`.ended`).
+        self.register_sequence_monitors();
         enum InitItem {
             Materialized(super::elaborate::InitialBlock),
             Lazy(super::elaborate::PendingInitial),
