@@ -234,7 +234,7 @@ impl Simulator {
             let replacement = if !target_typed && expr_has_based_literal(inner) {
                 spec_literal_text(inner)
             } else if !already_plain_dec && is_const_extends_expr(inner) {
-                crate::elaborate::const_eval_i64_with_params(inner, None)
+                crate::elaborate::const_eval_class_param_i64(inner, None)
                     .map(|v| v.to_string())
                     .or_else(|| spec_literal_text(inner))
             } else {
@@ -2229,7 +2229,7 @@ impl Simulator {
                                 }
                             }
                             if let Some(n) =
-                                super::elaborate::const_eval_i64_with_params(e, Some(&ptab))
+                                super::elaborate::const_eval_class_param_i64(e, Some(&ptab))
                             {
                                 return n.to_string();
                             }
@@ -3128,7 +3128,7 @@ impl Simulator {
             };
             ptab.insert(n, v);
         }
-        let v = super::elaborate::const_eval_i64_with_params(&init, Some(&ptab))?;
+        let v = super::elaborate::const_eval_class_param_i64(&init, Some(&ptab))?;
         Some(v.to_string())
     }
 
@@ -3140,7 +3140,7 @@ impl Simulator {
         if !self.bind_default_operands(e, &[], &[], &mut ptab) {
             return None;
         }
-        super::elaborate::const_eval_i64_with_params(e, Some(&ptab)).map(|n| n.to_string())
+        super::elaborate::const_eval_class_param_i64(e, Some(&ptab)).map(|n| n.to_string())
     }
 
     /// §8.25, §6.20.2: a constant expression over the ACTIVE specialization's
@@ -3170,7 +3170,7 @@ impl Simulator {
         if !self.bind_default_operands(e, names, &bound, &mut ptab) {
             return None;
         }
-        super::elaborate::const_eval_i64_with_params(e, Some(&ptab)).map(|n| n.to_string())
+        super::elaborate::const_eval_class_param_i64(e, Some(&ptab)).map(|n| n.to_string())
     }
 
     /// `pkg::NAME` when `pkg` is a package of the design: the key

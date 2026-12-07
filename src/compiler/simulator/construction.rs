@@ -3478,10 +3478,10 @@ impl Simulator {
                 // before it are visible (§6.20.2, `int B = A*2`).
                 let v = match (arg_map.get(pname), pdefault) {
                     (Some(e), _) => {
-                        crate::elaborate::const_eval_i64_with_params(e, enclosing_params.as_ref())
+                        crate::elaborate::const_eval_class_param_i64(e, enclosing_params.as_ref())
                     }
                     (None, Some(e)) => {
-                        crate::elaborate::const_eval_i64_with_params(e, Some(&leaf_params))
+                        crate::elaborate::const_eval_class_param_i64(e, Some(&leaf_params))
                     }
                     (None, None) => None,
                 };
@@ -3512,7 +3512,7 @@ impl Simulator {
                         }
                         if let Some(v) = pdefault
                             .as_ref()
-                            .and_then(|e| crate::elaborate::const_eval_i64_with_params(e, Some(&m)))
+                            .and_then(|e| crate::elaborate::const_eval_class_param_i64(e, Some(&m)))
                         {
                             m.insert(pname.clone(), Self::signed_i64_value(v));
                         }
@@ -3579,7 +3579,7 @@ impl Simulator {
                             })
                         };
                         if let Some(e) = expr {
-                            if let Some(v) = crate::elaborate::const_eval_i64_with_params(
+                            if let Some(v) = crate::elaborate::const_eval_class_param_i64(
                                 e,
                                 Some(&leaf_params),
                             ) {
