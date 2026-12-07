@@ -1159,7 +1159,11 @@ impl Simulator {
                         compiled.instructions.len(),
                     )
                 };
-                // §20.3.1, §20.3.3: statement fallbacks in top blocks need the top unit.
+                // §20.3.1, §20.3.3: statement fallbacks run in the block's
+                // own unit (the top unit for a top block). An instance's
+                // block needs its scope installed too: outside it, its
+                // fallbacks took the unit and source file of whichever
+                // process ran last (`current_module_def`, `current_src_file`).
                 let saved_ts = if compiled.has_fallback
                     && matches!(entry.item, CombItem::CompiledContAssign { .. })
                 {
@@ -1167,10 +1171,12 @@ impl Simulator {
                         entry.cold.rhs_time_scope.as_deref().unwrap_or_default().to_owned(),
                     ))
                 } else if compiled.has_fallback
-                    && entry.cold.scope_hint.is_none()
                     && matches!(entry.item, CombItem::CompiledAlwaysBlock { .. })
                 {
-                    Some(self.timescale_scope_override.replace(String::new()))
+                    Some(
+                        self.timescale_scope_override
+                            .replace(entry.cold.scope_hint.clone().unwrap_or_default()),
+                    )
                 } else {
                     None
                 };
