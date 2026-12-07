@@ -3466,12 +3466,16 @@ impl Simulator {
                             .flatten()
                             .unwrap_or_default(),
                     ));
-                    if let Some(scope) = self.edge_block_scope.get(bi).and_then(|s| s.as_ref()) {
+                    // $time/%t in the fallback body must scale to THIS
+                    // block's module timescale, and its assertions report
+                    // THIS block's source file (see current_module_def,
+                    // current_src_file): "" for a top block, so it does not
+                    // take the unit of whichever process ran last.
+                    let scope = self.edge_block_scope.get(bi).cloned().flatten();
+                    if let Some(scope) = &scope {
                         *self.name_resolve_hint.borrow_mut() = Some(scope.clone());
-                        // $time/%t in the fallback body must scale to THIS
-                        // block's module timescale (see current_module_def).
-                        self.timescale_scope_override = Some(scope.clone());
                     }
+                    self.timescale_scope_override = Some(scope.unwrap_or_default());
                     if !self.exec_bytecode(bi) {
                         self.exec_statement(&blocks[bi].stmt);
                     }

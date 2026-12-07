@@ -1122,8 +1122,26 @@ impl Simulator {
         }
     }
 
-    /// Source file of the running process's module (memoized per process).
+    /// Source file of the module whose code is executing: the running
+    /// process's module (memoized per process), or, for code that runs
+    /// outside its own process, the module `current_module_def` names.
     pub(super) fn current_src_file(&mut self) -> Option<u32> {
+        // An edge block, a settle entry and a subroutine dispatched into
+        // another instance run outside any process of their own, so
+        // `current_pid` is whatever ran last: an immediate assertion in a
+        // submodule's `always` block took that process's file and mapped
+        // its offset into it. Their dispatchers install the executing
+        // scope as `timescale_scope_override` (or the task frame's scope),
+        // the same source `current_module_def` reads for §20.3.
+        if self.timescale_scope_override.is_some()
+            || self
+                .task_cleanup
+                .last()
+                .is_some_and(|c| c.frame_scope_hint.is_some())
+        {
+            let def = self.current_module_def();
+            return self.module.src_file_of_module.get(def).copied();
+        }
         let pid = self.current_pid;
         if let Some(&f) = self.pid_src_file.get(&pid) {
             return f;
