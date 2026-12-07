@@ -1,6 +1,44 @@
 //! IEEE 1800-2023 clause 9: processes.
 
-use crate::harness::{Order, check};
+use crate::harness::Order;
+use crate::harness::check;
+
+/// Run `src` and require ELABORATION to fail with a message containing
+/// `needle`. Compile errors surface as `Err` from the simulate API (unlike
+/// runtime errors, which `check_error` handles via `Simulator::error_count`).
+fn expect_elab_error(name: &str, src: &str, top: &str, needle: &str) {
+    let res = xezim::simulate_multi(
+        &[src.to_string()],
+        100_000_000,
+        Some(top),
+        &[format!("{}/tests/lrm/sv", env!("CARGO_MANIFEST_DIR"))],
+        &[],
+        None,
+        false,
+        None,
+        None,
+        &[],
+        &[],
+        None,
+        &[],
+        0,
+        u64::MAX,
+        None,
+        &[],
+        None,
+        None,
+        None,
+        None,
+        false,
+    );
+    match res {
+        Ok(_) => panic!("{name}: expected an elaboration error, but it simulated"),
+        Err(e) => assert!(
+            e.contains(needle),
+            "{name}: expected an error containing {needle:?}\n{e}"
+        ),
+    }
+}
 
 // §9.6.2: disable of a named block from inside a fork child of that block
 #[test]
@@ -90,6 +128,31 @@ fn c9_processes_more() {
             "T|9.4.2h|ce_pos=1 ce_neg=1",
         ],
         &[],
+    );
+}
+
+// §9.4.2.1 / §15.5 (#1717): an event-control EXPRESSION must result in a
+// singular type. `@(arr)` naming a WHOLE unpacked array is a compile error
+// (reference: "Event expressions must result in a singular type"); only an
+// indexed element is singular. `@(us)` naming a WHOLE non-packed struct is
+// likewise rejected; packed structs and selected members stay legal.
+#[test]
+fn c9_4_2_event_singular_array() {
+    expect_elab_error(
+        "9.4.2_singular_array",
+        include_str!("sv/c09_4_2_singular_arr.sv"),
+        "c09singulararr",
+        "Event expression must result in a singular type",
+    );
+}
+
+#[test]
+fn c9_4_2_event_singular_struct() {
+    expect_elab_error(
+        "9.4.2_singular_struct",
+        include_str!("sv/c09_4_2_singular_us.sv"),
+        "c09singularus",
+        "Event expression must result in a singular type",
     );
 }
 
