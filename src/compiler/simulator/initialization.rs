@@ -3342,6 +3342,49 @@ impl Simulator {
         let materialize_ms = phase_materialize.elapsed().as_secs_f64() * 1000.0;
         crate::rss_trace("sim::new materialize");
 
+        // §16.9.5 (#1717): a standalone `sequence`/`property` declaration
+        // (one not referenced by an assertion) is still evaluated as a clocked
+        // monitor, and its name is usable as a named event: `@(seq)`, and the
+        // sequence-level `seq.triggered` / `seq.ended` (§16.9.5). Registered
+        // as an event here so `@(seq)` parks (instead of firing at t=0) and
+        // `seq.triggered` resolves to the event machinery; the match is fired
+        // by the SVA monitor (see `register_sequence_monitors`). Only
+        // non-parameterized, unscoped entries can be evaluated standalone.
+        if !module.property_decls.is_empty() {
+            let seq_decls: Vec<(String, bool)> = module
+                .property_decls
+                .keys()
+                .filter(|k| {
+                    !module.property_params.contains_key(k.as_str())
+                        && !k.contains("::")
+                        && !k.contains('.')
+                })
+                .map(|k| (k.clone(), module.parameters.contains_key(k.as_str())))
+                .collect();
+            for (k, is_param) in seq_decls {
+                module.events.insert(k.clone());
+                // A declared parameter of the same name owns that slot; a
+                // sequence can then only be reached unbacked (triggered still
+                // resolves through `event_triggered_time`).
+                if !is_param && !module.signals.contains_key(k.as_str()) {
+                    let ksn = xezim_core::shared_names::SharedName::from(k.as_str());
+                    module.signals.insert(
+                        ksn.clone(),
+                        super::elaborate::Signal {
+                            name: ksn,
+                            width: 1,
+                            is_signed: false,
+                            is_real: false,
+                            is_const: false,
+                            direction: None,
+                            value: Value::zero(1).into(),
+                            type_name: Some("event".into()),
+                        },
+                    );
+                }
+            }
+        }
+
         // Collect just *names* from the two source maps and sort them
         // for deterministic id assignment. We avoid an intermediate
         // `Vec<(name, Value, …)>` because cloning each Value into that
