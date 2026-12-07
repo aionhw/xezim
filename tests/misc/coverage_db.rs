@@ -2,7 +2,8 @@
 //! their file and line (they were keyed by byte offset alone, so two files'
 //! statements at the same offset merged into one entry), and an
 //! `illegal_bins` hit fails a `--error-exit` run, and a labelled assertion
-//! or cover site carries its label.
+//! or cover site carries its label, and an assertion in an instance's
+//! edge or `always_comb` block reports its own file and line.
 use std::process::Command;
 
 fn xezim() -> String {
@@ -262,5 +263,149 @@ fn labelled_assertions_keep_their_label_under_code_coverage() {
             "{name}: {json}"
         );
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Immediate, deferred and `always_comb` assertions of an instance whose
+/// module sits in another file report that file and line (§16.3, §16.4,
+/// §9.2.2.2). An edge block and a settled `always_comb` run outside any
+/// process of their own, so they took the source file of whichever
+/// process ran last (the clock generator, in another file again) and
+/// mapped their byte offset into it. A top block keeps the top's file
+/// while a submodule's process drives its clock.
+#[test]
+fn instance_assertions_in_another_file_carry_its_file_and_line() {
+    let d = scratch("inst_file");
+    let chk = d.join("chk.sv");
+    let gen_f = d.join("gen.sv");
+    let top = d.join("top.sv");
+    std::fs::write(
+        &chk,
+        "module chk(input logic clk, input logic [3:0] q);\n\
+        \x20 // line 2\n\
+        \x20 // line 3\n\
+        \x20 always @(posedge clk) a_imm : assert (q < 16);\n\
+        \x20 always @(posedge clk) c_imm : cover (q == 2);\n\
+        \x20 always @(posedge clk) a_def : assert #0 (q < 16);\n\
+        \x20 always_comb c_comb : cover (q == 5);\n\
+        endmodule\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &gen_f,
+        "module gen(output logic clk);\n\
+        \x20 initial clk = 0;\n\
+        \x20 always #5 clk = ~clk;\n\
+        endmodule\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &top,
+        "module tb;\n\
+        \x20 wire clk; logic [3:0] q = 0;\n\
+        \x20 gen u_gen(.clk);\n\
+        \x20 always @(posedge clk) q <= q + 1;\n\
+        \x20 chk u_chk(.clk, .q);\n\
+        \x20 always @(posedge clk) t_imm : assert (q < 16);\n\
+        \x20 initial begin #100 $finish; end\n\
+        endmodule\n",
+    )
+    .unwrap();
+    let db = d.join("cov.json");
+    let out = Command::new(xezim())
+        .env("XEZIM_COV_DB", &db)
+        .arg("--no-cache")
+        .arg(&top)
+        .arg(&chk)
+        .arg(&gen_f)
+        .output()
+        .expect("run xezim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = std::fs::read_to_string(&db).expect("coverage file");
+    // Posedges at 5..95 sample q = 0..9; `always_comb` also runs at time 0.
+    let has = |name: &str, f: &std::path::Path, line: u32, kind: &str, pass: u32, fail: u32| {
+        let head = format!(
+            "{{\"name\": \"{}\", \"file\": \"{}\", \"line\": {}, \"span_start\": ",
+            name,
+            f.display(),
+            line
+        );
+        let tail = format!(
+            "\"kind\": \"{}\", \"pass\": {}, \"fail\": {}}}",
+            kind, pass, fail
+        );
+        json.lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .any(|l| l.starts_with(&head) && l.ends_with(&tail))
+    };
+    assert!(has("a_imm", &chk, 4, "assert", 10, 0), "{json}");
+    assert!(has("c_imm", &chk, 5, "cover", 1, 9), "{json}");
+    assert!(has("a_def", &chk, 6, "assert", 10, 0), "{json}");
+    assert!(has("c_comb", &chk, 7, "cover", 1, 10), "{json}");
+    assert!(has("t_imm", &top, 6, "assert", 10, 0), "{json}");
+    assert_eq!(json.matches("\"name\": ").count(), 5, "{json}");
+    assert!(json.contains("\"assertion_sites\": 5"), "{json}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An `always_comb` cover of an instance whose module sits in another file
+/// reports that file and line (§9.2.2.2, §16.3). The settle runs the block
+/// as a comb entry outside any process, so every evaluation took the
+/// testbench process's file and the cover's offset mapped into `top.sv`.
+#[test]
+fn instance_always_comb_cover_in_another_file_carries_its_file_and_line() {
+    let d = scratch("comb_file");
+    let cmb = d.join("cmb.sv");
+    let top = d.join("top.sv");
+    std::fs::write(
+        &cmb,
+        "module cmb(input logic [3:0] q);\n\
+        \x20 // line 2\n\
+        \x20 always_comb c_comb : cover (q == 5);\n\
+        endmodule\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &top,
+        "module tb;\n\
+        \x20 logic clk = 0; logic [3:0] q = 0;\n\
+        \x20 always #5 clk = ~clk;\n\
+        \x20 always @(posedge clk) q <= q + 1;\n\
+        \x20 cmb u_cmb(.q);\n\
+        \x20 initial begin #100 $finish; end\n\
+        endmodule\n",
+    )
+    .unwrap();
+    let db = d.join("cov.json");
+    let out = Command::new(xezim())
+        .env("XEZIM_COV_DB", &db)
+        .arg("--no-cache")
+        .arg(&top)
+        .arg(&cmb)
+        .output()
+        .expect("run xezim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = std::fs::read_to_string(&db).expect("coverage file");
+    // Time 0 and the posedges at 5..95 evaluate q = 0..10; only q == 5 hits.
+    let head = format!(
+        "{{\"name\": \"c_comb\", \"file\": \"{}\", \"line\": 3, \"span_start\": ",
+        cmb.display()
+    );
+    let tail = "\"kind\": \"cover\", \"pass\": 1, \"fail\": 10}";
+    assert!(
+        json.lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .any(|l| l.starts_with(&head) && l.ends_with(tail)),
+        "{json}"
+    );
+    assert!(json.contains("\"assertion_sites\": 1"), "{json}");
     let _ = std::fs::remove_dir_all(&d);
 }
