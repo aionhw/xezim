@@ -315,9 +315,20 @@ impl Simulator {
                         None => self.flat_member_name(expr)?,
                     },
                 };
-                // §7.10.1: `$` names the last element of the queue indexed.
+                // §7.10.1 (#1809): `$` names the last element of the queue
+                // indexed — resolve class-property queues (`q`, `this.q`,
+                // `h.q`) to their backing storage key before reading size.
                 let iv = if Self::expr_contains_dollar(index) {
-                    self.eval_index_of_queue(&base, index)
+                    let q_store = if self.has_dynamic_array(&base) {
+                        base.clone()
+                    } else if let Some(st) = self.instance_assoc_member(&base) {
+                        st
+                    } else if let Some(st) = self.expr_assoc_name(expr) {
+                        st
+                    } else {
+                        self.resolve_locator_storage(&base)
+                    };
+                    self.eval_index_of_queue(&q_store, index)
                 } else {
                     self.eval_expr(index)
                 };

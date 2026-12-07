@@ -3635,6 +3635,8 @@ impl Simulator {
                         &self.module.arrays,
                         &self.widths,
                     );
+                    compiler.set_array_first_id(&self.array_first_id);
+                    compiler.set_array_nd_first_id(&self.array_nd_first_id);
                     compiler.set_unpacked_structs(&self.unpacked_struct_leaves);
                     compiler.set_typedefs(&self.module.typedefs, &self.module.typedef_elem_widths);
                     compiler.set_typedef_types(&self.module.typedef_types);

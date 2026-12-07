@@ -1885,7 +1885,7 @@ impl Simulator {
                 value,
                 ..
             }) => match base {
-                NumberBase::Decimal if size.is_none() && !*signed => Some(value.clone()),
+                NumberBase::Decimal if size.is_none() && *signed => Some(value.clone()),
                 _ => {
                     let b = match base {
                         NumberBase::Binary => 'b',
@@ -1941,6 +1941,7 @@ impl Simulator {
             | ExprKind::Unary { .. }
             | ExprKind::Paren(_)
             | ExprKind::Conditional { .. }
+            | ExprKind::SystemCall { .. }
             | ExprKind::MemberAccess { .. } => self.fold_package_const_expr(e),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
@@ -5064,7 +5065,7 @@ impl Simulator {
             if self.has_dynamic_array(&*name) {
                 let size = self.get_queue_size(&name);
                 let keys: Vec<String> = (0..size).map(|i| i.to_string()).collect();
-                return Some((keys, false, var_scope, Some(name.to_string()), (32, false)));
+                return Some((keys, false, var_scope, Some(name.to_string()), (32, true)));
             }
             if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
                 let descending = self.module.descending_arrays.contains(&*name);
@@ -5075,14 +5076,14 @@ impl Simulator {
                     keys.push(v.to_string());
                     idx += 1;
                 }
-                return Some((keys, false, var_scope, None, (32, false)));
+                return Some((keys, false, var_scope, None, (32, true)));
             }
             // Queue / dynamic array surfaced via `.size` shadow only.
             let (keys, is_str) = self.array_iter_keys(&name);
             if keys.is_empty() {
                 return None;
             }
-            return Some((keys, is_str, var_scope, Some(name.to_string()), (32, false)));
+            return Some((keys, is_str, var_scope, Some(name.to_string()), (32, true)));
         }
         None
     }

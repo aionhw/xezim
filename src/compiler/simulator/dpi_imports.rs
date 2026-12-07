@@ -317,27 +317,57 @@ impl Simulator {
         })
     }
 
+    /// §6.18, §7.4.2, §35.5.6 (#1852): collect a DPI formal's combined unpacked
+    /// dimensions (formal dims outermost first, typedef chain dims innermost).
+    fn dpi_combined_unpacked_dims(
+        &self,
+        dt: &DataType,
+        dims: &[crate::ast::types::UnpackedDimension],
+    ) -> Vec<crate::ast::types::UnpackedDimension> {
+        let mut all = dims.to_vec();
+        let mut cur = dt;
+        for _ in 0..32 {
+            let DataType::TypeReference { name, .. } = cur else {
+                break;
+            };
+            if let Some(d) = super::elaborate::lookup_scoped_type(
+                name,
+                &self.module.typedef_unpacked_dims,
+            ) {
+                all.extend(d.iter().cloned());
+            }
+            match super::elaborate::lookup_scoped_type(name, &self.module.typedef_types)
+            {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+        all
+    }
+
     pub(super) fn dpi_atom_kind(
         &self,
         dt: &DataType,
         dims: &[crate::ast::types::UnpackedDimension],
         dir: PortDirection,
     ) -> Option<DpiArgKind> {
+        // §6.18, §7.4.2, §35.5.6 (#1852): collect unpacked dimensions from the
+        // formal and its typedef chain before resolving to the element type.
+        let combined_dims = self.dpi_combined_unpacked_dims(dt, dims);
         // Resolve typedefs (e.g. `hdl_data_t` -> `logic [1023:0]`) so
         // that DPI imports using named types map to the right arg kind.
-        let dt = super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
+        let rdt = super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
         let out_dir = matches!(
             dir,
             PortDirection::Output | PortDirection::Ref | PortDirection::Inout
         );
-        // §35.5.6: an unpacked struct is passed as `const T*` / `T*`, T the C
-        // struct of its members (H.7.6). It mapped to no kind, so the import
-        // was left unbound.
-        if let DataType::Struct(su) = dt {
+        // §35.5.6: an unpacked struct (or fixed-size array of unpacked structs)
+        // is passed as `const T*` / `T*`, T the C struct of its members (H.7.6).
+        if let DataType::Struct(su) = rdt {
             if !su.packed {
                 // Not a layout C can take (an open array of structs, a
                 // member DPI does not carry): unsupported, not a zeroed copy.
-                self.dpi_c_type(dt, dims, false).ok()?;
+                self.dpi_c_type(rdt, &combined_dims, false).ok()?;
                 return Some(if out_dir {
                     DpiArgKind::StructOut
                 } else {
@@ -345,14 +375,14 @@ impl Simulator {
                 });
             }
         }
-        if !dims.is_empty() {
+        if !combined_dims.is_empty() {
             // §35.5.6.1/H.7: an open array's elements take their canonical
             // C form — a `byte` array is `char`s, not `int`s.
-            let elem = self.dpi_oa_elem(dt)?;
+            let elem = self.dpi_oa_elem(rdt)?;
             // §35.5.6.1 / H.12: a formal with several unpacked dimensions
             // (`int a[][]`) is one handle over the whole array, row-major,
             // with a shape per dimension — up to the header's four.
-            if dims.is_empty() || dims.len() > 4 {
+            if combined_dims.len() > 4 {
                 return None;
             }
             return Some(if out_dir {
@@ -361,6 +391,7 @@ impl Simulator {
                 DpiArgKind::OpenArrayIn(elem)
             });
         }
+        let dt = rdt;
         match dt {
             DataType::IntegerAtom { kind, .. } => match kind {
                 IntegerAtomType::Int | IntegerAtomType::Byte | IntegerAtomType::ShortInt => {
@@ -625,6 +656,11 @@ impl Simulator {
     ) -> Option<(DpiRetKind, Vec<DpiArgKind>)> {
         match &spec.proto {
             crate::ast::decl::DPIProto::Function(fd) => {
+                // §35.5.5 (#1852): an unpacked-array typedef return type is
+                // illegal on a DPI function.
+                if !self.dpi_combined_unpacked_dims(&fd.return_type, &[]).is_empty() {
+                    return None;
+                }
                 let ret = self.dpi_return_kind(&self.dpi_resolve_typedef(&fd.return_type))?;
                 let mut args = Vec::with_capacity(fd.ports.len());
                 for p in &fd.ports {

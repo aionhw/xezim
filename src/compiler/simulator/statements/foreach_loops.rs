@@ -1323,14 +1323,27 @@ impl Simulator {
                 {
                     if let Some(prefix) = k.strip_suffix(&suffix) {
                         // §7.2, §12.7.3 (#1817): a struct variable's array
-                        // member (`mi.idx`, `ma[0].idx`) has a declared
-                        // variable as its prefix — never match it for a bare
-                        // module vector `idx`. A submodule instance (`u.mem`)
-                        // is not in `var_decl_types` and still matches.
-                        let base = prefix.split('[').next().unwrap_or(prefix);
-                        if self.module.var_decl_types.contains_key(base)
-                            || self.module.var_decl_types.contains_key(prefix)
-                        {
+                        // member (`mi.idx`, `ma[0].idx`, nested `mo.in.deep`,
+                        // `u.mo.in.deep`) has a declared variable as a prefix
+                        // segment — never match it for a bare module vector.
+                        // A submodule instance (`u.mem`) is not in
+                        // `var_decl_types` and still matches.
+                        let mut is_var_prefix =
+                            self.module.var_decl_types.contains_key(prefix);
+                        if !is_var_prefix {
+                            let mut acc = String::with_capacity(prefix.len());
+                            for seg in prefix.split('.') {
+                                if !acc.is_empty() {
+                                    acc.push('.');
+                                }
+                                acc.push_str(seg.split('[').next().unwrap_or(seg));
+                                if self.module.var_decl_types.contains_key(acc.as_str()) {
+                                    is_var_prefix = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if is_var_prefix {
                             continue;
                         }
                         if hit.is_some() {
@@ -1902,14 +1915,16 @@ impl Simulator {
         }
     }
 
-    /// Extract the leaf member name of a dotted/member `foreach` target when
-    /// it ends in a field name (no trailing select on the leaf).
-    fn foreach_member_leaf(array: &Expression) -> Option<&str> {
+    /// Extract the leaf member name of a dotted/member `foreach` target,
+    /// including selected elements of struct array members (`nm.names[1]`,
+    /// `h.grid[1]`). Single-segment arrays (`q[k]`) return `None`.
+    fn foreach_member_leaf(mut array: &Expression) -> Option<&str> {
+        while let ExprKind::Index { expr, .. } = &array.kind {
+            array = expr;
+        }
         match &array.kind {
             ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
-            ExprKind::Ident(h)
-                if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
-            {
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
                 Some(h.path.last().unwrap().name.name.as_str())
             }
             _ => None,
@@ -2171,8 +2186,18 @@ impl Simulator {
         } else {
             let r = root_name.as_deref()?;
             let mut resolved_root = false;
-            // 1. Active routine local/formal shadows class property & module var (§6.21).
-            if self.method_local_shadows(r) {
+            // 1. Active routine local/formal shadows class property & module
+            // var (§6.21). Unpacked struct locals/formals record `"r."` in
+            // `local_stack` and array/collection locals/formals record a
+            // renamed key in `local_dyn`.
+            let frame_base = self.method_local_base.last().copied().unwrap_or(0);
+            let local_dot = format!("{r}.");
+            let local_shadows = self.method_local_shadows(r)
+                || self.local_stack.get(frame_base..).is_some_and(|fs| {
+                    fs.iter().any(|f| f.contains_key(local_dot.as_str()))
+                })
+                || self.dyn_name_lookup_innermost(r).is_some();
+            if local_shadows {
                 if let Some(cn) = self.local_class_type_of(r) {
                     let base = cn.split('#').next().unwrap_or(&cn).to_string();
                     if self.module.classes.contains_key(&base) {
@@ -2229,7 +2254,7 @@ impl Simulator {
                 }
             }
             // 2. Bare property of `this` inside a class method (§8.7).
-            if !resolved_root && !self.method_local_shadows(r) {
+            if !resolved_root && !local_shadows {
                 let this_cls = match self.this_stack.last().copied().flatten() {
                     Some(hd) => self
                         .heap
@@ -2247,10 +2272,15 @@ impl Simulator {
                     resolved_root = true;
                 }
             }
-            // 3. Module-level / instance-scoped variable.
+            // 3. Enclosing-frame renamed local/formal or module-level variable.
             if !resolved_root {
+                let dyn_key = self.dyn_name_lookup(r);
                 let scoped = self.hint_scoped(r);
-                let key = if self.module.var_decl_types.contains_key(r) {
+                let key = if let Some(dk) = dyn_key
+                    && self.module.var_decl_types.contains_key(dk)
+                {
+                    dk
+                } else if self.module.var_decl_types.contains_key(r) {
                     r
                 } else if let Some(s) = scoped.as_deref()
                     && self.module.var_decl_types.contains_key(s)
@@ -2596,7 +2626,8 @@ impl Simulator {
             && h.path[0].selects.is_empty()
         {
             let nm = h.path[0].name.name.as_str();
-            if let Some(dt) = self.module.var_decl_types.get(nm)
+            let key = self.dyn_name_lookup(nm).unwrap_or(nm);
+            if let Some(dt) = self.module.var_decl_types.get(key)
                 && !Self::is_string_data_type(&self.resolve_dt(dt))
             {
                 return false;

@@ -302,6 +302,8 @@ fn print_usage() {
     eprintln!("  --vpi-net-drivers  With --compile -o and no DPI/VPI library or C file named: keep each");
     eprintln!("                   net driver's own value in the image, so that a VPI deposit made when");
     eprintln!("                   the image runs holds until a driver's value changes");
+    eprintln!("  --keep-source-maps With --compile -o: retain source texts, macro line maps, and adopted");
+    eprintln!("                   library records in the artifact so artifact runs can report file:line");
     eprintln!("  --x-warn         Warn when a signal holding a valid 0/1 value takes an x bit");
     eprintln!("                   after time 0, naming the signal, its instance/module and its");
     eprintln!("                   drivers. Signals x/z from the start are never reported.");
@@ -2372,6 +2374,7 @@ fn run_main() -> i32 {
     let mut dpi_libs: Vec<String> = Vec::new();
     let mut vpi_libs: Vec<String> = Vec::new();
     let mut vpi_net_drivers = false;
+    let mut keep_source_maps = false;
     let mut module_timescale_args: Vec<String> = Vec::new();
     let mut plusargs: Vec<String> = Vec::new();
     let mut direct_plusarg_positions: Vec<usize> = Vec::new();
@@ -3315,6 +3318,10 @@ fn run_main() -> i32 {
             // Keep each net driver's own value in a compiled image that is
             // written without a foreign library (§38.34).
             "--vpi-net-drivers" => vpi_net_drivers = true,
+            // Retain source texts, macro line maps, and adopted-library records
+            // in `--compile -o` artifacts so artifact runs keep `file:line`
+            // resolution (#1838).
+            "--keep-source-maps" => keep_source_maps = true,
             // Implementation-defined extension: assign a time unit/precision to
             // module definitions that have no explicit source-level timescale.
             "--module-timescale" => {
@@ -3793,6 +3800,9 @@ suppressed but the explicit SDF annotation still applies."
             if head.len() == 8 && head[..7] == xezim::XEZIM_BYTECODE_MAGIC[..7] {
                 match xezim::read_compiled(sf) {
                     Ok(Some(elab)) => {
+                        if !elab.adopted_libs.is_empty() {
+                            xezim_core::restore_adopted_libs(&elab.adopted_libs);
+                        }
                         xezim::compiler::fst_sink::set_fst_repack(fst_repack);
                         chatter_out!("Loaded compiled: {}", sf);
                         chatter_out!("Max time: {} ns", max_time);
@@ -4223,19 +4233,22 @@ suppressed but the explicit SDF annotation still applies."
                 // system functions as time-0 assignments (issue #26).
                 xezim::defer_static_syscall_inits(&_defs, &mut elab);
                 if let Some(ref out) = _output_file {
-                    // Release the parsed AST, scope trees, and skipped
-                    // preprocessed texts/line maps before streaming the
+                    // Release the parsed AST, scope trees, and (unless
+                    // `--keep-source-maps` was requested, #1838) preprocessed
+                    // texts/line maps/adopted-lib records before streaming the
                     // elaborated module into the artifact (#721).
                     drop(_defs);
                     preprocessed_sources.clear();
                     preprocessed_sources.shrink_to_fit();
-                    elab.source_texts.clear();
-                    elab.source_texts.shrink_to_fit();
-                    elab.source_line_maps.clear();
-                    elab.source_line_maps.shrink_to_fit();
-                    // The library texts serve only the VPI object model,
-                    // which an artifact without sources does not build.
-                    elab.adopted_libs.clear();
+                    if !keep_source_maps {
+                        elab.source_texts.clear();
+                        elab.source_texts.shrink_to_fit();
+                        elab.source_line_maps.clear();
+                        elab.source_line_maps.shrink_to_fit();
+                        // The library texts serve only the VPI object model,
+                        // which an artifact without sources does not build.
+                        elab.adopted_libs.clear();
+                    }
                     xezim_core::scope_tree::clear();
                     xezim_core::release_free_memory();
                     match xezim::write_compiled(&elab, out) {

@@ -1913,7 +1913,7 @@ impl Simulator {
         }
         // §7.2, §7.4.2 (#1801): 2-D+ unpacked array member of a struct in a
         // class property's queue, dynamic array, or associative array.
-        if !self.no_class_objects()
+        if !self.module.classes.is_empty()
             && let Some(leaf) = self.class_elem_member_leaf(base, index)
             && (self.signal_name_to_id.contains_key(leaf.as_str()) || self.sig_contains_key(&leaf))
         {

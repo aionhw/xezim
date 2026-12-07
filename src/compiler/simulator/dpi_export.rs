@@ -311,10 +311,14 @@ impl Simulator {
             let DataType::TypeReference { name, .. } = cur else {
                 break;
             };
-            if let Some(d) = self.module.typedef_unpacked_dims.get(&name.name.name) {
+            if let Some(d) = super::elaborate::lookup_scoped_type(
+                name,
+                &self.module.typedef_unpacked_dims,
+            ) {
                 all.extend(d.iter().cloned());
             }
-            match self.module.typedef_types.get(&name.name.name) {
+            match super::elaborate::lookup_scoped_type(name, &self.module.typedef_types)
+            {
                 Some(next) => cur = next,
                 None => break,
             }
@@ -360,8 +364,12 @@ impl Simulator {
     ) -> Result<DpiCType, Unmodelled> {
         use crate::ast::types::{IntegerAtomType as IA, IntegerVectorType, RealType, SimpleType};
         let dims = self.dpi_formal_dims(dt, dims)?;
+        let rdt = crate::compiler::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
         if !dims.is_empty() {
-            let elem = self.dpi_c_type(dt, &[], false)?;
+            // §6.18, §35.5.6 (#1852): recurse on the resolved underlying element
+            // type `rdt` rather than the typedef `dt`, so an unpacked-array
+            // typedef (`typedef s_t s_arr_t[2]`) does not loop infinitely.
+            let elem = self.dpi_c_type(rdt, &[], false)?;
             if let DpiCType::Array { .. } = elem {
                 return Err("an array of arrays".to_string());
             }
@@ -370,7 +378,6 @@ impl Simulator {
                 dims,
             });
         }
-        let rdt = crate::compiler::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
         let width = || {
             crate::compiler::elaborate::resolve_type_width(
                 rdt,

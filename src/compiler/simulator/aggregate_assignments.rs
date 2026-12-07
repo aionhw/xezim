@@ -3292,7 +3292,7 @@ impl Simulator {
         // pattern to an unpacked-struct class property or class array/collection
         // element (`d <= '{1, '{2, 3}}`, `arr[k] <= '{...}`, `h.sarr[k] <= ...`).
         if let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind {
-            if !self.no_class_objects()
+            if !self.module.classes.is_empty()
                 && self.chain_may_name_struct_prop(lvalue)
                 && let Some(su) = self.class_struct_nba_target(lvalue)
                 && !self.struct_has_collection_member(&su)

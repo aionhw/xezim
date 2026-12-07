@@ -6055,7 +6055,10 @@ impl Simulator {
     pub(super) fn is_struct_elem_ref(e: &Expression) -> bool {
         fn pure(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::This => true,
+                ExprKind::Number(_)
+                | ExprKind::StringLiteral(_)
+                | ExprKind::This
+                | ExprKind::Dollar => true,
                 ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.iter().all(pure)),
                 ExprKind::Index { expr, index } => pure(expr) && pure(index),
                 ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => pure(expr),
@@ -6295,7 +6298,11 @@ impl Simulator {
         // A queue/dynamic/associative property: leaves at `<h>#q[i].<m>`.
         let flat = self.flat_member_name(e)?;
         let cut = flat.find('[')?;
-        let storage = self.resolve_locator_storage(&flat[..cut]);
+        let storage = match &e.kind {
+            ExprKind::Index { expr: idx_base, .. } => self.expr_assoc_name(idx_base),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.resolve_locator_storage(&flat[..cut]));
         if storage == flat[..cut] {
             return None;
         }
@@ -7116,7 +7123,7 @@ impl Simulator {
         base: &Expression,
         index: &Expression,
     ) -> Option<(String, String, Vec<String>, Vec<i64>, bool)> {
-        if self.no_class_objects() || !matches!(base.kind, ExprKind::Index { .. }) {
+        if self.module.classes.is_empty() || !matches!(base.kind, ExprKind::Index { .. }) {
             return None;
         }
         if !Self::cond_expr_is_effect_free(index, false) {
@@ -7155,18 +7162,30 @@ impl Simulator {
         }
         let elem_path = self.class_struct_element_path(cur)?;
         let coll_base = elem_path.split('[').next()?.to_string();
-        if !self.has_dynamic_array(&coll_base) && !self.is_associative_array(&coll_base) {
+        let is_static_fixed = coll_base.contains("::") && self.has_array_entry(&coll_base);
+        if !self.has_dynamic_array(&coll_base)
+            && !self.is_associative_array(&coll_base)
+            && !is_static_fixed
+        {
             return None;
         }
-        // Check queue/dynamic-array element index bounds.
+        // Check queue/dynamic-array/static-fixed-array element index bounds.
         let mut elem_in_bounds = true;
-        if self.has_dynamic_array(&coll_base) && !self.is_associative_array(&coll_base) {
+        if (self.has_dynamic_array(&coll_base) || is_static_fixed)
+            && !self.is_associative_array(&coll_base)
+        {
             if let Some(rest) = elem_path.strip_prefix(&coll_base)
                 && let Some(inner) = rest.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
                 && let Ok(eidx) = inner.parse::<i64>()
             {
-                let sz = self.get_queue_size(&coll_base);
-                if eidx < 0 || (eidx as u64) >= sz {
+                if self.has_dynamic_array(&coll_base) {
+                    let sz = self.get_queue_size(&coll_base);
+                    if eidx < 0 || (eidx as u64) >= sz {
+                        elem_in_bounds = false;
+                    }
+                } else if let Some((lo, hi, _)) = self.array_bounds_opt(&coll_base)
+                    && (eidx < lo || eidx > hi)
+                {
                     elem_in_bounds = false;
                 }
             }
@@ -7278,7 +7297,9 @@ impl Simulator {
             }
             self.mark_struct_coll_owner_present(&leaf);
         }
-        if changed {
+        if changed
+            && (self.has_dynamic_array(&coll_base) || self.is_associative_array(&coll_base))
+        {
             self.touch_queue(&coll_base);
         }
         Some(changed)

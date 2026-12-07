@@ -215,3 +215,6 @@ mod struct_string_member_whole_text;
 
 #[path = "strings/module_string_loop_index.rs"]
 mod module_string_loop_index;
+
+#[path = "strings/batch21_dpi_typedef_arrays.rs"]
+mod batch21_dpi_typedef_arrays;

@@ -997,7 +997,9 @@ impl Simulator {
                         }
                     }
                 }
-                if hier.path.len() >= 2 {
+                if hier.path.len() >= 2
+                    && hier.path.last().is_some_and(|s| s.selects.is_empty())
+                {
                     // §27.6: `gen[1].cb.a` names the block of copy 1.
                     let scoped = self.clocking_scoped_read_segs(hier);
                     let segs = Self::clocking_segs(hier, &scoped);
@@ -3130,6 +3132,14 @@ impl Simulator {
                 if let Some(v) = self.clocking_array_elem_read(expr, index) {
                     return v;
                 }
+                // §14.13 (#1850): packed element/bit select of a clocking-block
+                // input (`cb.pc[1]`, `cb.pc[1][12]`, `cb.asc[1]`) inside a
+                // module process or task/function body.
+                if !self.clocking_meta.is_empty()
+                    && let Some(v) = self.clocking_packed_index_read(expr, index)
+                {
+                    return v;
+                }
                 if matches!(expr.kind, ExprKind::MemberAccess { .. })
                     && let Some(value) = self.declared_module_memory_read(expr, index)
                 {
@@ -4539,6 +4549,13 @@ impl Simulator {
                 let plain = matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1);
                 if (!plain || !self.this_stack.is_empty())
                     && let Some(v) = self.class_packed_part_select(expr, *kind, left, right)
+                {
+                    return v;
+                }
+                // §14.13 (#1850): packed part-select of a clocking-block input
+                // (`cb.pc[1:0]`, `cb.pc[1][7:0]`, `cb.asc[0:3]`).
+                if !self.clocking_meta.is_empty()
+                    && let Some(v) = self.clocking_packed_range_read(expr, *kind, left, right)
                 {
                     return v;
                 }

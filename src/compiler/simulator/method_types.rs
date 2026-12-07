@@ -737,15 +737,17 @@ impl Simulator {
                             return w;
                         }
                     }
-                    // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an
-                    // array member of a class struct element (`sarr[1].tail[1]`,
-                    // `h.q[0].tail[1]`) takes the member's declared width.
-                    if matches!(cur.kind, ExprKind::MemberAccess { .. })
-                        && self.chain_may_name_struct_prop(expr)
-                        && let Some(w) = self.class_struct_elem_leaf_width(expr)
-                    {
-                        return w;
-                    }
+                }
+                // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an
+                // array member of a class/static struct element (`sarr[1].tail[1]`,
+                // `box::sarr[1].tail[1]`, `h.q[0].tail[1]`) takes the member's
+                // declared width even when no class instance has been constructed.
+                if !self.module.classes.is_empty()
+                    && matches!(cur.kind, ExprKind::MemberAccess { .. })
+                    && self.chain_may_name_struct_prop(expr)
+                    && let Some(w) = self.class_struct_elem_leaf_width(expr)
+                {
+                    return w;
                 }
                 // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an array
                 // member of a module-level struct array (`av[1].tail[0] <= 9`).

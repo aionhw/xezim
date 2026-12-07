@@ -1481,11 +1481,23 @@ impl Simulator {
     }
 
     /// §5.7.1, §6.20.2 (#1798, #1800): evaluate a numeric specialization
+    /// Box a signed `i64` constant parameter value at 32-bit signed when it
+    /// fits in `i32`, else 64-bit signed, so negative values sign-extend
+    /// properly when read back via `Value::to_i64` (#1798, #1799).
+    pub(super) fn signed_i64_value(v: i64) -> Value {
+        let w = if i32::try_from(v).is_ok() { 32 } else { 64 };
+        let mut val = Value::from_u64(v as u64, w);
+        val.is_signed = true;
+        val
+    }
+
+    /// §5.7.1, §6.20.2 (#1798, #1800): evaluate a numeric specialization
     /// fragment with proper unary sign negation. For a `typed` integral
     /// parameter an unsigned operand narrower than 32 bits extends to 32 bits
-    /// (or 34 for magnitudes above `i32::MAX`) before negation (§11.6.1); for
-    /// an untyped parameter negation happens at the literal's own width and
-    /// signing (`-8'd5` is 8-bit unsigned 251, `-'d5` is 32-bit unsigned).
+    /// (and wider unsigned magnitudes with top bit set gain a sign bit up to
+    /// 64 bits) before negation (§11.6.1); for an untyped parameter negation
+    /// happens at the literal's own width and signing (`-8'd5` is 8-bit
+    /// unsigned 251, `-'d5` is 32-bit unsigned).
     pub(super) fn eval_spec_number(&self, t: &str, typed: bool) -> Option<Value> {
         let s = t.trim();
         let (neg, body) = if let Some(b) = s.strip_prefix('-') {
@@ -1501,8 +1513,11 @@ impl Simulator {
             if typed && !v.is_signed {
                 let w = if v.width < 32 {
                     32
-                } else if v.width == 32 && v.to_u64().is_some_and(|u| u > i32::MAX as u64) {
-                    34
+                } else if v.width < 64
+                    && v.to_u64()
+                        .is_some_and(|u| (u >> (v.width - 1)) != 0)
+                {
+                    (v.width + 1).min(64)
                 } else {
                     v.width
                 };
@@ -3471,7 +3486,7 @@ impl Simulator {
                     (None, None) => None,
                 };
                 if let Some(v) = v {
-                    leaf_params.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                    leaf_params.insert(pname.clone(), Self::signed_i64_value(v));
                 }
             }
             let mut out: HashMap<String, HashMap<String, Value>> = HashMap::default();
@@ -3499,7 +3514,7 @@ impl Simulator {
                             .as_ref()
                             .and_then(|e| crate::elaborate::const_eval_i64_with_params(e, Some(&m)))
                         {
-                            m.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                            m.insert(pname.clone(), Self::signed_i64_value(v));
                         }
                     }
                     std::borrow::Cow::Owned(m)
@@ -3525,7 +3540,7 @@ impl Simulator {
                             .and_then(|b| Self::project_spec_arg(&b, k))
                             .and_then(|f| self.spec_number_i64(&f))
                         {
-                            binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                            binds.insert(pname.clone(), Self::signed_i64_value(v));
                         }
                         continue;
                     }
@@ -3542,7 +3557,7 @@ impl Simulator {
                         continue;
                     }
                     if let Some(v) = self.spec_number_i64(frag) {
-                        binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                        binds.insert(pname.clone(), Self::signed_i64_value(v));
                     } else if let Some(v) = leaf_params.get(frag) {
                         binds.insert(pname.clone(), v.clone());
                     } else {
@@ -3568,7 +3583,7 @@ impl Simulator {
                                 e,
                                 Some(&leaf_params),
                             ) {
-                                binds.insert(pname.clone(), Value::from_u64(v as u64, 32));
+                                binds.insert(pname.clone(), Self::signed_i64_value(v));
                             }
                         }
                     }
@@ -3739,9 +3754,14 @@ impl Simulator {
                     // for a typed integral parameter evaluates in the
                     // parameter's declared width context (`c#(-8'd5)` → -5,
                     // `8'd200 + 8'd100` → 300).
-                    let v = if matches!(a.kind, ExprKind::Unary { .. } | ExprKind::Binary { .. })
-                        && let Some((w, _)) =
-                            self.value_param_integral_context(&cdef.name, pname)
+                    let v = if matches!(
+                        a.kind,
+                        ExprKind::Unary { .. }
+                            | ExprKind::Binary { .. }
+                            | ExprKind::Paren(_)
+                            | ExprKind::Conditional { .. }
+                    ) && let Some((w, _)) =
+                        self.value_param_integral_context(&cdef.name, pname)
                     {
                         self.eval_expr_ctx(a, w)
                     } else {

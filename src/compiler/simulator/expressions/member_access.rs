@@ -729,17 +729,31 @@ impl Simulator {
             index,
         } = &expr.kind
         {
-            if let ExprKind::Ident(hier) = &idx_base.kind {
-                let mut an = self.resolve_hier_name(hier);
-                if let Some(scoped) = self.instance_assoc_member(&an) {
-                    an = std::borrow::Cow::Owned(scoped);
-                } else if !self.is_associative_array(&an)
-                    && !self.has_dynamic_array(&*an)
-                    && !self.has_array_entry(&*an)
-                {
-                    // Through an object handle (`c.slices[0].path`).
-                    an = std::borrow::Cow::Owned(self.resolve_locator_storage(&an));
+            let an_opt: Option<std::borrow::Cow<'_, str>> = match &idx_base.kind {
+                ExprKind::Ident(hier) => {
+                    let mut an = self.resolve_hier_name(hier);
+                    if let Some(scoped) = self.instance_assoc_member(&an) {
+                        an = std::borrow::Cow::Owned(scoped);
+                    } else if !self.is_associative_array(&an)
+                        && !self.has_dynamic_array(&*an)
+                        && !self.has_array_entry(&*an)
+                    {
+                        // Through an object handle (`c.slices[0].path`, including
+                        // block-local handles `h.q[$].m0`).
+                        if let Some(st) = self.expr_assoc_name(idx_base) {
+                            an = std::borrow::Cow::Owned(st);
+                        } else {
+                            an = std::borrow::Cow::Owned(self.resolve_locator_storage(&an));
+                        }
+                    }
+                    Some(an)
                 }
+                ExprKind::MemberAccess { .. } => {
+                    self.expr_assoc_name(idx_base).map(std::borrow::Cow::Owned)
+                }
+                _ => None,
+            };
+            if let Some(an) = an_opt {
                 if self.is_associative_array(&an) {
                     let idx_val = self.eval_expr(index);
                     let key_str = self.assoc_key_str(&an, &idx_val);
@@ -752,7 +766,12 @@ impl Simulator {
                     && self.queue_elem_struct_cow(&an).is_some()
                 {
                     let an_owned = an.into_owned();
-                    let Some(i) = self.eval_expr(index).to_index() else {
+                    let idx_val = if Self::expr_contains_dollar(index) {
+                        self.eval_index_of_queue(&an_owned, index)
+                    } else {
+                        self.eval_expr(index)
+                    };
+                    let Some(i) = idx_val.to_index() else {
                         return self
                             .unpacked_struct_member_oob_default(&an_owned, &member.name)
                             .unwrap_or_else(|| Value::new(1));
@@ -915,9 +934,14 @@ impl Simulator {
                 // 3-tuple without is_real). Augment is_real by resolving
                 // the base's struct typedef members. Then fall back to
                 // `struct_field_layout` for unpacked structs.
-                let real_fields: std::collections::HashMap<String, bool> = {
+                let (real_fields, base_su): (
+                    std::collections::HashMap<String, bool>,
+                    Option<crate::ast::types::StructUnionType>,
+                ) = {
                     // Resolve the base's element/member type to a struct
-                    // typedef and map field name → is_real.
+                    // typedef and map field name → is_real, retaining the
+                    // resolved StructUnionType for packed signedness / 2-state
+                    // masking (#1803).
                     let dt_opt = self
                         .module
                         .typedef_types
@@ -934,17 +958,35 @@ impl Simulator {
                                 .get(base_name.as_ref())
                                 .and_then(|id| self.signal_type_names.get(id).cloned())
                                 .and_then(|tn| self.module.typedef_types.get(tn.as_str()).cloned())
+                        })
+                        .or_else(|| self.module.var_decl_types.get(&*base_name).cloned())
+                        .or_else(|| {
+                            if let ExprKind::Call { func, .. } = &expr.kind
+                                && let ExprKind::Ident(h) = &func.kind
+                                && let Some(fn_name) = h.path.last().map(|s| s.name.name.as_str())
+                            {
+                                self.module
+                                    .functions
+                                    .get(fn_name)
+                                    .map(|fd| fd.return_type.clone())
+                            } else {
+                                None
+                            }
                         });
                     let mut m = std::collections::HashMap::new();
+                    let mut su_out = None;
                     if let Some(dt) = dt_opt {
                         let resolved = Self::resolve_type_ref(&dt, &self.module.typedef_types);
+                        if let DataType::Struct(su) = &resolved {
+                            su_out = Some(su.clone());
+                        }
                         if let Some(fs) = self.struct_field_layout(&resolved) {
                             for (fn_, _, _, fr) in fs {
                                 m.insert(fn_, fr);
                             }
                         }
                     }
-                    m
+                    (m, su_out)
                 };
                 let from_packed = self
                     .module
@@ -1022,6 +1064,13 @@ impl Simulator {
                             let mut v = base_val.range_select((off + w - 1) as usize, off as usize);
                             if fr {
                                 v.is_real = true;
+                                return v;
+                            }
+                            if let Some(su) = &base_su {
+                                return self.packed_member_typed(su, &member.name, v);
+                            }
+                            if self.struct_member_signed(&base_name, &member.name) {
+                                v.is_signed = true;
                             }
                             return v;
                         }
@@ -1041,6 +1090,13 @@ impl Simulator {
                         let mut v = base_val.range_select((off + w - 1) as usize, off as usize);
                         if fr {
                             v.is_real = true;
+                            return v;
+                        }
+                        if let Some(su) = &base_su {
+                            return self.packed_member_typed(su, &member.name, v);
+                        }
+                        if self.struct_member_signed(&base_name, &member.name) {
+                            v.is_signed = true;
                         }
                         return v;
                     }

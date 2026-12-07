@@ -1337,7 +1337,7 @@ impl Simulator {
         }
         // §7.2, §7.4.2 (#1801): store into a 2-D+ unpacked array member of a
         // struct in a class property's queue, dynamic array, or associative array.
-        if !self.no_class_objects()
+        if !self.module.classes.is_empty()
             && matches!(expr.kind, ExprKind::Index { .. })
             && self.multidim_members != Some(false)
             && let Some(changed) = self.assign_class_elem_member_leaf(expr, index, val)

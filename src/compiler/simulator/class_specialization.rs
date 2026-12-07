@@ -113,17 +113,61 @@ impl Simulator {
                 ExprKind::Binary { left, right, .. } => {
                     is_const_extends_expr(left) && is_const_extends_expr(right)
                 }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    is_const_extends_expr(condition)
+                        && is_const_extends_expr(then_expr)
+                        && is_const_extends_expr(else_expr)
+                }
                 ExprKind::SystemCall { name, args }
                     if matches!(
                         name.as_str(),
-                        "$clog2" | "$__xz_type_cast" | "$__xz_size_cast" | "$__xz_named_cast"
+                        "$clog2"
+                            | "$signed"
+                            | "$unsigned"
+                            | "$__xz_type_cast"
+                            | "$__xz_size_cast"
+                            | "$__xz_named_cast"
                     ) =>
                 {
-                    args.iter().all(|a| {
-                        matches!(a.kind, ExprKind::TypeLiteral(_) | ExprKind::Ident(_))
-                            || is_const_extends_expr(a)
-                    })
+                    let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
+                        1
+                    } else {
+                        0
+                    };
+                    args.iter().skip(start).all(is_const_extends_expr)
                 }
+                _ => false,
+            }
+        }
+        fn expr_has_based_literal(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Number(NumberLiteral::Integer {
+                    size,
+                    signed,
+                    base,
+                    ..
+                }) => !(matches!(base, NumberBase::Decimal) && size.is_none() && *signed),
+                ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => true,
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                    expr_has_based_literal(x)
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    expr_has_based_literal(left) || expr_has_based_literal(right)
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    expr_has_based_literal(condition)
+                        || expr_has_based_literal(then_expr)
+                        || expr_has_based_literal(else_expr)
+                }
+                ExprKind::SystemCall { args, .. } => args.iter().any(expr_has_based_literal),
                 _ => false,
             }
         }
@@ -138,7 +182,7 @@ impl Simulator {
             else {
                 return None;
             };
-            if matches!(base, NumberBase::Decimal) && size.is_none() && !*signed {
+            if matches!(base, NumberBase::Decimal) && size.is_none() && *signed {
                 return None;
             }
             let b = match base {
@@ -151,6 +195,7 @@ impl Simulator {
             let sgn = if *signed { "s" } else { "" };
             Some(format!("{sz}'{sgn}{b}{value}"))
         }
+        let base_cd = cd.extends.as_ref().and_then(|b| self.module.classes.get(b));
         let mut updates: Vec<(usize, String)> = Vec::new();
         for (i, (text, expr)) in cd
             .extends_type_args
@@ -168,10 +213,30 @@ impl Simulator {
                 } => x.as_ref(),
                 _ => expr,
             };
-            let replacement = if let Some(lit_txt) = spec_literal_text(inner) {
-                Some(lit_txt)
-            } else if raw_text == "<unknown>" && is_const_extends_expr(inner) {
-                crate::elaborate::const_eval_i64_with_params(inner, None).map(|v| v.to_string())
+            // Determine whether the target base parameter is a typed integral
+            // parameter: untyped parameters must preserve width/signing of
+            // based/sized literals (`extends cpl#(-8'd5)`, `extends cpl#('h10)`).
+            let target_typed = match base_cd {
+                Some(bcd) => {
+                    let pname = match named_prefix {
+                        Some(n) => Some(n),
+                        None => bcd.param_order.get(i).map(String::as_str),
+                    };
+                    pname.is_some_and(|p| self.value_param_integral_context(&bcd.name, p).is_some())
+                }
+                None => true,
+            };
+            let already_plain_dec = {
+                let b = raw_text.as_bytes();
+                let d = b.strip_prefix(b"-").unwrap_or(b);
+                !d.is_empty() && d.iter().all(u8::is_ascii_digit)
+            };
+            let replacement = if !target_typed && expr_has_based_literal(inner) {
+                spec_literal_text(inner)
+            } else if !already_plain_dec && is_const_extends_expr(inner) {
+                crate::elaborate::const_eval_i64_with_params(inner, None)
+                    .map(|v| v.to_string())
+                    .or_else(|| spec_literal_text(inner))
             } else {
                 None
             };
@@ -2160,7 +2225,7 @@ impl Simulator {
                             let mut ptab: HashMap<String, Value> = HashMap::default();
                             for (k, v) in &bindings {
                                 if let Ok(n) = v.parse::<i64>() {
-                                    ptab.insert(k.clone(), Value::from_u64(n as u64, 32));
+                                    ptab.insert(k.clone(), Self::signed_i64_value(n));
                                 }
                             }
                             if let Some(n) =
@@ -2398,7 +2463,10 @@ impl Simulator {
             // spelled (`interface` keyword, defaults written out).
             let args = args
                 .iter()
-                .map(|a| self.canonicalize_spec_frag(a))
+                .map(|a| {
+                    self.fold_const_spec_frag(a.trim(), true)
+                        .unwrap_or_else(|| self.canonicalize_spec_frag(a))
+                })
                 .collect();
             self.canonical_vif_frag(&name, args, modport)
         } else if let Some(v) = self.fold_const_spec_frag(frag_norm, false) {
@@ -2752,23 +2820,9 @@ impl Simulator {
         if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
             return None;
         }
-        // §5.7.1, §6.20.2 (#1800): a signed based literal whose top bit is set
-        // (`8'shFB`, `3'sb101`) is negative — keep its text unfolded so
-        // `eval_spec_number` evaluates it at its declared width & signing
-        // instead of the integer folder reading unsigned digits.
-        if let Some(v) = self.eval_spec_number(frag, typed)
-            && v.is_signed
-            && v.to_i64().is_some_and(|n| n < 0)
-            && frag.contains('\'')
-        {
-            return None;
-        }
         // A text with names folds only as an expression (`LP * 2`, `int'(5)`,
         // `$clog2(8)`): a type spelling (`int unsigned`, `virtual bus_if`) has
         // no operator, cast tick, or system-call prefix.
-        let allow_sys_or_cast = typed
-            && (frag.starts_with("$clog2(")
-                || frag.contains("'( "));
         let has_cast_tick = typed && frag.contains("'(");
         if ident_start
             && !has_cast_tick
@@ -2792,24 +2846,19 @@ impl Simulator {
             return None;
         }
         let has_dollar = b.contains(&b'$');
-        if (has_dollar && !(typed && frag.contains("$clog2(")))
+        let allowed_sys = typed
+            && (frag.contains("$clog2(")
+                || frag.contains("$signed(")
+                || frag.contains("$unsigned("));
+        if (has_dollar && !allowed_sys)
             || b.iter()
                 .any(|&c| matches!(c, b'.' | b'"' | b'?' | b'#' | b'[' | b'{'))
             || Self::has_xz_literal(b)
         {
             return None;
         }
-        let _ = allow_sys_or_cast;
-        if !typed {
-            let mut prev = b' ';
-            for &c in b {
-                if c == b'\'' && (prev.is_ascii_digit() || prev == b'-') {
-                    return None;
-                }
-                if !c.is_ascii_whitespace() {
-                    prev = c;
-                }
-            }
+        if !typed && b.contains(&b'\'') {
+            return None;
         }
         // Class value parameters must be bound before the signature enters a
         // different callee's scope. Named class expressions are not memoized:
@@ -2966,10 +3015,21 @@ impl Simulator {
                     ExprKind::SystemCall { name, args }
                         if matches!(
                             name.as_str(),
-                            "$clog2" | "$__xz_type_cast" | "$__xz_size_cast" | "$__xz_named_cast"
+                            "$clog2"
+                                | "$signed"
+                                | "$unsigned"
+                                | "$__xz_type_cast"
+                                | "$__xz_size_cast"
+                                | "$__xz_named_cast"
                         ) =>
                     {
-                        args.iter().all(|a| {
+                        let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
+                        {
+                            1
+                        } else {
+                            0
+                        };
+                        args.iter().skip(start).all(|a| {
                             matches!(a.kind, ExprKind::TypeLiteral(_)) || walk(a, ok_name)
                         })
                     }
@@ -3009,7 +3069,11 @@ impl Simulator {
             if let Some(hit) = self.spec_expr_parse_cache.borrow().get(text) {
                 hit.clone()
             } else {
-                let parsed = Self::parse_const_spec_expr(text);
+                let parsed = Self::parse_const_spec_expr(text).or_else(|| {
+                    (text.contains('$') || text.contains("'("))
+                        .then(|| Self::parse_spec_arg_expr(text))
+                        .flatten()
+                });
                 let mut cache = self.spec_expr_parse_cache.borrow_mut();
                 if cache.len() >= 8192 {
                     cache.clear();
@@ -3041,6 +3105,16 @@ impl Simulator {
                     names_in(condition, out);
                     names_in(then_expr, out);
                     names_in(else_expr, out);
+                }
+                ExprKind::SystemCall { name, args } => {
+                    let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
+                        1
+                    } else {
+                        0
+                    };
+                    for a in args.iter().skip(start) {
+                        names_in(a, out);
+                    }
                 }
                 _ => {}
             }
@@ -3081,6 +3155,7 @@ impl Simulator {
                 | ExprKind::Unary { .. }
                 | ExprKind::Paren(_)
                 | ExprKind::Conditional { .. }
+                | ExprKind::SystemCall { .. }
         ) {
             return None;
         }
@@ -3293,9 +3368,27 @@ impl Simulator {
                     && self.bind_default_operands(then_expr, earlier, bound, ptab)
                     && self.bind_default_operands(else_expr, earlier, bound, ptab)
             }
-            ExprKind::SystemCall { name, args } if name == "$clog2" => args
-                .iter()
-                .all(|a| self.bind_default_operands(a, earlier, bound, ptab)),
+            ExprKind::SystemCall { name, args }
+                if matches!(
+                    name.as_str(),
+                    "$clog2"
+                        | "$signed"
+                        | "$unsigned"
+                        | "$__xz_type_cast"
+                        | "$__xz_size_cast"
+                        | "$__xz_named_cast"
+                ) =>
+            {
+                let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
+                    1
+                } else {
+                    0
+                };
+                args.iter().skip(start).all(|a| {
+                    matches!(a.kind, ExprKind::TypeLiteral(_))
+                        || self.bind_default_operands(a, earlier, bound, ptab)
+                })
+            }
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 match h.path.as_slice() {
                     [seg] => {
@@ -3487,9 +3580,21 @@ impl Simulator {
                 .map(|(i, s)| s.unwrap_or_else(|| order[i].clone()))
                 .collect();
         }
+        // Fold/canonicalize a slot fragment so dependent defaults in later
+        // slots see the folded integer value (`cdep#($clog2(8))` -> `"3,6"`).
+        let fold_slot = |i: usize, f: &str| -> String {
+            let typed = order.get(i).is_some_and(|p| {
+                self.value_param_integral_context(class_name, p).is_some()
+            });
+            typed
+                .then(|| self.fold_const_spec_frag(f.trim(), true))
+                .flatten()
+                .unwrap_or_else(|| self.canonicalize_spec_frag(f))
+        };
         // Resolve each provided fragment: if it is the bare name of the
         // parameter at its own position and that param has a default,
-        // substitute the default.
+        // substitute the default; then canonicalize it before evaluating
+        // later slots.
         for i in 0..frags.len() {
             if order.get(i).is_some_and(|p| frags[i] == *p) {
                 // The fragment is this parameter's own name. An omitted
@@ -3509,6 +3614,7 @@ impl Simulator {
                     frags[i] = d;
                 }
             }
+            frags[i] = fold_slot(i, &frags[i]);
         }
         // Pad missing trailing positions with their defaults, each evaluated
         // in the scope of the parameters before it (§6.20.2). A default that
@@ -3524,30 +3630,15 @@ impl Simulator {
         // specialization.
         while frags.len() < order.len() {
             match self.param_default_fragment(cd, frags.len(), &frags) {
-                Some(d) => frags.push(d),
+                Some(d) => {
+                    let idx = frags.len();
+                    let folded = fold_slot(idx, &d);
+                    frags.push(folded);
+                }
                 None => break, // no reducible default here — leave partial
             }
         }
-        let canon_frags: Vec<String> = frags
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                // §8.25/§6.20.2: an argument of a TYPED integral parameter
-                // (`int N`) is converted to that type, so a sized literal
-                // (`4'd4`) is the same value as `4`.
-                let typed = order.get(i).is_some_and(|p| {
-                    matches!(
-                        cd.property_types.get(p),
-                        Some(DataType::IntegerAtom { .. } | DataType::IntegerVector { .. })
-                    )
-                });
-                typed
-                    .then(|| self.fold_const_spec_frag(f.trim(), true))
-                    .flatten()
-                    .unwrap_or_else(|| self.canonicalize_spec_frag(f))
-            })
-            .collect();
-        canon_frags.join(",")
+        frags.join(",")
     }
 
     /// The active method's lexical specialization, including an inherited

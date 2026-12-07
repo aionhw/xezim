@@ -721,3 +721,6 @@ mod string_line_cont_macros;
 
 #[path = "misc/ifdef_boolean_expr_1758.rs"]
 mod ifdef_boolean_expr_1758;
+
+#[path = "misc/batch21_standalone_fixes.rs"]
+mod batch21_standalone_fixes;

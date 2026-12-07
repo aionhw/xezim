@@ -409,7 +409,11 @@ fn read_design_cache(config: &DesignCacheConfig, key: &str) -> Option<elaborate:
     }
 }
 
-fn write_design_cache(config: &DesignCacheConfig, key: &str, elab: &elaborate::ElaboratedModule) {
+fn write_design_cache(
+    config: &DesignCacheConfig,
+    key: &str,
+    elab: &mut elaborate::ElaboratedModule,
+) {
     if let Err(err) = std::fs::create_dir_all(&config.directory) {
         eprintln!(
             "[CACHE] cannot create {}: {}; continuing without cache",
@@ -422,7 +426,14 @@ fn write_design_cache(config: &DesignCacheConfig, key: &str, elab: &elaborate::E
     let temp_path = config
         .directory
         .join(format!(".{}.{}.tmp", key, std::process::id()));
-    if let Err(err) = write_compiled(elab, temp_path.to_string_lossy().as_ref()) {
+    // Cache hits repopulate `source_texts` and `source_line_maps` from the
+    // preprocess pass; omit them from the cache artifact to keep it compact.
+    let saved_texts = std::mem::take(&mut elab.source_texts);
+    let saved_maps = std::mem::take(&mut elab.source_line_maps);
+    let write_res = write_compiled(elab, temp_path.to_string_lossy().as_ref());
+    elab.source_texts = saved_texts;
+    elab.source_line_maps = saved_maps;
+    if let Err(err) = write_res {
         eprintln!("[CACHE] cannot write {}: {}", temp_path.display(), err);
         let _ = std::fs::remove_file(temp_path);
         return;
@@ -1681,7 +1692,7 @@ fn simulate_multi_inner(
             // Fold the captured elaboration diagnostics into the artifact so a
             // later warm hit replays them instead of running silent.
             elab.elab_diagnostics = xezim_core::elab_diag_capture_take();
-            write_design_cache(config, key, &elab);
+            write_design_cache(config, key, &mut elab);
         }
         elab
     };

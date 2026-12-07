@@ -1834,11 +1834,17 @@ impl Simulator {
                     let hd = self.eval_expr(&base_expr).to_u64().unwrap_or(0) as usize;
                     return self.handle_collection_name(hd, &h.path[1].name.name);
                 }
-                if self.module.classes.contains_key(&h.path[0].name.name)
-                    && let Some(k) =
+                if self.module.classes.contains_key(&h.path[0].name.name) {
+                    if let Some(k) =
+                        self.static_fixed_key_in(&h.path[0].name.name, &h.path[1].name.name)
+                    {
+                        return Some(k);
+                    }
+                    if let Some(k) =
                         self.class_scoped_static_coll(&h.path[0].name.name, &h.path[1].name.name)
-                {
-                    return Some(k);
+                    {
+                        return Some(k);
+                    }
                 }
                 obj_member(self, &h.path[0].name.name, &h.path[1].name.name)
             }
@@ -4813,7 +4819,10 @@ impl Simulator {
     /// `sval.width` (§8.25.1, #1798). Returns `None` if `t` is not a numeric
     /// literal.
     pub(super) fn spec_arg_matches_value(&self, t: &str, sval: &Value) -> Option<bool> {
-        let dv = self.eval_spec_number(t, true)?;
+        let dv = self.eval_spec_number(t, true).or_else(|| {
+            self.fold_const_spec_frag(t, true)
+                .and_then(|f| self.eval_spec_number(&f, true))
+        })?;
         let resized = dv.resize(sval.width);
         Some(resized.to_u64() == sval.to_u64())
     }
