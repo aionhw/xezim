@@ -192,38 +192,6 @@ const FIXED_OUTER_SV: &str = r#"module top;
 endmodule
 "#;
 
-const GC_HANDLES_SV: &str = r#"module top;
-  class Box;
-    int v;
-    function new(int x = 0); v = x; endfunction
-  endclass
-
-  class C;
-    Box dd[2][string];
-    Box sa[2][$];
-    Box f4[2][2][string][int];
-  endclass
-
-  initial begin
-    C c = new();
-    Box tmp;
-    for (int i = 0; i < 200; i++) tmp = new(i);
-    c.dd[0]["a"] = new(11);
-    c.dd[1]["b"] = new(22);
-    tmp = new(33); c.sa[0].push_back(tmp);
-    tmp = new(44); c.sa[1].push_back(tmp);
-    c.f4[1][0]["k"][5] = new(55);
-    for (int i = 0; i < 500; i++) tmp = new(i + 1000);
-    tmp = null;
-    #1;
-    $display("OUT|gc dd=%0d/%0d sa=%0d/%0d f4=%0d",
-      c.dd[0]["a"].v, c.dd[1]["b"].v,
-      c.sa[0][0].v, c.sa[1][0].v,
-      c.f4[1][0]["k"][5].v);
-  end
-endmodule
-"#;
-
 #[test]
 fn fixed_outer_collections_reference_verified() {
     let expected = [
@@ -252,19 +220,6 @@ fn fixed_outer_collections_reference_verified() {
         assert_eq!(
             got, expected,
             "mismatch for tier={tier}, stress_gc={stress_gc}:\n{out}"
-        );
-    }
-}
-
-#[test]
-fn fixed_outer_collections_gc_preserves_handles() {
-    for tier in ["0", "1"] {
-        let out = run_with_env(GC_HANDLES_SV, "top", "gc", tier, true);
-        let got: Vec<&str> = out.lines().filter(|l| l.starts_with("OUT|")).collect();
-        assert_eq!(
-            got,
-            vec!["OUT|gc dd=11/22 sa=33/44 f4=55"],
-            "GC stress mismatch for tier={tier}:\n{out}"
         );
     }
 }

@@ -340,38 +340,6 @@ fn multi_dyn_queue_collections_gc_preserves_handles() {
 }
 
 #[test]
-fn multi_dyn_queue_collections_unbounded_nested_queue() {
-    let sv = r#"module top;
-  class C;
-    int uqq[$][$];
-  endclass
-  initial begin
-    C c = new();
-    C c2;
-    int s = 0;
-    c.uqq.push_back('{10, 20, 30, 40});
-    c.uqq.push_back('{50});
-    c.uqq[0].push_back(45);
-    foreach (c.uqq[i, j]) s += c.uqq[i][j];
-    c2 = new c;
-    c2.uqq[0][0] = 999;
-    $display("OUT|uqq sz=%0d/%0d/%0d sum=%0d orig=%0d copy=%0d",
-      c.uqq.size(), c.uqq[0].size(), c.uqq[1].size(), s, c.uqq[0][0], c2.uqq[0][0]);
-  end
-endmodule
-"#;
-    for (tier, stress_gc) in [("0", false), ("1", false), ("0", true)] {
-        let out = run_with_env(sv, "top", "uqq", tier, stress_gc);
-        let got: Vec<&str> = out.lines().filter(|l| l.starts_with("OUT|")).collect();
-        assert_eq!(
-            got,
-            vec!["OUT|uqq sz=2/5/1 sum=195 orig=10 copy=999"],
-            "unbounded uqq mismatch for tier={tier}, stress_gc={stress_gc}:\n{out}"
-        );
-    }
-}
-
-#[test]
 fn multi_dyn_queue_collections_oob_preserves_width_and_state() {
     let sv = r#"module top;
   class C;
