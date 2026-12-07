@@ -1523,6 +1523,7 @@ checkpoint_state!(
     has_method_cache,
     has_coll_rows,
     has_extra_class_colls,
+    has_extra_fixed_scalar,
     has_modclass,
     heap,
     hint_key_scratch,

@@ -983,26 +983,26 @@ impl Simulator {
             }
         }
         // Per-instance class member: `<handle>#<member>`.
-        if let Some(pos) = name.find('#') {
-            if let Ok(handle) = name[..pos].parse::<usize>() {
-                let member = &name[pos + 1..];
-                if let Some(Some(inst)) = self
-                    .heap
-                    .get(handle)
-                    .filter(|_| self.class_member_names().assoc_props.contains(member))
-                {
-                    // Borrowed chain walk: no String clone per ancestor.
-                    let mut cur: Option<&str> = Some(inst.class_name.as_str());
-                    while let Some(cn) = cur {
-                        if let Some(cd) = self.module.classes.get(cn) {
-                            if cd.assoc_properties.contains_key(member) {
-                                return true;
-                            }
-                            cur = cd.extends.as_deref();
-                        } else {
-                            break;
-                        }
+        if let Some((handle, member)) = Self::parse_handle_prefix(name)
+            && !member.as_bytes().contains(&b'[')
+            && self.class_member_names().assoc_props.contains(member)
+            && let Some(Some(inst)) = self.heap.get(handle)
+            && inst
+                .layout
+                .as_deref()
+                .and_then(|l| l.coll_slot_of(member))
+                .is_none()
+        {
+            // Borrowed chain walk: no String clone per ancestor.
+            let mut cur: Option<&str> = Some(inst.class_name.as_str());
+            while let Some(cn) = cur {
+                if let Some(cd) = self.module.classes.get(cn) {
+                    if cd.assoc_properties.contains_key(member) {
+                        return true;
                     }
+                    cur = cd.extends.as_deref();
+                } else {
+                    break;
                 }
             }
         }
@@ -2552,7 +2552,9 @@ impl Simulator {
         // the instance `##` branch below — so without this it fell into the
         // NUMERIC branch of `assoc_key_str` and stored string keys as hashed
         // integers (consistent for /set/get but corrupting foreach()).
-        if let Some((head, member2)) = name.rsplit_once("::") {
+        if name.as_bytes().contains(&b':')
+            && let Some((head, member2)) = name.rsplit_once("::")
+        {
             let cls = head.split_once('#').map(|(c, _)| c).unwrap_or(head);
             if self.static_member_is_string_keyed(cls, member2) {
                 return true;
@@ -2569,13 +2571,9 @@ impl Simulator {
         // a declared-width-padded copy of the same string missed it (UVM's
         // m_hdl_paths_pool: has_hdl_path() false right after
         // add_hdl_path_slice, killing every backdoor access).
-        let Some(pos) = name.find('#') else {
+        let Some((handle, member)) = Self::parse_handle_prefix(name) else {
             return false;
         };
-        let Ok(handle) = name[..pos].parse::<usize>() else {
-            return false;
-        };
-        let member = &name[pos + 1..];
         let Some(Some(inst)) = self.heap.get(handle) else {
             return false;
         };
@@ -2858,7 +2856,9 @@ impl Simulator {
     /// `assoc_index_props`). Returns `None` for string-keyed / untracked
     /// arrays (the caller falls back to the raw index value).
     pub(super) fn assoc_index_width_for(&self, name: &str) -> Option<(u32, bool)> {
-        if let Some(&iw) = self.module.assoc_index_widths.get(name) {
+        if !self.module.assoc_index_widths.is_empty()
+            && let Some(&iw) = self.module.assoc_index_widths.get(name)
+        {
             return Some(iw);
         }
         // A per-instance collection routed onto the object's `extra` map
@@ -2866,8 +2866,8 @@ impl Simulator {
         // dynamic-of-assoc member `{h}#st.d[i]`): its key width rides
         // `ExtraCollection::assoc_index_width` instead of the global
         // `assoc_index_widths` table.
-        if name.contains('#')
-            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+        if self.has_extra_class_colls
+            && let Some((handle, rel)) = Self::parse_handle_prefix(name)
             && let Some((_, _, _, Some(iw))) = self
                 .heap
                 .get(handle)
@@ -2909,7 +2909,8 @@ impl Simulator {
         // numeric handle), so a signed `int` key like `-3` fell back to the
         // default unsigned (32,false) — `foreach` bound the index as
         // `4294967293` and `imap[that]` missed the stored `imap[-3]`.
-        if let Some((head, member)) = name.split_once('#')
+        if name.as_bytes().contains(&b':')
+            && let Some((head, member)) = name.split_once('#')
             && let Some((_, member2)) = member.rsplit_once("::")
             && let Some(cls) = head.split_once('#').map(|(c, _)| c).or(Some(head))
         {
@@ -2926,9 +2927,7 @@ impl Simulator {
             }
         }
         // Per-instance class member: `<handle>#<member>`.
-        if let Some(pos) = name.find('#') {
-            let handle: usize = name[..pos].parse().ok()?;
-            let member = &name[pos + 1..];
+        if let Some((handle, member)) = Self::parse_handle_prefix(name) {
             let cn = self
                 .heap
                 .get(handle)

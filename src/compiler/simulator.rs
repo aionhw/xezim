@@ -1791,6 +1791,10 @@ pub struct Simulator {
     /// fast path so class-only designs with no nested collections pay one
     /// boolean test. Serialized so the fast path stays correct after restore.
     has_extra_class_colls: bool,
+    /// Set once any class instance holds a `StructCollKind::FixedScalar` N-D
+    /// unpacked array in its per-object `extra` map. Keeps `has_any_arrays_2d`
+    /// and N-D scalar lookups off the hot path when no `FixedScalar` exists.
+    has_extra_fixed_scalar: bool,
     /// LRM §25.8 virtual-interface bindings.
     /// Key: `(class_instance_handle, property_name)`.
     /// Value: `(bound_iface_inst_name, modport_opt)`. The modport is

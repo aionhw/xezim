@@ -4998,6 +4998,7 @@ impl Simulator {
                     ec.elem_dt = elem_dt;
                     ec.fixed_fill = Some(fill);
                     self.has_extra_class_colls = true;
+                    self.has_extra_fixed_scalar = true;
                     continue;
                 }
                 self.note_member_decl_dims(cdef, prop, &scoped);

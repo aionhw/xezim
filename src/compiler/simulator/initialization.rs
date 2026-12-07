@@ -5203,6 +5203,7 @@ impl Simulator {
             class_gc_released: 0,
             class_gc_runs: 0,
             has_extra_class_colls: false,
+            has_extra_fixed_scalar: false,
             virtual_iface_bindings: Default::default(),
             static_vif_bindings: HashMap::default(),
             static_vif_names: HashSet::default(),
