@@ -6463,7 +6463,20 @@ impl Simulator {
         params: &HashMap<String, Value>,
     ) -> Option<Vec<crate::compiler::elaborate::ContinuousAssignment>> {
         let f = ca.as_full()?;
-        if !matches!(f.rhs.kind, ExprKind::AssignmentPattern(_)) {
+        // #1865, §10.7: a row may be driven by a whole fixed-size unpacked
+        // array as well as by an assignment pattern (`assign rs[1] = src;`).
+        let rhs_is_pattern = matches!(f.rhs.kind, ExprKind::AssignmentPattern(_));
+        let rhs_array_len = match &f.rhs.kind {
+            ExprKind::Ident(rh) if rh.path.iter().all(|s| s.selects.is_empty()) => {
+                let rn = Self::resolve_hier_name_static(rh, module);
+                module
+                    .arrays
+                    .get(rn.as_str())
+                    .map(|&(lo, hi, _)| (hi - lo).abs() + 1)
+            }
+            _ => None,
+        };
+        if !rhs_is_pattern && rhs_array_len.is_none() {
             return None;
         }
         let mut idx_exprs: Vec<&Expression> = Vec::new();
@@ -6488,6 +6501,14 @@ impl Simulator {
         if k >= dims.len() {
             return None;
         }
+        if let Some(rl) = rhs_array_len {
+            let row_len = dims[k..]
+                .iter()
+                .fold(1i64, |acc, &(l, r)| acc.saturating_mul((r - l).abs() + 1));
+            if rl != row_len {
+                return None;
+            }
+        }
         for (ie, &(l, r)) in idx_exprs.iter().zip(dims) {
             let i = crate::compiler::elaborate::const_eval_i64_with_params(ie, Some(params))?;
             if i < l.min(r) || i > l.max(r) {
@@ -6498,7 +6519,44 @@ impl Simulator {
         // parts come back as `name[j]...`, and only their indices are kept.
         let mut row_dims = xezim_core::shared_names::SharedSliceMap::default();
         row_dims.insert(name.clone(), dims[k..].to_vec());
-        let parts = module.whole_array_driver_parts(cur, &f.rhs, f.delay, &row_dims)?;
+        let parts = if rhs_is_pattern {
+            module.whole_array_driver_parts(cur, &f.rhs, f.delay, &row_dims)?
+        } else {
+            // #1865: the row's base is a 2-D/N-D array, so it is absent from
+            // `module.arrays` and the whole-array pairing rejects it. Present
+            // the row under its own name with the row's own extent, alongside
+            // the source array's real entry.
+            let ExprKind::Ident(rh) = &f.rhs.kind else {
+                return None;
+            };
+            let rn = Self::resolve_hier_name_static(rh, module);
+            let elem_w = module
+                .arrays_2d
+                .get(name)
+                .map(|t| t.2)
+                .or_else(|| module.arrays_nd.get(name).map(|t| t.1))
+                .unwrap_or(0);
+            let (rl, rr) = dims[k];
+            let mut row_arrays: HashMap<String, (i64, i64, u32)> = HashMap::default();
+            row_arrays.insert(name.clone(), (rl.min(rr), rl.max(rr), elem_w));
+            let &(slo, shi, sw) = module.arrays.get(rn.as_str())?;
+            row_arrays.insert(rn.clone(), (slo.min(shi), slo.max(shi), sw));
+            let mut row_desc = module.descending_arrays.clone();
+            if rl > rr {
+                row_desc.insert(name.clone());
+            } else {
+                row_desc.remove(name);
+            }
+            crate::compiler::elaborate::whole_array_assign_parts_dir_with_params(
+                cur,
+                &f.rhs,
+                f.delay,
+                &row_arrays,
+                Some(&row_desc),
+                Some(&row_dims),
+                Some(params),
+            )?
+        };
         Some(
             parts
                 .into_iter()

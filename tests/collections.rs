@@ -361,6 +361,8 @@ mod unpacked_concat_fixed_row;
 mod unpacked_row_pattern_store;
 #[path = "collections/unpacked_row_pattern_followups.rs"]
 mod unpacked_row_pattern_followups;
+#[path = "collections/unpacked_row_whole_array_store.rs"]
+mod unpacked_row_whole_array_store;
 
 #[path = "collections/concat_actual_queue_formal.rs"]
 mod concat_actual_queue_formal;
