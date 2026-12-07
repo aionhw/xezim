@@ -693,6 +693,37 @@ mod tests {
             assert!(trace.candidates.get(h));
         }
     }
+
+    /// Only the DECIMAL parse of a handle string may claim a candidate.
+    /// Hex-digit-only strings must not grab a handle index they do not hold
+    /// (a retained false positive); a decimal index must always be traced so
+    /// no live handle is ever dropped.
+    #[test]
+    fn hex_only_strings_do_not_create_candidates_but_decimal_ones_do() {
+        let mut trace = HandleTrace::new(1000);
+        // Under the old radix-2/8/16 parses, `dead` claimed 0xDEAD = 57005 and
+        // `1234` also claimed binaries/octals; a user object stored at those
+        // indexes would have been falsely pinned.
+        assert!(!trace.candidates.get(57_005));
+        for s in ["dead", "1e3", "777", "0b11", "_ff_"] {
+            trace.trace(s).unwrap();
+        }
+        // Hex-digit-only strings must not become root candidates.
+        assert!(!trace.candidates.get(0xdead));
+        assert!(!trace.candidates.get(0x1e3));
+        assert!(!trace.candidates.get(0o777));
+        assert!(!trace.candidates.get(0b11));
+        assert!(!trace.candidates.get(0xff));
+        // A plain decimal handle key is still a root.
+        let trace2 = {
+            let mut t = HandleTrace::new(1000);
+            t.trace("987#member").unwrap();
+            t
+        };
+        assert!(trace2.candidates.get(987));
+        // Handle 0 is never a root: it is the null reference, not an object.
+        assert!(!trace2.candidates.get(0));
+    }
 }
 
 // A suspended loop can rewind before its current cursor. Visit its whole

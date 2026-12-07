@@ -1630,3 +1630,9 @@ mod class_typedef_packed_array_local;
 mod batch21_class_struct_foreach_fixes;
 #[path = "classes/batch22_class_and_cg_fixes.rs"]
 mod batch22_class_and_cg_fixes;
+#[path = "classes/fixed_outer_coll.rs"]
+mod fixed_outer_coll;
+#[path = "classes/multi_dyn_queue_coll.rs"]
+mod multi_dyn_queue_coll;
+#[path = "classes/fixed_scalar_nd.rs"]
+mod fixed_scalar_nd;
