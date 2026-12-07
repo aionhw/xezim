@@ -156,6 +156,26 @@ fn c9_4_2_event_singular_struct() {
     );
 }
 
+// §9.4.2.1 / §15.5 (#1717): an event-control `iff` clause on a CLASS-MEMBER
+// event and on a class-property value-change wait gates the trigger on the
+// condition being true at the moment it fires (verified byte-for-byte against
+// the reference simulator).
+#[test]
+fn c9_4_2_class_event_iff() {
+    check(
+        "c09_4_2_class_event_iff",
+        include_str!("sv/c09_4_2_class_event_iff.sv"),
+        "c09ev",
+        Order::Exact,
+        &[
+            "T|9.4.2i|cev fired at 2 en=1",
+            "T|9.4.2i|prop fired at 3 en=1",
+            "T|9.4.2i|cev_cnt=1 prop_cnt=1",
+        ],
+        &[],
+    );
+}
+
 // §9.4.1 (#1717): X/Z bits in a delay expression → zero delay, even when the
 // module timescale forces the delay onto an integer-vs-real scale factor.
 #[test]
