@@ -451,6 +451,8 @@ mod nonansi_child_port_width_572;
 
 #[path = "hierarchy/clocking_unpacked_array_input.rs"]
 mod clocking_unpacked_array_input;
+#[path = "hierarchy/clock_read_as_data_gating.rs"]
+mod clock_read_as_data_gating;
 #[path = "hierarchy/nested_iface_vif_612.rs"]
 mod nested_iface_vif_612;
 #[path = "hierarchy/own_definition_name_assign_target.rs"]
