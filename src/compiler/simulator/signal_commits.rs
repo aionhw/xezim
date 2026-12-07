@@ -1514,7 +1514,7 @@ impl Simulator {
         // 4 array write, 5 opaque (StmtFallback), 6 wide-without-armed,
         // 7 another block claims the same bits, 8 another block claims the
         // same array.
-        let mut gate_census = [0usize; 9];
+        let mut gate_census = [0usize; 10];
         let mut arm_extra: Vec<Vec<u32>> = vec![Vec::new(); nb];
         let mut arm_only: Vec<bool> = vec![false; nb];
         let mut wide_read: Vec<bool> = vec![false; nb];
@@ -1733,16 +1733,33 @@ impl Simulator {
                 gate_census[5] += 1;
             }
             // Drop only true clock signals; keep reset/enable/data.
+            //
+            // A clock still has to be *seen* here before it is dropped. A
+            // free-running clock toggles every cycle, so leaving it in the
+            // change-check would never let a flop skip — that is why it is
+            // removed. But a block that reads the clock as DATA (typically
+            // `always @(a or clk)` with `if (clk === 1'b1 && ...)` in the
+            // body) is not a pure flop: its outcome depends on the clock's
+            // LEVEL, and the level differs between a fire caused by `a` and
+            // the following clock edge even when every data input is
+            // unchanged. Gating such a block on "no tracked data-input
+            // change" drops the clocked fire and with it any write the body
+            // performs (a memory write, for example). Keep it non-gateable.
+            let mut reads_clock_as_data = false;
             {
                 let mut i = 0;
                 while i < reads.len() {
                     if clock_sids.contains(&reads[i]) {
+                        reads_clock_as_data = true;
                         reads.swap_remove(i);
                         metas.swap_remove(i);
                     } else {
                         i += 1;
                     }
                 }
+            }
+            if reads_clock_as_data {
+                gate_census[9] += 1;
             }
             // Wide values cannot use the compact snapshot. Write-armed mode
             // can still gate them safely: no input write permits a skip, and
@@ -1774,7 +1791,11 @@ impl Simulator {
                 gate_census[8] += 1;
             }
             let shared_output = span_shared || array_shared;
-            gateable[bi] = !dynamic && !opaque && !shared_output && (!has_wide || self.armed_edge);
+            gateable[bi] = !dynamic
+                && !opaque
+                && !shared_output
+                && !reads_clock_as_data
+                && (!has_wide || self.armed_edge);
             wide_read[bi] = has_wide;
             data_reads[bi] = reads;
             data_metas[bi] = metas;
@@ -1794,7 +1815,7 @@ impl Simulator {
             let arm_elems: usize = arm_extra.iter().map(|v| v.len()).sum();
             let wide_n = self.edge_block_wide_read.iter().filter(|&&a| a).count();
             eprintln!(
-                "[EVENT-EDGE-CENSUS] non-gateable: uncompiled={} range_oob={} load_array_elem={} nba_array_read={} array_write={} opaque={} wide_unarmed={} shared_bits={} shared_array={}; arm-only blocks={} (element inputs={}); gateable wide-read blocks={}",
+                "[EVENT-EDGE-CENSUS] non-gateable: uncompiled={} range_oob={} load_array_elem={} nba_array_read={} array_write={} opaque={} wide_unarmed={} shared_bits={} shared_array={} clock_read_as_data={}; arm-only blocks={} (element inputs={}); gateable wide-read blocks={}",
                 gate_census[0],
                 gate_census[1],
                 gate_census[2],
@@ -1804,6 +1825,7 @@ impl Simulator {
                 gate_census[6],
                 gate_census[7],
                 gate_census[8],
+                gate_census[9],
                 arm_only_n,
                 arm_elems,
                 wide_n
