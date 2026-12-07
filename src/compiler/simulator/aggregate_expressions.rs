@@ -3210,10 +3210,7 @@ impl Simulator {
                             if dyn_rows {
                                 for i in old.min(n)..n {
                                     let row = format!("{key}[{i}]");
-                                    class_metadata!(
-                                        self.module.dynamic_arrays,
-                                        insert(row.clone())
-                                    );
+                                    self.module.dynamic_arrays.insert(row.clone());
                                     self.set_queue_size(&row, 0);
                                 }
                             }

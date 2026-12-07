@@ -663,27 +663,6 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB097";
 
-// Register the actual names written to each table, including dynamically
-// created associative rows and metadata with no corresponding signal value.
-macro_rules! class_metadata {
-    ($sim:ident.$first:ident$(.$table:ident)*, $op:ident($key:expr $(, $arg:expr)* $(,)?)) => {{
-        const FIELD: crate::compiler::simulator::heap_gc::ClassMetadataField =
-            crate::compiler::simulator::heap_gc::ClassMetadataField::named(
-                concat!(stringify!($first) $(, ".", stringify!($table))*),
-            );
-        $sim.$first$(.$table)*.$op(class_metadata!(@key $sim, FIELD, $op, $key) $(, $arg)*)
-    }};
-    (@key $sim:ident, $field:ident, remove, $key:expr) => {
-        $sim.class_metadata_keys.forget($field, $key)
-    };
-    (@key $sim:ident, $field:ident, remove_entry, $key:expr) => {
-        $sim.class_metadata_keys.forget($field, $key)
-    };
-    (@key $sim:ident, $field:ident, $op:ident, $key:expr) => {
-        $sim.class_metadata_keys.record($field, $key)
-    };
-}
-
 mod aggregate_assignments;
 mod pattern_array_items;
 mod intra_pattern_shape;
@@ -1813,13 +1792,15 @@ pub struct Simulator {
     class_gc_coll_elems: usize,
     class_gc_released: usize,
     class_gc_runs: usize,
-    #[serde(skip)]
-    class_metadata_keys: heap_gc::ClassMetadataKeys,
     /// Set once any class instance holds a struct/aggregate-nested collection
     /// in its per-object `extra` map. Cheap guard for the `parse_class_extra_coll`
     /// fast path so class-only designs with no nested collections pay one
     /// boolean test. Serialized so the fast path stays correct after restore.
     has_extra_class_colls: bool,
+    /// Set once any class instance holds a `StructCollKind::FixedScalar` N-D
+    /// unpacked array in its per-object `extra` map. Keeps `has_any_arrays_2d`
+    /// and N-D scalar lookups off the hot path when no `FixedScalar` exists.
+    has_extra_fixed_scalar: bool,
     /// LRM §25.8 virtual-interface bindings.
     /// Key: `(class_instance_handle, property_name)`.
     /// Value: `(bound_iface_inst_name, modport_opt)`. The modport is

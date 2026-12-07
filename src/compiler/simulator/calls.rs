@@ -1417,8 +1417,8 @@ impl Simulator {
                         if matches!(mname, "push_back" | "push_front" | "insert")
                             && !self.is_declared_row(&cn)
                         {
-                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
-                            class_metadata!(self.module.arrays, entry(cn.clone()))
+                            self.module.dynamic_arrays.insert(cn.clone());
+                            self.module.arrays.entry(cn.clone())
                                 .or_insert((0, 63, 32));
                         }
                         if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1437,7 +1437,7 @@ impl Simulator {
                             && (self.has_dynamic_array(&cn)
                                 || self.sig_contains_key(&format!("{}.size", cn)))
                         {
-                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
+                            self.module.dynamic_arrays.insert(cn.clone());
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
                                 return res;
                             }

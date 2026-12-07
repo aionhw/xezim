@@ -1349,7 +1349,15 @@ impl Simulator {
             {
                 match self.handle_assoc_storage_name(cur) {
                     Some(n) => n,
-                    None => return self.inner_assoc_compound_key(base, &rev, 2),
+                    None => {
+                        if depth == 2
+                            && !self.struct_colls_possible()
+                            && self.module.associative_arrays.is_empty()
+                        {
+                            return None;
+                        }
+                        return self.inner_assoc_compound_key(base, &rev, 2);
+                    }
                 }
             }
             // §7.4.5 / §7.8: the root is NOT associative but an element of it
@@ -1357,14 +1365,19 @@ impl Simulator {
             // class property of that shape), or it is an associative struct
             // member (`a[0].m`): the compound key starts at the prefix naming
             // that associative array, `v[0]`.
-            None => return self.inner_assoc_compound_key(base, &rev, 2),
+            None => {
+                if depth == 2 {
+                    return None;
+                }
+                return self.inner_assoc_compound_key(base, &rev, 2);
+            }
         };
         // Distinguish a true multidim assoc from an assoc-of-queue/
         // dynamic-array (`m[k1][i]`): if the first-level element `m[K1]` is a
         // registered queue/dynamic collection, defer to the collection paths.
         let k0 = self.eval_expr(rev[depth - 1]);
         let k0s = self.assoc_key_str(&base_name, &k0);
-        let first_elem = format!("{}[{}]", base_name, k0s);
+        let first_elem = Self::name_with_key(&base_name, &k0s);
         if self.has_dynamic_array(&first_elem)
             || self.has_array_entry(&first_elem)
         {
@@ -1376,11 +1389,13 @@ impl Simulator {
         // root). Below a queue row (`q["x"][5][0]` of
         // `int q[string][int][$]`) the last key is the element index, and
         // the compound key is that row's element name.
-        let mut key = base_name.clone();
-        for idx in rev.iter().rev() {
+        let mut key = first_elem;
+        for idx in rev[..depth - 1].iter().rev() {
             let kv = self.eval_expr(idx);
             let ks = self.nested_level_key(&key, &base_name, &kv);
-            key = format!("{}[{}]", key, ks);
+            key.push('[');
+            key.push_str(&ks);
+            key.push(']');
         }
         Some((base_name, key))
     }
@@ -2106,18 +2121,18 @@ impl Simulator {
             }
         }
         for (base, (lo, hi), w) in new_outer {
-            class_metadata!(self.module.arrays_2d, remove(&base));
-            class_metadata!(self.module.arrays, insert(base, (lo, hi, w)));
+            self.module.arrays_2d.remove(&base);
+            self.module.arrays.insert(base, (lo, hi, w));
         }
         for (name, w, is_q) in new_dyn {
             if self.has_dynamic_array(&name) {
                 continue;
             }
-            class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+            self.module.dynamic_arrays.insert(name.clone());
             if is_q {
-                class_metadata!(self.module.queue_vars, insert(name.clone()));
+                self.module.queue_vars.insert(name.clone());
             }
-            class_metadata!(self.module.arrays, insert(name.clone(), (0, 63, w)));
+            self.module.arrays.insert(name.clone(), (0, 63, w));
             self.set_queue_size(&name, 0);
         }
         // Every other statically named dynamic member: one inside a NESTED

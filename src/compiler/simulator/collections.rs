@@ -988,26 +988,26 @@ impl Simulator {
             }
         }
         // Per-instance class member: `<handle>#<member>`.
-        if let Some(pos) = name.find('#') {
-            if let Ok(handle) = name[..pos].parse::<usize>() {
-                let member = &name[pos + 1..];
-                if let Some(Some(inst)) = self
-                    .heap
-                    .get(handle)
-                    .filter(|_| self.class_member_names().assoc_props.contains(member))
-                {
-                    // Borrowed chain walk: no String clone per ancestor.
-                    let mut cur: Option<&str> = Some(inst.class_name.as_str());
-                    while let Some(cn) = cur {
-                        if let Some(cd) = self.module.classes.get(cn) {
-                            if cd.assoc_properties.contains_key(member) {
-                                return true;
-                            }
-                            cur = cd.extends.as_deref();
-                        } else {
-                            break;
-                        }
+        if let Some((handle, member)) = Self::parse_handle_prefix(name)
+            && !member.as_bytes().contains(&b'[')
+            && self.class_member_names().assoc_props.contains(member)
+            && let Some(Some(inst)) = self.heap.get(handle)
+            && inst
+                .layout
+                .as_deref()
+                .and_then(|l| l.coll_slot_of(member))
+                .is_none()
+        {
+            // Borrowed chain walk: no String clone per ancestor.
+            let mut cur: Option<&str> = Some(inst.class_name.as_str());
+            while let Some(cn) = cur {
+                if let Some(cd) = self.module.classes.get(cn) {
+                    if cd.assoc_properties.contains_key(member) {
+                        return true;
                     }
+                    cur = cd.extends.as_deref();
+                } else {
+                    break;
                 }
             }
         }
@@ -1267,7 +1267,7 @@ impl Simulator {
                     inst.extra_retain(|k| k == rel || k.starts_with(&rel_prefix));
                 } else {
                     self.assoc_clear(row, true);
-                    class_metadata!(self.assoc_tables, remove(row));
+                    self.assoc_tables.remove(row);
                     for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
                         self.sig_remove(&key);
                         self.widths.remove(&key);
@@ -1279,14 +1279,14 @@ impl Simulator {
                     if self.has_extra_class_colls && self.parse_class_extra_coll(row).is_some() {
                         continue;
                     }
-                    class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
+                    self.module.dynamic_arrays.insert(row.to_string());
                     if matches!(dims.get(level), Some(Dim::Queue)) {
-                        class_metadata!(self.module.queue_vars, insert(row.to_string()));
+                        self.module.queue_vars.insert(row.to_string());
                     }
                     if let Some(&(_, max)) = queue_bounds.iter().find(|&&(d, _)| d == level) {
-                        class_metadata!(self.module.queue_max_sizes, insert(row.to_string(), max));
+                        self.module.queue_max_sizes.insert(row.to_string(), max);
                     }
-                    class_metadata!(self.module.arrays, entry(row.to_string()))
+                    self.module.arrays.entry(row.to_string())
                         .or_insert((0, 63, w));
                     // An unregistered row that already has a size (a copied
                     // object's) keeps it.
@@ -1299,10 +1299,7 @@ impl Simulator {
                 Some(Dim::Assoc(k)) => {
                     if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(row)) {
                         let is_str = *k == KeyKind::String;
-                        class_metadata!(
-                            self.module.associative_arrays,
-                            insert(row.to_string(), is_str)
-                        );
+                        self.module.associative_arrays.insert(row.to_string(), is_str);
                     }
                 }
                 _ => {}
@@ -2560,7 +2557,9 @@ impl Simulator {
         // the instance `##` branch below — so without this it fell into the
         // NUMERIC branch of `assoc_key_str` and stored string keys as hashed
         // integers (consistent for /set/get but corrupting foreach()).
-        if let Some((head, member2)) = name.rsplit_once("::") {
+        if name.as_bytes().contains(&b':')
+            && let Some((head, member2)) = name.rsplit_once("::")
+        {
             let cls = head.split_once('#').map(|(c, _)| c).unwrap_or(head);
             if self.static_member_is_string_keyed(cls, member2) {
                 return true;
@@ -2577,13 +2576,9 @@ impl Simulator {
         // a declared-width-padded copy of the same string missed it (UVM's
         // m_hdl_paths_pool: has_hdl_path() false right after
         // add_hdl_path_slice, killing every backdoor access).
-        let Some(pos) = name.find('#') else {
+        let Some((handle, member)) = Self::parse_handle_prefix(name) else {
             return false;
         };
-        let Ok(handle) = name[..pos].parse::<usize>() else {
-            return false;
-        };
-        let member = &name[pos + 1..];
         let Some(Some(inst)) = self.heap.get(handle) else {
             return false;
         };
@@ -2866,7 +2861,9 @@ impl Simulator {
     /// `assoc_index_props`). Returns `None` for string-keyed / untracked
     /// arrays (the caller falls back to the raw index value).
     pub(super) fn assoc_index_width_for(&self, name: &str) -> Option<(u32, bool)> {
-        if let Some(&iw) = self.module.assoc_index_widths.get(name) {
+        if !self.module.assoc_index_widths.is_empty()
+            && let Some(&iw) = self.module.assoc_index_widths.get(name)
+        {
             return Some(iw);
         }
         // A per-instance collection routed onto the object's `extra` map
@@ -2874,8 +2871,8 @@ impl Simulator {
         // dynamic-of-assoc member `{h}#st.d[i]`): its key width rides
         // `ExtraCollection::assoc_index_width` instead of the global
         // `assoc_index_widths` table.
-        if name.contains('#')
-            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+        if self.has_extra_class_colls
+            && let Some((handle, rel)) = Self::parse_handle_prefix(name)
             && let Some((_, _, _, Some(iw))) = self
                 .heap
                 .get(handle)
@@ -2917,7 +2914,8 @@ impl Simulator {
         // numeric handle), so a signed `int` key like `-3` fell back to the
         // default unsigned (32,false) — `foreach` bound the index as
         // `4294967293` and `imap[that]` missed the stored `imap[-3]`.
-        if let Some((head, member)) = name.split_once('#')
+        if name.as_bytes().contains(&b':')
+            && let Some((head, member)) = name.split_once('#')
             && let Some((_, member2)) = member.rsplit_once("::")
             && let Some(cls) = head.split_once('#').map(|(c, _)| c).or(Some(head))
         {
@@ -2934,9 +2932,7 @@ impl Simulator {
             }
         }
         // Per-instance class member: `<handle>#<member>`.
-        if let Some(pos) = name.find('#') {
-            let handle: usize = name[..pos].parse().ok()?;
-            let member = &name[pos + 1..];
+        if let Some((handle, member)) = Self::parse_handle_prefix(name) {
             let cn = self
                 .heap
                 .get(handle)
@@ -4717,7 +4713,7 @@ impl Simulator {
             .as_ref()
             .filter(|_| ty.is_none())
             .map(|v| v.name.clone())
-            .filter(|n| class_metadata!(self.string_signals, insert(n.clone())));
+            .filter(|n| self.string_signals.insert(n.clone()));
         let mut live = true;
         for key in keys {
             if self.finished {
@@ -4756,7 +4752,7 @@ impl Simulator {
             }
         }
         if let Some(n) = str_var {
-            class_metadata!(self.string_signals, remove(&n));
+            self.string_signals.remove(&n);
         }
         live
     }
@@ -4812,12 +4808,12 @@ impl Simulator {
             .as_ref()
             .filter(|_| is_str)
             .map(|v| v.name.clone())
-            .filter(|n| class_metadata!(self.string_signals, insert(n.clone())));
+            .filter(|n| self.string_signals.insert(n.clone()));
         let done = self.foreach_assoc_level_keys(
             root, prefix, keys, vars, level, body, iterations, is_str, kw, ksign,
         );
         if let Some(n) = str_var {
-            class_metadata!(self.string_signals, remove(&n));
+            self.string_signals.remove(&n);
         }
         done
     }
@@ -4966,10 +4962,10 @@ impl Simulator {
             self.meta_note(n);
             match prior_td {
                 Some(t) => {
-                    class_metadata!(self.var_typedef_types, insert(n.clone(), t.clone()));
+                    self.var_typedef_types.insert(n.clone(), t.clone());
                 }
                 None => {
-                    class_metadata!(self.var_typedef_types, remove(n));
+                    self.var_typedef_types.remove(n);
                 }
             }
             if *was_trusted {
@@ -4982,13 +4978,10 @@ impl Simulator {
             {
                 match prior_ps {
                     Some(f) => {
-                        class_metadata!(
-                            self.module.packed_struct_fields,
-                            insert(n.clone(), f.clone())
-                        );
+                        self.module.packed_struct_fields.insert(n.clone(), f.clone());
                     }
                     None => {
-                        class_metadata!(self.module.packed_struct_fields, remove(n));
+                        self.module.packed_struct_fields.remove(n);
                     }
                 }
             }
@@ -5003,9 +4996,9 @@ impl Simulator {
                 }
             }
             if *signed {
-                class_metadata!(self.signed_signals, insert(n.clone()));
+                self.signed_signals.insert(n.clone());
             } else {
-                class_metadata!(self.signed_signals, remove(n));
+                self.signed_signals.remove(n);
             }
         }
         for (n, cur, had_frame, _, _, _, _, prior_vif) in saved {
@@ -5432,9 +5425,9 @@ impl Simulator {
         self.local_coll_rows_live |= Self::has_queue_rows(&shape);
         self.has_coll_rows = true;
         if name.starts_with('@') {
-            class_metadata!(self.local_coll_shapes, insert(name.to_string(), shape));
+            self.local_coll_shapes.insert(name.to_string(), shape);
         } else {
-            class_metadata!(self.module.coll_shapes, entry(name.to_string())).or_insert(shape);
+            self.module.coll_shapes.entry(name.to_string()).or_insert(shape);
         }
     }
 
@@ -5520,13 +5513,10 @@ impl Simulator {
         if let Some((fields, name, prev)) = self.local_elem_layout.take()
             && name == bare
         {
-            class_metadata!(
-                self.module.packed_struct_fields,
-                insert(key.clone(), fields)
-            );
+            self.module.packed_struct_fields.insert(key.clone(), fields);
             match prev {
-                Some(p) => class_metadata!(self.module.packed_struct_fields, insert(name, p)),
-                None => class_metadata!(self.module.packed_struct_fields, remove(&name)),
+                Some(p) => self.module.packed_struct_fields.insert(name, p),
+                None => self.module.packed_struct_fields.remove(&name),
             };
         }
         // §7.4.1: a private array keeps its element's packed geometry.
@@ -5539,18 +5529,12 @@ impl Simulator {
             .filter(|d| d.len() > 1)
             .cloned()
         {
-            class_metadata!(
-                self.module.packed_full_dims,
-                insert(key.clone(), dimensions)
-            );
+            self.module.packed_full_dims.insert(key.clone(), dimensions);
             if let Some(width) = self.module.packed_signal_elem_widths.get(bare).copied() {
-                class_metadata!(
-                    self.module.packed_signal_elem_widths,
-                    insert(key.clone(), width)
-                );
+                self.module.packed_signal_elem_widths.insert(key.clone(), width);
             }
             if let Some(dt) = self.module.var_decl_types.get(bare).cloned() {
-                class_metadata!(self.module.var_decl_types, insert(key.clone(), dt));
+                self.module.var_decl_types.insert(key.clone(), dt);
             }
         }
         key
@@ -5601,9 +5585,67 @@ impl Simulator {
             return;
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(key) {
+            let has_nested = key.contains('[')
+                || self.local_coll_elems.contains_key(key)
+                || self.local_coll_shapes.contains_key(key)
+                || self.dynamic_assoc_dims.contains_key(key)
+                || self.assoc_elem_colls.contains(key)
+                || self.module.arrays_2d.contains_key(key)
+                || self.module.arrays_nd.contains_key(key)
+                || self.assoc_tables.get(key).is_some_and(|t| {
+                    t.entries
+                        .values()
+                        .any(|e| matches!(e, super::assoc_store::AssocEntry::Compound(_)))
+                })
+                || self.module.var_decl_types.get(key).is_some_and(|dt| {
+                    matches!(
+                        self.resolve_dt_ref(dt),
+                        crate::ast::types::DataType::Struct(_)
+                    ) || matches!(
+                        dt,
+                        crate::ast::types::DataType::TypeReference { name, .. }
+                            if self.module.typedef_unpacked_dims.contains_key(&name.name.name)
+                    )
+                })
+                || {
+                    self.signals.rebuild_owner_index();
+                    let (entries, runs) = self.signals.owner_storage(owner);
+                    entries
+                        .map(|(k, _)| k)
+                        .chain(runs.map(|(k, _)| k))
+                        .any(|k| {
+                            k.strip_prefix(key).is_some_and(|rest| {
+                                (rest.starts_with('[')
+                                    && (rest.contains("][")
+                                        || rest.contains("].")
+                                        || rest.ends_with(".size")))
+                                    || (rest.starts_with('.') && rest != ".size")
+                            })
+                        })
+                };
             self.signals.release_storage_owner(owner);
             self.widths.release_storage_owner(owner);
-            self.release_owned_metadata(owner);
+            if let Some(elems) = self.local_coll_elems.remove(key) {
+                for en in elems {
+                    self.remove_local_collection_metadata(&en);
+                }
+            }
+            self.remove_local_collection_metadata(key);
+            if !self.queue_elem_ids.is_empty() {
+                self.queue_elem_ids
+                    .retain(|k, _| !Self::dyn_key_within(k, key));
+            }
+            if !self.active_union_tag.is_empty() {
+                self.active_union_tag
+                    .retain(|k, _| !Self::dyn_key_within(k, key));
+            }
+            if !self.tagged_union_strings.is_empty() {
+                self.tagged_union_strings
+                    .retain(|k, _| !Self::dyn_key_within(k, key));
+            }
+            if has_nested {
+                self.prune_owned_metadata(|k| Self::dyn_key_within(k, key));
+            }
             return;
         }
         let mut size_key = std::mem::take(&mut self.dyn_key_scratch);
@@ -5617,10 +5659,10 @@ impl Simulator {
         for k in stale {
             self.sig_remove(&k);
             self.widths.remove(&k);
-            class_metadata!(self.signed_signals, remove(&k));
-            class_metadata!(self.real_signals, remove(&k));
-            class_metadata!(self.module.two_state_signals, remove(&k));
-            class_metadata!(self.active_union_tag, remove(&k));
+            self.signed_signals.remove(&k);
+            self.real_signals.remove(&k);
+            self.module.two_state_signals.remove(&k);
+            self.active_union_tag.remove(&k);
         }
         if has_size {
             self.sig_remove(&size_key);
@@ -5629,7 +5671,7 @@ impl Simulator {
         if self.dynamic_assoc_dims.contains_key(key) {
             self.clear_dynamic_assoc_rows(key, 0);
         }
-        if let Some(elems) = class_metadata!(self.local_coll_elems, remove(key)) {
+        if let Some(elems) = self.local_coll_elems.remove(key) {
             for en in elems {
                 self.sig_truncate_sequence(&en, 0);
                 let row_size = Self::name_with_suffix(&en, ".size");
@@ -5644,42 +5686,49 @@ impl Simulator {
 
     /// Drop the metadata anchored at a private local collection or row.
     fn remove_local_collection_metadata(&mut self, key: &str) {
-        class_metadata!(self.module.dynamic_arrays, remove(key));
-        class_metadata!(self.module.arrays, remove(key));
-        class_metadata!(self.module.arrays_2d, remove(key));
-        class_metadata!(self.module.arrays_nd, remove(key));
-        class_metadata!(self.module.associative_arrays, remove(key));
-        class_metadata!(self.local_coll_shapes, remove(key));
-        class_metadata!(self.module.assoc_index_widths, remove(key));
-        class_metadata!(self.module.assoc_elem_widths, remove(key));
-        class_metadata!(self.module.assoc_key_struct_types, remove(key));
-        class_metadata!(self.module.assoc_key_type_names, remove(key));
-        class_metadata!(self.module.assoc_defaults, remove(key));
-        class_metadata!(self.class_assoc_defaults, remove(key));
-        class_metadata!(self.module.wildcard_assoc_arrays, remove(key));
-        class_metadata!(self.assoc_tables, remove(key));
-        class_metadata!(self.queue_elem_ids, remove(key));
-        class_metadata!(self.module.queue_max_sizes, remove(key));
-        class_metadata!(self.module.queue_vars, remove(key));
-        class_metadata!(self.module.unpacked_decl_dims, remove(key));
-        class_metadata!(self.module.descending_arrays, remove(key));
-        class_metadata!(self.module.var_decl_types, remove(key));
-        class_metadata!(self.module.packed_full_dims, remove(key));
-        class_metadata!(self.module.packed_signal_elem_widths, remove(key));
-        class_metadata!(self.module.packed_struct_fields, remove(key));
-        class_metadata!(self.module.array_elem_class, remove(key));
-        class_metadata!(self.module.struct_members, remove(key));
-        class_metadata!(self.dynamic_assoc_dims, remove(key));
-        class_metadata!(self.assoc_elem_colls, remove(key));
-        class_metadata!(self.active_union_tag, remove(key));
-        class_metadata!(self.tagged_union_strings, remove(key));
-        class_metadata!(self.mixed_local_two_state, remove(key));
+        self.module.dynamic_arrays.remove(key);
+        self.module.arrays.remove(key);
+        self.module.arrays_2d.remove(key);
+        self.module.arrays_nd.remove(key);
+        self.module.associative_arrays.remove(key);
+        self.local_coll_shapes.remove(key);
+        self.module.assoc_index_widths.remove(key);
+        self.module.assoc_elem_widths.remove(key);
+        self.module.assoc_key_struct_types.remove(key);
+        self.module.assoc_key_type_names.remove(key);
+        self.module.assoc_defaults.remove(key);
+        self.class_assoc_defaults.remove(key);
+        self.module.wildcard_assoc_arrays.remove(key);
+        self.assoc_tables.remove(key);
+        self.queue_elem_ids.remove(key);
+        self.module.queue_max_sizes.remove(key);
+        self.module.queue_vars.remove(key);
+        self.module.unpacked_decl_dims.remove(key);
+        self.module.descending_arrays.remove(key);
+        self.module.var_decl_types.remove(key);
+        self.module.packed_full_dims.remove(key);
+        self.module.packed_signal_elem_widths.remove(key);
+        self.module.packed_struct_fields.remove(key);
+        self.module.array_elem_class.remove(key);
+        self.module.struct_members.remove(key);
+        self.dynamic_assoc_dims.remove(key);
+        self.assoc_elem_colls.remove(key);
+        self.active_union_tag.remove(key);
+        self.tagged_union_strings.remove(key);
+        self.mixed_local_two_state.remove(key);
         self.widths.remove(key);
-        class_metadata!(self.string_signals, remove(key));
-        class_metadata!(self.signed_signals, remove(key));
-        class_metadata!(self.real_signals, remove(key));
-        class_metadata!(self.module.string_signals, remove(key));
-        class_metadata!(self.module.two_state_signals, remove(key));
+        self.string_signals.remove(key);
+        self.signed_signals.remove(key);
+        self.real_signals.remove(key);
+        self.module.string_signals.remove(key);
+        self.module.two_state_signals.remove(key);
+        self.multi_dim_array_names.remove(key);
+        self.array_local_packed_dims.remove(key);
+        self.mixed_packed_vars.remove(key);
+        self.var_class_types.remove(key);
+        self.var_typedef_types.remove(key);
+        self.var_container_types.remove(key);
+        self.var_type_args.remove(key);
     }
 
     /// Caller-frame state for a queue/dynamic-array LOCAL that a nested call
@@ -5737,14 +5786,14 @@ impl Simulator {
         let save = if take {
             QueueLocalSave {
                 signals,
-                arrays_entry: class_metadata!(self.module.arrays, remove(name)),
-                was_dynamic: class_metadata!(self.module.dynamic_arrays, remove(name)),
-                was_descending: class_metadata!(self.module.descending_arrays, remove(name)),
-                queue_max: class_metadata!(self.module.queue_max_sizes, remove(name)),
+                arrays_entry: self.module.arrays.remove(name),
+                was_dynamic: self.module.dynamic_arrays.remove(name),
+                was_descending: self.module.descending_arrays.remove(name),
+                queue_max: self.module.queue_max_sizes.remove(name),
                 width: self.width_get(name),
-                assoc_entry: class_metadata!(self.module.associative_arrays, remove(name)),
+                assoc_entry: self.module.associative_arrays.remove(name),
                 width_only: false,
-                assoc_table: class_metadata!(self.assoc_tables, remove(name)),
+                assoc_table: self.assoc_tables.remove(name),
             }
         } else {
             QueueLocalSave {
@@ -5795,7 +5844,7 @@ impl Simulator {
         if is_scalar && !has_prior_coll {
             self.queue_key_scratch = size_key;
             if !self.module.packed_signal_elem_widths.is_empty() {
-                class_metadata!(self.module.packed_signal_elem_widths, remove(name));
+                self.module.packed_signal_elem_widths.remove(name);
             }
             if let Some(frame) = self.queue_frame_saves.last() {
                 let prev_w = self.widths.get(name).copied();
@@ -5821,13 +5870,13 @@ impl Simulator {
         // subroutine returns (queue locals are global-by-bare-name; see
         // `queue_frame_saves`).
         if !self.save_queue_local(name, true) {
-            class_metadata!(self.module.dynamic_arrays, remove(name));
-            class_metadata!(self.module.arrays, remove(name));
-            class_metadata!(self.module.descending_arrays, remove(name));
-            class_metadata!(self.module.queue_max_sizes, remove(name));
+            self.module.dynamic_arrays.remove(name);
+            self.module.arrays.remove(name);
+            self.module.descending_arrays.remove(name);
+            self.module.queue_max_sizes.remove(name);
         }
-        class_metadata!(self.module.associative_arrays, remove(name));
-        class_metadata!(self.module.packed_signal_elem_widths, remove(name));
+        self.module.associative_arrays.remove(name);
+        self.module.packed_signal_elem_widths.remove(name);
         let mut size_key = std::mem::take(&mut self.queue_key_scratch);
         size_key.clear();
         size_key.push_str(name);
@@ -5935,28 +5984,28 @@ impl Simulator {
             }
             match arrays_entry {
                 Some(entry) => {
-                    class_metadata!(self.module.arrays, insert(name.clone(), entry));
+                    self.module.arrays.insert(name.clone(), entry);
                 }
                 None => {
-                    class_metadata!(self.module.arrays, remove(&name));
+                    self.module.arrays.remove(&name);
                 }
             }
             if was_dynamic {
-                class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+                self.module.dynamic_arrays.insert(name.clone());
             } else {
-                class_metadata!(self.module.dynamic_arrays, remove(&name));
+                self.module.dynamic_arrays.remove(&name);
             }
             if was_descending {
-                class_metadata!(self.module.descending_arrays, insert(name.clone()));
+                self.module.descending_arrays.insert(name.clone());
             } else {
-                class_metadata!(self.module.descending_arrays, remove(&name));
+                self.module.descending_arrays.remove(&name);
             }
             match queue_max {
                 Some(m) => {
-                    class_metadata!(self.module.queue_max_sizes, insert(name.clone(), m));
+                    self.module.queue_max_sizes.insert(name.clone(), m);
                 }
                 None => {
-                    class_metadata!(self.module.queue_max_sizes, remove(&name));
+                    self.module.queue_max_sizes.remove(&name);
                 }
             }
             match width {
@@ -5972,18 +6021,18 @@ impl Simulator {
             }
             match assoc_entry {
                 Some(k) => {
-                    class_metadata!(self.module.associative_arrays, insert(name.clone(), k));
+                    self.module.associative_arrays.insert(name.clone(), k);
                 }
                 None => {
-                    class_metadata!(self.module.associative_arrays, remove(&name));
+                    self.module.associative_arrays.remove(&name);
                 }
             }
             match assoc_table {
                 Some(t) => {
-                    class_metadata!(self.assoc_tables, insert(name.clone(), t));
+                    self.assoc_tables.insert(name.clone(), t);
                 }
                 None => {
-                    class_metadata!(self.assoc_tables, remove(&name));
+                    self.assoc_tables.remove(&name);
                 }
             }
             if self.queue_name_pool.len() < 64 {

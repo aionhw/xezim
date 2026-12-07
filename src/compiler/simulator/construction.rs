@@ -63,26 +63,17 @@ impl Simulator {
             });
         match fixed_tail.as_deref() {
             Some([d2]) => {
-                class_metadata!(self.module.arrays, remove(scoped));
-                class_metadata!(
-                    self.module.arrays_2d,
-                    insert(scoped.to_string(), ((0, 63), *d2, width))
-                );
+                self.module.arrays.remove(scoped);
+                self.module.arrays_2d.insert(scoped.to_string(), ((0, 63), *d2, width));
             }
             Some(dims) if dims.len() >= 2 => {
-                class_metadata!(self.module.arrays, remove(scoped));
+                self.module.arrays.remove(scoped);
                 let mut shape = vec![(0, 63)];
                 shape.extend_from_slice(dims);
-                class_metadata!(
-                    self.module.arrays_nd,
-                    insert(scoped.to_string(), (shape, width))
-                );
+                self.module.arrays_nd.insert(scoped.to_string(), (shape, width));
             }
             _ => {
-                class_metadata!(
-                    self.module.arrays,
-                    insert(scoped.to_string(), (0, 63, width))
-                );
+                self.module.arrays.insert(scoped.to_string(), (0, 63, width));
             }
         }
     }
@@ -330,22 +321,22 @@ impl Simulator {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
                 if self.signed_class_colls.contains(&s_name) {
-                    class_metadata!(self.signed_class_colls, insert(n_name.clone()));
+                    self.signed_class_colls.insert(n_name.clone());
                 }
                 if cd.queue_property_names.contains(prop) || self.has_queue_var(&s_name)
                 {
-                    class_metadata!(self.module.queue_vars, insert(n_name.clone()));
+                    self.module.queue_vars.insert(n_name.clone());
                 }
-                class_metadata!(self.module.dynamic_arrays, insert(n_name.clone()));
+                self.module.dynamic_arrays.insert(n_name.clone());
                 if let Some(&t) = self.module.arrays_2d.get(&s_name) {
-                    class_metadata!(self.module.arrays_2d, insert(n_name.clone(), t));
+                    self.module.arrays_2d.insert(n_name.clone(), t);
                 } else if let Some(t) = self.module.arrays_nd.get(&s_name).cloned() {
-                    class_metadata!(self.module.arrays_nd, insert(n_name.clone(), t));
+                    self.module.arrays_nd.insert(n_name.clone(), t);
                 } else {
-                    class_metadata!(self.module.arrays, insert(n_name.clone(), (0, 63, w)));
+                    self.module.arrays.insert(n_name.clone(), (0, 63, w));
                 }
                 if let Some(m) = max {
-                    class_metadata!(self.module.queue_max_sizes, insert(n_name.clone(), m));
+                    self.module.queue_max_sizes.insert(n_name.clone(), m);
                 }
                 let sz = self.get_queue_size(&s_name);
                 self.set_queue_size(&n_name, sz);
@@ -366,10 +357,10 @@ impl Simulator {
                         if let Some(row) = k.strip_suffix(".size") {
                             let nrow = format!("{}{}", n_name, &row[s_name.len()..]);
                             if self.has_dynamic_array(row) {
-                                class_metadata!(self.module.dynamic_arrays, insert(nrow.clone()));
+                                self.module.dynamic_arrays.insert(nrow.clone());
                             }
                             if let Some(t) = self.array_bounds_opt(row) {
-                                class_metadata!(self.module.arrays, insert(nrow, t));
+                                self.module.arrays.insert(nrow, t);
                             }
                         }
                         self.sig_insert(nk, v);
@@ -417,13 +408,10 @@ impl Simulator {
                     .and_then(|inst| inst.coll_slot_def(prop))
                     .is_some_and(|(_, d)| matches!(d.kind, CollSlotKind::Assoc { .. }));
                 if !slotted {
-                    class_metadata!(
-                        self.module.associative_arrays,
-                        insert(n_name.clone(), is_str)
-                    );
+                    self.module.associative_arrays.insert(n_name.clone(), is_str);
                 }
                 if let Some(&kw) = self.module.assoc_index_widths.get(&s_name) {
-                    class_metadata!(self.module.assoc_index_widths, insert(n_name.clone(), kw));
+                    self.module.assoc_index_widths.insert(n_name.clone(), kw);
                 }
                 if slotted {
                     let s_pre = format!("{}[", s_name);
@@ -472,10 +460,10 @@ impl Simulator {
                 self.copy_assoc_entries(&n_name, &s_name);
                 for (nrow, is_dyn, arr_t) in row_metas {
                     if is_dyn {
-                        class_metadata!(self.module.dynamic_arrays, insert(nrow.clone()));
+                        self.module.dynamic_arrays.insert(nrow.clone());
                     }
                     if let Some(t) = arr_t {
-                        class_metadata!(self.module.arrays, insert(nrow, t));
+                        self.module.arrays.insert(nrow, t);
                     }
                 }
             }
@@ -514,13 +502,13 @@ impl Simulator {
                 let s_name = format!("{}#{}", src_handle, prop);
                 let n_name = format!("{}#{}", new_handle, prop);
                 if let Some(t) = self.array_bounds_opt(&s_name) {
-                    class_metadata!(self.module.arrays, insert(n_name.clone(), t));
+                    self.module.arrays.insert(n_name.clone(), t);
                 }
                 if let Some(&t) = self.module.arrays_2d.get(&s_name) {
-                    class_metadata!(self.module.arrays_2d, insert(n_name.clone(), t));
+                    self.module.arrays_2d.insert(n_name.clone(), t);
                 }
                 if let Some(t) = self.module.arrays_nd.get(&s_name).cloned() {
-                    class_metadata!(self.module.arrays_nd, insert(n_name.clone(), t));
+                    self.module.arrays_nd.insert(n_name.clone(), t);
                 }
                 for k in self.sig_keys_with_elem_prefix(&format!("{}[", s_name)) {
                     let Some(v) = self.sig_get(&k).cloned() else {
@@ -4542,7 +4530,7 @@ impl Simulator {
             // `int f4[2][2][string][int]`) routed per-object as
             // `StructCollKind::Fixed` with a per-level `tail_levels` descriptor;
             // element rows materialize lazily in `extra` on first write so zero
-            // owned `{h}#...` keys land in `ClassMetadataKeys`.
+            // owned `{h}#...` keys land in the global metadata tables.
             for (prop, &(_, arr_w, _)) in &cdef.array_of_coll_properties {
                 if hidden_collections.contains(prop.as_str()) {
                     continue;
@@ -4645,10 +4633,7 @@ impl Simulator {
                     self.has_extra_class_colls = true;
                     continue;
                 }
-                class_metadata!(
-                    self.module.associative_arrays,
-                    insert(format!("{}#{}", handle, prop), is_str)
-                );
+                self.module.associative_arrays.insert(format!("{}#{}", handle, prop), is_str);
             }
             // §8.25: a key sized by a class parameter takes this object's
             // specialization, not the default `assoc_index_props` holds.
@@ -4672,10 +4657,7 @@ impl Simulator {
                         ec.assoc_index_width = Some((kw, signed));
                         continue;
                     }
-                    class_metadata!(
-                        self.module.assoc_index_widths,
-                        insert(format!("{}#{}", handle, prop), (kw, signed))
-                    );
+                    self.module.assoc_index_widths.insert(format!("{}#{}", handle, prop), (kw, signed));
                 }
             }
             // Per-instance queue / dynamic-array members. Register the instance-
@@ -4786,12 +4768,9 @@ impl Simulator {
                         }
                     }
                     self.register_dyn_member_shape(cdef, &overrides, prop, &scoped, width);
-                    class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
+                    self.module.dynamic_arrays.insert(scoped.clone());
                     if let Some(capacity) = capacity {
-                        class_metadata!(
-                            self.module.queue_max_sizes,
-                            insert(scoped.clone(), capacity)
-                        );
+                        self.module.queue_max_sizes.insert(scoped.clone(), capacity);
                     }
                 } else if let Some((kind, is_signed)) =
                     self.class_prop_extra_seq_1d(cdef, classes_to_init, prop)
@@ -4851,18 +4830,15 @@ impl Simulator {
                             &self.module.typedef_types,
                         )
                     }) {
-                        class_metadata!(self.signed_class_colls, insert(scoped.clone()));
+                        self.signed_class_colls.insert(scoped.clone());
                     }
                     if cdef.queue_property_names.contains(prop) {
-                        class_metadata!(self.module.queue_vars, insert(scoped.clone()));
+                        self.module.queue_vars.insert(scoped.clone());
                     }
-                    class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
-                    class_metadata!(self.module.arrays, insert(scoped.clone(), (0, 63, width)));
+                    self.module.dynamic_arrays.insert(scoped.clone());
+                    self.module.arrays.insert(scoped.clone(), (0, 63, width));
                     if let Some(capacity) = capacity {
-                        class_metadata!(
-                            self.module.queue_max_sizes,
-                            insert(scoped.clone(), capacity)
-                        );
+                        self.module.queue_max_sizes.insert(scoped.clone(), capacity);
                     }
                     self.set_queue_size(&scoped, 0);
                 }
@@ -4903,7 +4879,7 @@ impl Simulator {
                     Some(sh) if sh.len() == 1 => sh[0],
                     _ => (lo, hi),
                 };
-                class_metadata!(self.module.arrays, insert(scoped.clone(), (lo, hi, width)));
+                self.module.arrays.insert(scoped.clone(), (lo, hi, width));
                 self.note_member_decl_dims(cdef, prop, &scoped);
                 // §6.8, §7.4: each element starts at its type's default — x
                 // for a 4-state element; an unpacked-struct element as its
@@ -5022,19 +4998,14 @@ impl Simulator {
                     ec.elem_dt = elem_dt;
                     ec.fixed_fill = Some(fill);
                     self.has_extra_class_colls = true;
+                    self.has_extra_fixed_scalar = true;
                     continue;
                 }
                 self.note_member_decl_dims(cdef, prop, &scoped);
                 if shape.len() == 2 {
-                    class_metadata!(
-                        self.module.arrays_2d,
-                        insert(scoped.clone(), (shape[0], shape[1], width))
-                    );
+                    self.module.arrays_2d.insert(scoped.clone(), (shape[0], shape[1], width));
                 } else {
-                    class_metadata!(
-                        self.module.arrays_nd,
-                        insert(scoped.clone(), (shape.clone(), width))
-                    );
+                    self.module.arrays_nd.insert(scoped.clone(), (shape.clone(), width));
                 }
                 let total: i64 = shape.iter().map(|&(lo, hi)| (hi - lo + 1).max(0)).product();
                 // §6.8, §7.4: x for a 4-state element type (see above).
@@ -5307,8 +5278,8 @@ impl Simulator {
                     .unwrap_or(sig.width)
                     .max(1);
                 let scoped = format!("{}#{}", handle, prop);
-                class_metadata!(self.module.dynamic_arrays, insert(scoped.clone()));
-                class_metadata!(self.module.arrays, insert(scoped.clone(), (0, 63, w)));
+                self.module.dynamic_arrays.insert(scoped.clone());
+                self.module.arrays.insert(scoped.clone(), (0, 63, w));
                 self.set_queue_size(&scoped, 0);
             }
         }

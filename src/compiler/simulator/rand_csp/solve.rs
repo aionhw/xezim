@@ -83,16 +83,13 @@ impl Simulator {
                             // Its elements are rows, not values.
                             self.resize_row_owner(c, n);
                             if !self.has_dynamic_array(&c.scoped) {
-                                class_metadata!(
-                                    self.module.dynamic_arrays,
-                                    insert(c.scoped.clone())
-                                );
+                                self.module.dynamic_arrays.insert(c.scoped.clone());
                             }
                             continue;
                         }
                         self.resize_coll(&c.scoped, n);
                         if !self.has_dynamic_array(&c.scoped) {
-                            class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
+                            self.module.dynamic_arrays.insert(c.scoped.clone());
                         }
                         let signed = self.class_prop_signed_of(handle, &c.prop);
                         for i in 0..n {

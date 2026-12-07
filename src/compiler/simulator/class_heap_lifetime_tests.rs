@@ -173,7 +173,9 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
         Some(42)
     );
     assert!(sim.signals.elem_keys(&dead_assoc).is_empty());
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(!sim.module.arrays.contains_key(&dead_array));
+    assert!(!sim.module.arrays.contains_key(&dead_queue));
+    assert!(!sim.assoc_tables.contains_key(&dead_assoc_data));
 
     let live_slot = (live, "event".to_owned());
     let dead_slot = (dead, "event".to_owned());
@@ -215,11 +217,39 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert!(!sim.event_obj_ids.contains_key(&dead_slot));
     assert_eq!(sim.event_obj_ids.get(&live_slot), Some(&101));
     assert_eq!(sim.event_obj_slots[&101], [live_slot]);
-    assert!(sim.class_metadata_keys_are_current());
     assert!(
         !sim.signals
             .keys()
             .any(|n| super::Simulator::class_storage_owner(&n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .arrays
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .dynamic_arrays
+            .iter()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .queue_vars
+            .iter()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .associative_arrays
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.assoc_tables
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
     );
     assert_eq!(sim.sig_get(&format!("{live_array}[0]")), Some(&saved));
     assert!(sim.has_array_entry(&live_array));
@@ -644,13 +674,10 @@ fn private_collection_owner_drops_metadata_only_rows() {
     let row = "@rows#10[4]";
     let member = "@rows#10[4].a";
     let other = "@rows#11[4]";
-    class_metadata!(
-        sim.module.assoc_key_type_names,
-        insert(row.into(), "int".into())
-    );
-    class_metadata!(sim.module.associative_arrays, insert(member.into(), false));
-    class_metadata!(sim.real_signals, insert(member.into()));
-    class_metadata!(sim.module.associative_arrays, insert(other.into(), false));
+    sim.module.assoc_key_type_names.insert(row.into(), "int".into());
+    sim.module.associative_arrays.insert(member.into(), false);
+    sim.real_signals.insert(member.into());
+    sim.module.associative_arrays.insert(other.into(), false);
     sim.widths.insert(member.into(), 64);
     sim.signals
         .insert(format!("{row}.size"), super::Value::from_u64(2, 32));
@@ -663,7 +690,10 @@ fn private_collection_owner_drops_metadata_only_rows() {
     assert!(!sim.widths.contains_key(member));
     assert!(sim.signals.elem_keys(root).is_empty());
     assert!(sim.module.associative_arrays.contains_key(other));
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(!sim.assoc_tables.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.queue_elem_ids.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.active_union_tag.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.tagged_union_strings.keys().any(|k| k.starts_with(root)));
 }
 
 /// §7.8.4–§7.8.5, §8.7: an integral key and value do not pin an
@@ -741,13 +771,10 @@ fn associative_delete_releases_owned_rows_without_touching_siblings() {
     let array = "@rows#40";
     let deleted = "@rows#40[1]";
     let retained = "@rows#40[10]";
-    class_metadata!(sim.module.associative_arrays, insert(array.into(), false));
+    sim.module.associative_arrays.insert(array.into(), false);
     for row in [deleted, retained] {
-        class_metadata!(sim.module.dynamic_arrays, insert(row.into()));
-        class_metadata!(
-            sim.class_assoc_defaults,
-            insert(format!("{row}[3]"), super::Value::from_u64(17, 32))
-        );
+        sim.module.dynamic_arrays.insert(row.into());
+        sim.class_assoc_defaults.insert(format!("{row}[3]"), super::Value::from_u64(17, 32));
         sim.widths.insert(format!("{row}[9]"), 32);
         sim.signals
             .insert(format!("{row}.size"), super::Value::from_u64(1, 32));
@@ -778,7 +805,11 @@ fn associative_delete_releases_owned_rows_without_touching_siblings() {
     assert!(!sim.module.dynamic_arrays.contains(retained));
     assert!(sim.signals.elem_keys(array).is_empty());
     assert!(sim.module.associative_arrays.contains_key(array));
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(
+        !sim.class_assoc_defaults
+            .contains_key(&format!("{retained}[3]"))
+    );
+    assert!(!sim.widths.contains_key(&format!("{retained}[9]")));
 }
 
 /// §7.8.4–§7.8.5, §8.25: the concrete key type of a parameterized class
