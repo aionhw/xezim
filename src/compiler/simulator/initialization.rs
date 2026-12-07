@@ -4,6 +4,103 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// §9.4.2 / §6.8 (#1717): the initial value a synthetic computed-edge net
+/// (`__xz_edge_*`) holds at time 0. `posedge ~clk`, `posedge (a & 1'b1)`,
+/// `negedge (sig ? x : y)` etc. are rewritten onto a hidden 1-bit net driven by
+/// a continuous assign; if that net is seeded with `'x` (as `Value::new(1)`
+/// does), the first drive to its real value at t=0 looks like an edge and
+/// fires the always block spuriously. Instead seed it with the RHS evaluated
+/// against the module's declared initial signal values — the value the net
+/// has at time 0 before the constant assign settles. This mirrors how the
+/// packed-struct member aliases are seeded (`#1717`), and how the reference
+/// simulator drives such nets: `logic clk = 0; always @(posedge (~clk))`
+/// must NOT fire at t=0 because `~clk` is already 1 there.
+///
+/// Returns `None` when the expression is not a pure deterministic function of
+/// the module's initial signal values (a call, an index of a non-constant
+/// value, an x/seeded-unknown, a real, …) — the caller then keeps `'x` as the
+/// seed, which is the best it can do (the edge fires once at t=0 rather than
+/// never, and only for expressions the optimizer could not resolve).
+fn seed_computed_edge_value(rhs: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+    use crate::ast::expr::{BinaryOp, ExprKind, NumberLiteral, UnaryOp};
+    use super::value::LogicBit as LB;
+    // Read the declared initial value of a bare identifier.
+    fn signal_init(expr: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+        let ExprKind::Ident(hier) = &expr.kind else { return None; };
+        if hier.path.len() != 1 || !hier.path[0].selects.is_empty() {
+            return None;
+        }
+        let sig = module.signals.get(&hier.path[0].name.name)?;
+        if sig.is_real {
+            return None;
+        }
+        let v = sig.value.to_value();
+        Some(v)
+    }
+    fn ev(e: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+        use crate::ast::expr::ExprKind::*;
+        match &e.kind {
+            Number(n) => {
+                // A deterministic constant literal; a real or time literal is
+                // not suitable for a 1-bit edge net.
+                let v = match n {
+                    NumberLiteral::Integer { size, base, value, .. } => {
+                        let radix = match base {
+                            crate::ast::expr::NumberBase::Binary => 2,
+                            crate::ast::expr::NumberBase::Octal => 8,
+                            crate::ast::expr::NumberBase::Hex => 16,
+                            crate::ast::expr::NumberBase::Decimal => 10,
+                        };
+                        let w = size.unwrap_or(32);
+                        Value::from_literal_text(value, radix, w)
+                    }
+                    NumberLiteral::UnbasedUnsized('1') => Value::ones(1),
+                    NumberLiteral::UnbasedUnsized('0') => Value::zero(1),
+                    NumberLiteral::UnbasedUnsized('x' | 'X' | 'z' | 'Z' | '?') => return None,
+                    _ => return None,
+                };
+                if v.has_xz() { None } else { Some(v) }
+            }
+            Paren(inner) => ev(inner, module),
+            Ident(_) => signal_init(e, module),
+            Unary { op, operand } => {
+                let v = ev(operand, module)?;
+                match op {
+                    UnaryOp::BitNot => Some(v.bitwise_not()),
+                    UnaryOp::Plus => Some(v),
+                    _ => None,
+                }
+            }
+            Binary { op, left, right } => {
+                let (a, b) = (ev(left, module)?, ev(right, module)?);
+                match op {
+                    BinaryOp::BitAnd => Some(a.bitwise_and(&b)),
+                    BinaryOp::BitOr => Some(a.bitwise_or(&b)),
+                    BinaryOp::BitXor => Some(a.bitwise_xor(&b)),
+                    BinaryOp::BitXnor => Some(a.bitwise_xnor(&b)),
+                    _ => None,
+                }
+            }
+            Conditional { condition, then_expr, else_expr } => {
+                let c = ev(condition, module)?;
+                if c.has_xz() { return None; }
+                let cb = c.to_u64().unwrap_or(0) != 0;
+                ev(if cb { then_expr } else { else_expr }, module)
+            }
+            _ => None,
+        }
+    }
+    // The synthetic net tracks the expression's LSB (§9.4.2: an edge on a
+    // multi-bit expression tracks its LSB). Truncate the seeded value to one
+    // deterministic bit.
+    let v = ev(rhs, module)?;
+    if v.is_real || v.has_xz() { return None; }
+    Some(Value::from_u64(
+        u64::from(v.get_bit(0) == LB::One),
+        1,
+    ))
+}
+
 fn trace_array_storage(name: &str, cells: usize, width: u32) -> xezim_core::oom_trace::Scope {
     let scope = xezim_core::oom_trace::scope("array storage", "", "", name);
     xezim_core::oom_trace::checkpoint(
@@ -3121,6 +3218,8 @@ impl Simulator {
                 );
             }
             for (nm, rhs) in synth {
+                let seed = seed_computed_edge_value(&rhs, &module)
+                    .unwrap_or_else(|| Value::new(1));
                 module
                     .signals
                     .entry(nm.clone())
@@ -3131,7 +3230,7 @@ impl Simulator {
                         is_real: false,
                         is_const: false,
                         direction: None,
-                        value: Value::new(1).into(),
+                        value: seed.into(),
                         type_name: None,
                     });
                 module

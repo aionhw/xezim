@@ -87,6 +87,7 @@ fn c9_processes_more() {
             "T|9.4.3b|dt=0",
             "T|9.6.2b|after disable task t=32 done=0",
             "T|9.6.2c|k=5",
+            "T|9.4.2h|ce_pos=1 ce_neg=1",
         ],
         &[],
     );

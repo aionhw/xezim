@@ -20,6 +20,12 @@ module c09x;
   always @(sab.a) sab_cnt++;
   int arr_cnt = 0;
   always @(mem[2]) arr_cnt++;
+  // §9.4.2: computed edge expression — the synthetic net is seeded from the
+  // initial value of ~ce (clk=0 -> ~clk=1), so `posedge (~ce)` does not fire
+  // spuriously at t=0 (#1717).
+  logic ce = 0; int ce_pos = 0, ce_neg = 0;
+  always @(posedge (~ce)) ce_pos++;
+  always @(negedge (ce & 1'b1)) ce_neg++;
   // @(*) with function call args
   function automatic logic [3:0] inv(logic [3:0] x); return ~x; endfunction
   logic [3:0] fi = 0, fo;
@@ -31,6 +37,11 @@ module c09x;
   real rv = 0; int rcnt = 0;
   always @(rv) rcnt++;
   int lt_done = 0;
+  // §9.4.2 computed edge expression, run in its own thread so it does not
+  // shift the main block's absolute-time assertions (#1717): ce=1 then ce=0
+  // makes ~ce rise and (ce & 1) fall. Neither fires spuriously at t=0. Printed
+  // late so it sorts after the main block's lines.
+  initial begin #45 ce = 1; #1 ce = 0; #1 $display("T|9.4.2h|ce_pos=%0d ce_neg=%0d", ce_pos, ce_neg); end
   // wait on expression with x
   initial begin
     #1 s = 1'bx; #1 s = 1; #1 s = 1'bz; #1 s = 0; #1 s = 1'bz; #1 s = 1; #1 s = 1'bx; #1 s = 0;
