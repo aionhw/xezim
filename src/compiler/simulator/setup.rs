@@ -1385,10 +1385,12 @@ impl Simulator {
                     || Self::stmt_contains_event_control(inner)
             }
             // §9.4.5 `lhs = @(e) rhs` waits like an `@(e)` statement.
+            // A multi-term `or`/`iff` control is the same (`#1717`).
             StatementKind::BlockingAssign { rvalue, .. } => matches!(
                 &rvalue.kind,
                 ExprKind::SystemCall { name, .. }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER
+                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
             ),
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 stmts.iter().any(Self::stmt_contains_event_control)

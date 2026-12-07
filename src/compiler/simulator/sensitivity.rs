@@ -1931,6 +1931,15 @@ impl Simulator {
                     Self::collect_expr_reads(&args[3], module, reads);
                     return;
                 }
+                // §9.4.2.2 / §9.4.5 (#1717): same for the multi-term `or` /
+                // `iff` form (`$__xz_intra_evl`): the last arg is the RHS, the
+                // preceding event terms must not enter `@*` sensitivity.
+                if name == crate::intra_delay::INTRA_EVENT_LIST_MARKER {
+                    if let Some(rhs) = args.last() {
+                        Self::collect_expr_reads(rhs, module, reads);
+                    }
+                    return;
+                }
                 // A named cast `some_type_e'(x)` lowers to
                 // `$__xz_named_cast(some_type_e, x)`, where arg 0 is a TYPE
                 // name, not a signal. Collecting it as a read leaves a name

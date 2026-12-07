@@ -189,3 +189,30 @@ fn c9_delay_xz() {
         &[],
     );
 }
+
+// §9.4.5 / §9.4.2.1 (#1717): intra-assignment event controls carrying a
+// multi-term `or` edge list or an `iff` qualifier must WAIT like a plain
+// `@(edge sig)` — not execute the assignment immediately at t=0 (the fixed
+// bug). The pre-parse pass routes these complex controls through a dedicated
+// marker whose args the simulator decodes into an `EventControl::EventExpr`
+// list with per-term edges and a shared `iff`. The `or` assignment completes
+// on the FIRST of the two posedges; the `iff` assignment is gated on `en`
+// being true at the clock posedge. Validated byte-for-byte against the
+// reference simulator.
+#[test]
+fn c9_4_5_intra_event_or_iff() {
+    check(
+        "c09_4_2_intra_event_or_iff",
+        include_str!("sv/c09_4_2_intra_event_or_iff.sv"),
+        "c09i17",
+        Order::Exact,
+        &[
+            "T|t5|1 1 1",
+            "T|t8|0 7",
+            "T|t10|1",
+            "T|t17|0",
+            "T|t20|0",
+        ],
+        &[],
+    );
+}

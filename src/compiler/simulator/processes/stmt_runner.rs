@@ -1289,6 +1289,33 @@ impl Simulator {
             // the waiting.
             if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind {
                 if let ExprKind::SystemCall { name, args } = &rvalue.kind {
+                    // §9.4.5: multi-term `or` / `iff` event markers.
+                    if let Some((n, event_terms, rhs)) = self.intra_event_list(rvalue) {
+                        let (saved, release) = self.capture_intra_rhs(lvalue, rhs, rvalue.span);
+                        let assign = Statement::new(
+                            StatementKind::BlockingAssign {
+                                lvalue: lvalue.clone(),
+                                rvalue: saved,
+                            },
+                            stmt.span,
+                        );
+                        let mut cont: Vec<Statement> = Vec::new();
+                        for _ in 0..n {
+                            cont.push(Statement::new(
+                                StatementKind::TimingControl {
+                                    control: TimingControl::Event(
+                                        EventControl::EventExpr(event_terms.clone()),
+                                    ),
+                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
+                                },
+                                stmt.span,
+                            ));
+                        }
+                        cont.push(assign);
+                        cont.extend(release);
+                        self.run_process_stmts(pid, &pc.pushed(cont, pc.start + i + 1));
+                        return;
+                    }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
                         // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as
                         // if there is no repeat construct (signed i64, never

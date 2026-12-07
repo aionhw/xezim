@@ -146,8 +146,70 @@ impl Simulator {
     /// event control (the pre-parse markers), so executing it suspends.
     pub(in crate::compiler::simulator) fn intra_timing_suspends(rvalue: &Expression) -> bool {
         Self::intra_delay_marker(rvalue).is_some()
+            || Self::intra_event_list_marker(rvalue)
             || matches!(&rvalue.kind, ExprKind::SystemCall { name, args }
                 if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4)
+    }
+
+    /// True when `rvalue` is the multi-term / `iff` intra-assignment event
+    /// marker (`$__xz_intra_evl`).
+    pub(in crate::compiler::simulator) fn intra_event_list_marker(rvalue: &Expression) -> bool {
+        matches!(&rvalue.kind, ExprKind::SystemCall { name, .. }
+            if name == crate::intra_delay::INTRA_EVENT_LIST_MARKER)
+    }
+
+    /// §9.4.5 (#1717): decode a multi-term / `iff` intra-assignment event
+    /// control — `$__xz_intra_evl(count, n_terms, iff_flag, edge1, sig1, ...,
+    /// [iff], rhs)`, the list-marker form the pre-pass emits for
+    /// `lhs = @(posedge a or negedge b) rhs` and `lhs = @(posedge clk iff en)
+    /// rhs` — into the repeat count, the ordered event terms (each with the
+    /// shared `iff`), and the RHS. The caller builds `repeat`-count chained
+    /// waits from the terms exactly as it does for the single-term marker.
+    pub(in crate::compiler::simulator) fn intra_event_list<'a>(
+        &mut self,
+        rvalue: &'a Expression,
+    ) -> Option<(u64, Vec<EventExpr>, &'a Expression)> {
+        let ExprKind::SystemCall { name, args } = &rvalue.kind else {
+            return None;
+        };
+        if name != crate::intra_delay::INTRA_EVENT_LIST_MARKER || args.len() < 4 {
+            return None;
+        }
+        let n_terms = self.eval_expr(&args[1]).to_u64().unwrap_or(0) as usize;
+        let iff_flag = self.eval_expr(&args[2]).to_u64().unwrap_or(0) != 0;
+        let base = 3usize;
+        if args.len() < base + n_terms * 2 + usize::from(iff_flag) + 1 {
+            return None;
+        }
+        let mut terms = Vec::with_capacity(n_terms);
+        for t in 0..n_terms {
+            let edge_code = self.eval_expr(&args[base + t * 2]).to_u64().unwrap_or(0);
+            let edge = match edge_code {
+                1 => Some(Edge::Posedge),
+                2 => Some(Edge::Negedge),
+                _ => None,
+            };
+            terms.push(EventExpr {
+                edge,
+                expr: args[base + t * 2 + 1].clone(),
+                iff: None,
+                span: args[base + t * 2 + 1].span,
+            });
+        }
+        let mut iff = base + n_terms * 2;
+        if iff_flag {
+            for t in terms.iter_mut() {
+                t.iff = Some(args[iff].clone());
+            }
+            iff += 1;
+        }
+        let nv = self.eval_expr(&args[0]);
+        let n = if nv.has_xz() {
+            0
+        } else {
+            nv.to_i64().unwrap_or(0).max(0) as u64
+        };
+        Some((n, terms, &args[iff]))
     }
 
     pub(in crate::compiler::simulator) fn intra_delay_marker(

@@ -173,6 +173,41 @@ impl Simulator {
                 // value as an ordinary NBA; the CURRENT process continues
                 // without blocking (that is what makes it nonblocking).
                 if let ExprKind::SystemCall { name, args } = &rvalue.kind {
+                    // §9.4.5 multi-term `or` / `iff` intra-assignment event
+                    // control on an NBA: same semantics as the simple form
+                    // below, but the wait is on the decoded term list.
+                    if let Some((n, event_terms, rhs)) = self.intra_event_list(rvalue) {
+                        let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
+                        let (saved, release) =
+                            self.capture_intra_rhs(packed_lvalue, rhs, rvalue.span);
+                        let mut cont: Vec<Statement> = Vec::new();
+                        for _ in 0..n {
+                            cont.push(Statement::new(
+                                StatementKind::TimingControl {
+                                    control: TimingControl::Event(
+                                        EventControl::EventExpr(event_terms.clone()),
+                                    ),
+                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
+                                },
+                                stmt.span,
+                            ));
+                        }
+                        cont.push(Statement::new(
+                            StatementKind::NonblockingAssign {
+                                lvalue: frozen_lvalue,
+                                delay: None,
+                                rvalue: saved,
+                            },
+                            stmt.span,
+                        ));
+                        cont.extend(release);
+                        let child = self.next_pid;
+                        self.next_pid += 1;
+                        self.process_origin
+                            .insert(child, (stmt.span, "intra-assignment event NBA"));
+                        self.event_queue.schedule(self.time, child, cont.into());
+                        return;
+                    }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
                         // §9.4.5 (#1717): repeat count <= 0, X, or Z acts as
                         // if there is no repeat construct (signed i64, never
