@@ -836,8 +836,16 @@ impl Simulator {
     /// lives on the typedef rather than the port?
     pub(super) fn port_is_assoc_array(&self, port: &crate::ast::decl::FunctionPort) -> bool {
         use crate::ast::types::UnpackedDimension as UD;
+        // `a[N]` with a parameter N is a fixed size, which the parser hands over as `a[key_t]`.
         if port
             .dimensions
+            .iter()
+            .any(|d| matches!(d, UD::Associative { .. }))
+            && super::elaborate::normalize_unpacked_dims(
+                &port.dimensions,
+                &self.module.parameters,
+                &self.module.typedef_types,
+            )
             .iter()
             .any(|d| matches!(d, UD::Associative { .. }))
         {
