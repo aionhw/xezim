@@ -1117,16 +1117,25 @@ impl App {
             // Changes denser than a pixel: draw one solid block and skip them.
             if x1 - x0 < 1.0 {
                 let mut j = i;
+                let mut unknown = is_unknown(&ch[i].1);
                 while j + 1 < ch.len()
                     && (ch[j + 1].0 as f64) < t_hi
                     && (left + ((ch[j + 1].0 as f64 - t0) / per_px) as f32) - x0 < 1.0
                 {
                     j += 1;
+                    unknown |= is_unknown(&ch[j].1);
                 }
+                // In the signal's own colour (red when an x or z is among them), so a fast
+                // clock looks like the same signal zoomed out, not a different kind of mark.
+                let c = if unknown {
+                    Color32::from_rgb(230, 80, 80)
+                } else {
+                    green
+                };
                 p.rect_filled(
                     Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x0 + 1.0, bot)),
                     0.0,
-                    Color32::from_rgb(200, 160, 60),
+                    c,
                 );
                 i = j + 1;
                 continue;
@@ -2879,5 +2888,46 @@ mod ui_tests {
             frame(&ctx, &mut app, vec![]); // draws the pane and the markers
         }
         assert!(app.err.is_empty());
+    }
+
+    /// Zoomed far out, a fast clock is a solid bar in the signal's colour (green, or the
+    /// colour the user chose), never a differently coloured mark.
+    #[test]
+    fn a_dense_signal_keeps_its_colour_when_zoomed_out() {
+        let Some(mut app) = with_dump() else { return };
+        for l in [
+            "wave clear",
+            "add wave /t/clk",
+            "add wave -color #3070ff /t/cnt",
+        ] {
+            app.exec(l);
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.t0 = 0.0;
+        app.per_px = 50.0; // the clock changes every 5 ticks: far denser than a pixel
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| app.show(ui));
+        let fills: Vec<Color32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !fills.contains(&Color32::from_rgb(200, 160, 60)),
+            "the old orange block is gone"
+        );
+        assert!(
+            fills.contains(&Color32::from_rgb(90, 220, 110)),
+            "the clock bar is green"
+        );
     }
 }
