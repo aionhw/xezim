@@ -134,7 +134,11 @@ impl App {
     /// Move the cursor to the next/previous change (`edge` None) or rising/falling
     /// edge (`Some(true)`/`Some(false)`) of the selected signal.
     fn step_change(&mut self, forward: bool, edge: Option<bool>) {
-        let Some(idx) = self.selected else { return };
+        // No signal selected yet: take the first one shown, so Tab always does something.
+        let Some(idx) = self.selected.or(self.shown.first().copied()) else {
+            return;
+        };
+        self.selected = Some(idx);
         let here = self.cursor.unwrap_or(self.t0.max(0.0) as u64);
         let Ok(ch) = self.wave.changes(idx) else {
             return;
@@ -327,17 +331,26 @@ impl App {
 
     /// Keyboard shortcuts. Skipped while a text field (the filter) has focus.
     fn shortcuts(&mut self, ui: &mut egui::Ui) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        // Only a text field (filter, console) takes the keys; any other focused widget
+        // must not, or one Tab would move focus there and end every shortcut.
+        if ui.ctx().text_edit_focused() {
             return;
         }
         use egui::Key;
-        // Tab is consumed so egui does not use it to move keyboard focus.
-        let (tab, stab) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, Key::Tab),
-                i.consume_key(egui::Modifiers::SHIFT, Key::Tab),
-            )
+        // Shift+Tab first: egui's plain-Tab pattern also matches Shift+Tab, which
+        // would otherwise be taken as a forward step.
+        let (stab, tab) = ui.input_mut(|i| {
+            let stab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+            (stab, i.consume_key(egui::Modifiers::NONE, Key::Tab))
         });
+        if tab || stab {
+            // egui already read this Tab as "move focus": undo that.
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         let (pressed, shift) = ui.input(|i| {
             let plain = !i.modifiers.command && !i.modifiers.alt;
             let p = |k: Key| plain && i.key_pressed(k);
@@ -548,6 +561,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+impl App {
+    fn show(&mut self, ui: &mut egui::Ui) {
         // After the first frame's initial fit, so a script's zoom is not overridden.
         if !self.needs_fit {
             if let Some(f) = self.startup_do.take() {
@@ -653,7 +672,7 @@ impl eframe::App for App {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.input)
                         .desired_width(f32::INFINITY)
-                        .hint_text("VSIM> (help)")
+                        .hint_text("xezim> type help")
                         .font(egui::TextStyle::Monospace),
                 );
                 if r.has_focus() {
@@ -680,7 +699,7 @@ impl eframe::App for App {
                     let line = std::mem::take(&mut self.input);
                     self.hist_pos = None;
                     if !line.trim().is_empty() {
-                        self.log.push(format!("VSIM> {line}"));
+                        self.log.push(format!("xezim> {line}"));
                         self.history.push(line.clone());
                         self.queue.push_back(line);
                     }
@@ -774,6 +793,11 @@ impl eframe::App for App {
                         }
                     }
                     if m.x > wave_rect.left() && resp.clicked() {
+                        // The row under the click becomes the selected signal for Tab / r / d.
+                        let row = ((m.y - wave_rect.top()) / ROW_H).floor();
+                        if row >= 0.0 && (row as usize) < self.shown.len() {
+                            self.selected = Some(self.shown[row as usize]);
+                        }
                         let t = self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px;
                         if ui.input(|i| i.modifiers.shift) {
                             self.marker = Some(t.max(0.0) as u64);
@@ -784,7 +808,7 @@ impl eframe::App for App {
                 }
             }
 
-            // Right-click a signal name: select it and offer a radix menu, as Questa does.
+            // Right-click a signal name: select it and offer a radix menu.
             if resp.secondary_clicked() {
                 self.menu_on_names = false;
                 if let Some(m) = resp.interact_pointer_pos() {
@@ -869,7 +893,7 @@ impl eframe::App for App {
                             Pos2::new(area.right(), y + ROW_H),
                         ),
                         0.0,
-                        Color32::from_rgba_unmultiplied(80, 120, 200, 40),
+                        Color32::from_rgba_unmultiplied(80, 120, 200, 70),
                     );
                 }
                 self.draw_signal(&wp, idx, r);
@@ -1033,6 +1057,77 @@ impl Drop for App {
             let _ = c.kill(); // closing the window ends the simulation it started
             let _ = c.wait();
             let _ = std::fs::remove_file(&self.path); // and its temporary dump
+        }
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use eframe::egui::{Event, Key, Modifiers, RawInput};
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>) {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.show(ui));
+    }
+
+    fn key(k: Key, shift: bool) -> Vec<Event> {
+        let modifiers = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::NONE
+        };
+        [true, false]
+            .map(|pressed| Event::Key {
+                key: k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .to_vec()
+    }
+
+    /// Tab / Shift+Tab step through the selected signal's changes, press after press.
+    /// (egui reads Tab as "move focus"; the first version stopped after one press.)
+    /// Set XEZIM_WAVE_TEST_FST to a dump with `cnt` (changes at 0, 5, 15, 25, ...).
+    #[test]
+    fn tab_and_shift_tab_step_through_changes() {
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
+            return;
+        };
+        let mut app = App::new(p, None).unwrap();
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        app.selected = Some(cnt);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        } // layout, initial fit
+        app.cursor = Some(0);
+        let mut seen = vec![];
+        for _ in 0..4 {
+            frame(&ctx, &mut app, key(Key::Tab, false));
+            frame(&ctx, &mut app, vec![]);
+            seen.push(app.cursor.unwrap());
+        }
+        assert_eq!(
+            seen,
+            vec![5, 15, 25, 35],
+            "Tab moves to the next change every time"
+        );
+        for want in [25, 15, 5] {
+            frame(&ctx, &mut app, key(Key::Tab, true));
+            frame(&ctx, &mut app, vec![]);
+            assert_eq!(app.cursor, Some(want), "Shift+Tab goes back");
         }
     }
 }

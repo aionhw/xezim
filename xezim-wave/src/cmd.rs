@@ -1,4 +1,4 @@
-//! The console's command language: a small Questa-flavoured subset, one command
+//! The console's command language: a small subset in the style of common simulator consoles, one command
 //! per line, `#` comments. Parsing only; `App::exec` carries the commands out.
 use crate::model::Radix;
 
@@ -118,7 +118,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
         ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
         ("radix", _) => {
-            // radix <hex|bin|dec> <pattern>   (Questa: radix -hex ... is also accepted)
+            // radix <hex|bin|dec> <pattern>   (a leading dash, `radix -hex ...`, is also accepted)
             let r = radix(w.get(1).map_or("", |s| s.trim_start_matches('-')))?;
             Ok(Cmd::SetRadix {
                 pat: a(2, "signal pattern")?,
