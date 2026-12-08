@@ -229,8 +229,12 @@ impl Simulator {
         // driver. Route the forced destination through `fused_bit_commit`, which
         // restores the forced bit and drops the write. Checked only on a change;
         // the is_empty() short-circuit avoids hashing when no force is active.
+        // Forcing the source of a 1-bit `assign`, `buf` or output port connection
+        // wakes this lane, so the write could land on a forced net; the full commit
+        // restores the forced bit and respects any SDF delay.
         if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
-            return self.fused_bit_commit(dst, new_bit, false);
+            let sdf_any = !self.sdf_delays.is_empty();
+            return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
         let nv = if new_bit & 1 != 0 { v | m } else { v & !m };
         let nx = if new_bit & 2 != 0 { x | m } else { x & !m };
