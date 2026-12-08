@@ -692,6 +692,7 @@ mod assignments;
 mod bytecode_runtime;
 mod calls;
 mod checkpoint;
+mod control;
 mod checkpoint_calls;
 mod class_access;
 mod class_members;
@@ -788,6 +789,7 @@ mod vpi_assert;
 mod vpi_cb;
 mod vpi_model;
 use assert_ctl::{AssertCtl, CtlIdent, CtlSite};
+pub use control::set_control;
 pub use checkpoint::{
     set_restore as set_checkpoint_restore, set_save_at as set_checkpoint_save_at,
 };
@@ -4941,6 +4943,9 @@ pub struct Simulator {
     /// `--save-at` times still ahead, in ticks, earliest first.
     #[serde(skip)]
     checkpoint_save_at: Vec<(u64, String)>,
+    /// `--control`: the attached client and its run window.
+    #[serde(skip)]
+    control: Option<control::Control>,
     /// The state came from a checkpoint: the event loop resumes it as is
     /// instead of starting time 0.
     #[serde(skip)]

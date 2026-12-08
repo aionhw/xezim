@@ -275,10 +275,12 @@ impl Simulator {
         }
         super::checkpoint::audit::start(self);
         self.checkpoint_start();
+        self.control_start();
         if self.checkpoint_restored {
             start = false;
         }
         self.event_loop(start);
+        self.control_finished();
         super::checkpoint::audit::finish(self);
         self.checkpoint_unserved();
         if self.ended_waiting_in_c {

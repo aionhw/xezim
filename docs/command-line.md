@@ -55,6 +55,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `+delay_mode_zero` / `+delay_mode_unit`, `+mindelays` / `+typdelays` / `+maxdelays` | Gate-level delay modes and min/typ/max selection |
 | `-vcd [dumpon]` | Enable source-driven VCD dumping, like `--wave`; the optional compatibility token `dumpon` is consumed |
 | `--wave` | Compile the model with waveform support, enabling `$dumpfile`/`$dumpvars` (off by default; `--fst`/`--xtrace` imply it) |
+| `--control <socket>` | Listen on a Unix socket and wait for one client before time 0. The simulation then stops at the end of a time slot to take line commands: `run <ticks>` (stop again at the end of the last slot at or before now + ticks), `run -all`, `time`, `examine <hierarchical name>` (answers `value <name> <bits>`), `quit` (detach). It answers `paused <ticks>` at each stop and `finished <ticks>` at the end. Times are simulation ticks, the units of the FST dump; the dump is flushed at each stop. Unix only. Used by `xezim-wave --interactive` |
 | `--gui` | Run the design and show its waveforms live in the `xezim-wave` viewer (built separately from `xezim-wave/`, found next to `xezim` or on `PATH`). Takes the usual arguments; do not combine with `--fst` |
 | `--fst <file>` | Emit an FST (GTKWave binary) waveform dump |
 | `--fst-scope <hier>` | Restrict the FST dump to signals under `<hier>` (repeatable). `LEVEL:<hier>` limits the depth: `1:top.u1` dumps only `top.u1`'s own signals, `2:top.u1` one level of children too, and `0:` or no prefix every level (§21.7.1.4) |

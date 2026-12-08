@@ -396,6 +396,9 @@ fn print_usage() {
     eprintln!("                   active dump forces loops onto the slower AST path and");
     eprintln!("                   builds a per-signal trace table, so a run that never");
     eprintln!("                   dumps should not pay for it. `--fst`/`--xtrace` imply it.");
+    eprintln!("  --control <socket>  Wait for a client on a Unix socket before time 0 and");
+    eprintln!("                   stop at the end of time slots to take run/examine commands");
+    eprintln!("                   (used by the xezim-wave console; see docs/command-line.md).");
     eprintln!("  --gui            Run the design and show its waveforms live in the xezim-wave");
     eprintln!("                   viewer (a separate program, see xezim-wave/). Takes the usual");
     eprintln!("                   arguments; do not combine with --fst.");
@@ -3089,6 +3092,16 @@ fn run_main() -> i32 {
                         .filter(|p| !p.is_empty())
                         .map(String::from),
                 );
+            }
+            "--control" => {
+                i += 1;
+                match args.get(i) {
+                    Some(p) => xezim::compiler::simulator::set_control(Some(p.clone())),
+                    None => {
+                        eprintln!("Error: --control needs a socket path");
+                        std::process::exit(1);
+                    }
+                }
             }
             "--fst" => {
                 i += 1;

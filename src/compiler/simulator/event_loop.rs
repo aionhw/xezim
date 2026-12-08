@@ -2942,6 +2942,9 @@ impl Simulator {
                 if self.checkpoint_audit.is_some() {
                     super::checkpoint::audit::slot(self);
                 }
+                if self.control.is_some() {
+                    self.control_serve(next_time);
+                }
                 if self.checkpoint_due(next_time) && self.serve_checkpoints(next_time) {
                     continue;
                 }

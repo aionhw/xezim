@@ -565,6 +565,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--control <socket>` lets a client pause the simulation at the end of time slots and run it a given time or to the end, read time and signal values, over a Unix socket (`run`, `time`, `examine`); `xezim-wave -i design.sv` uses it for its console. Unix only; the first stop is at the end of the time-0 slot
 - `--gui` runs the design and shows its waveforms live in the separate `xezim-wave` egui viewer (`xezim-wave/`, its own crate); `xezim-wave dump.fst` opens an existing or still-growing FST dump
 - `--compile -o` without a DPI or VPI library or C file no longer keeps
   each net driver's own value in the image; `--vpi-net-drivers` asks for it.
