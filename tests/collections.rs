@@ -371,6 +371,8 @@ mod concat_actual_queue_formal;
 
 #[path = "collections/concat_actual_fixed_array_formal.rs"]
 mod concat_actual_fixed_array_formal;
+#[path = "collections/parameter_sized_array_formal.rs"]
+mod parameter_sized_array_formal;
 
 #[path = "collections/unpacked_packed_elem_pattern.rs"]
 mod unpacked_packed_elem_pattern;
