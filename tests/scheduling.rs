@@ -389,6 +389,8 @@ mod sva_instances_and_sequences;
 mod sva_local_diagnostics;
 #[path = "scheduling/sva_past_first_tick.rs"]
 mod sva_past_first_tick;
+#[path = "scheduling/sva_nested_past.rs"]
+mod sva_nested_past;
 #[path = "scheduling/sva_semantics_reference.rs"]
 mod sva_semantics_reference;
 #[path = "scheduling/waiter_cont_anyedge_wake.rs"]
