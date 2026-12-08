@@ -30,6 +30,7 @@ pub struct Wave {
     pub timescale_exp: i8,
     path: String,
     file_len: u64,
+    loaded_to: u64, // end time the loaded signals are complete to; a refresh reads from here
     cache: HashMap<usize, Changes>,
 }
 
@@ -41,20 +42,33 @@ impl Wave {
         let mut signals = Vec::new();
         let mut stack = vec![Scope::default()];
         r.read_hierarchy(|e| match e {
-            FstHierarchyEntry::Scope { name, .. } => stack.push(Scope { name, ..Default::default() }),
+            FstHierarchyEntry::Scope { name, .. } => stack.push(Scope {
+                name,
+                ..Default::default()
+            }),
             FstHierarchyEntry::UpScope => {
                 if stack.len() > 1 {
                     let s = stack.pop().unwrap();
                     stack.last_mut().unwrap().children.push(s);
                 }
             }
-            FstHierarchyEntry::Var { name, length, handle, .. } => {
+            FstHierarchyEntry::Var {
+                name,
+                length,
+                handle,
+                ..
+            } => {
                 // xezim writes vectors as `name [7:0]`; the width is shown separately.
                 let name = name.split(" [").next().unwrap_or(&name).to_string();
                 let mut path: Vec<&str> = stack.iter().skip(1).map(|s| s.name.as_str()).collect();
                 path.push(&name);
                 let path = path.join(".");
-                signals.push(Signal { name, path, width: length, handle: handle.get_index() });
+                signals.push(Signal {
+                    name,
+                    path,
+                    width: length,
+                    handle: handle.get_index(),
+                });
                 stack.last_mut().unwrap().signals.push(signals.len() - 1);
             }
             _ => {}
@@ -72,30 +86,51 @@ impl Wave {
             timescale_exp: h.timescale_exponent,
             path: path.to_string(),
             file_len: std::fs::metadata(path).map_or(0, |m| m.len()),
+            loaded_to: h.end_time,
             cache: HashMap::new(),
         })
     }
 
+    /// Load the changes of every signal in `idxs` that is not loaded yet, in one
+    /// pass over the file.
+    pub fn ensure(&mut self, idxs: &[usize]) -> Result<(), String> {
+        let mut missing: Vec<usize> = idxs
+            .iter()
+            .map(|&i| self.signals[i].handle)
+            .filter(|h| !self.cache.contains_key(h))
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let f = File::open(&self.path).map_err(|e| e.to_string())?;
+        let mut r = FstReader::open(BufReader::new(f)).map_err(|e| e.to_string())?;
+        let mut loaded: HashMap<usize, Changes> =
+            missing.iter().map(|&h| (h, Vec::new())).collect();
+        let filter = FstFilter::filter_signals(
+            missing
+                .iter()
+                .map(|&h| fst_reader::FstSignalHandle::from_index(h))
+                .collect(),
+        );
+        r.read_signals(&filter, |t, h, val| {
+            let bytes = match val {
+                FstSignalValue::String(s) => s.to_vec(),
+                FstSignalValue::Real(x) => x.to_string().into_bytes(),
+            };
+            loaded.get_mut(&h.get_index()).unwrap().push((t, bytes));
+            Ok::<(), ()>(())
+        })
+        .map_err(|e| format!("{e:?}"))?;
+        self.cache.extend(loaded);
+        Ok(())
+    }
+
     /// Changes of signal `idx`, read from the file on first use.
     pub fn changes(&mut self, idx: usize) -> Result<&Changes, String> {
-        let handle = self.signals[idx].handle;
-        if !self.cache.contains_key(&handle) {
-            let f = File::open(&self.path).map_err(|e| e.to_string())?;
-            let mut r = FstReader::open(BufReader::new(f)).map_err(|e| e.to_string())?;
-            let mut v: Changes = Vec::new();
-            let filter = FstFilter::filter_signals(vec![fst_reader::FstSignalHandle::from_index(handle)]);
-            r.read_signals(&filter, |t, _, val| {
-                let bytes = match val {
-                    FstSignalValue::String(s) => s.to_vec(),
-                    FstSignalValue::Real(x) => x.to_string().into_bytes(),
-                };
-                v.push((t, bytes));
-                Ok::<(), ()>(())
-            })
-            .map_err(|e| format!("{e:?}"))?;
-            self.cache.insert(handle, v);
-        }
-        Ok(&self.cache[&handle])
+        self.ensure(&[idx])?;
+        Ok(&self.cache[&self.signals[idx].handle])
     }
 
     /// True when the file has grown or changed since the last open/refresh.
@@ -107,13 +142,20 @@ impl Wave {
     /// signal, re-reading only from each signal's last known time. The
     /// hierarchy is fixed once the dump starts, so it is not re-read.
     pub fn refresh(&mut self) -> Result<(), String> {
-        let len = std::fs::metadata(&self.path).map_err(|e| e.to_string())?.len();
+        let len = std::fs::metadata(&self.path)
+            .map_err(|e| e.to_string())?
+            .len();
         let f = File::open(&self.path).map_err(|e| e.to_string())?;
         let mut r = FstReader::open(BufReader::new(f)).map_err(|e| e.to_string())?;
         let end = r.get_header().end_time;
-        // One pass from the oldest "last time" among loaded signals.
-        let from = self.cache.values().map(|c| c.last().map_or(0, |x| x.0)).min().unwrap_or(0);
-        let handles: Vec<_> = self.cache.keys().map(|&h| fst_reader::FstSignalHandle::from_index(h)).collect();
+        // From where the last refresh stopped, not from each signal's own last change:
+        // a signal that went quiet early would otherwise pin this to time 0.
+        let from = self.loaded_to;
+        let handles: Vec<_> = self
+            .cache
+            .keys()
+            .map(|&h| fst_reader::FstSignalHandle::from_index(h))
+            .collect();
         if !handles.is_empty() {
             let cache = &mut self.cache;
             r.read_signals(&FstFilter::new(from, end, handles), |t, h, val| {
@@ -133,6 +175,7 @@ impl Wave {
             .map_err(|e| format!("{e:?}"))?;
         }
         self.end = end.max(self.end);
+        self.loaded_to = end;
         self.file_len = len;
         Ok(())
     }
@@ -150,7 +193,7 @@ impl Wave {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Radix {
     Hex,
     Bin,
@@ -161,7 +204,10 @@ pub enum Radix {
 /// Any x/z bit makes a hex digit or the whole decimal value 'x'.
 pub fn format_value(bits: &[u8], radix: Radix) -> String {
     let s = String::from_utf8_lossy(bits);
-    if bits.iter().any(|b| !matches!(b, b'0' | b'1' | b'x' | b'X' | b'z' | b'Z')) {
+    if bits
+        .iter()
+        .any(|b| !matches!(b, b'0' | b'1' | b'x' | b'X' | b'z' | b'Z'))
+    {
         return s.into_owned(); // real number
     }
     match radix {
@@ -190,9 +236,46 @@ pub fn format_value(bits: &[u8], radix: Radix) -> String {
             } else if bits.len() > 128 {
                 format_value(bits, Radix::Hex) // shortcut: no bignum, upgrade if wide decimals matter
             } else {
-                bits.iter().fold(0u128, |a, b| a * 2 + (b - b'0') as u128).to_string()
+                bits.iter()
+                    .fold(0u128, |a, b| a * 2 + (b - b'0') as u128)
+                    .to_string()
             }
         }
+    }
+}
+
+/// Time of the next (`forward`) or previous change strictly after/before `here`.
+pub fn step_change(ch: &Changes, here: u64, forward: bool) -> Option<u64> {
+    if forward {
+        ch.get(ch.partition_point(|c| c.0 <= here)).map(|c| c.0)
+    } else {
+        ch.partition_point(|c| c.0 < here)
+            .checked_sub(1)
+            .map(|k| ch[k].0)
+    }
+}
+
+/// Next/previous rising (`rising`) or falling edge of a 1-bit signal after/before `here`.
+/// x/z count as neither level, so 0 -> x is not an edge.
+pub fn step_edge(ch: &Changes, here: u64, forward: bool, rising: bool) -> Option<u64> {
+    let (to, from) = if rising { (b'1', b'0') } else { (b'0', b'1') };
+    let one_bit = |k: usize| ch[k].1.len() == 1; // a bus has no rising or falling edge
+    let edge = |k: usize| {
+        k > 0
+            && one_bit(k)
+            && one_bit(k - 1)
+            && ch[k].1.first() == Some(&to)
+            && ch[k - 1].1.first() == Some(&from)
+    };
+    if forward {
+        (ch.partition_point(|c| c.0 <= here)..ch.len())
+            .find(|&k| edge(k))
+            .map(|k| ch[k].0)
+    } else {
+        (0..ch.partition_point(|c| c.0 < here))
+            .rev()
+            .find(|&k| edge(k))
+            .map(|k| ch[k].0)
     }
 }
 
@@ -203,6 +286,40 @@ pub fn is_unknown(bits: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn steps_between_changes() {
+        let ch: Changes = vec![(0, b"0".to_vec()), (5, b"1".to_vec()), (15, b"0".to_vec())];
+        assert_eq!(step_change(&ch, 0, true), Some(5));
+        assert_eq!(step_change(&ch, 5, true), Some(15));
+        assert_eq!(step_change(&ch, 7, true), Some(15));
+        assert_eq!(step_change(&ch, 15, true), None);
+        assert_eq!(step_change(&ch, 15, false), Some(5));
+        assert_eq!(step_change(&ch, 5, false), Some(0));
+        assert_eq!(step_change(&ch, 0, false), None);
+    }
+
+    #[test]
+    fn steps_between_edges() {
+        let v = |t: u64, b: &[u8]| (t, b.to_vec());
+        let ch: Changes = vec![
+            v(0, b"0"),
+            v(5, b"1"),
+            v(15, b"0"),
+            v(25, b"1"),
+            v(30, b"x"),
+            v(35, b"1"),
+        ];
+        assert_eq!(step_edge(&ch, 0, true, true), Some(5));
+        assert_eq!(step_edge(&ch, 5, true, true), Some(25));
+        assert_eq!(step_edge(&ch, 25, true, true), None); // x -> 1 is no edge
+        assert_eq!(step_edge(&ch, 0, true, false), Some(15));
+        assert_eq!(step_edge(&ch, 40, false, true), Some(25));
+        assert_eq!(step_edge(&ch, 25, false, false), Some(15));
+        assert_eq!(step_edge(&ch, 5, false, true), None);
+        let bus: Changes = vec![(0, b"01".to_vec()), (5, b"10".to_vec())];
+        assert_eq!(step_edge(&bus, 0, true, true), None); // top bit 0 -> 1 on a bus is no edge
+    }
+
     #[test]
     fn formats() {
         assert_eq!(format_value(b"10110", Radix::Hex), "16");
@@ -219,18 +336,34 @@ mod fst_tests {
     /// Set XEZIM_WAVE_TEST_FST to a dump with a clocked 8-bit `cnt` to run this.
     #[test]
     fn reads_real_dump() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else { return };
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
+            return;
+        };
         let mut w = Wave::open(&p).unwrap();
-        let i = w.signals.iter().position(|s| s.name == "cnt").unwrap_or_else(|| panic!("no cnt in {:?}", w.signals.iter().map(|s| s.path.clone()).collect::<Vec<_>>()));
+        let i = w
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap_or_else(|| {
+                panic!(
+                    "no cnt in {:?}",
+                    w.signals.iter().map(|s| s.path.clone()).collect::<Vec<_>>()
+                )
+            });
         let ch = w.changes(i).unwrap();
-        assert!(ch.len() > 3 && ch.windows(2).all(|p| p[0].0 <= p[1].0), "{ch:?}");
+        assert!(
+            ch.len() > 3 && ch.windows(2).all(|p| p[0].0 <= p[1].0),
+            "{ch:?}"
+        );
         assert!(ch.last().unwrap().1.len() >= 8);
     }
 
     /// Point XEZIM_WAVE_TEST_LIVE_FST at a dump that is still being written.
     #[test]
     fn refresh_follows_growing_dump() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_LIVE_FST") else { return };
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_LIVE_FST") else {
+            return;
+        };
         let mut w = Wave::open(&p).unwrap();
         let i = w.signals.iter().position(|s| s.name == "cnt").unwrap();
         let n0 = w.changes(i).unwrap().len();
@@ -239,7 +372,10 @@ mod fst_tests {
         w.refresh().unwrap();
         let ch = w.changes(i).unwrap();
         assert!(ch.len() > n0, "{n0} -> {}", ch.len());
-        assert!(ch.windows(2).all(|p| p[0].0 < p[1].0), "times must be strictly increasing");
+        assert!(
+            ch.windows(2).all(|p| p[0].0 < p[1].0),
+            "times must be strictly increasing"
+        );
         // Same result as a fresh full read.
         let full = Wave::open(&p).unwrap().changes(i).unwrap().len();
         assert!(full >= ch.len());

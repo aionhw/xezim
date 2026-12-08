@@ -1,0 +1,271 @@
+//! The console's command language: a small Questa-flavoured subset, one command
+//! per line, `#` comments. Parsing only; `App::exec` carries the commands out.
+use crate::model::Radix;
+
+#[derive(Debug, PartialEq)]
+pub enum Zoom {
+    Full,
+    In,
+    Out,
+    Range(String, String),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Cmd {
+    AddWave { pat: String, radix: Option<Radix> },
+    DeleteWave(String),
+    SetRadix { pat: String, radix: Radix },
+    Zoom(Zoom),
+    Cursor(String),
+    Marker(String),
+    Examine(String),
+    Run(String), // a time, or "-all"; needs a simulation started with -i
+    Now,
+    Do(String),
+    Echo(String),
+    Help,
+    Nop,
+}
+
+/// Split on whitespace; "double quotes" and {braces} (which nest) group one word.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut cur, mut quote, mut depth, mut inword) =
+        (Vec::new(), String::new(), false, 0u32, false);
+    for c in line.chars() {
+        match c {
+            '"' if depth == 0 => {
+                quote = !quote;
+                inword = true
+            }
+            '{' if !quote => {
+                if depth > 0 {
+                    cur.push(c)
+                }
+                depth += 1;
+                inword = true
+            }
+            '}' if !quote && depth > 0 => {
+                depth -= 1;
+                if depth > 0 {
+                    cur.push(c)
+                }
+            }
+            c if c.is_whitespace() && !quote && depth == 0 => {
+                if inword {
+                    out.push(std::mem::take(&mut cur));
+                    inword = false
+                }
+            }
+            c => {
+                cur.push(c);
+                inword = true
+            }
+        }
+    }
+    if quote || depth > 0 {
+        return Err("unterminated quote or brace".into());
+    }
+    if inword {
+        out.push(cur)
+    }
+    Ok(out)
+}
+
+/// Commands that need the simulation stopped: they wait while it runs.
+pub fn needs_sim(line: &str) -> bool {
+    matches!(parse(line), Ok(Cmd::Run(_) | Cmd::Examine(_) | Cmd::Now))
+}
+
+fn radix(s: &str) -> Result<Radix, String> {
+    match s {
+        "hex" | "hexadecimal" => Ok(Radix::Hex),
+        "bin" | "binary" => Ok(Radix::Bin),
+        "dec" | "decimal" | "unsigned" => Ok(Radix::Dec),
+        _ => Err(format!("unknown radix '{s}' (hex, bin, dec)")),
+    }
+}
+
+pub fn parse(line: &str) -> Result<Cmd, String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return Ok(Cmd::Nop);
+    }
+    let w = words(line)?;
+    let a = |i: usize, what: &str| {
+        w.get(i)
+            .cloned()
+            .ok_or_else(|| format!("{}: missing {what}", w[0]))
+    };
+    match (w[0].as_str(), w.get(1).map(String::as_str)) {
+        ("add", Some("wave")) => {
+            let (mut r, mut pat, mut i) = (None, None, 2);
+            while i < w.len() {
+                match w[i].as_str() {
+                    "-radix" => {
+                        r = Some(radix(&a(i + 1, "radix")?)?);
+                        i += 1
+                    }
+                    "-r" | "-recursive" => {} // `**` already crosses scopes; accepted for .do compatibility
+                    p if p.starts_with('-') => return Err(format!("add wave: unknown option {p}")),
+                    p => pat = Some(p.to_string()),
+                }
+                i += 1;
+            }
+            Ok(Cmd::AddWave {
+                pat: pat.ok_or("add wave: missing signal pattern")?,
+                radix: r,
+            })
+        }
+        ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
+        ("radix", _) => {
+            // radix <hex|bin|dec> <pattern>   (Questa: radix -hex ... is also accepted)
+            let r = radix(w.get(1).map_or("", |s| s.trim_start_matches('-')))?;
+            Ok(Cmd::SetRadix {
+                pat: a(2, "signal pattern")?,
+                radix: r,
+            })
+        }
+        ("wave", Some("zoom")) => match w.get(2).map(String::as_str) {
+            Some("full") => Ok(Cmd::Zoom(Zoom::Full)),
+            Some("in") => Ok(Cmd::Zoom(Zoom::In)),
+            Some("out") => Ok(Cmd::Zoom(Zoom::Out)),
+            Some("range") => Ok(Cmd::Zoom(Zoom::Range(
+                a(3, "start time")?,
+                a(4, "end time")?,
+            ))),
+            _ => Err("wave zoom: full | in | out | range <t0> <t1>".into()),
+        },
+        ("wave", Some("cursor")) => Ok(Cmd::Cursor(a(2, "time")?)),
+        ("wave", Some("marker")) => Ok(Cmd::Marker(a(2, "time")?)),
+        ("run", _) => Ok(Cmd::Run(a(1, "time or -all")?)),
+        ("now", _) => Ok(Cmd::Now),
+        ("examine", _) => Ok(Cmd::Examine(a(1, "signal pattern")?)),
+        ("do" | "source", _) => Ok(Cmd::Do(a(1, "file")?)),
+        ("echo", _) => Ok(Cmd::Echo(w[1..].join(" "))),
+        ("help" | "?", _) => Ok(Cmd::Help),
+        _ => Err(format!("unknown command '{}' (try help)", w[0])),
+    }
+}
+
+pub const HELP: &str = "\
+add wave [-radix hex|bin|dec] <pattern>   add signals (e.g. /t/*, t.u1.**, clk)
+delete wave <pattern>                     remove signals from the view
+radix hex|bin|dec <pattern>               set the radix of matching signals
+wave zoom full | in | out | range <t0> <t1>
+wave cursor <time>      wave marker <time>      (time: 50ns, 1.5us; ns when no unit)
+examine <pattern>                         value at the cursor (end of dump without one);
+                                          the live value while a simulation is paused (-i)
+run <time>|-all                           advance the simulation (xezim-wave -i only)
+now                                       simulation time (-i only)
+do <file>                                 run a script (# comments)
+echo <text>   help
+Patterns: '/' or '.' separate scopes; * matches within a scope, ** across scopes;
+a bare name matches that signal in any scope.";
+
+/// Glob over dotted signal paths. `/` is a separator like `.`.
+pub fn matches(pat: &str, path: &str) -> bool {
+    let pat = pat.replace('/', ".");
+    let pat = pat.trim_start_matches('.');
+    if !pat.contains('.') && !pat.contains('*') {
+        return path.rsplit('.').next() == Some(pat); // bare name: any scope
+    }
+    let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), path.chars().collect());
+    glob(&p, &t)
+}
+
+fn glob(p: &[char], t: &[char]) -> bool {
+    match p.split_first() {
+        None => t.is_empty(),
+        Some(('*', rest)) => {
+            if let Some((&'*', rest2)) = rest.split_first() {
+                // `**`: any characters
+                return (0..=t.len()).any(|k| glob(rest2, &t[k..]));
+            }
+            // `*`: any characters except the scope separator
+            (0..=t.len())
+                .take_while(|&k| k == 0 || t[k - 1] != '.')
+                .any(|k| glob(rest, &t[k..]))
+        }
+        Some(('?', rest)) => t.first().is_some_and(|&c| c != '.') && glob(rest, &t[1..]),
+        Some((c, rest)) => t.first() == Some(c) && glob(rest, &t[1..]),
+    }
+}
+
+/// `<number>[fs|ps|ns|us|ms|s]` (ns when no unit) in dump ticks of 10^`ts_exp` seconds.
+pub fn parse_time(s: &str, ts_exp: i8) -> Result<u64, String> {
+    let end = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let n: f64 = s[..end].parse().map_err(|_| format!("bad time '{s}'"))?;
+    let unit = match s[end..].trim() {
+        "" | "ns" => -9,
+        "fs" => -15,
+        "ps" => -12,
+        "us" => -6,
+        "ms" => -3,
+        "s" => 0,
+        u => return Err(format!("unknown time unit '{u}'")),
+    };
+    Ok((n * 10f64.powi(unit - ts_exp as i32)).round() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(
+            parse("add wave -radix bin /t/cnt"),
+            Ok(Cmd::AddWave {
+                pat: "/t/cnt".into(),
+                radix: Some(Radix::Bin)
+            })
+        );
+        assert_eq!(parse("  # comment"), Ok(Cmd::Nop));
+        assert_eq!(
+            parse("radix -hex t.*"),
+            Ok(Cmd::SetRadix {
+                pat: "t.*".into(),
+                radix: Radix::Hex
+            })
+        );
+        assert_eq!(
+            parse("wave zoom range 10ns 50ns"),
+            Ok(Cmd::Zoom(Zoom::Range("10ns".into(), "50ns".into())))
+        );
+        assert_eq!(
+            parse("echo {hello world}"),
+            Ok(Cmd::Echo("hello world".into()))
+        );
+        assert_eq!(parse("echo {a {b c}} d"), Ok(Cmd::Echo("a {b c} d".into())));
+        assert!(needs_sim("run 5ns") && needs_sim("now") && !needs_sim("add wave x"));
+        assert_eq!(parse("run 100ns"), Ok(Cmd::Run("100ns".into())));
+        assert_eq!(parse("run -all"), Ok(Cmd::Run("-all".into())));
+        assert!(parse("run").is_err());
+        assert!(parse("add wave").is_err());
+        assert!(parse("add wave -bogus x").is_err());
+        assert!(parse("frobnicate").is_err());
+        assert!(parse("echo \"open").is_err());
+    }
+
+    #[test]
+    fn globs() {
+        assert!(matches("/t/*", "t.clk"));
+        assert!(!matches("/t/*", "t.u1.clk")); // * stays in one scope
+        assert!(matches("t.**", "t.u1.clk"));
+        assert!(matches("t.u?.clk", "t.u1.clk"));
+        assert!(matches("clk", "t.u1.clk")); // bare name: any scope
+        assert!(!matches("clk", "t.u1.clk2"));
+        assert!(!matches("t.cnt", "t.clk"));
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!(parse_time("50ns", -9), Ok(50));
+        assert_eq!(parse_time("50", -9), Ok(50));
+        assert_eq!(parse_time("1.5us", -9), Ok(1500));
+        assert_eq!(parse_time("2ns", -12), Ok(2000)); // dump in ps
+        assert!(parse_time("5xs", -9).is_err());
+    }
+}
