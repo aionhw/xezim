@@ -88,717 +88,7 @@ impl Simulator {
                 delay,
                 rvalue,
             } => {
-                // §25.8/§25.9: an lvalue whose receiver is a bound virtual
-                // interface (`cfg.vif.data`, `d.a.cfg.vif.cb.data`) targets
-                // the bound instance. Resolved NOW, while the owner handles
-                // and `this` are live: the commit runs later in a context
-                // where neither is.
-                let lvalue_vif;
-                let lvalue: &Expression = match self
-                    .vif_rebase_expr(lvalue)
-                    .or_else(|| self.inst_array_member_canon(lvalue))
-                {
-                    Some(r) => {
-                        lvalue_vif = r;
-                        &lvalue_vif
-                    }
-                    None => lvalue,
-                };
-                // §11.4.1: an lvalue index with a side effect
-                // (`v[i++ +: 18] <= ...`) is evaluated once. Fold it to the
-                // literal it evaluates to now, as the blocking path does, so
-                // the target's width and the captured target below read the
-                // same index. Before, `i` advanced more than once per
-                // assignment and the value landed in the wrong slice. The
-                // statement carries on with the folded target, so its
-                // statement callbacks fire once.
-                let lvalue_folded;
-                let lvalue: &Expression = match Self::lvalue_has_incdec_index(lvalue)
-                    .then(|| self.rewrite_lvalue_index_side_effects(lvalue))
-                    .flatten()
-                {
-                    Some(f) => {
-                        lvalue_folded = f;
-                        &lvalue_folded
-                    }
-                    None => lvalue,
-                };
-                // §14.4: normalize a plain dotted-chain lvalue (`vif.cb.data`
-                // inside a method) to the flat Ident the clocking-drive check
-                // below expects — the chain shape skipped the check and the
-                // drive landed on a phantom name instead of the clocking
-                // output net.
-                // Keep the member tree for declaration-based packed geometry;
-                // the flat spelling below is only needed by clocking drives.
-                let packed_lvalue = lvalue;
-                let lvalue_norm;
-                let lvalue: &Expression = match Self::member_chain_as_flat_ident(lvalue) {
-                    Some(flat) => {
-                        lvalue_norm = flat;
-                        &lvalue_norm
-                    }
-                    None => lvalue,
-                };
-                // §9.4.5 intra-assignment delay on an NBA (`lhs <= #d rhs`,
-                // canonicalized to `$__xz_intra_delay(d, rhs)`): the RHS is
-                // evaluated now; the update is scheduled d ticks out.
-                let mut intra_d: Option<u64> = None;
-                // §14.16 `cb.out <= ##N rhs`: strip the cycle marker and keep
-                // N; the clocking-drive path below defers by N clock events.
-                let mut intra_cycles: Option<u64> = None;
-                let rvalue: &Expression = match Self::intra_cycle_marker(rvalue) {
-                    Some((n_expr, rhs)) => {
-                        intra_cycles = Some(self.eval_expr(n_expr).to_u64().unwrap_or(0));
-                        rhs
-                    }
-                    None => rvalue,
-                };
-                let rvalue: &Expression = match Self::intra_delay_marker(rvalue) {
-                    Some((d_expr, rhs)) => {
-                        intra_d = Some(self.eval_delay_ticks(d_expr));
-                        rhs
-                    }
-                    None => rvalue,
-                };
-                let frozen_rhs = self.freeze_array_rhs_selectors(rvalue);
-                let rvalue = frozen_rhs.as_ref().unwrap_or(rvalue);
-                // §9.4.5 intra-assignment EVENT control on an NBA
-                // (`lhs <= [repeat(n)] @(edge sig) rhs`, canonicalized to
-                // `$__xz_intra_ev(n, edge, sig, rhs)`). Only the BLOCKING arm
-                // handled the marker, so this rvalue fell through to plain
-                // eval — an unknown system call, i.e. ZERO — and the NBA
-                // posted 0 immediately, clobbering the variable instead of
-                // updating it at the n-th edge. Capture the RHS NOW, spawn a
-                // one-shot process that waits the events and posts the saved
-                // value as an ordinary NBA; the CURRENT process continues
-                // without blocking (that is what makes it nonblocking).
-                if let ExprKind::SystemCall { name, args } = &rvalue.kind {
-                    // §9.4.5 multi-term `or` / `iff` intra-assignment event
-                    // control on an NBA: same semantics as the simple form
-                    // below, but the wait is on the decoded term list.
-                    if let Some((n, event_terms, rhs)) = self.intra_event_list(rvalue) {
-                        let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
-                        let (saved, release) =
-                            self.capture_intra_rhs(packed_lvalue, rhs, rvalue.span);
-                        let mut cont: Vec<Statement> = Vec::new();
-                        for _ in 0..n {
-                            cont.push(Statement::new(
-                                StatementKind::TimingControl {
-                                    control: TimingControl::Event(
-                                        EventControl::EventExpr(event_terms.clone()),
-                                    ),
-                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
-                                },
-                                stmt.span,
-                            ));
-                        }
-                        cont.push(Statement::new(
-                            StatementKind::NonblockingAssign {
-                                lvalue: frozen_lvalue,
-                                delay: None,
-                                rvalue: saved,
-                            },
-                            stmt.span,
-                        ));
-                        cont.extend(release);
-                        let child = self.next_pid;
-                        self.next_pid += 1;
-                        self.process_origin
-                            .insert(child, (stmt.span, "intra-assignment event NBA"));
-                        self.event_queue.schedule(self.time, child, cont.into());
-                        return;
-                    }
-                    if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                        // §9.4.5 (#1717): repeat count <= 0, X, or Z acts as
-                        // if there is no repeat construct (signed i64, never
-                        // zero-extending negative 32-bit values to ~4.29B).
-                        let nv = self.eval_expr(&args[0]);
-                        let n_val = if nv.has_xz() {
-                            0
-                        } else {
-                            nv.to_i64().unwrap_or(0)
-                        };
-                        let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
-                        let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
-                        let (saved, release) =
-                            self.capture_intra_rhs(packed_lvalue, &args[3], rvalue.span);
-                        let edge = match edge_code {
-                            1 => Some(Edge::Posedge),
-                            2 => Some(Edge::Negedge),
-                            _ => None,
-                        };
-                        let mut cont: Vec<Statement> = Vec::new();
-                        for _ in 0..n_val.max(0) {
-                            cont.push(Statement::new(
-                                StatementKind::TimingControl {
-                                    control: TimingControl::Event(EventControl::EventExpr(vec![
-                                        EventExpr {
-                                            edge,
-                                            expr: args[2].clone(),
-                                            iff: None,
-                                            span: stmt.span,
-                                        },
-                                    ])),
-                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
-                                },
-                                stmt.span,
-                            ));
-                        }
-                        cont.push(Statement::new(
-                            StatementKind::NonblockingAssign {
-                                lvalue: frozen_lvalue,
-                                delay: None,
-                                rvalue: saved,
-                            },
-                            stmt.span,
-                        ));
-                        cont.extend(release);
-                        let child = self.next_pid;
-                        self.next_pid += 1;
-                        self.process_origin
-                            .insert(child, (stmt.span, "intra-assignment event NBA"));
-                        self.event_queue.schedule(self.time, child, cont.into());
-                        return;
-                    }
-                }
-                // §10.10 / §10.4.2: capture all array operands now; replace
-                // the collection only when this entry reaches the NBA region.
-                if let Some(elements) = self.capture_array_rhs(lvalue, rvalue) {
-                    let d = intra_d.unwrap_or_else(|| {
-                        delay
-                            .as_ref()
-                            .map(|e| self.eval_delay_ticks(e))
-                            .unwrap_or(0)
-                    });
-                    // Fixed storage shares NBA ordering with element writes.
-                    // Put its captured leaves through the ordinary scheduler
-                    // so a later `a[i] <= v` overrides this whole-array store.
-                    if let Some(dst) = self.array_operand_name(lvalue)
-                        && !self.has_dynamic_array(&dst)
-                        && !self.has_queue_var(&dst)
-                        && let Some((targets, _)) = self.stream_elem_order(&dst)
-                    {
-                        for (target, value) in targets.into_iter().zip(elements) {
-                            let lhs = Self::append_leaf_path(lvalue, &target[dst.len()..]);
-                            let saved = self.make_intra_saved_expr(value, rvalue.span);
-                            let delay = (d > 0).then(|| {
-                                self.make_intra_saved_expr(Value::from_u64(d, 64), stmt.span)
-                            });
-                            self.exec_statement(&Statement::new(
-                                StatementKind::NonblockingAssign {
-                                    lvalue: lhs,
-                                    delay: delay.map(Box::new),
-                                    rvalue: saved,
-                                },
-                                stmt.span,
-                            ));
-                        }
-                        return;
-                    }
-                    let frozen = self.freeze_lvalue_indices(lvalue);
-                    let root_frame = self.nba_root_frame(lvalue);
-                    self.enqueue_context_nba(
-                        NbaEntry {
-                            elements: Some(elements),
-                            lhs: Some(frozen),
-                            value: Value::zero(1),
-                            resolved_id: None,
-                            static_key: None,
-                            static_slice: None,
-                            this_handle: self.this_stack.last().copied().flatten(),
-                            class_context: self.class_context_stack.last().cloned().flatten(),
-                            root_frame,
-                        },
-                        d,
-                    );
-                    return;
-                }
-                // §10.8, §10.9: a pattern driven onto a packed target takes
-                // the target's declared type.
-                let packed_pattern = self.eval_pattern_for_lvalue(packed_lvalue, rvalue);
-                let rvalue = self.unpacked_pattern(rvalue);
-                // §10.9.2/§10.10: a pattern written to an aggregate whose
-                // leaves are separate signals (unpacked struct, unpacked array
-                // of them, associative array) is spread member-wise.
-                if let ExprKind::AssignmentPattern(items) = &rvalue.kind {
-                    if packed_pattern.is_none() {
-                        // Fixed arrays and records use stable leaf storage. Runtime-sized
-                        // collections retain their own size/default update path.
-                        let mut root = lvalue;
-                        while let ExprKind::Index { expr, .. }
-                        | ExprKind::MemberAccess { expr, .. } = &root.kind
-                        {
-                            root = expr;
-                        }
-                        let capture = if let ExprKind::Ident(h) = &root.kind {
-                            let name = self.resolve_hier_name(h);
-                            !self.has_dynamic_array(name.as_ref())
-                                && !self.has_queue_var(name.as_ref())
-                                && !self.is_associative_array(name.as_ref())
-                        } else {
-                            true
-                        };
-                        let previous_capture =
-                            std::mem::replace(&mut self.pattern_nba_leaves, capture.then(Vec::new));
-                        let spread = if matches!(&lvalue.kind, ExprKind::Ident(_)) {
-                            self.pattern_aggregate_names(lvalue)
-                                .into_iter()
-                                .any(|n| self.assign_pattern_aggregate(&n, items))
-                        } else {
-                            self.assign_pattern_element(lvalue, rvalue)
-                                || match self.flat_member_name(lvalue) {
-                                    Some(flat) => self.assign_pattern_flat(&flat, items),
-                                    None => false,
-                                }
-                        };
-                        let leaves = self.pattern_nba_leaves.take().unwrap_or_default();
-                        self.pattern_nba_leaves = previous_capture;
-                        if spread {
-                            // §10.4.2, §9.4.5: evaluate every item now, then
-                            // route the captured leaves through normal NBA scheduling.
-                            let d = intra_d.unwrap_or_else(|| {
-                                delay
-                                    .as_ref()
-                                    .map(|e| self.eval_expr(e).to_u64().unwrap_or(0))
-                                    .unwrap_or(0)
-                            });
-                            for (name, value) in leaves {
-                                let split = name.find(['.', '[']).unwrap_or(name.len());
-                                let base =
-                                    Self::flat_name_ident(name[..split].to_string(), stmt.span);
-                                let target = Self::append_leaf_path(&base, &name[split..]);
-                                let saved = self.make_intra_saved_expr(value, rvalue.span);
-                                let delay = (d > 0).then(|| {
-                                    self.make_intra_saved_expr(Value::from_u64(d, 64), stmt.span)
-                                });
-                                self.exec_statement(&Statement::new(
-                                    StatementKind::NonblockingAssign {
-                                        lvalue: target,
-                                        delay: delay.map(Box::new),
-                                        rvalue: saved,
-                                    },
-                                    stmt.span,
-                                ));
-                            }
-                            return;
-                        }
-                    }
-                }
-                // §10.4.2: a whole UNPACKED struct has no storage of its own —
-                // its member leaves are the storage — so it is updated as one
-                // nonblocking assignment per leaf, every source leaf read now.
-                if let Some(leaf_nbas) = self
-                    .unpacked_array_nba_leaves(lvalue, rvalue)
-                    .or_else(|| self.unpacked_row_nba_leaves(lvalue, rvalue))
-                    .or_else(|| self.unpacked_struct_nba_leaves(lvalue, rvalue))
-                {
-                    let d = match intra_d {
-                        Some(d) => d,
-                        None => delay
-                            .as_ref()
-                            .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
-                            .unwrap_or(0),
-                    };
-                    let delay_expr = (d > 0).then(|| {
-                        Expression::new(
-                            ExprKind::Number(NumberLiteral::Integer {
-                                size: None,
-                                signed: false,
-                                base: NumberBase::Decimal,
-                                value: d.to_string(),
-                                cached_val: crate::ast::cache::LiteralCache::new(None),
-                            }),
-                            stmt.span,
-                        )
-                    });
-                    for (leaf_lvalue, v) in leaf_nbas {
-                        let saved = self.make_intra_saved_expr(v, rvalue.span);
-                        self.exec_statement(&Statement::new(
-                            StatementKind::NonblockingAssign {
-                                lvalue: leaf_lvalue,
-                                delay: delay_expr.clone().map(Box::new),
-                                rvalue: saved,
-                            },
-                            stmt.span,
-                        ));
-                    }
-                    return;
-                }
-                // §10.4.2, §7.6: a subarray or slice of a multidimensional
-                // array (a design variable's, a class property's) that the
-                // element-wise paths above do not pair with the target
-                // (`q <= src[1]` into a one-dimensional array) is read element
-                // by element now and stored as the pattern of those values.
-                // It was read as one scalar, so every element received 0.
-                // Only a design with multidimensional storage has one.
-                if packed_pattern.is_none()
-                    && intra_cycles.is_none()
-                    && (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
-                    && let Some((pattern, release)) =
-                        self.unpacked_array_snapshot(rvalue, rvalue.span)
-                {
-                    let d = intra_d.unwrap_or_else(|| {
-                        delay
-                            .as_ref()
-                            .map(|e| self.eval_delay_ticks(e))
-                            .unwrap_or(0)
-                    });
-                    let delay = (d > 0)
-                        .then(|| self.make_intra_saved_expr(Value::from_u64(d, 64), stmt.span));
-                    self.exec_statement(&Statement::new(
-                        StatementKind::NonblockingAssign {
-                            lvalue: packed_lvalue.clone(),
-                            delay: delay.map(Box::new),
-                            rvalue: pattern,
-                        },
-                        stmt.span,
-                    ));
-                    if let Some(release) = release {
-                        self.exec_statement(&release);
-                    }
-                    return;
-                }
-                let val = match (packed_pattern, &rvalue.kind) {
-                    (Some(v), _) => v,
-                    (None, ExprKind::AssignmentPattern(_)) => self.eval_expr(rvalue),
-                    (None, _) => self.eval_target_rhs(packed_lvalue, rvalue),
-                };
-                let val = self.fit_rhs_for_string_target(packed_lvalue, rvalue, val);
-                let val = self.fill_into_real_target(lvalue, val);
-                // LRM §14.4: clocking-block output drive
-                // `cb.<out_sig> <= val`. Defer to the cb's next clock
-                // edge (output skew) instead of driving now. Handles both a
-                // module-scoped `cb.sig` and an interface-scoped
-                // `iface_inst.cb.sig` (≥3 segments): the block key is every
-                // segment but the last, and the queued signal is the RESOLVED
-                // output net (matched from the block's signal list by exact
-                // name or `.sig` suffix) so `tick_clocking_blocks` drives it.
-                // A drive of a select (`cb.v[2]`, `vif.cb.u[1]`, `cb.x[3:2]`)
-                // is recognized through its clockvar and drives only the
-                // selected part.
-                let mut cb_sels: Vec<&Expression> = Vec::new();
-                let mut cb_base = lvalue;
-                while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } =
-                    &cb_base.kind
-                {
-                    cb_sels.push(cb_base);
-                    cb_base = expr;
-                }
-                let cb_base_flat;
-                if !cb_sels.is_empty()
-                    && let Some(f) = Self::member_chain_as_flat_ident(cb_base)
-                {
-                    cb_base_flat = f;
-                    cb_base = &cb_base_flat;
-                }
-                if let ExprKind::Ident(hier) = &cb_base.kind
-                    && hier.path.len() >= 2 {
-                        let cb_segs: Vec<&str> = hier
-                            .path
-                            .iter()
-                            .take(hier.path.len() - 1)
-                            .map(|s| s.name.name.as_str())
-                            .collect();
-                        let cb = self
-                            .resolve_clocking_key(&cb_segs)
-                            .unwrap_or_else(|| cb_segs.join("."));
-                        let raw_sig = hier.path.last().unwrap().name.name.as_str();
-                        let sig: &str = self
-                            .clocking_sig_alias
-                            .get(&cb)
-                            .and_then(|m| m.get(raw_sig))
-                            .map(|s| s.as_str())
-                            .unwrap_or(raw_sig);
-                        if let Some((_, sigs)) = self.clocking_meta.get(&cb) {
-                            // §14.16.2: an `inout` clockvar is driven like an
-                            // output (it is registered as an input for sampling).
-                            let inouts = self.clocking_inouts.get(&cb);
-                            let out_net = sigs.iter().find(|(n, is_in)| {
-                                (!*is_in || inouts.is_some_and(|s| s.contains(n)))
-                                    && (n == sig || n.rsplit('.').next() == Some(sig))
-                            });
-                            if let Some((net, _)) = out_net {
-                                let net = net.clone();
-                                // §14.16: a clocking output creates a driver on
-                                // the net. Where the net has another driver, the
-                                // clockvar drives a stage of its own and the
-                                // stage joins the net's other drivers in the
-                                // resolution fold — so the drive goes to the
-                                // stage, not to the net.
-                                let stage = self
-                                    .clocking_output_stages
-                                    .get(&(cb.to_string(), net.clone()))
-                                    .cloned();
-                                let drive_net = stage.clone().unwrap_or_else(|| net.clone());
-                                let last_sels = &hier.path[hier.path.len() - 1].selects;
-                                // §14.5: a clockvar bound to a select of the
-                                // net drives through that select (#823).
-                                let bound_sel = self
-                                    .clocking_sig_bound_sel
-                                    .get(&cb)
-                                    .and_then(|m| m.get(raw_sig))
-                                    .filter(|_| last_sels.is_empty())
-                                    .cloned();
-                                let target = if let Some(b) = bound_sel {
-                                    let mut t = b;
-                                    for layer in cb_sels.iter().rev() {
-                                        let mut l = (*layer).clone();
-                                        if let ExprKind::Index { expr, .. }
-                                        | ExprKind::RangeSelect { expr, .. } = &mut l.kind
-                                        {
-                                            *expr = Box::new(t);
-                                        }
-                                        t = l;
-                                    }
-                                    Some(self.freeze_lvalue_indices(&t))
-                                } else if cb_sels.is_empty() && last_sels.is_empty() {
-                                    None
-                                } else {
-                                    let mut t = Expression::new(
-                                        ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
-                                            root: None,
-                                            path: vec![crate::ast::expr::HierPathSegment {
-                                                name: crate::ast::Identifier {
-                                                    name: drive_net.clone(),
-                                                    span: lvalue.span,
-                                                },
-                                                selects: last_sels.clone(),
-                                            }],
-                                            span: lvalue.span,
-                                            cached_signal_id: crate::ast::cache::SignalCache::new(None),
-                                            cached_resolved_name: crate::ast::cache::NameCache::new(),
-                                            bound: crate::ast::binding::Bound::UNSET,
-                                        }),
-                                        lvalue.span,
-                                    );
-                                    for layer in cb_sels.iter().rev() {
-                                        let mut l = (*layer).clone();
-                                        if let ExprKind::Index { expr, .. }
-                                        | ExprKind::RangeSelect { expr, .. } = &mut l.kind
-                                        {
-                                            *expr = Box::new(t);
-                                        }
-                                        t = l;
-                                    }
-                                    Some(self.freeze_lvalue_indices(&t))
-                                };
-                                // §14.16 `##N`: wait N further clocking events.
-                                if let Some(n) = intra_cycles
-                                    && n > 0 {
-                                        self.clocking_cycle_pending.entry(cb).or_default().push((
-                                            n,
-                                            raw_sig.to_string(),
-                                            drive_net.clone(),
-                                            val,
-                                            target,
-                                        ));
-                                        return;
-                                    }
-                                // §14.16.1: a drive executed AT the clocking
-                                // event matures at edge + OUTPUT SKEW (per-sig
-                                // override, else block default, else #0 =
-                                // Re-NBA of this timestep). Only a drive issued
-                                // BETWEEN events waits for the next edge.
-                                let skew = self
-                                    .clocking_sig_out_skew
-                                    .get(&cb)
-                                    .and_then(|m| m.get(raw_sig).or_else(|| m.get(&net)))
-                                    .copied()
-                                    .or_else(|| self.clocking_out_skew.get(&cb).copied())
-                                    .unwrap_or(0);
-                                if self.clocking_last_edge.get(&cb).copied() == Some(self.time) {
-                                    // §14.3: an edge skew drives on the next
-                                    // such edge of the clock after the event.
-                                    if let Some((edge, d)) =
-                                        self.clocking_drive_edge(&cb, raw_sig, &net)
-                                    {
-                                        self.clocking_edge_out_pending
-                                            .entry(cb)
-                                            .or_default()
-                                            .push((drive_net.clone(), val, edge, d, target));
-                                        return;
-                                    }
-                                    if let Some(t) = &target {
-                                        self.drive_clocking_select(t, val, skew);
-                                        return;
-                                    }
-                                    if let Some(&id) = self.signal_name_to_id.get(drive_net.as_str()) {
-                                        self.schedule_clocking_update(id, &val, skew);
-                                        return;
-                                    }
-                                }
-                                self.clocking_output_pending.entry(cb).or_default().push((
-                                    raw_sig.to_string(),
-                                    drive_net,
-                                    val,
-                                    target,
-                                ));
-                                return;
-                            }
-                        }
-                    }
-                // SV-2023: NBA to a ref formal redirects to the caller's
-                // actual lvalue (IEEE 1800-2023 §13.5.2).
-                let written = lvalue;
-                let lvalue_owned;
-                let lvalue: &Expression = if let ExprKind::Ident(hier) = &lvalue.kind {
-                    if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
-                        let formal = &hier.path[0].name.name;
-                        if let Some(actual) = self
-                            .ref_binding_stack
-                            .last()
-                            .and_then(|m| m.get(formal))
-                            .cloned()
-                        {
-                            lvalue_owned = actual;
-                            &lvalue_owned
-                        } else {
-                            lvalue
-                        }
-                    } else {
-                        lvalue
-                    }
-                } else {
-                    lvalue
-                };
-                // The caller's actual of a `ref` formal names the caller's
-                // variables, not this frame's.
-                let rebound = !std::ptr::eq(lvalue, written);
-                let mut w = self.infer_lhs_width(lvalue);
-                // §6.16: a `string` member queues a longer text whole.
-                if w == crate::compiler::simulator::string_members::STRING_CELL_WIDTH
-                    && val.width > w
-                    && !val.is_real
-                    && self.lvalue_member_is_string(lvalue)
-                {
-                    w = val.width;
-                }
-                let d = match intra_d {
-                    Some(d) => d,
-                    None => delay
-                        .as_ref()
-                        .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
-                        .unwrap_or(0),
-                };
-                // §10.4.2 / §6.21: capture persistent storage before the
-                // call frame is restored. Every write still commits in NBA.
-                if let Some(key) = self.nba_static_key_for_lvalue(lvalue) {
-                    self.enqueue_context_nba(
-                        NbaEntry {
-                            elements: None,
-                            lhs: None,
-                            value: val.resize_for_assign(w),
-                            resolved_id: None,
-                            static_key: Some(key),
-                            static_slice: None,
-                            this_handle: None,
-                            class_context: None,
-                            root_frame: self.nba_root_frame(lvalue),
-                        },
-                        d,
-                    );
-                    return;
-                }
-                if !rebound && self.try_schedule_static_packed_nba(packed_lvalue, &val, d) {
-                    return;
-                }
-                if d == 0 {
-                    let id_opt = self.resolve_nba_target(lvalue);
-                    if let Some(id) = id_opt
-                        && self.nba_behind_queued_partial(id)
-                    {
-                        // §4.6 b): a partial update to this signal is already
-                        // queued; `nba_fast` would commit this one first.
-                        self.nba_queue.push(NbaEntry {
-                            elements: None,
-                            lhs: None,
-                            value: val.resize_for_assign(w),
-                            resolved_id: Some(id),
-                            static_key: None,
-                            static_slice: None,
-                            this_handle: None,
-                            class_context: None,
-                            root_frame: None,
-                        });
-                    } else if let Some(id) = id_opt {
-                        // Track via index map so subsequent partial-NBAs
-                        // (NbaAssignRange / NbaAssignBitDyn from the
-                        // bytecode VM) targeting the same signal merge into
-                        // this entry rather than re-seeding from
-                        // signal_table — same invariant as the bytecode
-                        // NbaAssign Insn.
-                        self.nba_fast_index.insert(id, self.nba_fast.len());
-                        self.nba_fast.push(NbaFast {
-                            block_index: 0,
-                            signal_id: id,
-                            value: val.resize_for_assign(w),
-                        });
-                    } else if self.try_schedule_packed_index_nba(lvalue, &val) {
-                        // The packed slice has already been merged into the
-                        // pending whole-signal value.
-                    } else if matches!(&lvalue.kind, ExprKind::Ident(h)
-                        if h.path.len() == 1
-                            && self.local_stack.last().is_some_and(|m| m.contains_key(&h.path[0].name.name)))
-                    {
-                        // Preserve the existing whole-frame fallback.
-                        // Persistent local declarations were captured above.
-                        self.assign_value(lvalue, &val.resize_for_assign(w));
-                    } else {
-                        let frozen = self.freeze_lvalue_indices(lvalue);
-                        let qval = if self.nba_target_is_assoc_elem(lvalue) {
-                            val.clone()
-                        } else {
-                            val.resize_for_assign(w)
-                        };
-                        let static_key = self.nba_static_key_for_lvalue(lvalue);
-                        let this_handle = self.this_stack.last().copied().flatten();
-                        let class_context = self.class_context_stack.last().cloned().flatten();
-                        self.nba_queue.push(NbaEntry {
-                            elements: None,
-                            lhs: Some(frozen),
-                            value: qval,
-                            resolved_id: None,
-                            static_key,
-                            static_slice: None,
-                            this_handle,
-                            class_context,
-                            root_frame: self.nba_root_frame(lvalue),
-                        });
-                    }
-                } else if let Some(id) = self.resolve_nba_target(lvalue) {
-                    // Delayed NBA is transport, not inertial: push directly
-                    // so pending same-signal updates are NOT cancelled.
-                    // §4.9.4: matures in the target slot's NBA REGION — the
-                    // separate queue commits inside apply_nba, so Active
-                    // reads at the same time still see the old value.
-                    let mut v = val.resize_for_assign(w);
-                    v.is_signed = self.signal_signed[id];
-                    self.delayed_nba.push((self.time + d, id, v));
-                } else {
-                    let frozen = self.freeze_lvalue_indices(lvalue);
-                    let qval = if self.nba_target_is_assoc_elem(lvalue) {
-                        val.clone()
-                    } else {
-                        val.resize_for_assign(w)
-                    };
-                    let static_key = self.nba_static_key_for_lvalue(lvalue);
-                    let this_handle = self.this_stack.last().copied().flatten();
-                    let class_context = self.class_context_stack.last().cloned().flatten();
-                    self.enqueue_context_nba(
-                        NbaEntry {
-                            elements: None,
-                            lhs: Some(frozen),
-                            value: qval,
-                            resolved_id: None,
-                            static_key,
-                            static_slice: None,
-                            this_handle,
-                            class_context,
-                            root_frame: self.nba_root_frame(lvalue),
-                        },
-                        d,
-                    );
-                }
+                self.exec_nonblocking_assign_parts(stmt, lvalue, delay.as_deref(), rvalue, None);
             }
             StatementKind::If {
                 condition,
@@ -2803,6 +2093,619 @@ impl Simulator {
                     "[xezim][warning] wait_order reached the non-suspending execution path and was skipped (IEEE 1800-2017 §15.5.3)"
                 );
             }
+        }
+    }
+
+    /// Post a pre-evaluated scalar/packed value as an NBA after normalizing
+    /// the target expression (used by decomposed aggregate/pattern NBAs and
+    /// clocking selects).
+    pub(in crate::compiler::simulator) fn exec_nba_leaf_direct(
+        &mut self,
+        lvalue: &Expression,
+        val: Value,
+        delay_ticks: u64,
+    ) {
+        let lvalue_vif;
+        let lvalue: &Expression = match self
+            .vif_rebase_expr(lvalue)
+            .or_else(|| self.inst_array_member_canon(lvalue))
+        {
+            Some(r) => {
+                lvalue_vif = r;
+                &lvalue_vif
+            }
+            None => lvalue,
+        };
+        let packed_lvalue = lvalue;
+        let lvalue_norm;
+        let lvalue: &Expression = match Self::member_chain_as_flat_ident(lvalue) {
+            Some(flat) => {
+                lvalue_norm = flat;
+                &lvalue_norm
+            }
+            None => lvalue,
+        };
+        self.exec_nba_value_assign(lvalue, packed_lvalue, val, Some(delay_ticks), None, false);
+    }
+
+    pub(in crate::compiler::simulator) fn exec_nonblocking_assign_parts(
+        &mut self,
+        stmt: &Statement,
+        lvalue: &Expression,
+        delay: Option<&Expression>,
+        rvalue: &Expression,
+        delay_override: Option<u64>,
+    ) {
+        // §25.8/§25.9: an lvalue whose receiver is a bound virtual
+        // interface (`cfg.vif.data`, `d.a.cfg.vif.cb.data`) targets
+        // the bound instance. Resolved NOW, while the owner handles
+        // and `this` are live: the commit runs later in a context
+        // where neither is.
+        let lvalue_vif;
+        let lvalue: &Expression = match self
+            .vif_rebase_expr(lvalue)
+            .or_else(|| self.inst_array_member_canon(lvalue))
+        {
+            Some(r) => {
+                lvalue_vif = r;
+                &lvalue_vif
+            }
+            None => lvalue,
+        };
+        // §11.4.1: an lvalue index with a side effect
+        // (`v[i++ +: 18] <= ...`) is evaluated once. Fold it to the
+        // literal it evaluates to now, as the blocking path does, so
+        // the target's width and the captured target below read the
+        // same index. Before, `i` advanced more than once per
+        // assignment and the value landed in the wrong slice. The
+        // statement carries on with the folded target, so its
+        // statement callbacks fire once.
+        let lvalue_folded;
+        let lvalue: &Expression = match Self::lvalue_has_incdec_index(lvalue)
+            .then(|| self.rewrite_lvalue_index_side_effects(lvalue))
+            .flatten()
+        {
+            Some(f) => {
+                lvalue_folded = f;
+                &lvalue_folded
+            }
+            None => lvalue,
+        };
+        // §14.4: normalize a plain dotted-chain lvalue (`vif.cb.data`
+        // inside a method) to the flat Ident the clocking-drive check
+        // below expects — the chain shape skipped the check and the
+        // drive landed on a phantom name instead of the clocking
+        // output net.
+        // Keep the member tree for declaration-based packed geometry;
+        // the flat spelling below is only needed by clocking drives.
+        let packed_lvalue = lvalue;
+        let lvalue_norm;
+        let lvalue: &Expression = match Self::member_chain_as_flat_ident(lvalue) {
+            Some(flat) => {
+                lvalue_norm = flat;
+                &lvalue_norm
+            }
+            None => lvalue,
+        };
+        // §9.4.5 intra-assignment delay on an NBA (`lhs <= #d rhs`,
+        // canonicalized to `$__xz_intra_delay(d, rhs)`): the RHS is
+        // evaluated now; the update is scheduled d ticks out.
+        let mut intra_d: Option<u64> = delay_override;
+        // §14.16 `cb.out <= ##N rhs`: strip the cycle marker and keep
+        // N; the clocking-drive path below defers by N clock events.
+        let mut intra_cycles: Option<u64> = None;
+        let rvalue: &Expression = match Self::intra_cycle_marker(rvalue) {
+            Some((n_expr, rhs)) => {
+                intra_cycles = Some(self.eval_expr(n_expr).to_u64().unwrap_or(0));
+                rhs
+            }
+            None => rvalue,
+        };
+        let rvalue: &Expression = match Self::intra_delay_marker(rvalue) {
+            Some((d_expr, rhs)) => {
+                intra_d = Some(self.eval_delay_ticks(d_expr));
+                rhs
+            }
+            None => rvalue,
+        };
+        let frozen_rhs = self.freeze_array_rhs_selectors(rvalue);
+        let rvalue = frozen_rhs.as_ref().unwrap_or(rvalue);
+        // §9.4.5 intra-assignment EVENT control on an NBA
+        // (`lhs <= [repeat(n)] @(edge sig) rhs`): capture RHS now into
+        // `PendingIntraWrite` and park directly without virtual PIDs or AST
+        // synthesis.
+        if matches!(&rvalue.kind, ExprKind::SystemCall { .. })
+            && let Some((n, event, rhs)) = self.intra_event_parts(rvalue, stmt.span)
+        {
+            let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
+            let rhs_is_string = self.operand_has_string_type(rhs);
+            let captured = self.capture_pending_intra_rhs(packed_lvalue, rhs, rvalue.span);
+            let intra = PendingIntraWrite {
+                target: frozen_lvalue,
+                rhs: captured,
+                is_nba: true,
+                rhs_is_string,
+                remaining_events: n.max(1),
+                rearm_event: None,
+                span: stmt.span,
+            };
+            if n == 0 {
+                self.exec_pending_intra_write(&intra);
+                return;
+            }
+            let cont = ProcCont::from_pending_intra(intra);
+            let null_body = Statement::new(StatementKind::Null, stmt.span);
+            if let Err(unparked) = self.park_event_control_cont(
+                INTRA_NBA_PID,
+                &event,
+                n,
+                &null_body,
+                stmt.span,
+                cont,
+            ) && let Some(done) = unparked.pending_intra.as_deref()
+            {
+                self.exec_pending_intra_write(done);
+            }
+            return;
+        }
+        // §10.10 / §10.4.2: capture all array operands now; replace
+        // the collection only when this entry reaches the NBA region.
+        if let Some(elements) = self.capture_array_rhs(lvalue, rvalue) {
+            let d = intra_d.unwrap_or_else(|| {
+                delay
+                    .as_ref()
+                    .map(|e| self.eval_delay_ticks(e))
+                    .unwrap_or(0)
+            });
+            // Fixed storage shares NBA ordering with element writes.
+            // Put its captured leaves through the ordinary scheduler
+            // so a later `a[i] <= v` overrides this whole-array store.
+            if let Some(dst) = self.array_operand_name(lvalue)
+                && !self.has_dynamic_array(&dst)
+                && !self.has_queue_var(&dst)
+                && let Some((targets, _)) = self.stream_elem_order(&dst)
+            {
+                for (target, value) in targets.into_iter().zip(elements) {
+                    let lhs = Self::append_leaf_path(lvalue, &target[dst.len()..]);
+                    self.exec_nba_leaf_direct(&lhs, value, d);
+                }
+                return;
+            }
+            let frozen = self.freeze_lvalue_indices(lvalue);
+            let root_frame = self.nba_root_frame(lvalue);
+            self.enqueue_context_nba(
+                NbaEntry {
+                    elements: Some(elements),
+                    lhs: Some(frozen),
+                    value: Value::zero(1),
+                    resolved_id: None,
+                    static_key: None,
+                    static_slice: None,
+                    this_handle: self.this_stack.last().copied().flatten(),
+                    class_context: self.class_context_stack.last().cloned().flatten(),
+                    root_frame,
+                },
+                d,
+            );
+            return;
+        }
+        // §10.8, §10.9: a pattern driven onto a packed target takes
+        // the target's declared type.
+        let packed_pattern = self.eval_pattern_for_lvalue(packed_lvalue, rvalue);
+        let rvalue = self.unpacked_pattern(rvalue);
+        // §10.9.2/§10.10: a pattern written to an aggregate whose
+        // leaves are separate signals (unpacked struct, unpacked array
+        // of them, associative array) is spread member-wise.
+        if let ExprKind::AssignmentPattern(items) = &rvalue.kind {
+            if packed_pattern.is_none() {
+                // Fixed arrays and records use stable leaf storage. Runtime-sized
+                // collections retain their own size/default update path.
+                let mut root = lvalue;
+                while let ExprKind::Index { expr, .. }
+                | ExprKind::MemberAccess { expr, .. } = &root.kind
+                {
+                    root = expr;
+                }
+                let capture = if let ExprKind::Ident(h) = &root.kind {
+                    let name = self.resolve_hier_name(h);
+                    !self.has_dynamic_array(name.as_ref())
+                        && !self.has_queue_var(name.as_ref())
+                        && !self.is_associative_array(name.as_ref())
+                } else {
+                    true
+                };
+                let previous_capture =
+                    std::mem::replace(&mut self.pattern_nba_leaves, capture.then(Vec::new));
+                let spread = if matches!(&lvalue.kind, ExprKind::Ident(_)) {
+                    self.pattern_aggregate_names(lvalue)
+                        .into_iter()
+                        .any(|n| self.assign_pattern_aggregate(&n, items))
+                } else {
+                    self.assign_pattern_element(lvalue, rvalue)
+                        || match self.flat_member_name(lvalue) {
+                            Some(flat) => self.assign_pattern_flat(&flat, items),
+                            None => false,
+                        }
+                };
+                let leaves = self.pattern_nba_leaves.take().unwrap_or_default();
+                self.pattern_nba_leaves = previous_capture;
+                if spread {
+                    // §10.4.2, §9.4.5: evaluate every item now, then
+                    // route the captured leaves through normal NBA scheduling.
+                    let d = intra_d.unwrap_or_else(|| {
+                        delay
+                            .as_ref()
+                            .map(|e| self.eval_expr(e).to_u64().unwrap_or(0))
+                            .unwrap_or(0)
+                    });
+                    for (name, value) in leaves {
+                        let split = name.find(['.', '[']).unwrap_or(name.len());
+                        let base = Self::flat_name_ident(name[..split].to_string(), stmt.span);
+                        let target = Self::append_leaf_path(&base, &name[split..]);
+                        self.exec_nba_leaf_direct(&target, value, d);
+                    }
+                    return;
+                }
+            }
+        }
+        // §10.4.2: a whole UNPACKED struct has no storage of its own —
+        // its member leaves are the storage — so it is updated as one
+        // nonblocking assignment per leaf, every source leaf read now.
+        if let Some(leaf_nbas) = self
+            .unpacked_array_nba_leaves(lvalue, rvalue)
+            .or_else(|| self.unpacked_row_nba_leaves(lvalue, rvalue))
+            .or_else(|| self.unpacked_struct_nba_leaves(lvalue, rvalue))
+        {
+            let d = match intra_d {
+                Some(d) => d,
+                None => delay
+                    .as_ref()
+                    .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                    .unwrap_or(0),
+            };
+            for (leaf_lvalue, v) in leaf_nbas {
+                self.exec_nba_leaf_direct(&leaf_lvalue, v, d);
+            }
+            return;
+        }
+        // §10.4.2, §7.6: a subarray or slice of a multidimensional
+        // array (a design variable's, a class property's) that the
+        // element-wise paths above do not pair with the target
+        // (`q <= src[1]` into a one-dimensional array) is read element
+        // by element now and stored as the pattern of those values.
+        // It was read as one scalar, so every element received 0.
+        // Only a design with multidimensional storage has one.
+        if packed_pattern.is_none()
+            && intra_cycles.is_none()
+            && (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+            && let Some((pattern, release)) = self.unpacked_array_snapshot(rvalue, rvalue.span)
+        {
+            let d = intra_d.unwrap_or_else(|| {
+                delay
+                    .as_ref()
+                    .map(|e| self.eval_delay_ticks(e))
+                    .unwrap_or(0)
+            });
+            self.exec_nonblocking_assign_parts(stmt, packed_lvalue, None, &pattern, Some(d));
+            if let Some(release) = release {
+                self.exec_statement(&release);
+            }
+            return;
+        }
+        let val = match (packed_pattern, &rvalue.kind) {
+            (Some(v), _) => v,
+            (None, ExprKind::AssignmentPattern(_)) => self.eval_expr(rvalue),
+            (None, _) => self.eval_target_rhs(packed_lvalue, rvalue),
+        };
+        let rhs_is_string = self.operand_has_string_type(rvalue);
+        let d = match intra_d {
+            Some(d) => d,
+            None => delay
+                .as_ref()
+                .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                .unwrap_or(0),
+        };
+        self.exec_nba_value_assign(
+            lvalue,
+            packed_lvalue,
+            val,
+            Some(d),
+            intra_cycles,
+            rhs_is_string,
+        );
+    }
+
+    pub(in crate::compiler::simulator) fn exec_nba_value_assign(
+        &mut self,
+        lvalue: &Expression,
+        packed_lvalue: &Expression,
+        val: Value,
+        intra_d: Option<u64>,
+        intra_cycles: Option<u64>,
+        rhs_is_string: bool,
+    ) {
+        let val = if !val.is_real && !rhs_is_string && self.lvalue_is_string_target(packed_lvalue) {
+            val.sv_string_strip_nul()
+        } else {
+            val
+        };
+        let val = self.fill_into_real_target(lvalue, val);
+        // LRM §14.4: clocking-block output drive
+        // `cb.<out_sig> <= val`. Defer to the cb's next clock
+        // edge (output skew) instead of driving now.
+        let mut cb_sels: Vec<&Expression> = Vec::new();
+        let mut cb_base = lvalue;
+        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &cb_base.kind {
+            cb_sels.push(cb_base);
+            cb_base = expr;
+        }
+        let cb_base_flat;
+        if !cb_sels.is_empty()
+            && let Some(f) = Self::member_chain_as_flat_ident(cb_base)
+        {
+            cb_base_flat = f;
+            cb_base = &cb_base_flat;
+        }
+        if let ExprKind::Ident(hier) = &cb_base.kind
+            && hier.path.len() >= 2
+        {
+            let cb_segs: Vec<&str> = hier
+                .path
+                .iter()
+                .take(hier.path.len() - 1)
+                .map(|s| s.name.name.as_str())
+                .collect();
+            let cb = self
+                .resolve_clocking_key(&cb_segs)
+                .unwrap_or_else(|| cb_segs.join("."));
+            let raw_sig = hier.path.last().unwrap().name.name.as_str();
+            let sig: &str = self
+                .clocking_sig_alias
+                .get(&cb)
+                .and_then(|m| m.get(raw_sig))
+                .map(|s| s.as_str())
+                .unwrap_or(raw_sig);
+            if let Some((_, sigs)) = self.clocking_meta.get(&cb) {
+                let inouts = self.clocking_inouts.get(&cb);
+                let out_net = sigs.iter().find(|(n, is_in)| {
+                    (!*is_in || inouts.is_some_and(|s| s.contains(n)))
+                        && (n == sig || n.rsplit('.').next() == Some(sig))
+                });
+                if let Some((net, _)) = out_net {
+                    let net = net.clone();
+                    let stage = self
+                        .clocking_output_stages
+                        .get(&(cb.to_string(), net.clone()))
+                        .cloned();
+                    let drive_net = stage.clone().unwrap_or_else(|| net.clone());
+                    let last_sels = &hier.path[hier.path.len() - 1].selects;
+                    let bound_sel = self
+                        .clocking_sig_bound_sel
+                        .get(&cb)
+                        .and_then(|m| m.get(raw_sig))
+                        .filter(|_| last_sels.is_empty())
+                        .cloned();
+                    let target = if let Some(b) = bound_sel {
+                        let mut t = b;
+                        for layer in cb_sels.iter().rev() {
+                            let mut l = (*layer).clone();
+                            if let ExprKind::Index { expr, .. }
+                            | ExprKind::RangeSelect { expr, .. } = &mut l.kind
+                            {
+                                *expr = Box::new(t);
+                            }
+                            t = l;
+                        }
+                        Some(self.freeze_lvalue_indices(&t))
+                    } else if cb_sels.is_empty() && last_sels.is_empty() {
+                        None
+                    } else {
+                        let mut t = Expression::new(
+                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                                root: None,
+                                path: vec![crate::ast::expr::HierPathSegment {
+                                    name: crate::ast::Identifier {
+                                        name: drive_net.clone(),
+                                        span: lvalue.span,
+                                    },
+                                    selects: last_sels.clone(),
+                                }],
+                                span: lvalue.span,
+                                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                                bound: crate::ast::binding::Bound::UNSET,
+                            }),
+                            lvalue.span,
+                        );
+                        for layer in cb_sels.iter().rev() {
+                            let mut l = (*layer).clone();
+                            if let ExprKind::Index { expr, .. }
+                            | ExprKind::RangeSelect { expr, .. } = &mut l.kind
+                            {
+                                *expr = Box::new(t);
+                            }
+                            t = l;
+                        }
+                        Some(self.freeze_lvalue_indices(&t))
+                    };
+                    if let Some(n) = intra_cycles
+                        && n > 0
+                    {
+                        self.clocking_cycle_pending.entry(cb).or_default().push((
+                            n,
+                            raw_sig.to_string(),
+                            drive_net.clone(),
+                            val,
+                            target,
+                        ));
+                        return;
+                    }
+                    let skew = self
+                        .clocking_sig_out_skew
+                        .get(&cb)
+                        .and_then(|m| m.get(raw_sig).or_else(|| m.get(&net)))
+                        .copied()
+                        .or_else(|| self.clocking_out_skew.get(&cb).copied())
+                        .unwrap_or(0);
+                    if self.clocking_last_edge.get(&cb).copied() == Some(self.time) {
+                        if let Some((edge, d)) = self.clocking_drive_edge(&cb, raw_sig, &net) {
+                            self.clocking_edge_out_pending
+                                .entry(cb)
+                                .or_default()
+                                .push((drive_net.clone(), val, edge, d, target));
+                            return;
+                        }
+                        if let Some(t) = &target {
+                            self.drive_clocking_select(t, val, skew);
+                            return;
+                        }
+                        if let Some(&id) = self.signal_name_to_id.get(drive_net.as_str()) {
+                            self.schedule_clocking_update(id, &val, skew);
+                            return;
+                        }
+                    }
+                    self.clocking_output_pending.entry(cb).or_default().push((
+                        raw_sig.to_string(),
+                        drive_net,
+                        val,
+                        target,
+                    ));
+                    return;
+                }
+            }
+        }
+        // SV-2023: NBA to a ref formal redirects to the caller's actual lvalue.
+        let written = lvalue;
+        let lvalue_owned;
+        let lvalue: &Expression = if let ExprKind::Ident(hier) = &lvalue.kind {
+            if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
+                let formal = &hier.path[0].name.name;
+                if let Some(actual) = self
+                    .ref_binding_stack
+                    .last()
+                    .and_then(|m| m.get(formal))
+                    .cloned()
+                {
+                    lvalue_owned = actual;
+                    &lvalue_owned
+                } else {
+                    lvalue
+                }
+            } else {
+                lvalue
+            }
+        } else {
+            lvalue
+        };
+        let rebound = !std::ptr::eq(lvalue, written);
+        let mut w = self.infer_lhs_width(lvalue);
+        if w == crate::compiler::simulator::string_members::STRING_CELL_WIDTH
+            && val.width > w
+            && !val.is_real
+            && self.lvalue_member_is_string(lvalue)
+        {
+            w = val.width;
+        }
+        let d = intra_d.unwrap_or(0);
+        if let Some(key) = self.nba_static_key_for_lvalue(lvalue) {
+            self.enqueue_context_nba(
+                NbaEntry {
+                    elements: None,
+                    lhs: None,
+                    value: val.resize_for_assign(w),
+                    resolved_id: None,
+                    static_key: Some(key),
+                    static_slice: None,
+                    this_handle: None,
+                    class_context: None,
+                    root_frame: self.nba_root_frame(lvalue),
+                },
+                d,
+            );
+            return;
+        }
+        if !rebound && self.try_schedule_static_packed_nba(packed_lvalue, &val, d) {
+            return;
+        }
+        if d == 0 {
+            let id_opt = self.resolve_nba_target(lvalue);
+            if let Some(id) = id_opt
+                && self.nba_behind_queued_partial(id)
+            {
+                self.nba_queue.push(NbaEntry {
+                    elements: None,
+                    lhs: None,
+                    value: val.resize_for_assign(w),
+                    resolved_id: Some(id),
+                    static_key: None,
+                    static_slice: None,
+                    this_handle: None,
+                    class_context: None,
+                    root_frame: None,
+                });
+            } else if let Some(id) = id_opt {
+                self.nba_fast_index.insert(id, self.nba_fast.len());
+                self.nba_fast.push(NbaFast {
+                    block_index: 0,
+                    signal_id: id,
+                    value: val.resize_for_assign(w),
+                });
+            } else if self.try_schedule_packed_index_nba(lvalue, &val) {
+            } else if matches!(&lvalue.kind, ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && self.local_stack.last().is_some_and(|m| m.contains_key(&h.path[0].name.name)))
+            {
+                self.assign_value(lvalue, &val.resize_for_assign(w));
+            } else {
+                let frozen = self.freeze_lvalue_indices(lvalue);
+                let qval = if self.nba_target_is_assoc_elem(lvalue) {
+                    val.clone()
+                } else {
+                    val.resize_for_assign(w)
+                };
+                let static_key = self.nba_static_key_for_lvalue(lvalue);
+                let this_handle = self.this_stack.last().copied().flatten();
+                let class_context = self.class_context_stack.last().cloned().flatten();
+                self.nba_queue.push(NbaEntry {
+                    elements: None,
+                    lhs: Some(frozen),
+                    value: qval,
+                    resolved_id: None,
+                    static_key,
+                    static_slice: None,
+                    this_handle,
+                    class_context,
+                    root_frame: self.nba_root_frame(lvalue),
+                });
+            }
+        } else if let Some(id) = self.resolve_nba_target(lvalue) {
+            let mut v = val.resize_for_assign(w);
+            v.is_signed = self.signal_signed[id];
+            self.delayed_nba.push((self.time + d, id, v));
+        } else {
+            let frozen = self.freeze_lvalue_indices(lvalue);
+            let qval = if self.nba_target_is_assoc_elem(lvalue) {
+                val.clone()
+            } else {
+                val.resize_for_assign(w)
+            };
+            let static_key = self.nba_static_key_for_lvalue(lvalue);
+            let this_handle = self.this_stack.last().copied().flatten();
+            let class_context = self.class_context_stack.last().cloned().flatten();
+            self.enqueue_context_nba(
+                NbaEntry {
+                    elements: None,
+                    lhs: Some(frozen),
+                    value: qval,
+                    resolved_id: None,
+                    static_key,
+                    static_slice: None,
+                    this_handle,
+                    class_context,
+                    root_frame: self.nba_root_frame(lvalue),
+                },
+                d,
+            );
         }
     }
 }

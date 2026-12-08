@@ -347,6 +347,9 @@ impl EventWaiters {
     }
 
     fn unlink_pid(by_pid: &mut HashMap<usize, u32>, pid: usize) {
+        if is_intra_nba_pid(pid) {
+            return;
+        }
         if let Some(n) = by_pid.get_mut(&pid) {
             *n -= 1;
             if *n == 0 {
@@ -359,7 +362,9 @@ impl EventWaiters {
     fn insert(&mut self, w: EventWaiter, class: WaiterClass, nsig: usize) -> u64 {
         let seq = self.next;
         self.next += 1;
-        *self.by_pid.entry(w.pid).or_default() += 1;
+        if !is_intra_nba_pid(w.pid) {
+            *self.by_pid.entry(w.pid).or_default() += 1;
+        }
         if class == WaiterClass::Indexed {
             self.index(seq, &w, nsig);
         } else {

@@ -158,6 +158,29 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PidVec<T> {
 /// which spend ~98% of the loop on this path. It is a TRADE, not a free win —
 /// `Arc::from` per splice costs a tight `forever` re-splicing a large block
 /// (+9% on the `cont_post_100` synthetic).
+/// §9.4.5 RHS captured when an intra-assignment timing control executes.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum PendingIntraRhs {
+    Value(Value),
+    Expr {
+        expr: Expression,
+        release: Option<Statement>,
+    },
+}
+
+/// §9.4.5 deferred write carried directly by `ProcCont` instead of
+/// synthesizing `$__xz_intra_saved` AST nodes and cloned timing statements.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct PendingIntraWrite {
+    pub(super) target: Expression,
+    pub(super) rhs: PendingIntraRhs,
+    pub(super) is_nba: bool,
+    pub(super) rhs_is_string: bool,
+    pub(super) remaining_events: u64,
+    pub(super) rearm_event: Option<Box<crate::ast::stmt::EventControl>>,
+    pub(super) span: crate::ast::Span,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ProcCont {
     pub(super) stmts: Arc<[Statement]>,
@@ -184,6 +207,8 @@ pub(super) struct ProcCont {
     /// Remaining iterations of a suspended repeat at loop_tail_at. The body
     /// frame stays immutable and shared instead of being cloned per iteration.
     pub(super) repeat_remaining: Option<u64>,
+    /// Deferred intra-assignment write to perform when this continuation resumes.
+    pub(super) pending_intra: Option<Box<PendingIntraWrite>>,
 }
 
 /// Defense in depth for the chain length: the derived drop for a linked list
@@ -211,6 +236,7 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
         }
     }
 
@@ -222,6 +248,7 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
         }
     }
 
@@ -236,7 +263,30 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
         }
+    }
+
+    /// A standalone continuation carrying only a deferred intra-assignment
+    /// write (used for nonblocking intra-assignment event controls).
+    pub(super) fn from_pending_intra(intra: PendingIntraWrite) -> Self {
+        let mut cont = Self::empty();
+        cont.pending_intra = Some(Box::new(intra));
+        cont
+    }
+
+    /// Attach a deferred intra-assignment write ahead of resuming at
+    /// `resume_at` of this frame (or `next` when at the end of the frame).
+    pub(super) fn with_pending_intra(&self, resume_at: usize, intra: PendingIntraWrite) -> Self {
+        let mut base = if resume_at < self.stmts.len() {
+            self.resume_at(resume_at)
+        } else if let Some(next) = &self.next {
+            (**next).clone()
+        } else {
+            Self::empty()
+        };
+        base.pending_intra = Some(Box::new(intra));
+        base
     }
 
     /// Resume at `idx` of THIS frame, keeping the rest of the chain. This is the
@@ -250,6 +300,7 @@ impl ProcCont {
             next: self.next.clone(),
             loop_tail_at: self.loop_tail_at,
             repeat_remaining: self.repeat_remaining,
+            pending_intra: None,
         }
     }
 
@@ -277,6 +328,7 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
         }
     }
 
@@ -304,6 +356,7 @@ impl ProcCont {
                 next: None,
                 loop_tail_at: None,
                 repeat_remaining: None,
+                pending_intra: None,
             };
         }
         self.pushed(vec![body.clone()], resume_at)
@@ -337,6 +390,7 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
         }
     }
 
@@ -360,7 +414,7 @@ impl ProcCont {
 
     /// Nothing left here or behind.
     pub(super) fn is_exhausted(&self) -> bool {
-        self.start >= self.stmts.len() && self.next.is_none()
+        self.start >= self.stmts.len() && self.next.is_none() && self.pending_intra.is_none()
     }
 
     /// Statements still owed across the whole chain. Walks the chain — keep it

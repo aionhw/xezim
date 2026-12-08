@@ -6,6 +6,9 @@ use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
     pub(super) fn is_pid_suspended(&self, pid: usize) -> bool {
+        if is_intra_nba_pid(pid) {
+            return false;
+        }
         // §9.7: a process explicitly suspended via `process::suspend()` is
         // suspended (and has been removed from all scheduling queues).
         if self.suspended_pids.contains(&pid) {
@@ -643,6 +646,9 @@ impl Simulator {
     }
 
     pub(super) fn child_finished(&mut self, child_pid: usize) {
+        if is_intra_nba_pid(child_pid) {
+            return;
+        }
         self.release_fork_process_metadata(child_pid);
         self.release_resume_markers(child_pid);
         self.finished_pids.insert(child_pid);

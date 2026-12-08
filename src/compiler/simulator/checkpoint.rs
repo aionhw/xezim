@@ -121,6 +121,7 @@ struct Frame {
     start: usize,
     loop_tail_at: Option<usize>,
     repeat_remaining: Option<u64>,
+    pending_intra: Option<Box<PendingIntraWrite>>,
 }
 
 /// Number `stmts` in the session: written in full the first time.
@@ -231,6 +232,7 @@ pub(super) fn serialize_cont<S: Serializer>(
             start: c.start,
             loop_tail_at: c.loop_tail_at,
             repeat_remaining: c.repeat_remaining,
+            pending_intra: c.pending_intra.clone(),
         })?;
     }
     seq.end()
@@ -252,11 +254,23 @@ impl<'de> Deserialize<'de> for ProcCont {
                 StmtsRef::New(list, old) => {
                     let new = map_addresses(&list, &old);
                     lists.push((Some(list), None));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, new));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        new,
+                    ));
                 }
                 StmtsRef::Seen(n) => {
                     lists.push((None, Some(n)));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, Vec::new()));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        Vec::new(),
+                    ));
                 }
             }
         }
@@ -265,7 +279,7 @@ impl<'de> Deserialize<'de> for ProcCont {
             let list = match (list, seen) {
                 (Some(mut list), _) => {
                     rewrite_markers(&mut list);
-                    let addrs = std::mem::take(&mut part.3);
+                    let addrs = std::mem::take(&mut part.4);
                     with(|s| s.restored.push((list.clone(), addrs)));
                     list
                 }
@@ -285,6 +299,7 @@ impl<'de> Deserialize<'de> for ProcCont {
                 next: chain.map(Arc::new),
                 loop_tail_at: part.1,
                 repeat_remaining: part.2,
+                pending_intra: part.3,
             });
         }
         chain.ok_or_else(|| D::Error::custom("empty continuation"))
@@ -1535,6 +1550,7 @@ checkpoint_state!(
     inst_key_scratch,
     inst_templates,
     instance_event_waiters,
+    intra_cond_next,
     intra_saved,
     intra_saved_next,
     is_static_method_memo,
@@ -1831,6 +1847,7 @@ checkpoint_state!(
     var_type_args,
     var_typedef_types,
     vc_saved,
+    vc_saved_next,
     pending_vif_return,
     vif_tokens_stored,
     viface_var_aliases,

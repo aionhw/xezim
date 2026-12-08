@@ -535,7 +535,9 @@ impl InstanceEventWaiters {
         for k in Self::keys_of(&w) {
             self.by_key.entry(k.clone()).or_default().insert(seq);
         }
-        self.by_pid.entry(w.pid).or_default().push(seq);
+        if !is_intra_nba_pid(w.pid) {
+            self.by_pid.entry(w.pid).or_default().push(seq);
+        }
         self.entries.insert(seq, w);
     }
 
@@ -560,7 +562,9 @@ impl InstanceEventWaiters {
                 }
             }
         }
-        if let Some(seqs) = self.by_pid.get_mut(&w.pid) {
+        if !is_intra_nba_pid(w.pid)
+            && let Some(seqs) = self.by_pid.get_mut(&w.pid)
+        {
             seqs.retain(|&s| s != seq);
             if seqs.is_empty() {
                 self.by_pid.remove(&w.pid);

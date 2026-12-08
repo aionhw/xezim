@@ -275,6 +275,17 @@ const INTRA_SAVED_MARKER: &str = "$__xz_intra_saved";
 /// per element); `INTRA_RELEASE_MARKER` frees the items after the store.
 const INTRA_KEPT_MARKER: &str = "$__xz_intra_kept";
 const INTRA_RELEASE_MARKER: &str = "$__xz_intra_release";
+/// Sentinel pid for nonblocking intra-assignment event waits (`a <= @(e) b`)
+/// parked without allocating a virtual process pid or growing `finished_pids`.
+/// Condition-waiter slots carve out a sub-range `[INTRA_NBA_PID_MIN, INTRA_NBA_PID)`
+/// so concurrent `a <= @(obj.prop) b` waiters keep distinct gate-map keys.
+const INTRA_NBA_PID: usize = usize::MAX;
+const INTRA_NBA_PID_MIN: usize = usize::MAX - (1 << 30);
+
+#[inline]
+pub(super) fn is_intra_nba_pid(pid: usize) -> bool {
+    pid >= INTRA_NBA_PID_MIN
+}
 /// Internal `$__xz_vc_changed(idx, expr)`: true once `expr` differs from the
 /// value stashed in `Simulator::vc_saved[idx]` when a value-change event
 /// control (`@prop` on a non-event class property) was armed. Never
@@ -3748,9 +3759,13 @@ pub struct Simulator {
     /// (removed) when the delayed assignment fires.
     intra_saved: HashMap<u64, Value>,
     intra_saved_next: u64,
+    /// Sequence counter for condition-waiter keys of virtual-PID-free NBA
+    /// intra-assignment waits (`a <= @(obj.prop) b`).
+    intra_cond_next: u32,
     /// Armed values of value-change waits on class properties (see
     /// `VC_CHANGED_MARKER`); removed when the wait resumes.
     vc_saved: HashMap<u64, (usize, Value)>,
+    vc_saved_next: u64,
     /// LRM §15.5.3: per-named-event last-trigger time. `e.triggered`
     /// returns 1 iff its dense stamp matches the current simulation time
     /// (i.e. the event has been triggered in the same time slot as the

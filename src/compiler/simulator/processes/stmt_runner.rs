@@ -198,6 +198,16 @@ impl Simulator {
             stmts.len(),
             self.time
         );
+        if !self.finished
+            && !self.killed_pids.contains(&pid)
+            && let Some(intra) = pc.pending_intra.as_deref()
+        {
+            if intra.remaining_events > 1 && intra.rearm_event.is_some() {
+                self.rearm_pending_intra_waiter(pid, pc);
+                return;
+            }
+            self.exec_pending_intra_write(intra);
+        }
         let mut i = 0;
         while i < stmts.len() && !self.finished && !self.killed_pids.contains(&pid) {
             // `resolve_hier_name` installs the parent scope as the resolution
@@ -1281,117 +1291,68 @@ impl Simulator {
             }
 
             // IEEE 1800-2017 §9.4.5 intra-assignment EVENT control
-            // `lhs = [repeat(n)] @(edge sig) rhs` (canonicalized to
-            // `$__xz_intra_ev(n, edge, sig, rhs)`): evaluate the RHS NOW,
-            // then wait the event n times, then assign the saved value.
-            // Expand into n chained event controls + the saved assign so the
-            // existing top-level TimingControl::Event park machinery does
-            // the waiting.
-            if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind {
-                if let ExprKind::SystemCall { name, args } = &rvalue.kind {
-                    // §9.4.5: multi-term `or` / `iff` event markers.
-                    if let Some((n, event_terms, rhs)) = self.intra_event_list(rvalue) {
-                        let (saved, release) = self.capture_intra_rhs(lvalue, rhs, rvalue.span);
-                        let assign = Statement::new(
-                            StatementKind::BlockingAssign {
-                                lvalue: lvalue.clone(),
-                                rvalue: saved,
-                            },
-                            stmt.span,
-                        );
-                        let mut cont: Vec<Statement> = Vec::new();
-                        for _ in 0..n {
-                            cont.push(Statement::new(
-                                StatementKind::TimingControl {
-                                    control: TimingControl::Event(
-                                        EventControl::EventExpr(event_terms.clone()),
-                                    ),
-                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
-                                },
-                                stmt.span,
-                            ));
+            // `lhs = [repeat(n)] @(edge sig) rhs`: evaluate the RHS NOW into
+            // `PendingIntraWrite`, then wait the event n times directly via
+            // `EventWaiter::remaining_events` (or `rearm_event` for non-signal
+            // waiters) with zero AST synthesis.
+            if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind
+                && matches!(&rvalue.kind, ExprKind::SystemCall { .. })
+                && let Some((n, event, rhs)) = self.intra_event_parts(rvalue, stmt.span)
+            {
+                let rhs_is_string = self.operand_has_string_type(rhs);
+                let captured = self.capture_pending_intra_rhs(lvalue, rhs, rvalue.span);
+                let intra = PendingIntraWrite {
+                    target: lvalue.clone(),
+                    rhs: captured,
+                    is_nba: false,
+                    rhs_is_string,
+                    remaining_events: n.max(1),
+                    rearm_event: None,
+                    span: stmt.span,
+                };
+                if n == 0 {
+                    self.exec_pending_intra_write(&intra);
+                    i += 1;
+                    continue;
+                }
+                let cont = pc.with_pending_intra(pc.start + i + 1, intra);
+                let null_body = Statement::new(StatementKind::Null, stmt.span);
+                match self.park_event_control_cont(pid, &event, n, &null_body, stmt.span, cont) {
+                    Ok(()) => return,
+                    Err(unparked) => {
+                        if let Some(done) = unparked.pending_intra.as_deref() {
+                            self.exec_pending_intra_write(done);
                         }
-                        cont.push(assign);
-                        cont.extend(release);
-                        self.run_process_stmts(pid, &pc.pushed(cont, pc.start + i + 1));
-                        return;
-                    }
-                    if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                        // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as
-                        // if there is no repeat construct (signed i64, never
-                        // zero-extending negative 32-bit values to ~4.29B).
-                        let nv = self.eval_expr(&args[0]);
-                        let n_val = if nv.has_xz() {
-                            0
-                        } else {
-                            nv.to_i64().unwrap_or(0)
-                        };
-                        let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
-                        let (saved, release) =
-                            self.capture_intra_rhs(lvalue, &args[3], rvalue.span);
-                        let assign = Statement::new(
-                            StatementKind::BlockingAssign {
-                                lvalue: lvalue.clone(),
-                                rvalue: saved,
-                            },
-                            stmt.span,
-                        );
-                        let mut cont: Vec<Statement> = Vec::new();
-                        // §9.4.5: a zero/negative repeat count degenerates to
-                        // an immediate assignment (no event wait).
-                        let edge = match edge_code {
-                            1 => Some(Edge::Posedge),
-                            2 => Some(Edge::Negedge),
-                            _ => None,
-                        };
-                        for _ in 0..n_val.max(0) {
-                            cont.push(Statement::new(
-                                StatementKind::TimingControl {
-                                    control: TimingControl::Event(EventControl::EventExpr(vec![
-                                        EventExpr {
-                                            edge,
-                                            expr: args[2].clone(),
-                                            iff: None,
-                                            span: stmt.span,
-                                        },
-                                    ])),
-                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
-                                },
-                                stmt.span,
-                            ));
-                        }
-                        cont.push(assign);
-                        cont.extend(release);
-                        // Chain the caller's tail instead of copying it onto the end of
-                        // the spliced body (ProcCont::pushed).
-                        self.run_process_stmts(pid, &pc.pushed(cont, pc.start + i + 1));
-                        return;
+                        i += 1;
+                        continue;
                     }
                 }
             }
 
             // IEEE 1800-2017 §9.4.5 intra-assignment delay `lhs = #d rhs`:
-            // the RHS is evaluated NOW, the process suspends d time units,
-            // then the pre-computed value is assigned — i.e. behave like
-            // `#d;` followed by `lhs = <saved value>;`.
-            if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind {
-                if let Some((d_expr, rhs)) = Self::intra_delay_marker(rvalue) {
-                    let (saved, release) = self.capture_intra_rhs(lvalue, rhs, rvalue.span);
-                    let delay = self.eval_delay_ticks(d_expr);
-                    let mut cont = vec![Statement::new(
-                        StatementKind::BlockingAssign {
-                            lvalue: lvalue.clone(),
-                            rvalue: saved,
-                        },
-                        stmt.span,
-                    )];
-                    cont.extend(release);
-                    // Chain the caller's tail rather than copying it (ProcCont::pushed).
-                    let cont = pc.pushed(cont, pc.start + i + 1);
-                    self.delay_pids.insert(pid, delay > 0);
-                    self.event_queue.schedule(self.time + delay, pid, cont);
-                    return;
-                }
+            // evaluate the RHS NOW into `PendingIntraWrite`, suspend d time
+            // units, then perform the write directly without AST synthesis.
+            if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind
+                && let Some((d_expr, rhs)) = Self::intra_delay_marker(rvalue)
+            {
+                let rhs_is_string = self.operand_has_string_type(rhs);
+                let captured = self.capture_pending_intra_rhs(lvalue, rhs, rvalue.span);
+                let delay = self.eval_delay_ticks(d_expr);
+                let cont = pc.with_pending_intra(
+                    pc.start + i + 1,
+                    PendingIntraWrite {
+                        target: lvalue.clone(),
+                        rhs: captured,
+                        is_nba: false,
+                        rhs_is_string,
+                        remaining_events: 1,
+                        rearm_event: None,
+                        span: stmt.span,
+                    },
+                );
+                self.delay_pids.insert(pid, delay > 0);
+                self.event_queue.schedule(self.time + delay, pid, cont);
+                return;
             }
 
             // Check for timing control — delay or event
@@ -1583,325 +1544,8 @@ impl Simulator {
                         return;
                     }
                     TimingControl::Event(event) => {
-                        // §9.4.2 / §15.5: an OR of class events parks on
-                        // their identities, not signal sensitivities (class
-                        // events have no signal-table slot). One waiter owns
-                        // the whole group and is removed after its first wake.
-                        if let EventControl::EventExpr(terms) = event
-                            && terms.len() > 1
-                            && terms.iter().all(|t| {
-                                t.edge.is_none()
-                                    && t.iff.is_none()
-                                    && Self::class_scope_chain(&t.expr).is_some()
-                            })
-                        {
-                            let keys: Option<Vec<_>> = terms
-                                .iter()
-                                .map(|term| {
-                                    self.expr_instance_event_field_general(&term.expr)
-                                        .or_else(|| {
-                                            Self::plain_ident_name(&term.expr)
-                                                .and_then(|n| self.resolve_this_event_field(&n))
-                                        })
-                                        .or_else(|| self.static_class_event_key(&term.expr))
-                                })
-                                .collect();
-                            if let Some(keys) = keys {
-                                let continuation = self.pushed_body_cached(pc, body, pc.start + i + 1);
-                                self.instance_event_waiters.push(InstanceEventWaiter {
-                                    key: InstanceEventKeys::Any(keys),
-                                    pid,
-                                    continuation,
-                                });
-                                return;
-                            }
-                        }
-                        // §14.11 `##0`: SYNCHRONIZE to the default clocking
-                        // event — a no-op when the process is already
-                        // executing in the time slot of that event (its edge
-                        // fired at the current time); otherwise park exactly
-                        // like `@(__xz_default_clocking)`.
-                        if let EventControl::Identifier(id) = event {
-                            if id.name == "__xz_default_clocking0"
-                                && self
-                                    .default_clocking_cb
-                                    .as_ref()
-                                    .and_then(|cb| self.clocking_last_edge.get(cb))
-                                    == Some(&self.time)
-                            {
-                                // The loop increments `i` at its bottom; a bare
-                                // `continue` would re-execute this statement
-                                // forever.
-                                self.exec_statement(body);
-                                i += 1;
-                                continue;
-                            }
-                        }
-                        // Suspend process until the event fires
-                        // Class-field named event (`@m_event` inside a method
-                        // on `this`): park on the per-instance event identity.
-                        // A class `event` field has no backing signal, so
-                        // without this it fell through to the delta-yield
-                        // (NBA) branch below and `@m_event` returned
-                        // immediately — breaking class event / heartbeat
-                        // synchronization (a `start()`ed heartbeat died at t=0
-                        // after one spurious check). Module-scope named events
-                        // are backed by real signals and take the event_waiters
-                        // path further below. Inside a class method the
-                        // elaborator rewrites `@field` to a `HierIdentifier`,
-                        // so accept both shapes.
-                        // §15.5: `@(h.evs[i])` — an element of a class event
-                        // array, keyed per element.
-                        let elem_expr = match event {
-                            EventControl::HierIdentifier(e) => Some(e),
-                            EventControl::EventExpr(t) if t.len() == 1 && t[0].edge.is_none() => {
-                                Some(&t[0].expr)
-                            }
-                            _ => None,
-                        };
-                        if let Some(e) = elem_expr
-                            && let Some(key) = self.expr_instance_event_elem(e)
-                        {
-                            self.park_instance_event_key_wait(pid, key, pc, body, pc.start + i + 1);
+                        if self.park_event_control_stmt(pid, event, pc, body, pc.start + i + 1, stmt) {
                             return;
-                        }
-                        if let Some(fname) = self.event_control_field_name(event)
-                            && self.local_event_handle(&fname).is_none()
-                            && (self.ref_binding_stack.is_empty()
-                                || self.ref_bound_event_key(&fname).is_none())
-                        {
-                            if let Some(key) = self.resolve_this_event_field(&fname) {
-                                self.park_instance_event_key_wait(
-                                    pid,
-                                    key,
-                                    pc,
-                                    body,
-                                    pc.start + i + 1,
-                                );
-                                return;
-                            }
-                        }
-                        // `@(h.ce)`: a class-property event reached through a
-                        // handle from OUTSIDE the class. `resolve_this_event_field`
-                        // above only covers a bare field on `this`; the general
-                        // resolver adds receivers with runtime selects
-                        // (`@(m_events[obj].all_dropped)` — the UVM objection
-                        // wait, #109) and chained handles.
-                        if let Some(expr) = Self::event_control_single_expr(event) {
-                            if let Some(key) = self.expr_instance_prop_field_general(&expr) {
-                                // §9.4.2: a selected or nested ordinary
-                                // property waits for a value change, too.
-                                if !self.class_prop_is_event(key.0, &key.1) {
-                                    let cond = self.value_change_cond(expr);
-                                    let wait = Self::vc_wait_stmt(cond.clone(), body, stmt.span);
-                                    let cont = pc.pushed(vec![wait], pc.start + i + 1);
-                                    self.park_condition_waiter(pid, cont, &cond);
-                                    return;
-                                }
-                                self.park_instance_event_key_wait(
-                                    pid,
-                                    key,
-                                    pc,
-                                    body,
-                                    pc.start + i + 1,
-                                );
-                                return;
-                            }
-                        }
-                        // §9.4.2.3 (#1717): `@(h.cev iff guard)` on a class
-                        // event property. Re-arm in the same delta when the
-                        // event fires while `guard` is false.
-                        if let EventControl::EventExpr(terms) = event
-                            && terms.len() == 1
-                            && terms[0].edge.is_none()
-                            && let Some(guard) = &terms[0].iff
-                        {
-                            let mut inner = &terms[0].expr;
-                            while let ExprKind::Paren(p) = &inner.kind {
-                                inner = p;
-                            }
-                            let key = self
-                                .expr_instance_prop_field_general(inner)
-                                .filter(|k| self.class_prop_is_event(k.0, &k.1))
-                                .or_else(|| match &inner.kind {
-                                    ExprKind::Ident(h)
-                                        if h.path.len() == 1 && h.path[0].selects.is_empty() =>
-                                    {
-                                        self.resolve_this_event_field(&h.path[0].name.name)
-                                    }
-                                    _ => None,
-                                });
-                            if let Some(key) = key {
-                                let gated = Statement::new(
-                                    StatementKind::If {
-                                        unique_priority: None,
-                                        condition: guard.clone(),
-                                        then_stmt: body.clone(),
-                                        else_stmt: Some(Box::new(stmt.clone())),
-                                    },
-                                    stmt.span,
-                                );
-                                self.park_instance_event_key_wait(
-                                    pid,
-                                    key,
-                                    pc,
-                                    &gated,
-                                    pc.start + i + 1,
-                                );
-                                return;
-                            }
-                        }
-                        // §15.5: `@ev` / `@(C::ev)` on a STATIC class event.
-                        let static_ev = if self.class_member_names().static_or_param.is_empty() {
-                            None
-                        } else {
-                            match event {
-                                EventControl::Identifier(id) => self
-                                    .class_context_stack
-                                    .last()
-                                    .cloned()
-                                    .flatten()
-                                    .filter(|_| self.resolve_this_event_field(&id.name).is_none())
-                                    .and_then(|c| self.static_class_event_key_named(&c, &id.name)),
-                                _ => {
-                                    // Only a name some class declares static
-                                    // can be one; look before copying the term.
-                                    let leaf = match event {
-                                        EventControl::HierIdentifier(e) => Some(e),
-                                        EventControl::EventExpr(t)
-                                            if t.len() == 1 && t[0].edge.is_none() =>
-                                        {
-                                            Some(&t[0].expr)
-                                        }
-                                        _ => None,
-                                    }
-                                    .and_then(|e| {
-                                        match &e.kind {
-                                            ExprKind::Ident(h) => {
-                                                h.path.last().map(|s| s.name.name.as_str())
-                                            }
-                                            ExprKind::MemberAccess { member, .. } => {
-                                                Some(member.name.as_str())
-                                            }
-                                            _ => None,
-                                        }
-                                    });
-                                    if leaf.is_some_and(|n| {
-                                        self.class_member_names().static_or_param.contains(n)
-                                    }) {
-                                        Self::event_control_single_expr(event)
-                                            .and_then(|e| self.static_class_event_key(&e))
-                                    } else {
-                                        None
-                                    }
-                                }
-                            }
-                        };
-                        if let Some(key) = static_ev {
-                            self.park_instance_event_key_wait(pid, key, pc, body, pc.start + i + 1);
-                            return;
-                        }
-                        // `@prop` / `@(h.prop)` on a NON-event class property:
-                        // a value-change wait, resumed by an ordinary write
-                        // of the property (never by `->`).
-                        // `@(vif)` / `@(vifs[i])`: a change of the instance a
-                        // virtual-interface variable refers to.
-                        if let Some(cond) = self.vif_value_change_cond(event) {
-                            let wait = Self::vc_wait_stmt(cond.clone(), body, stmt.span);
-                            let cont = pc.pushed(vec![wait], pc.start + i + 1);
-                            self.park_condition_waiter(pid, cont, &cond);
-                            return;
-                        }
-                        if let Some(cond) = self.class_prop_value_change_cond(event) {
-                            let wait = Self::vc_wait_stmt(cond.clone(), body, stmt.span);
-                            let cont = pc.pushed(vec![wait], pc.start + i + 1);
-                            self.park_condition_waiter(pid, cont, &cond);
-                            return;
-                        }
-                        // `@(posedge prop)` / `@(negedge prop)` on a non-signal
-                        // operand (class property or procedural local): an
-                        // edge-sensitive value change, not a signal edge.
-                        if let Some(cond) = self.class_prop_edge_cond(event) {
-                            let wait = Self::vc_wait_stmt(cond.clone(), body, stmt.span);
-                            let cont = pc.pushed(vec![wait], pc.start + i + 1);
-                            self.park_condition_waiter(pid, cont, &cond);
-                            return;
-                        }
-                        // §15.5 a DECLARED named event — including an array
-                        // element (`@ev[1]`) and one reached through an alias
-                        // (`e1 = e2; @e1`). Both need the resolved key rather
-                        // than the raw text: `event_to_sens` walks PAST an
-                        // Index to the base ident, so `@ev[1]` armed on the
-                        // array name `ev` (not a 1-bit signal) and fell into
-                        // the delta-yield below, waking instantly at t=0. And
-                        // an aliased waiter armed on its own name, so it never
-                        // saw `-> e2` — only the TRIGGER side canonicalized
-                        // (§15.5.4). Resolving here fixes both, and keeps the
-                        // delta-yield fallback for genuine non-event locals.
-                        if let Some(canon) = self.event_control_event_key(event) {
-                            if self.park_canon_event_wait(pid, canon, pc, body, pc.start + i + 1) {
-                                return;
-                            }
-                        }
-                        let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);
-                        let sens = if is_star {
-                            self.star_sens_from_body(body)
-                        } else {
-                            self.event_to_sens(event)
-                        };
-                        let is_clk_ev = self.is_clocking_event(event);
-                        // `@(*)` over a body that reads NOTHING can never
-                        // trigger again — park the process instead of looping.
-                        if is_star && sens.is_empty() {
-                            return;
-                        }
-                        if !sens.is_empty() {
-                            // Chain the caller's tail rather than copying it (ProcCont::pushed_body).
-                            let cont = self.pushed_body_cached(pc, body, pc.start + i + 1);
-                            // Late-bind virtual-interface / handle-chained
-                            // names to their concrete instance signals before
-                            // deciding whether anything real is waited on.
-                            let mut sens = sens;
-                            for se in sens.iter_mut() {
-                                if !self.signal_name_to_id.contains_key(se.signal_name.as_str()) {
-                                    if let Some(resolved) =
-                                        self.resolve_sens_name_via_handles(&se.signal_name)
-                                    {
-                                        se.signal_name = resolved;
-                                    }
-                                }
-                            }
-                            let has_real = sens.iter().any(|s| self.sens_term_resolves(s));
-                            if has_real && is_clk_ev && self.clocking_event_due_now(event) {
-                                if sens.iter().any(|s| s.iff.is_some()) {
-                                    // §14.13: judge the `iff` after sampling.
-                                    let w = self.make_event_waiter_kind(pid, sens, cont, true);
-                                    self.park_clocking_guard(w);
-                                } else {
-                                    self.deferred_clocking_conts.push((pid, cont));
-                                }
-                            } else if has_real {
-                                let w = self.make_event_waiter_kind(pid, sens, cont, is_clk_ev);
-                                self.park_event_waiter(w);
-                            } else {
-                                // `@(x)` where x is not a real signal — a
-                                // procedural local that was NBA-assigned then
-                                // waited on (uvm_wait_for_nba_region:
-                                // `nba <= next_nba; @(nba)`). Its event_waiter
-                                // would resolve to no signal_id and park forever;
-                                // park in nba_region_waiters so it resumes only
-                                // after the active + inactive (#0) deltas have
-                                // settled and the NBA region has committed.
-                                self.nba_region_waiters.push((pid, cont));
-                            }
-                            return;
-                        }
-                        // Star/empty sensitivity — just execute body
-                        if !is_star && env_set_cached!("XEZIM_TRACE_SPIN") {
-                            eprintln!(
-                                "[EMPTYSENS] pid={} t={} event={:?} span={:?}",
-                                pid, self.time, event, stmt.span
-                            );
                         }
                     }
                 }
@@ -3000,80 +2644,521 @@ impl Simulator {
         }
     }
 
-    fn park_canon_event_wait(
+    fn set_pending_intra_rearm(
+        cont: &mut ProcCont,
+        count: u64,
+        event: &crate::ast::stmt::EventControl,
+    ) {
+        if count > 1
+            && let Some(intra) = cont.pending_intra.as_deref_mut()
+        {
+            intra.remaining_events = count;
+            intra.rearm_event = Some(Box::new(event.clone()));
+        }
+    }
+
+    fn park_event_control_stmt(
         &mut self,
         pid: usize,
-        canon: String,
+        event: &crate::ast::stmt::EventControl,
         pc: &ProcCont,
         body: &Statement,
         next: usize,
+        stmt: &Statement,
     ) -> bool {
+        matches!(
+            self.park_event_control_impl(
+                pid,
+                event,
+                1,
+                body,
+                stmt.span,
+                EventControlTarget::Stmt {
+                    pc,
+                    body,
+                    next,
+                    stmt,
+                },
+            ),
+            Ok(())
+        )
+    }
+
+    /// Park a `ProcCont` (carrying a `PendingIntraWrite`) on `event` for
+    /// `count >= 1` occurrences. Returns `Ok(())` when parked or `Err(cont)`
+    /// when `event` has no waiting sensitivity and can execute immediately.
+    pub(in crate::compiler::simulator) fn park_event_control_cont(
+        &mut self,
+        pid: usize,
+        event: &crate::ast::stmt::EventControl,
+        count: u64,
+        body: &Statement,
+        span: crate::ast::Span,
+        cont: ProcCont,
+    ) -> Result<(), ProcCont> {
+        self.park_event_control_impl(pid, event, count, body, span, EventControlTarget::Direct(cont))
+    }
+
+    fn park_event_control_impl(
+        &mut self,
+        pid: usize,
+        event: &crate::ast::stmt::EventControl,
+        count: u64,
+        body: &Statement,
+        span: crate::ast::Span,
+        target: EventControlTarget<'_>,
+    ) -> Result<(), ProcCont> {
+        let count = count.max(1);
+        let materialize = |sim: &mut Self, target: EventControlTarget<'_>| match target {
+            EventControlTarget::Stmt { pc, body, next, .. } => {
+                sim.pushed_body_cached(pc, body, next)
+            }
+            EventControlTarget::Direct(cont) => cont,
+        };
+        let reject = |target: EventControlTarget<'_>| match target {
+            EventControlTarget::Stmt { .. } => Err(ProcCont::empty()),
+            EventControlTarget::Direct(cont) => Err(cont),
+        };
+        let wrap_wait = |target: EventControlTarget<'_>,
+                         wait: Statement,
+                         count: u64,
+                         event: &crate::ast::stmt::EventControl| {
+            match target {
+                EventControlTarget::Stmt { pc, next, .. } => pc.pushed(vec![wait], next),
+                EventControlTarget::Direct(mut cont) => {
+                    Self::set_pending_intra_rearm(&mut cont, count, event);
+                    let mut wrapped = ProcCont::from_vec(vec![wait]);
+                    wrapped.next = Some(Arc::new(cont));
+                    wrapped
+                }
+            }
+        };
+
+        // §9.4.2 / §15.5: an OR of class events parks on their identities.
+        if let EventControl::EventExpr(terms) = event
+            && terms.len() > 1
+            && terms.iter().all(|t| {
+                t.edge.is_none()
+                    && t.iff.is_none()
+                    && Self::class_scope_chain(&t.expr).is_some()
+            })
+        {
+            let keys: Option<Vec<_>> = terms
+                .iter()
+                .map(|term| {
+                    self.expr_instance_event_field_general(&term.expr)
+                        .or_else(|| {
+                            Self::plain_ident_name(&term.expr)
+                                .and_then(|n| self.resolve_this_event_field(&n))
+                        })
+                        .or_else(|| self.static_class_event_key(&term.expr))
+                })
+                .collect();
+            if let Some(keys) = keys {
+                let mut continuation = materialize(self, target);
+                Self::set_pending_intra_rearm(&mut continuation, count, event);
+                self.instance_event_waiters.push(InstanceEventWaiter {
+                    key: InstanceEventKeys::Any(keys),
+                    pid,
+                    continuation,
+                });
+                return Ok(());
+            }
+        }
+        // §14.11 `##0`: SYNCHRONIZE to default clocking event when already due.
+        if let EventControl::Identifier(id) = event {
+            if id.name == "__xz_default_clocking0"
+                && self
+                    .default_clocking_cb
+                    .as_ref()
+                    .and_then(|cb| self.clocking_last_edge.get(cb))
+                    == Some(&self.time)
+            {
+                return reject(target);
+            }
+        }
+        // §15.5: `@(h.evs[i])` — an element of a class event array.
+        let elem_expr = match event {
+            EventControl::HierIdentifier(e) => Some(e),
+            EventControl::EventExpr(t) if t.len() == 1 && t[0].edge.is_none() => Some(&t[0].expr),
+            _ => None,
+        };
+        if let Some(e) = elem_expr
+            && let Some(key) = self.expr_instance_event_elem(e)
+        {
+            let mut cont = materialize(self, target);
+            Self::set_pending_intra_rearm(&mut cont, count, event);
+            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+            return Ok(());
+        }
+        if let Some(fname) = self.event_control_field_name(event)
+            && self.local_event_handle(&fname).is_none()
+            && (self.ref_binding_stack.is_empty() || self.ref_bound_event_key(&fname).is_none())
+        {
+            if let Some(key) = self.resolve_this_event_field(&fname) {
+                let mut cont = materialize(self, target);
+                Self::set_pending_intra_rearm(&mut cont, count, event);
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                return Ok(());
+            }
+        }
+        // `@(h.ce)` / `@(m_events[obj].all_dropped)` or ordinary property VC wait.
+        if let Some(expr) = Self::event_control_single_expr(event) {
+            if let Some(key) = self.expr_instance_prop_field_general(&expr) {
+                if !self.class_prop_is_event(key.0, &key.1) {
+                    let cond = self.value_change_cond(expr);
+                    let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+                    let cont = wrap_wait(target, wait, count, event);
+                    let wpid = if is_intra_nba_pid(pid) {
+                        self.alloc_intra_cond_pid()
+                    } else {
+                        pid
+                    };
+                    self.park_condition_waiter(wpid, cont, &cond);
+                    return Ok(());
+                }
+                let mut cont = materialize(self, target);
+                Self::set_pending_intra_rearm(&mut cont, count, event);
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                return Ok(());
+            }
+        }
+        // §9.4.2.3 (#1717): `@(h.cev iff guard)` on a class event property.
+        if let EventControl::EventExpr(terms) = event
+            && terms.len() == 1
+            && terms[0].edge.is_none()
+            && let Some(guard) = &terms[0].iff
+        {
+            let mut inner = &terms[0].expr;
+            while let ExprKind::Paren(p) = &inner.kind {
+                inner = p;
+            }
+            let key = self
+                .expr_instance_prop_field_general(inner)
+                .filter(|k| self.class_prop_is_event(k.0, &k.1))
+                .or_else(|| match &inner.kind {
+                    ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                    {
+                        self.resolve_this_event_field(&h.path[0].name.name)
+                    }
+                    _ => None,
+                });
+            if let Some(key) = key {
+                let cont = match target {
+                    EventControlTarget::Stmt {
+                        pc,
+                        body,
+                        next,
+                        stmt,
+                    } => {
+                        let gated = Statement::new(
+                            StatementKind::If {
+                                unique_priority: None,
+                                condition: guard.clone(),
+                                then_stmt: Box::new(body.clone()),
+                                else_stmt: Some(Box::new(stmt.clone())),
+                            },
+                            span,
+                        );
+                        pc.pushed(vec![gated], next)
+                    }
+                    EventControlTarget::Direct(mut cont) => {
+                        Self::set_pending_intra_rearm(&mut cont, count, event);
+                        let else_ev = Statement::new(
+                            StatementKind::TimingControl {
+                                control: TimingControl::Event(event.clone()),
+                                stmt: Box::new(body.clone()),
+                            },
+                            span,
+                        );
+                        let gated = Statement::new(
+                            StatementKind::If {
+                                unique_priority: None,
+                                condition: guard.clone(),
+                                then_stmt: Box::new(body.clone()),
+                                else_stmt: Some(Box::new(else_ev)),
+                            },
+                            span,
+                        );
+                        let mut wrapped = ProcCont::from_vec(vec![gated]);
+                        wrapped.next = Some(Arc::new(cont));
+                        wrapped
+                    }
+                };
+                self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+                return Ok(());
+            }
+        }
+        // §15.5: `@ev` / `@(C::ev)` on a STATIC class event.
+        let static_ev = if self.class_member_names().static_or_param.is_empty() {
+            None
+        } else {
+            match event {
+                EventControl::Identifier(id) => self
+                    .class_context_stack
+                    .last()
+                    .cloned()
+                    .flatten()
+                    .filter(|_| self.resolve_this_event_field(&id.name).is_none())
+                    .and_then(|c| self.static_class_event_key_named(&c, &id.name)),
+                _ => {
+                    let leaf = match event {
+                        EventControl::HierIdentifier(e) => Some(e),
+                        EventControl::EventExpr(t) if t.len() == 1 && t[0].edge.is_none() => {
+                            Some(&t[0].expr)
+                        }
+                        _ => None,
+                    }
+                    .and_then(|e| match &e.kind {
+                        ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+                        ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                        _ => None,
+                    });
+                    if leaf.is_some_and(|n| {
+                        self.class_member_names().static_or_param.contains(n)
+                    }) {
+                        Self::event_control_single_expr(event)
+                            .and_then(|e| self.static_class_event_key(&e))
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        if let Some(key) = static_ev {
+            let mut cont = materialize(self, target);
+            Self::set_pending_intra_rearm(&mut cont, count, event);
+            self.park_instance_event_key_wait_cont(pid, key, count, Some(event), cont);
+            return Ok(());
+        }
+        // `@(vif)`, `@prop`, `@(posedge prop)` condition waiters.
+        if let Some(cond) = self.vif_value_change_cond(event) {
+            let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+            let cont = wrap_wait(target, wait, count, event);
+            let wpid = if is_intra_nba_pid(pid) {
+                self.alloc_intra_cond_pid()
+            } else {
+                pid
+            };
+            self.park_condition_waiter(wpid, cont, &cond);
+            return Ok(());
+        }
+        if let Some(cond) = self.class_prop_value_change_cond(event) {
+            let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+            let cont = wrap_wait(target, wait, count, event);
+            let wpid = if is_intra_nba_pid(pid) {
+                self.alloc_intra_cond_pid()
+            } else {
+                pid
+            };
+            self.park_condition_waiter(wpid, cont, &cond);
+            return Ok(());
+        }
+        if let Some(cond) = self.class_prop_edge_cond(event) {
+            let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+            let cont = wrap_wait(target, wait, count, event);
+            let wpid = if is_intra_nba_pid(pid) {
+                self.alloc_intra_cond_pid()
+            } else {
+                pid
+            };
+            self.park_condition_waiter(wpid, cont, &cond);
+            return Ok(());
+        }
+        // §15.5 a DECLARED named event.
+        if let Some(canon) = self.event_control_event_key(event) {
+            match target {
+                EventControlTarget::Stmt { pc, body, next, .. } => {
+                    if self.park_canon_event_wait(pid, canon, pc, body, next) {
+                        return Ok(());
+                    }
+                    let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);
+                    let sens = if is_star {
+                        self.star_sens_from_body(body)
+                    } else {
+                        self.event_to_sens(event)
+                    };
+                    let is_clk_ev = self.is_clocking_event(event);
+                    if is_star && sens.is_empty() {
+                        return Ok(());
+                    }
+                    if !sens.is_empty() {
+                        let cont = self.pushed_body_cached(pc, body, next);
+                        return self.park_sens_waiter(pid, event, sens, is_clk_ev, count, cont);
+                    }
+                    if !is_star && env_set_cached!("XEZIM_TRACE_SPIN") {
+                        eprintln!(
+                            "[EMPTYSENS] pid={} t={} event={:?} span={:?}",
+                            pid, self.time, event, span
+                        );
+                    }
+                    return Err(ProcCont::empty());
+                }
+                EventControlTarget::Direct(cont) => {
+                    match self.park_canon_event_wait_cont(pid, canon, count, Some(event), cont) {
+                        Ok(()) => return Ok(()),
+                        Err(cont) => {
+                            let sens = self.event_to_sens(event);
+                            let is_clk_ev = self.is_clocking_event(event);
+                            if !sens.is_empty() {
+                                return self.park_sens_waiter(
+                                    pid,
+                                    event,
+                                    sens,
+                                    is_clk_ev,
+                                    count,
+                                    cont,
+                                );
+                            }
+                            return Err(cont);
+                        }
+                    }
+                }
+            }
+        }
+        let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);
+        let sens = if is_star {
+            self.star_sens_from_body(body)
+        } else {
+            self.event_to_sens(event)
+        };
+        let is_clk_ev = self.is_clocking_event(event);
+        if is_star && sens.is_empty() {
+            return Ok(());
+        }
+        if !sens.is_empty() {
+            let cont = materialize(self, target);
+            return self.park_sens_waiter(pid, event, sens, is_clk_ev, count, cont);
+        }
+        if !is_star && env_set_cached!("XEZIM_TRACE_SPIN") {
+            eprintln!(
+                "[EMPTYSENS] pid={} t={} event={:?} span={:?}",
+                pid, self.time, event, span
+            );
+        }
+        reject(target)
+    }
+
+    fn park_sens_waiter(
+        &mut self,
+        pid: usize,
+        event: &crate::ast::stmt::EventControl,
+        mut sens: Vec<Sensitivity>,
+        is_clk_ev: bool,
+        count: u64,
+        mut cont: ProcCont,
+    ) -> Result<(), ProcCont> {
+        for se in sens.iter_mut() {
+            if !self.signal_name_to_id.contains_key(se.signal_name.as_str())
+                && let Some(resolved) = self.resolve_sens_name_via_handles(&se.signal_name)
+            {
+                se.signal_name = resolved;
+            }
+        }
+        let has_real = sens.iter().any(|s| self.sens_term_resolves(s));
+        if has_real && is_clk_ev && self.clocking_event_due_now(event) {
+            if sens.iter().any(|s| s.iff.is_some()) {
+                let mut w = self.make_event_waiter_kind(pid, sens, cont, true);
+                w.remaining_events = count;
+                self.park_clocking_guard(w);
+            } else {
+                Self::set_pending_intra_rearm(&mut cont, count, event);
+                self.deferred_clocking_conts.push((pid, cont));
+            }
+        } else if has_real {
+            let mut w = self.make_event_waiter_kind(pid, sens, cont, is_clk_ev);
+            w.remaining_events = count;
+            self.park_event_waiter(w);
+        } else {
+            Self::set_pending_intra_rearm(&mut cont, count, event);
+            self.nba_region_waiters.push((pid, cont));
+        }
+        Ok(())
+    }
+
+    fn park_canon_event_wait_cont(
+        &mut self,
+        pid: usize,
+        canon: String,
+        count: u64,
+        event_opt: Option<&crate::ast::stmt::EventControl>,
+        mut cont: ProcCont,
+    ) -> Result<(), ProcCont> {
         if let Some(id) = Self::parse_instance_event_obj_id(&canon) {
             if id != Self::EVENT_OBJ_NULL_ID {
-                let cont = pc.pushed_body(body, next);
+                if let Some(ev) = event_opt {
+                    Self::set_pending_intra_rearm(&mut cont, count, ev);
+                }
                 self.instance_event_waiters.push(InstanceEventWaiter {
                     key: InstanceEventKeys::One((0, canon)),
                     pid,
                     continuation: cont,
                 });
-                return true;
+                return Ok(());
             }
-            return false;
+            return Err(cont);
         }
         if let Some(slot) = Self::parse_instance_event_slot_key(&canon) {
             if self.event_obj_ids.get(&slot) != Some(&Self::EVENT_OBJ_NULL_ID) {
-                let cont = pc.pushed_body(body, next);
+                if let Some(ev) = event_opt {
+                    Self::set_pending_intra_rearm(&mut cont, count, ev);
+                }
                 self.instance_event_waiters.push(InstanceEventWaiter {
                     key: InstanceEventKeys::One(slot),
                     pid,
                     continuation: cont,
                 });
-                return true;
+                return Ok(());
             }
-            return false;
+            return Err(cont);
         }
         if canon.starts_with("\u{3}ev#") {
-            let cont = pc.pushed_body(body, next);
+            if let Some(ev) = event_opt {
+                Self::set_pending_intra_rearm(&mut cont, count, ev);
+            }
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::One((0, canon)),
                 pid,
                 continuation: cont,
             });
-            return true;
+            return Ok(());
         }
         if self.signal_name_to_id.contains_key(canon.as_str()) {
-            let cont = pc.pushed_body(body, next);
             let sens = vec![Sensitivity {
                 signal_name: canon,
                 edge: EdgeKind::AnyEdge,
                 iff: None,
                 value_of: None,
             }];
-            let w = self.make_event_waiter_kind(pid, sens, cont, false);
+            let mut w = self.make_event_waiter_kind(pid, sens, cont, false);
+            w.remaining_events = count;
             self.park_event_waiter(w);
-            return true;
+            return Ok(());
         }
         if (!canon.contains('.') || self.module.events.contains(canon.as_str()))
             && canon != Self::EVENT_NULL_KEY
         {
-            let cont = pc.pushed_body(body, next);
+            if let Some(ev) = event_opt {
+                Self::set_pending_intra_rearm(&mut cont, count, ev);
+            }
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::One(self.unbacked_event_key(&canon)),
                 pid,
                 continuation: cont,
             });
-            return true;
+            return Ok(());
         }
-        false
+        Err(cont)
     }
 
-    fn park_instance_event_key_wait(
+    fn park_instance_event_key_wait_cont(
         &mut self,
         pid: usize,
         key: (usize, String),
-        pc: &ProcCont,
-        body: &Statement,
-        next: usize,
+        count: u64,
+        event_opt: Option<&crate::ast::stmt::EventControl>,
+        mut cont: ProcCont,
     ) {
         if let Some(aliased) = self
             .event_aliases
@@ -3082,16 +3167,44 @@ impl Simulator {
         {
             if aliased == Self::EVENT_NULL_KEY
                 || Self::parse_instance_event_obj_id(&aliased) == Some(Self::EVENT_OBJ_NULL_ID)
-                || self.park_canon_event_wait(pid, aliased, pc, body, next)
             {
                 return;
             }
+            match self.park_canon_event_wait_cont(pid, aliased, count, event_opt, cont) {
+                Ok(()) => return,
+                Err(c) => cont = c,
+            }
         }
-        let cont = pc.pushed_body(body, next);
+        if let Some(ev) = event_opt {
+            Self::set_pending_intra_rearm(&mut cont, count, ev);
+        }
         self.instance_event_waiters.push(InstanceEventWaiter {
             key: InstanceEventKeys::One(key),
             pid,
             continuation: cont,
         });
     }
+
+    fn park_canon_event_wait(
+        &mut self,
+        pid: usize,
+        canon: String,
+        pc: &ProcCont,
+        body: &Statement,
+        next: usize,
+    ) -> bool {
+        let cont = pc.pushed_body(body, next);
+        self.park_canon_event_wait_cont(pid, canon, 1, None, cont)
+            .is_ok()
+    }
+}
+
+enum EventControlTarget<'a> {
+    Stmt {
+        pc: &'a ProcCont,
+        body: &'a Statement,
+        next: usize,
+        stmt: &'a Statement,
+    },
+    Direct(ProcCont),
 }

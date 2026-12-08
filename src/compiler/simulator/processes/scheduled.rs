@@ -230,6 +230,21 @@ impl Simulator {
         pid: usize,
         stmts: &ProcCont,
     ) {
+        if is_intra_nba_pid(pid) && stmts.frame().is_empty() && stmts.next.is_none() {
+            if let Some(intra) = stmts.pending_intra.as_deref() {
+                let saved_hint = self.name_resolve_hint.borrow_mut().take();
+                if intra.remaining_events > 1 && intra.rearm_event.is_some() {
+                    self.rearm_pending_intra_waiter(pid, stmts);
+                } else {
+                    self.exec_pending_intra_write(intra);
+                }
+                Self::recycle_string(
+                    &mut self.hint_string_pool,
+                    self.name_resolve_hint.replace(saved_hint),
+                );
+            }
+            return;
+        }
         // §24.3 / §4.4: a program process woken outside the Reactive region
         // resumes there, after this slot's NBA updates and clocking events.
         if !self.program_pids.is_empty()

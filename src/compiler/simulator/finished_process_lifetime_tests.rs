@@ -374,3 +374,81 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     sim.reset_stall_window();
     assert_eq!(sim.retired_fork_reset_visits, 10301);
 }
+
+#[test]
+fn intra_timing_avoids_intra_saved_and_virtual_pid_bloat() {
+    if rerun_without_diagnostics("intra_timing_avoids_intra_saved_and_virtual_pid_bloat") {
+        return;
+    }
+    let source = r#"
+        `timescale 1ns/1ns
+        module top;
+          logic clk = 0;
+          always #5 clk = ~clk;
+          class Box;
+            event ev;
+            int prop = 0;
+          endclass
+          Box b;
+          int src = 0;
+          int r_delay = 0, r_ev = 0, r_rep = 0;
+          int r_nba_ev = 0, r_nba_rep = 0, r_obj_ev = 0, r_prop_vc = 0, r_rep_zero = 0;
+          initial begin
+            b = new;
+            for (int k = 1; k <= 300; k++) begin
+              src = k * 10;
+              r_delay = #1 src;
+              r_ev = @(posedge clk) src + 1;
+              r_rep = repeat(2) @(posedge clk) src + 2;
+              r_nba_ev <= @(posedge clk) src + 3;
+              r_nba_rep <= repeat(2) @(posedge clk) src + 4;
+              r_obj_ev <= @(b.ev) src + 5;
+              r_prop_vc <= @(b.prop) src + 6;
+              r_rep_zero <= repeat(0) @(posedge clk) src + 7;
+              src = 999999;
+              #1;
+              b.prop = k;
+              -> b.ev;
+              repeat(3) @(posedge clk);
+            end
+            $finish;
+          end
+        endmodule
+    "#;
+    let sim = crate::simulate(source, 50_000).expect("intra-timing fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.finished);
+    assert!(
+        sim.intra_saved.is_empty(),
+        "unexpected intra_saved entries: {}",
+        sim.intra_saved.len()
+    );
+    assert_eq!(
+        sim.intra_saved_next, 0,
+        "scalar/packed intra-timing must not allocate intra_saved slots (saw {})",
+        sim.intra_saved_next
+    );
+    assert!(
+        sim.next_pid < 20,
+        "NBA intra-assignment event waits must not allocate virtual pids (next_pid={})",
+        sim.next_pid
+    );
+    assert!(
+        sim.finished_pids.len() < 20,
+        "NBA intra-assignment event waits must not bloat finished_pids (len={})",
+        sim.finished_pids.len()
+    );
+    let sig = |name: &str| {
+        sim.get_signal(name)
+            .or_else(|| sim.get_signal(&format!("top.{name}")))
+            .and_then(|v| v.to_u64())
+    };
+    assert_eq!(sig("r_delay"), Some(3000));
+    assert_eq!(sig("r_ev"), Some(3001));
+    assert_eq!(sig("r_rep"), Some(3002));
+    assert_eq!(sig("r_nba_ev"), Some(3003));
+    assert_eq!(sig("r_nba_rep"), Some(3004));
+    assert_eq!(sig("r_obj_ev"), Some(3005));
+    assert_eq!(sig("r_prop_vc"), Some(3006));
+    assert_eq!(sig("r_rep_zero"), Some(3007));
+}

@@ -5861,7 +5861,9 @@ impl Simulator {
             semaphore_get_waiters: HashMap::default(),
             intra_saved: HashMap::default(),
             intra_saved_next: 0,
+            intra_cond_next: 0,
             vc_saved: HashMap::default(),
+            vc_saved_next: 0,
             event_triggered_time: EventStampStore::default(),
             event_waiters: Default::default(),
             // The index is told of a write where the dirty-driven edge scan

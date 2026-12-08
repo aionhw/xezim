@@ -1458,8 +1458,8 @@ impl Simulator {
         iff: Option<Expression>,
     ) -> Expression {
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         let num = |v: u64| {
@@ -1499,8 +1499,8 @@ impl Simulator {
             expr
         };
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         Expression::new(
