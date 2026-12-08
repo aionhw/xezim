@@ -135,3 +135,6 @@ mod package_param_array_wave_scope_1213;
 
 #[path = "gates/sdf_escaped_names.rs"]
 mod sdf_escaped_names;
+
+#[path = "gates/sdf_nothing_annotated.rs"]
+mod sdf_nothing_annotated;
