@@ -4174,6 +4174,15 @@ impl Simulator {
                 SvaOutcome::Pass => self.sva_tally(i, span_key, true),
                 SvaOutcome::Fail => self.sva_tally(i, span_key, false),
                 SvaOutcome::Vacuous => {
+                    // #1885 / §16.14.8: a vacuous success is a bare implication
+                    // (or followed/sequence) whose antecedent produced no
+                    // match -- the reference reports it (runs the pass action)
+                    // only when an explicit control enables vacuous pass actions
+                    // ($assertpasson / $assertvacuouson), never by default, even
+                    // though §20.11's literal default is that the enabled vacuous
+                    // pass action runs.
+                    let vac_enabled = self.assert_ctl_on
+                        && self.sva_site_ctl(i).pass_action(true);
                     let stat =
                         self.assertion_stats
                             .entry(span_key)
@@ -4184,8 +4193,7 @@ impl Simulator {
                                 fail_count: 0,
                             });
                     stat.kind = site_kind;
-                    // §20.11: an enabled vacuous pass action runs for assert and assume.
-                    if site_kind != 2 {
+                    if site_kind != 2 && vac_enabled {
                         stat.pass_count += 1;
                         self.fire_sva_action(i, true, true);
                     }
