@@ -657,6 +657,12 @@ impl Simulator {
             Self::encode_event_handle_value(&k)
         } else if self.dt_is_real(&fd.return_type) {
             Value::from_f64(0.0)
+        } else if Self::dt_is_class_handle(&fd.return_type, &self.module) {
+            // §8.4: a class handle starts as `null`, so the return variable of
+            // a class-typed function does too. A path that falls off the end
+            // without assigning it (UVM's `find_wrapper_by_name` does this for
+            // an unknown name) must yield null, not x: `h == null` is then 1.
+            Value::zero(ret_w)
         } else if match &ret_tp {
             Some((_, c)) => self.concrete_type_two_state(c),
             None => super::elaborate::is_type_two_state(&fd.return_type),

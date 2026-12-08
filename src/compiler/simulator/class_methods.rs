@@ -1576,7 +1576,14 @@ impl Simulator {
                     }),
                     signed: super::elaborate::is_type_signed(rt),
                     real: self.dt_is_real(rt),
-                    two_state: super::elaborate::is_type_two_state(rt),
+                    // §8.4: a class handle starts as `null` (zero), so the
+                    // implicit return variable of a handle-typed method does
+                    // too; a path that falls off the end must yield null, not
+                    // x (UVM's `find_wrapper_by_name` does this for an unknown
+                    // name).
+                    two_state: super::elaborate::is_type_two_state(rt)
+                        || class.is_some()
+                        || Self::dt_is_class_handle(rt, &self.module),
                     class,
                     collection: self.fn_returns_collection(rt),
                 })
