@@ -53,11 +53,27 @@ module top(a, b); input a; wire a; output var b; endmodule
 }
 
 #[test]
-fn inferred_nonansi_port_kinds_are_rejected_under_none() {
-    let error = run("`default_nettype none\nmodule top(a); input a; endmodule").unwrap_err();
+fn inferred_nonansi_port_kinds_warn_under_none() {
+    let dir = std::env::temp_dir().join(format!("xezim_nonansi_nettype_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("tb.sv"),
+        "`default_nettype none\nmodule top(a); input a; endmodule\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .current_dir(&dir)
+        .args(["--no-cache", "tb.sv"])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
     assert!(
-        error.contains("port 'a'") && error.contains("default_nettype none"),
-        "{error}"
+        stderr.lines().any(|line| line.contains("warning:")
+            && line.contains("port 'a'")
+            && line.contains("default_nettype none")),
+        "{stderr}"
     );
 }
 
