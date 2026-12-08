@@ -8,9 +8,8 @@
 //! `arrays_nd`). The assignment was dropped and every element of the row read x.
 //! Expected values are from the reference simulator.
 //!
-//! Scope: a ONE-dimensional source. A multi-dimensional source (`dst[1] = src`
-//! with `src [2][2]` into `dst [2][2][2]`) needs the expansion to recurse over
-//! rows and is still dropped; tracked separately on #1865.
+//! A multi-dimensional source (`dst[1] = src` with `src [2][2]` into
+//! `dst [2][2][2]`) is covered in `unpacked_row_nd_array_store.rs`.
 
 use xezim::simulate;
 
