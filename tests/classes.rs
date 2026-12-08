@@ -21,6 +21,8 @@ mod class_struct_percent_p;
 mod class_param_struct_percent_p_shapes;
 #[path = "classes/class_param_struct_property_percent_p.rs"]
 mod class_param_struct_property_percent_p;
+#[path = "classes/shallow_copy_nested_rows.rs"]
+mod shallow_copy_nested_rows;
 #[path = "classes/solve_before_modulo_distribution.rs"]
 mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
