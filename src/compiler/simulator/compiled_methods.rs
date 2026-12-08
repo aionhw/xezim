@@ -440,14 +440,29 @@ impl Simulator {
     /// the struct-member fast path (`p.a` → `ClassMemberRef::struct_cell`).
     /// Only members with a fully static, integral width are admitted: the
     /// width drives the aggregate-cell `resize_for_assign`, so a string,
-    /// real, class-handle, or parameter-sized member (whose width depends on
-    /// an instance's type binding) is excluded — those stay on the AST path.
+    /// real, class-handle, unpacked (array or struct) or parameter-sized
+    /// member (whose width depends on an instance's type binding) is
+    /// excluded — those stay on the AST path.
     pub(super) fn struct_cell_widths(
         &self,
         cname: &str,
     ) -> HashMap<String, (u32, bool)> {
         use crate::ast::types::DataType;
         let mut out = HashMap::default();
+        // §8.25: these facts serve every specialization, and a member typed
+        // or sized by a class parameter has each specialization's width
+        // (`struct { T a; }`, `logic [W-1:0] a`); the AST path lays the
+        // struct out per object.
+        let mut chain = Some(cname);
+        for _ in 0..64 {
+            let Some(cd) = chain.and_then(|c| self.module.classes.get(c)) else {
+                break;
+            };
+            if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                return out;
+            }
+            chain = cd.extends.as_deref();
+        }
         let mut cur = Some(cname.to_string());
         let mut guard = 0;
         while let Some(cn) = cur
@@ -481,13 +496,22 @@ impl Simulator {
                         if out.contains_key(&key) {
                             continue;
                         }
-                        // Integral only: width > 0 and not string/real.
+                        // An integral scalar only (§7.2): a member with
+                        // unpacked dimensions, its own or a typedef's, or of
+                        // an unpacked struct, class, string or real type is
+                        // not one cell.
+                        if !d.dimensions.is_empty()
+                            || self.type_is_unpacked_collection(&m.data_type)
+                            || !Self::integral_dt(self.resolve_dt_ref(&m.data_type))
+                        {
+                            continue;
+                        }
                         let w = super::elaborate::resolve_type_width(
                             &m.data_type,
                             Some(&self.module.parameters),
                             Some(&self.module.typedefs),
                         );
-                        if w > 0 && !Self::member_is_string_or_real(&m.data_type) {
+                        if w > 0 {
                             let signed = super::elaborate::is_type_signed_resolved(
                                 &m.data_type,
                                 &self.module.typedef_types,
@@ -500,20 +524,6 @@ impl Simulator {
             cur = cd.extends.clone();
         }
         out
-    }
-
-    /// Whether `dt` is a string or real scalar (a member cell that must NOT
-    /// be resized to an integral width on the struct-member fast path).
-    fn member_is_string_or_real(dt: &crate::ast::types::DataType) -> bool {
-        use crate::ast::types::{DataType, SimpleType};
-        match dt {
-            DataType::Simple {
-                kind: SimpleType::String,
-                ..
-            } => true,
-            DataType::Real { .. } => true,
-            _ => false,
-        }
     }
 
     /// §8.25: when `dt` names a TYPE parameter of `cname` (`KEY`, `T`), what
