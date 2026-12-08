@@ -1012,3 +1012,6 @@ mod ch07_array_manip_legality;
 
 #[path = "types/ch07_bytecode_jit_coverage.rs"]
 mod ch07_bytecode_jit_coverage;
+
+#[path = "types/parameter_part_select_dimension.rs"]
+mod parameter_part_select_dimension;
