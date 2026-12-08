@@ -60,6 +60,11 @@ pub enum Cmd {
     WaveNames(String),
     CursorAdd(Option<String>),
     CursorDelete(String), // a name, or "all"
+    CursorLock {
+        name: String,
+        on: bool,
+    }, // a cursor, or "all"
+    CursorSelect(String), // a cursor, or "none"
     Snap(bool),
     Messages(Vec<String>),
     Zoom(Zoom),
@@ -282,6 +287,17 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("wave", Some("cursor")) if w.get(2).map(String::as_str) == Some("delete") => {
             Ok(Cmd::CursorDelete(a(3, "cursor name or all")?))
         }
+        ("wave", Some("cursor"))
+            if matches!(w.get(2).map(String::as_str), Some("lock" | "unlock")) =>
+        {
+            Ok(Cmd::CursorLock {
+                name: a(3, "cursor name or all")?,
+                on: w[2] == "lock",
+            })
+        }
+        ("wave", Some("cursor")) if w.get(2).map(String::as_str) == Some("select") => {
+            Ok(Cmd::CursorSelect(a(3, "cursor name or none")?))
+        }
         ("messages", _) => Ok(Cmd::Messages(w[1..].to_vec())),
         ("wave", Some("cursor")) => Ok(Cmd::Cursor(a(2, "time")?)),
         ("wave", Some("marker")) => Ok(Cmd::Marker(a(2, "time")?)),
@@ -311,6 +327,7 @@ radix <name> <pattern>                    hex bin dec signed octal ascii, or a d
 radix define <name> <value> <label> ...   show values as names (an enum); values: 3, 0x3, b11
 wave names leaf|full|<n>                  the name column: leaf, full path, or the last n scopes
 wave cursor add [time]   wave cursor delete <name>|all   wave snap on|off
+wave cursor lock|unlock <name>|all        wave cursor select <name>|none   (names: 1, 2, marker)
 messages [show|hide|clear|list|unit <ns|ps|..>]   log messages on the timeline (m / Shift+M: next / prev)
 wave zoom full | in | out | range <t0> <t1>
 wave cursor <time>      wave marker <time>      (time: 50ns, 1.5us; ns when no unit)
@@ -454,6 +471,25 @@ mod tests {
             Ok(Cmd::CursorDelete("C1".into()))
         );
         assert_eq!(parse("wave cursor 35ns"), Ok(Cmd::Cursor("35ns".into())));
+        assert_eq!(
+            parse("wave cursor lock {Cursor 2}"),
+            Ok(Cmd::CursorLock {
+                name: "Cursor 2".into(),
+                on: true
+            })
+        );
+        assert_eq!(
+            parse("wave cursor unlock all"),
+            Ok(Cmd::CursorLock {
+                name: "all".into(),
+                on: false
+            })
+        );
+        assert_eq!(
+            parse("wave cursor select none"),
+            Ok(Cmd::CursorSelect("none".into()))
+        );
+        assert!(parse("wave cursor lock").is_err());
         assert_eq!(
             parse("messages unit ns"),
             Ok(Cmd::Messages(vec!["unit".into(), "ns".into()]))

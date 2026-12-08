@@ -42,6 +42,8 @@ struct App {
     undo: Vec<View>,
     redo: Vec<View>,
     last_snap: View, // the view as of the last frame, to see whether an edit happened
+    locked: std::collections::BTreeSet<String>, // cursors that clicks and searches do not move
+    active: Option<String>, // the cursor chosen in the table: clicks, Tab and search move it
     extra: Vec<(String, u64)>, // named cursors C1, C2, ... beside the cursor and the marker
     snap: bool,      // clicks snap to the nearest transition of the selected signal
     name_w: f32,     // width of the name column (drag its edge)
@@ -105,6 +107,8 @@ impl App {
             undo: vec![],
             redo: vec![],
             extra: vec![],
+            locked: Default::default(),
+            active: None,
             snap: true,
             name_w: 200.0,
             resizing_names: false,
@@ -251,7 +255,7 @@ impl App {
             return;
         };
         self.selected = Some(idx);
-        let here = self.cursor.unwrap_or(self.t0.max(0.0) as u64);
+        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
         let Ok(ch) = self.wave.changes(idx) else {
             return;
         };
@@ -260,7 +264,9 @@ impl App {
             Some(rising) => model::step_edge(ch, here, forward, rising),
         };
         if let Some(t) = target {
-            self.cursor = Some(t);
+            if !self.move_active(t) {
+                return;
+            }
             let (lo, hi) = (self.t0, self.t0 + self.view_w as f64 * self.per_px);
             if (t as f64) < lo || (t as f64) > hi {
                 // off screen: centre it
@@ -270,6 +276,87 @@ impl App {
     }
 
     /// Scroll so that time `t` is on screen (centred when it is not).
+    /// `2`, `C2` and `Cursor 2` name the same cursor; `1` is the cursor you click with.
+    fn cursor_key(s: &str) -> String {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("marker") {
+            return "Marker".into();
+        }
+        let n = s
+            .trim_start_matches("Cursor")
+            .trim_start_matches('C')
+            .trim();
+        format!("Cursor {n}")
+    }
+
+    /// The cursors that exist, in table order: Cursor 1, the marker, the others.
+    fn cursor_keys(&self) -> Vec<String> {
+        let mut v = vec![];
+        if self.cursor.is_some() {
+            v.push("Cursor 1".to_string());
+        }
+        if self.marker.is_some() {
+            v.push("Marker".into());
+        }
+        v.extend(self.extra.iter().map(|(n, _)| n.clone()));
+        v
+    }
+
+    fn cursor_time(&self, key: &str) -> Option<u64> {
+        match key {
+            "Cursor 1" => self.cursor,
+            "Marker" => self.marker,
+            k => self.extra.iter().find(|(n, _)| n == k).map(|(_, t)| *t),
+        }
+    }
+
+    /// Move a cursor. False when it is locked (or does not exist).
+    fn set_cursor_time(&mut self, key: &str, t: u64) -> bool {
+        if self.locked.contains(key) {
+            return false;
+        }
+        match key {
+            "Cursor 1" => self.cursor = Some(t),
+            "Marker" => self.marker = Some(t),
+            k => match self.extra.iter_mut().find(|(n, _)| n == k) {
+                Some(c) => c.1 = t,
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The cursor a click at `t` should move: the closest one that is not locked.
+    /// With no cursor yet, that is Cursor 1 (the click creates it).
+    fn nearest_cursor(&self, t: u64) -> Option<String> {
+        if self.cursor.is_none() {
+            return Some("Cursor 1".into());
+        }
+        self.cursor_keys()
+            .into_iter()
+            .filter(|k| !self.locked.contains(k))
+            .min_by_key(|k| self.cursor_time(k).map_or(u64::MAX, |c| c.abs_diff(t)))
+    }
+
+    /// The cursor chosen in the table, else Cursor 1.
+    fn active_key(&self) -> String {
+        self.active.clone().unwrap_or_else(|| "Cursor 1".into())
+    }
+
+    fn active_time(&self) -> Option<u64> {
+        self.cursor_time(&self.active_key())
+    }
+
+    /// Move the active cursor (Tab, search and message jumps use this). False when locked.
+    fn move_active(&mut self, t: u64) -> bool {
+        let key = self.active_key();
+        let moved = self.set_cursor_time(&key, t);
+        if !moved {
+            self.log.push(format!("{key} is locked"));
+        }
+        moved
+    }
+
     /// `t` moved to the nearest change of the selected signal when one is within 8 pixels.
     fn snap_time(&mut self, t: f64) -> u64 {
         let raw = t.max(0.0).round() as u64;
@@ -308,7 +395,7 @@ impl App {
 
     /// Move the cursor to the next (`forward`) or previous message after/before it.
     fn jump_message(&mut self, forward: bool) {
-        let here = self.cursor.unwrap_or(self.t0.max(0.0) as u64);
+        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
         let v = self.visible_msgs();
         let hit = if forward {
             v.iter().copied().find(|&i| self.msgs[i].t > here)
@@ -318,8 +405,9 @@ impl App {
         match hit {
             Some(i) => {
                 let t = self.msgs[i].t;
-                self.cursor = Some(t);
-                self.reveal(t);
+                if self.move_active(t) {
+                    self.reveal(t);
+                }
                 self.log.push(format!(
                     "{} {} {}",
                     self.wave.time_label(t),
@@ -540,6 +628,34 @@ impl App {
                     ))?;
                 }
                 Cmd::Snap(on) => self.snap = on,
+                Cmd::CursorLock { name, on } => {
+                    let keys = if name == "all" {
+                        self.cursor_keys()
+                    } else {
+                        vec![Self::cursor_key(&name)]
+                    };
+                    for k in keys {
+                        if self.cursor_time(&k).is_none() {
+                            return Err(format!("no cursor '{name}'"));
+                        }
+                        if on {
+                            self.locked.insert(k);
+                        } else {
+                            self.locked.remove(&k);
+                        }
+                    }
+                }
+                Cmd::CursorSelect(name) => {
+                    if name == "none" {
+                        self.active = None;
+                    } else {
+                        let k = Self::cursor_key(&name);
+                        if self.cursor_time(&k).is_none() {
+                            return Err(format!("no cursor '{name}'"));
+                        }
+                        self.active = Some(k);
+                    }
+                }
                 Cmd::CursorAdd(t) => {
                     let t = match t {
                         Some(t) => time(&t)?,
@@ -552,17 +668,16 @@ impl App {
                 Cmd::CursorDelete(n) => {
                     if n == "all" {
                         self.extra.clear();
-                    } else if let Some(k) = self.extra.iter().position(|(c, _)| {
-                        // `2`, `C2` and `Cursor 2` all name the same cursor
-                        let num = |s: &str| {
-                            s.trim_start_matches("Cursor")
-                                .trim_start_matches('C')
-                                .trim()
-                                .to_string()
-                        };
-                        num(c) == num(&n)
-                    }) {
-                        self.extra.remove(k);
+                    } else if let Some(k) = self
+                        .extra
+                        .iter()
+                        .position(|(c, _)| *c == Self::cursor_key(&n))
+                    {
+                        let (name, _) = self.extra.remove(k);
+                        self.locked.remove(&name);
+                        if self.active.as_deref() == Some(name.as_str()) {
+                            self.active = None;
+                        }
                     } else {
                         return Err(format!("no cursor named '{n}'"));
                     }
@@ -649,7 +764,7 @@ impl App {
                         }
                         return Ok(());
                     }
-                    let at = self.cursor.unwrap_or(self.wave.end);
+                    let at = self.active_time().unwrap_or(self.wave.end);
                     for i in m {
                         let r = self.radix_of(i);
                         let path = self.wave.signals[i].path.clone();
@@ -723,7 +838,7 @@ impl App {
                 .log
                 .push("search: nothing to repeat yet (search <signal> <value>)".into());
         };
-        let here = self.cursor.unwrap_or(self.t0.max(0.0) as u64);
+        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
         let name = self.wave.signals[idx].name.clone();
         let found = self
             .wave
@@ -732,8 +847,9 @@ impl App {
             .and_then(|ch| model::find_value(ch, here, forward, &bits));
         match found {
             Some(t) => {
-                self.cursor = Some(t);
-                self.reveal(t);
+                if self.move_active(t) {
+                    self.reveal(t);
+                }
                 self.log.push(format!(
                     "{name} = {} at {}",
                     self.view.format(self.radix_of(idx), &bits),
@@ -968,6 +1084,9 @@ impl App {
         }
         for (_, t) in &self.extra {
             out += &format!("wave cursor add {}\n", self.wave.time_label(*t));
+        }
+        for k in &self.locked {
+            out += &format!("wave cursor lock {{{k}}}\n");
         }
         out
     }
@@ -1476,7 +1595,7 @@ impl App {
                 }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
-            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
+            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; pick or lock one in the table under the waveform · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
         });
         if self.show_msgs {
             let mut jump = None;
@@ -1507,8 +1626,9 @@ impl App {
                     });
                 });
             if let Some(t) = jump {
-                self.cursor = Some(t);
-                self.reveal(t);
+                if self.move_active(t) {
+                    self.reveal(t);
+                }
             }
         }
         egui::Panel::left("scopes")
@@ -1534,6 +1654,7 @@ impl App {
         // list so it is exactly as wide as the waveform area above it.
         {
             let mut remove = None;
+            let (mut pick_cursor, mut toggle_lock) = (None::<String>, None::<String>);
             egui::Panel::bottom("cursors").show(ui, |ui| {
                 const ROW: f32 = 20.0;
                 let w = ui.available_width();
@@ -1575,6 +1696,8 @@ impl App {
                 );
                 for (i, (label, t, col, rm)) in rows.iter().enumerate() {
                     let y = r.top() + i as f32 * ROW;
+                    let is_cursor = label != "Now";
+                    let locked = self.locked.contains(label);
                     if i % 2 == 1 {
                         p.rect_filled(
                             Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(w, ROW)),
@@ -1582,7 +1705,45 @@ impl App {
                             Color32::from_white_alpha(6),
                         );
                     }
+                    if is_cursor && self.active.as_deref() == Some(label.as_str()) {
+                        p.rect_filled(
+                            Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(w, ROW)),
+                            0.0,
+                            Color32::from_rgba_unmultiplied(80, 120, 200, 70),
+                        );
+                    }
                     let cy = y + ROW / 2.0;
+                    if is_cursor {
+                        // Click the name or time to make this the cursor that clicks and
+                        // searches move; click again to go back to "closest cursor".
+                        let pick = Rect::from_min_max(
+                            Pos2::new(r.left() + 2.0 * ROW, y),
+                            Pos2::new(left, y + ROW),
+                        );
+                        if ui
+                            .interact(pick, ui.id().with(("cursor-pick", i)), Sense::click())
+                            .on_hover_text("select this cursor: clicks and searches move it")
+                            .clicked()
+                        {
+                            pick_cursor = Some(label.clone());
+                        }
+                        // The padlock: a locked cursor does not move.
+                        let lock =
+                            Rect::from_min_size(Pos2::new(r.left() + ROW, y), Vec2::new(ROW, ROW));
+                        if ui
+                            .interact(lock, ui.id().with(("cursor-lock", i)), Sense::click())
+                            .on_hover_text(if locked { "unlock" } else { "lock this cursor" })
+                            .clicked()
+                        {
+                            toggle_lock = Some(label.clone());
+                        }
+                        draw_lock(
+                            &p,
+                            lock.center(),
+                            locked,
+                            if locked { *col } else { Color32::from_gray(90) },
+                        );
+                    }
                     p.text(
                         Pos2::new(r.left() + name_w * 0.55, cy),
                         Align2::RIGHT_CENTER,
@@ -1618,6 +1779,9 @@ impl App {
                             if let (Some(c), true) = (self.cursor, label != "Cursor 1") {
                                 text += &format!("  Δ {}", self.wave.time_label(t.abs_diff(c)));
                             }
+                            if locked {
+                                text += "  locked";
+                            }
                             let g = p.layout_no_wrap(text, FontId::monospace(11.0), *col);
                             let bx = Rect::from_center_size(
                                 Pos2::new(x, cy),
@@ -1638,7 +1802,23 @@ impl App {
                 }
             });
             if let Some(k) = remove {
-                self.extra.remove(k);
+                let (name, _) = self.extra.remove(k);
+                self.locked.remove(&name);
+                if self.active.as_deref() == Some(name.as_str()) {
+                    self.active = None;
+                }
+            }
+            if let Some(k) = pick_cursor {
+                self.active = if self.active.as_deref() == Some(k.as_str()) {
+                    None
+                } else {
+                    Some(k)
+                };
+            }
+            if let Some(k) = toggle_lock {
+                if !self.locked.remove(&k) {
+                    self.locked.insert(k);
+                }
             }
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -1835,9 +2015,18 @@ impl App {
                         if ctrl {
                             self.add_cursor(t);
                         } else if shift {
-                            self.marker = Some(t);
+                            if !self.set_cursor_time("Marker", t) {
+                                self.log.push("Marker is locked".into());
+                            }
                         } else {
-                            self.cursor = Some(t);
+                            // The cursor chosen in the table, else the closest one that is
+                            // not locked.
+                            let target = self.active.clone().or_else(|| self.nearest_cursor(t));
+                            match target {
+                                Some(k) if self.set_cursor_time(&k, t) => {}
+                                Some(k) => self.log.push(format!("{k} is locked")),
+                                None => self.log.push("all cursors are locked".into()),
+                            }
                         }
                     }
                 }
@@ -2365,6 +2554,27 @@ fn sev_color(s: msgs::Sev) -> Color32 {
         msgs::Sev::Error => Color32::from_rgb(235, 90, 90),
         msgs::Sev::Fatal => Color32::from_rgb(230, 80, 200),
     }
+}
+
+/// A small padlock: closed when locked, with the shackle lifted when not.
+fn draw_lock(p: &egui::Painter, c: Pos2, locked: bool, col: Color32) {
+    p.rect_filled(
+        Rect::from_center_size(c + Vec2::new(0.0, 2.5), Vec2::new(9.0, 6.0)),
+        1.0,
+        col,
+    );
+    let (x, y) = (c.x, c.y);
+    let right = if locked { y - 0.5 } else { y - 5.5 };
+    p.add(egui::Shape::line(
+        vec![
+            Pos2::new(x - 2.5, y - 0.5),
+            Pos2::new(x - 2.5, y - 3.0),
+            Pos2::new(x, y - 4.5),
+            Pos2::new(x + 2.5, y - 3.0),
+            Pos2::new(x + 2.5, right),
+        ],
+        Stroke::new(1.4, col),
+    ));
 }
 
 fn radix_label(r: Radix) -> &'static str {
@@ -3126,5 +3336,131 @@ mod ui_tests {
             Some(sev_color(msgs::Sev::Warning))
         );
         assert_eq!(transcript_color("plain"), None);
+    }
+
+    /// A plain click on the first signal row of the waveform at time `t`.
+    fn click_wave_at(ctx: &egui::Context, app: &mut App, t: f64) {
+        let x = app.wave_left + ((t - app.t0) / app.per_px) as f32;
+        let pos = Pos2::new(x, 62.0);
+        let btn = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, app, vec![Event::PointerMoved(pos)]);
+        frame(ctx, app, vec![btn(true)]);
+        frame(ctx, app, vec![btn(false)]);
+        frame(ctx, app, vec![]);
+    }
+
+    fn cursors_app() -> Option<(egui::Context, App)> {
+        let mut app = with_dump()?;
+        app.snap = false; // exact times
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.cursor = Some(20);
+        app.exec("wave cursor add 80ns"); // Cursor 2
+        Some((ctx, app))
+    }
+
+    #[test]
+    fn a_click_moves_the_closest_cursor() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        click_wave_at(&ctx, &mut app, 75.0);
+        assert_eq!(
+            app.extra[0].1.abs_diff(75) <= 1,
+            true,
+            "Cursor 2 was closer: {:?}",
+            app.extra
+        );
+        assert_eq!(app.cursor, Some(20));
+        click_wave_at(&ctx, &mut app, 30.0);
+        assert!(
+            app.cursor.unwrap().abs_diff(30) <= 1,
+            "Cursor 1 was closer: {:?}",
+            app.cursor
+        );
+    }
+
+    #[test]
+    fn a_locked_cursor_stays_and_the_next_one_moves() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        app.exec("wave cursor lock 2");
+        click_wave_at(&ctx, &mut app, 75.0);
+        assert_eq!(app.extra[0].1, 80, "locked: not moved");
+        assert!(
+            app.cursor.unwrap().abs_diff(75) <= 1,
+            "the closest unlocked cursor moved: {:?}",
+            app.cursor
+        );
+        app.exec("wave cursor lock all");
+        let before = (app.cursor, app.extra[0].1);
+        click_wave_at(&ctx, &mut app, 50.0);
+        assert_eq!((app.cursor, app.extra[0].1), before);
+        assert!(
+            app.log.iter().any(|l| l.contains("all cursors are locked")),
+            "{:?}",
+            app.log
+        );
+        // Tab does not move a locked cursor either.
+        app.exec("wave cursor unlock 2");
+        app.exec("wave cursor select 1");
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        app.selected = Some(cnt);
+        app.step_change(true, None);
+        assert!(
+            app.log.last().unwrap().contains("Cursor 1 is locked"),
+            "{:?}",
+            app.log.last()
+        );
+        // The lock is saved with the window, and goes when its cursor does.
+        assert!(app.export_do(true).contains("wave cursor lock {Cursor 1}"));
+        app.exec("wave cursor delete 2");
+        app.exec("wave cursor lock 2");
+        assert!(app.log.last().unwrap().starts_with("error"));
+    }
+
+    #[test]
+    fn a_selected_cursor_takes_the_clicks() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        app.exec("wave cursor select 1");
+        click_wave_at(&ctx, &mut app, 85.0); // right on Cursor 2, but Cursor 1 is chosen
+        assert!(app.cursor.unwrap().abs_diff(85) <= 1, "{:?}", app.cursor);
+        assert_eq!(app.extra[0].1, 80);
+        app.exec("wave cursor select none");
+        click_wave_at(&ctx, &mut app, 82.0); // back to the closest: Cursor 2
+        assert!(app.extra[0].1.abs_diff(82) <= 1, "{:?}", app.extra);
+        app.exec("wave cursor select 9");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        assert_eq!(App::cursor_key("2"), "Cursor 2");
+        assert_eq!(App::cursor_key("C3"), "Cursor 3");
+        assert_eq!(App::cursor_key("marker"), "Marker");
+        // Tab moves the selected cursor, not Cursor 1.
+        app.exec("wave cursor select 2");
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        app.selected = Some(cnt);
+        let c1 = app.cursor;
+        app.step_change(false, None);
+        assert_eq!(app.cursor, c1);
+        assert!(app.extra[0].1 < 82);
     }
 }
