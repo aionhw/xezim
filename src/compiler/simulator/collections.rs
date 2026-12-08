@@ -5623,6 +5623,12 @@ impl Simulator {
                             })
                         })
                 };
+            // Listed before the key's own registrations go below.
+            let nested_names = if has_nested {
+                self.nested_assoc_row_names(key)
+            } else {
+                None
+            };
             self.signals.release_storage_owner(owner);
             self.widths.release_storage_owner(owner);
             if let Some(elems) = self.local_coll_elems.remove(key) {
@@ -5644,7 +5650,16 @@ impl Simulator {
                     .retain(|k, _| !Self::dyn_key_within(k, key));
             }
             if has_nested {
-                self.prune_owned_metadata(|k| Self::dyn_key_within(k, key));
+                // Rows reached through associative entries are released by
+                // name; any other nesting scans the tables.
+                match nested_names {
+                    Some(names) => {
+                        self.forget_owned_metadata_names(&names);
+                        #[cfg(debug_assertions)]
+                        self.debug_assert_owned_metadata_released(|k| Self::dyn_key_within(k, key));
+                    }
+                    None => self.prune_owned_metadata(|k| Self::dyn_key_within(k, key)),
+                }
             }
             return;
         }
@@ -6081,7 +6096,7 @@ impl Simulator {
 
     /// Whether the storage key `key` is `owner` itself or one of its rows,
     /// elements or members (`@a#3[1]` under `@a#3`, `@s#4.q` under `@s#4`).
-    fn dyn_key_within(key: &str, owner: &str) -> bool {
+    pub(super) fn dyn_key_within(key: &str, owner: &str) -> bool {
         key.strip_prefix(owner)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', '.']))
     }

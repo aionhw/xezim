@@ -216,34 +216,11 @@ impl<V> ClassSlotMap<V> {
     }
 }
 
-impl Simulator {
-    /// Drop every runtime registration underneath a deleted associative row.
-    pub(super) fn release_owned_collection_rows(
-        &mut self,
-        owner: StorageOwner,
-        discard: impl Fn(&str) -> bool,
-    ) {
-        self.signals.release_matching_storage(owner, &discard);
-        self.widths.release_matching_storage(owner, &discard);
-        self.prune_owned_metadata(&discard);
-    }
-
-    pub(super) fn prune_owned_metadata(&mut self, mut discard: impl FnMut(&str) -> bool) {
-        macro_rules! prune_maps {
-            ($($first:ident$(.$field:ident)*),* $(,)?) => {
-                $(if !self.$first$(.$field)*.is_empty() {
-                    self.$first$(.$field)*.retain(|k, _| !discard(k));
-                })*
-            };
-        }
-        macro_rules! prune_sets {
-            ($($first:ident$(.$field:ident)*),* $(,)?) => {
-                $(if !self.$first$(.$field)*.is_empty() {
-                    self.$first$(.$field)*.retain(|k| !discard(k));
-                })*
-            };
-        }
-        prune_maps!(
+/// Every global table that can hold metadata of an owned collection row
+/// (`<handle>#...`, `@...`), as `maps!(...)` and `sets!(...)` invocations.
+macro_rules! owned_metadata_tables {
+    ($maps:ident, $sets:ident) => {
+        $maps!(
             module.arrays,
             module.arrays_2d,
             module.arrays_nd,
@@ -275,7 +252,7 @@ impl Simulator {
             queue_elem_ids,
             mixed_local_two_state,
         );
-        prune_sets!(
+        $sets!(
             module.wildcard_assoc_arrays,
             module.dynamic_arrays,
             module.descending_arrays,
@@ -291,6 +268,155 @@ impl Simulator {
             signed_class_colls,
             mixed_packed_vars,
         );
+    };
+}
+
+impl Simulator {
+    /// Drop every runtime registration underneath a deleted associative row.
+    pub(super) fn release_owned_collection_rows(
+        &mut self,
+        owner: StorageOwner,
+        discard: impl Fn(&str) -> bool,
+    ) {
+        self.signals.release_matching_storage(owner, &discard);
+        self.widths.release_matching_storage(owner, &discard);
+        self.prune_owned_metadata(&discard);
+    }
+
+    pub(super) fn prune_owned_metadata(&mut self, mut discard: impl FnMut(&str) -> bool) {
+        macro_rules! prune_maps {
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(if !self.$first$(.$field)*.is_empty() {
+                    self.$first$(.$field)*.retain(|k, _| !discard(k));
+                })*
+            };
+        }
+        macro_rules! prune_sets {
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(if !self.$first$(.$field)*.is_empty() {
+                    self.$first$(.$field)*.retain(|k| !discard(k));
+                })*
+            };
+        }
+        owned_metadata_tables!(prune_maps, prune_sets);
+    }
+
+    /// Remove exactly `names` from every table `prune_owned_metadata`
+    /// scans: a hash removal per name and table, in time proportional to
+    /// the rows released rather than to the design.
+    pub(super) fn forget_owned_metadata_names(&mut self, names: &[String]) {
+        macro_rules! forget_maps {
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(if !self.$first$(.$field)*.is_empty() {
+                    for n in names {
+                        self.$first$(.$field)*.remove(n.as_str());
+                    }
+                })*
+            };
+        }
+        owned_metadata_tables!(forget_maps, forget_maps);
+    }
+
+    /// Debug check that a release by name left no metadata `discard` names.
+    #[cfg(debug_assertions)]
+    pub(super) fn debug_assert_owned_metadata_released(&self, discard: impl Fn(&str) -> bool) {
+        macro_rules! check_maps {
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(for k in self.$first$(.$field)*.keys() {
+                    assert!(
+                        !discard(k),
+                        "stale owned metadata {k:?} in {}",
+                        stringify!($first$(.$field)*)
+                    );
+                })*
+            };
+        }
+        macro_rules! check_sets {
+            ($($first:ident$(.$field:ident)*),* $(,)?) => {
+                $(for k in self.$first$(.$field)*.iter() {
+                    assert!(
+                        !discard(k),
+                        "stale owned metadata {k:?} in {}",
+                        stringify!($first$(.$field)*)
+                    );
+                })*
+            };
+        }
+        owned_metadata_tables!(check_maps, check_sets);
+    }
+
+    /// `root` and every row nested under it through associative compound
+    /// entries (`m[k]`, `m[k][j]`) or, below a dynamic array of associative
+    /// arrays, its live rows (`d[i]`), when those names are all the metadata
+    /// the rows can own: the collection `root` belongs to is a private local
+    /// declared with integral elements and associative dimensions (the
+    /// outermost may be dynamic). `None` for any other collection, whose
+    /// rows may own metadata under names this walk does not list.
+    pub(super) fn nested_assoc_row_names(&self, root: &str) -> Option<Vec<String>> {
+        use crate::ast::types::{DataType, UnpackedDimension};
+        let base = root.split_once('[').map_or(root, |(b, _)| b);
+        let integral = |n: &str| {
+            self.module.var_decl_types.get(n).is_some_and(|dt| {
+                matches!(
+                    self.resolve_dt_ref(dt),
+                    DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }
+                )
+            })
+        };
+        if !base.starts_with('@')
+            || !integral(base)
+            || !self.local_coll_shapes.get(base).is_some_and(|s| {
+                s.dims.iter().enumerate().all(|(i, d)| {
+                    matches!(d, super::Dim::Assoc(_)) || (i == 0 && matches!(d, super::Dim::Dyn))
+                })
+            })
+        {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut work = vec![root.to_string()];
+        while let Some(n) = work.pop() {
+            let assoc_tail = self.dynamic_assoc_dims.get(&n).map(|t| {
+                t.iter()
+                    .all(|d| matches!(d, UnpackedDimension::Associative { .. }))
+            });
+            let dyn_root = assoc_tail.is_some() && self.has_dynamic_array(&n);
+            if out.len() >= 4096
+                || assoc_tail == Some(false)
+                || self.local_coll_shapes.get(&n).is_some_and(|s| {
+                    !s.dims.iter().enumerate().all(|(i, d)| {
+                        matches!(d, super::Dim::Assoc(_))
+                            || (i == 0 && dyn_root && matches!(d, super::Dim::Dyn))
+                    })
+                })
+                || self.local_coll_elems.contains_key(&n)
+                || self.assoc_elem_colls.contains(&n)
+                || self.module.arrays_2d.contains_key(&n)
+                || self.module.arrays_nd.contains_key(&n)
+                || (self.module.var_decl_types.contains_key(&n) && !integral(&n))
+            {
+                return None;
+            }
+            if dyn_root {
+                let size = self.get_queue_size(&n);
+                if size > 4096 {
+                    return None;
+                }
+                work.extend((0..size).map(|i| format!("{n}[{i}]")));
+            }
+            if let Some(t) = self.assoc_tables.get(&n) {
+                for e in t.entries.values() {
+                    if let super::assoc_store::AssocEntry::Compound(p) = e {
+                        if !Self::dyn_key_within(p, &n) {
+                            return None;
+                        }
+                        work.push(p.clone());
+                    }
+                }
+            }
+            out.push(n);
+        }
+        Some(out)
     }
 }
 

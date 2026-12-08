@@ -465,7 +465,27 @@ impl Simulator {
             return;
         }
         if let Some(owner) = StorageOwner::of(root) {
-            self.release_owned_collection_rows(owner, discard);
+            // The rows past `keep` are the live ones below the current size
+            // (it is set after this call); released by name when they are
+            // associative all the way down, else by a scan of the tables.
+            let size = self.get_queue_size(root).max(keep);
+            let rows = if size - keep > 4096 {
+                None
+            } else {
+                (keep..size)
+                    .map(|i| self.nested_assoc_row_names(&format!("{root}[{i}]")))
+                    .collect::<Option<Vec<_>>>()
+            };
+            match rows {
+                Some(rows) => {
+                    self.signals.release_matching_storage(owner, &discard);
+                    self.widths.release_matching_storage(owner, &discard);
+                    self.forget_owned_metadata_names(&rows.concat());
+                    #[cfg(debug_assertions)]
+                    self.debug_assert_owned_metadata_released(discard);
+                }
+                None => self.release_owned_collection_rows(owner, discard),
+            }
             return;
         }
         for key in self.sig_keys_with_elem_prefix(&prefix) {

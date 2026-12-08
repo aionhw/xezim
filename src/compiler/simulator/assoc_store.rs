@@ -2371,19 +2371,36 @@ impl Simulator {
             }
         }
         if let Some(owner) = super::heap_gc::StorageOwner::of(prefix) {
+            let mut per_object = 0;
             if self.has_extra_class_colls
                 && let Some((h, rel)) = self.parse_owned_class_rel(prefix)
                 && let Some(inst) = self.heap[h].as_deref_mut()
             {
                 let rel_brk = Self::name_with_suffix(rel, "[");
                 let rel_dot = Self::name_with_suffix(rel, ".");
-                inst.extra_retain(|k| {
+                per_object = inst.extra_retain(|k| {
                     k == rel || k.starts_with(&rel_brk) || k.starts_with(&rel_dot)
                 });
             }
-            self.release_owned_collection_rows(owner, |k| {
-                k == prefix || k.starts_with(&brk) || k.starts_with(&dot)
-            });
+            let discard = |k: &str| k == prefix || k.starts_with(&brk) || k.starts_with(&dot);
+            self.signals.release_matching_storage(owner, &discard);
+            self.widths.release_matching_storage(owner, &discard);
+            // A row the object stores itself has no design metadata; rows
+            // reached through associative entries are released by name; any
+            // other nesting scans the tables.
+            if per_object == 0 {
+                match self.nested_assoc_row_names(prefix) {
+                    Some(names) => {
+                        self.forget_owned_metadata_names(&names);
+                        #[cfg(debug_assertions)]
+                        self.debug_assert_owned_metadata_released(discard);
+                    }
+                    None => self.prune_owned_metadata(discard),
+                }
+            } else {
+                #[cfg(debug_assertions)]
+                self.debug_assert_owned_metadata_released(discard);
+            }
             return;
         }
         self.signals.remove(prefix);
@@ -2486,22 +2503,51 @@ impl Simulator {
         let had_compound = !compound_prefixes.is_empty();
         if let Some(owner) = super::heap_gc::StorageOwner::of(name) {
             let had_sig_rows = self.signals.any_key_with_prefix(&prefix);
+            let mut per_object = 0;
             if self.has_extra_class_colls
                 && let Some((h, rel)) = self.parse_owned_class_rel(name)
                 && let Some(inst) = self.heap[h].as_deref_mut()
             {
                 let rel_brk = Self::name_with_suffix(rel, "[");
                 let rel_dot = Self::name_with_suffix(rel, ".");
-                inst.extra_retain(|k| k.starts_with(&rel_brk) || k.starts_with(&rel_dot));
+                per_object =
+                    inst.extra_retain(|k| k.starts_with(&rel_brk) || k.starts_with(&rel_dot));
             }
-            if had_compound
-                || had_sig_rows
-                || self.parse_class_assoc_slot(name).is_none()
+            // Rows the object stores itself have no design metadata to prune.
+            let elem_rows = had_sig_rows
                 || self.assoc_elem_colls.contains(name)
-                || self.queue_elem_struct(name).is_some()
+                || self.queue_elem_struct(name).is_some();
+            if per_object == 0
+                && (had_compound || elem_rows || self.parse_class_assoc_slot(name).is_none())
             {
-                self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix));
+                // Rows reached through associative entries are released by
+                // name; element rows and any other nesting scan the tables.
+                let by_name = if elem_rows {
+                    None
+                } else {
+                    compound_prefixes
+                        .iter()
+                        .filter(|p| p.starts_with(&prefix))
+                        .map(|p| self.nested_assoc_row_names(p))
+                        .collect::<Option<Vec<_>>>()
+                };
+                match by_name {
+                    Some(rows) => {
+                        self.signals
+                            .release_matching_storage(owner, &|k| k.starts_with(&prefix));
+                        self.widths
+                            .release_matching_storage(owner, &|k| k.starts_with(&prefix));
+                        self.forget_owned_metadata_names(&rows.concat());
+                        #[cfg(debug_assertions)]
+                        self.debug_assert_owned_metadata_released(|k| k.starts_with(&prefix));
+                    }
+                    None => self.release_owned_collection_rows(owner, |k| k.starts_with(&prefix)),
+                }
             } else {
+                #[cfg(debug_assertions)]
+                if per_object > 0 {
+                    self.debug_assert_owned_metadata_released(|k| k.starts_with(&prefix));
+                }
                 self.signals.release_matching_storage(owner, &|k| k.starts_with(&prefix));
                 self.widths.release_matching_storage(owner, &|k| k.starts_with(&prefix));
             }
