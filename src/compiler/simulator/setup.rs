@@ -985,23 +985,49 @@ impl Simulator {
     /// evaluates (tests/prtest/pr2011429.v: `c_ph_val[0]` selects which tap
     /// is watched, so the waiter follows the index).
     pub(super) fn event_list_shape(stmt: &Statement) -> EventListShape {
-        fn check(control: &TimingControl) -> EventListShape {
-            let TimingControl::Event(EventControl::EventExpr(exprs)) = control else {
-                // `@*`, a named event, or any other form: leave the existing
-                // routing untouched.
-                return EventListShape::Implicit;
-            };
-            let plain = exprs.iter().all(|ee| {
-                let mut e = &ee.expr;
-                while let ExprKind::Paren(inner) = &e.kind {
-                    e = inner;
-                }
-                matches!(&e.kind, ExprKind::Ident(_))
-            });
-            if plain {
+        fn term_shape(e: &Expression) -> EventListShape {
+            let mut e = e;
+            while let ExprKind::Paren(inner) = &e.kind {
+                e = inner;
+            }
+            if matches!(&e.kind, ExprKind::Ident(_)) {
                 EventListShape::Plain
             } else {
                 EventListShape::NonPlain
+            }
+        }
+        fn check(control: &TimingControl) -> EventListShape {
+            match control {
+                TimingControl::Event(EventControl::EventExpr(exprs)) => {
+                    if exprs
+                        .iter()
+                        .all(|ee| term_shape(&ee.expr) == EventListShape::Plain)
+                    {
+                        EventListShape::Plain
+                    } else {
+                        EventListShape::NonPlain
+                    }
+                }
+                // §9.4.2: the BARE forms `always @clk` and `always @a.b` are an
+                // explicit one-term level list — the grammar spells them without
+                // parentheses — not `@*`. Classified as `Implicit`, the
+                // comb-settle path stripped the control and re-sensitized on the
+                // body's READ set, so `always @clk q = d;` became a purely
+                // combinational block: `q` followed `d` with no clock edge at
+                // all, and a vendor memory model written `always @CLK_` woke on
+                // — and corrupted itself from — signals it only read.
+                TimingControl::Event(EventControl::Identifier(_)) => EventListShape::Plain,
+                TimingControl::Event(EventControl::HierIdentifier(e)) => match &e.kind {
+                    // `@top.u.sig`: one plain hierarchical term.
+                    ExprKind::Ident(_) => EventListShape::Plain,
+                    // `@mem[i]`: `event_to_sens` yields no term for the
+                    // non-Ident shapes, so keep the pre-existing routing rather
+                    // than leave the block unregistered.
+                    _ => EventListShape::Implicit,
+                },
+                // `@*`, a named event, or any other form: leave the existing
+                // routing untouched.
+                _ => EventListShape::Implicit,
             }
         }
         match &stmt.kind {

@@ -451,6 +451,8 @@ mod nonansi_child_port_width_572;
 
 #[path = "hierarchy/clocking_unpacked_array_input.rs"]
 mod clocking_unpacked_array_input;
+#[path = "hierarchy/bare_event_control_level_sensitive.rs"]
+mod bare_event_control_level_sensitive;
 #[path = "hierarchy/nested_iface_vif_612.rs"]
 mod nested_iface_vif_612;
 #[path = "hierarchy/own_definition_name_assign_target.rs"]
