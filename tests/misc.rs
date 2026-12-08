@@ -19,6 +19,10 @@ mod batch20_standalone_fixes;
 mod stop_batch_exit_and_message;
 #[path = "misc/cache_scope_regressions.rs"]
 mod cache_scope_regressions;
+#[path = "misc/bits_of_array_query_width.rs"]
+mod bits_of_array_query_width;
+#[path = "misc/non_ansi_output_port_initializer.rs"]
+mod non_ansi_output_port_initializer;
 #[path = "misc/ansi_net_port_procedural_assign.rs"]
 mod ansi_net_port_procedural_assign;
 #[path = "misc/argument_binding.rs"]
