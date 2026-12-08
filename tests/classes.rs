@@ -83,6 +83,8 @@ mod class_queue_struct_prop_copy;
 mod class_property_x_default;
 #[path = "classes/issue320_harness_mwe.rs"]
 mod issue320_harness_mwe;
+#[path = "classes/struct_member_cell_admission.rs"]
+mod struct_member_cell_admission;
 #[path = "classes/struct_member_cell_store.rs"]
 mod struct_member_cell_store;
 #[path = "classes/vif_specialization_keys.rs"]
