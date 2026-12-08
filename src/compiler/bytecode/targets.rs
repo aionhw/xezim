@@ -1836,7 +1836,7 @@ impl<'a> BytecodeCompiler<'a> {
             let key = format!("{}.{}", p, member.name);
             if let Some(this_reg) = self.method_this_reg
                 && !self.local_var_regs.contains_key(p)
-                && let Some(w) = self.method_admission.as_ref().and_then(|facts| {
+                && let Some((w, signed)) = self.method_admission.as_ref().and_then(|facts| {
                     facts
                         .instance_struct_cell_widths
                         .get(self.method_class.as_deref().unwrap_or(""))
@@ -1847,7 +1847,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::StoreClassMember(
                     this_reg,
                     val_reg,
-                    Box::new(ClassMemberRef::struct_cell(key, w)),
+                    Box::new(ClassMemberRef::struct_cell(key, w, signed)),
                 ));
                 return true;
             }

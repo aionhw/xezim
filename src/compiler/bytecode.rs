@@ -124,8 +124,9 @@ pub(crate) struct MethodAdmission {
     /// integral, non-string, non-real, non-shadowed, non-parameterized
     /// members are admitted (the width drives the aggregate cell fit). A
     /// property in this map is an unpacked struct; its member leaf names
-    /// carry the dotted `<prop>.<member>` cell key.
-    pub instance_struct_cell_widths: HashMap<String, HashMap<String, u32>>,
+    /// carry the dotted `<prop>.<member>` cell key. Each cell maps to its
+    /// width and signedness.
+    pub instance_struct_cell_widths: HashMap<String, HashMap<String, (u32, bool)>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
     pub instance_field_slots: HashMap<String, HashMap<String, u16>>,

@@ -28,6 +28,10 @@ pub struct ClassMemberRef {
     /// `ClassAggRef::Unpacked` read/write byte-for-byte. `None` keeps the
     /// existing class-property behaviour.
     pub agg_width: Option<u32>,
+    /// The member's declared signedness (§6.11.3), stamped on the stored
+    /// cell with `agg_width`: the right-hand side's own signedness must
+    /// not leak into an unsigned member (`bit [3:0] a = -1` reads 15).
+    pub agg_signed: bool,
 }
 
 impl ClassMemberRef {
@@ -38,6 +42,7 @@ impl ClassMemberRef {
             slot_hint,
             lexical_class: None,
             agg_width: None,
+            agg_signed: false,
         }
     }
 
@@ -52,19 +57,22 @@ impl ClassMemberRef {
             slot_hint,
             lexical_class: Some(lexical_class.into()),
             agg_width: None,
+            agg_signed: false,
         }
     }
 
     /// An unpacked-struct instance-property member cell (`<prop>.<member>`)
-    /// of declared width `w`: the -runtime reads/writes that unslotted cell
-    /// with aggregate-member semantics (`agg_width = Some(w)`).
+    /// of declared width `w` and signedness `signed`: the runtime reads and
+    /// writes that unslotted cell with aggregate-member semantics
+    /// (`agg_width = Some(w)`).
     #[inline]
-    pub fn struct_cell(field: impl Into<Box<str>>, w: u32) -> Self {
+    pub fn struct_cell(field: impl Into<Box<str>>, w: u32, signed: bool) -> Self {
         Self {
             field: field.into(),
             slot_hint: u16::MAX,
             lexical_class: None,
             agg_width: Some(w),
+            agg_signed: signed,
         }
     }
 }
