@@ -2321,40 +2321,58 @@ impl Simulator {
                     // block) doesn't grow the site list unbounded.
                     // A clockless `assert property` samples on the default
                     // clocking (§14.12).
-                    let clocked: Option<(Vec<EventExpr>, Expression)> = match &resolved_expr.kind {
-                        ExprKind::SvaClocked { events, body } => {
-                            Some((events.clone(), (**body).clone()))
-                        }
-                        _ if a.inferred_clock.is_some() => Some((
-                            vec![a.inferred_clock.as_deref().unwrap().clone()],
-                            resolved_expr.clone(),
-                        )),
-                        _ => match self.clocking_meta.get("__xz_default_clocking") {
-                            Some((clk, _)) => {
-                                let edge = match self.clocking_edge.get("__xz_default_clocking") {
-                                    Some(EdgeKind::Negedge) => Edge::Negedge,
-                                    _ => Edge::Posedge,
-                                };
-                                let event = EventExpr {
-                                    expr: Self::hier_ident_expr(
-                                        vec![HierPathSegment {
-                                            name: crate::ast::Identifier {
-                                                name: clk.clone(),
-                                                span: a.span,
-                                            },
-                                            selects: Vec::new(),
-                                        }],
-                                        a.span,
-                                    ),
-                                    edge: Some(edge),
-                                    iff: None,
-                                    span: a.span,
-                                };
-                                Some((vec![event], resolved_expr.clone()))
+                    // §16.5 (#1717): when the top-level body is NOT itself
+                    // `SvaClocked` but carries its clock inside a referenced
+                    // sequence/property operand (`sa |-> pb` expands to
+                    // `@(posedge clk) a |-> @(posedge clk) b`), recover the
+                    // shared clock from the raw body and use it as the site's
+                    // clock. Otherwise the operand's clock is invisible to
+                    // the `SvaClocked` match below and the assertion falls
+                    // into the unclocked (boolean observed-probe) path, which
+                    // silently drops a temporal property.
+                    let mut clocked: Option<(Vec<EventExpr>, Expression)> = None;
+                    if !matches!(resolved_expr.kind, ExprKind::SvaClocked { .. }) {
+                        clocked = self.sva_lift_embedded_clock(&resolved_expr);
+                    }
+                    if clocked.is_none() {
+                        clocked = match &resolved_expr.kind {
+                            ExprKind::SvaClocked { events, body } => {
+                                Some((events.clone(), (**body).clone()))
                             }
-                            None => None,
-                        },
-                    };
+                            _ if a.inferred_clock.is_some() => Some((
+                                vec![a.inferred_clock.as_deref().unwrap().clone()],
+                                resolved_expr.clone(),
+                            )),
+                            _ => match self.clocking_meta.get("__xz_default_clocking") {
+                                Some((clk, _)) => {
+                                    let edge = match self
+                                        .clocking_edge
+                                        .get("__xz_default_clocking")
+                                    {
+                                        Some(EdgeKind::Negedge) => Edge::Negedge,
+                                        _ => Edge::Posedge,
+                                    };
+                                    let event = EventExpr {
+                                        expr: Self::hier_ident_expr(
+                                            vec![HierPathSegment {
+                                                name: crate::ast::Identifier {
+                                                    name: clk.clone(),
+                                                    span: a.span,
+                                                },
+                                                selects: Vec::new(),
+                                            }],
+                                            a.span,
+                                        ),
+                                        edge: Some(edge),
+                                        iff: None,
+                                        span: a.span,
+                                    };
+                                    Some((vec![event], resolved_expr.clone()))
+                                }
+                                None => None,
+                            },
+                        };
+                    }
                     if let Some((events, body)) = clocked {
                         let span_key = a.span.start as usize;
                         let existing = self.sva_sites.iter().position(|s| {

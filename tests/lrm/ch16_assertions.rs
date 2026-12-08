@@ -1039,3 +1039,36 @@ fn c16_5_1_sequence_preponed_sample() {
     );
 }
 
+// §16.5 (#1717): an assertion whose body is a *referenced* sequence/property
+// carries that declaration's clock inside the body (`sa` is `@(posedge clk) a`),
+// which the parser cannot peel. The clock must be recovered so the assertion
+// routes to a clocked site. Exercised in the bare sequence-as-body form and in
+// a declared property that wraps the sequence (the latter was previously
+// silently dropped). Each fires a pass on a true preponed sample and a fail on
+// a false one. Byte-for-byte identical to Questa.
+#[test]
+fn c16_5_6_referenced_property_clock_recovery() {
+    check(
+        "16.5.6_referenced_property_clock_recovery",
+        include_str!("sv/c16spr.sv"),
+        "c16spr",
+        Order::Exact,
+        &[
+            "T|A|P t=5",
+            "T|C|P t=5",
+            "T|A|F t=15",
+            "T|C|F t=15",
+            "T|A|P t=25",
+            "T|C|P t=25",
+            "T|A|F t=35",
+            "T|C|F t=35",
+            "T|A|F t=45",
+            "T|C|F t=45",
+            "T|A|F t=55",
+            "T|C|F t=55",
+            "T|done",
+        ],
+        &[],
+    );
+}
+

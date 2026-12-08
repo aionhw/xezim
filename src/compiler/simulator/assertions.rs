@@ -25,6 +25,140 @@ impl Simulator {
         }
     }
 
+    /// §16.5 (#1717): an assertion whose antecedent or consequent is a
+    /// *referenced* (not inline) sequence or property carries that
+    /// declaration's clock inside the body as `SvaClocked{…}` subtrees —
+    /// `sa |-> pb` expands to `@(posedge clk) a |-> @(posedge clk) b`. The
+    /// parser cannot peel these because it never sees the referenced bodies.
+    /// Recover that shared clock from the RAW body — from literal `SvaClocked`
+    /// subtrees and from the top-level clocks of the referenced sequence /
+    /// property declarations (`sa`, `pb`) — so the assertion routes to a
+    /// clocked site (otherwise the operand clock is invisible and the
+    /// assertion is silently dropped by the unclocked observed-probe path).
+    /// The body itself is returned unchanged: `register_sva_site` expands it,
+    /// which strips each referenced declaration's clock (`sva_unclocked`) to
+    /// the bare inline form under the site's clock. Returns `None` when there
+    /// is no such clock, or more than one distinct clock (a true multi-clock
+    /// property, which keeps the current handling).
+    pub(super) fn sva_lift_embedded_clock(
+        &self,
+        e: &Expression,
+    ) -> Option<(Vec<crate::ast::stmt::EventExpr>, Expression)> {
+        let mut lists: Vec<(String, Vec<crate::ast::stmt::EventExpr>)> = Vec::new();
+        let mut seen_subtrees: std::collections::HashSet<String> = Default::default();
+        Self::collect_sva_clocks(e, self, &mut lists, &mut seen_subtrees);
+        if lists.is_empty() {
+            return None;
+        }
+        let (first_key, _) = &lists[0];
+        for (key, _) in &lists[1..] {
+            if key != first_key {
+                return None;
+            }
+        }
+        // The site's clock is the shared (deduped) event list.
+        let site_events = lists[0].1.clone();
+        Some((site_events, e.clone()))
+    }
+
+    /// Collect every clock event vector reachable from `e` as a
+    /// canonical-keyed entry in `lists`: literal `SvaClocked` subtrees and
+    /// the top-level clock of each referenced named sequence/property. The
+    /// `seen` set stops a self-referential declaration from recurring
+    /// forever.
+    fn collect_sva_clocks(
+        e: &Expression,
+        sim: &Self,
+        lists: &mut Vec<(String, Vec<crate::ast::stmt::EventExpr>)>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
+        match &e.kind {
+            ExprKind::SvaClocked { events, body } => {
+                let evs: Vec<crate::ast::stmt::EventExpr> =
+                    events.iter().map(|ev| ev.clone()).collect();
+                let mut key = String::new();
+                for ev in &evs {
+                    key.push_str(&Self::sva_event_key(ev));
+                    key.push(';');
+                }
+                lists.push((key, evs));
+                Self::collect_sva_clocks(body, sim, lists, seen);
+            }
+            // A referenced sequence/property: take the top-level clock of its
+            // declaration body, both for a bare `sa` and an instance `sa(…)`.
+            ExprKind::Ident(h) if h.path.iter().all(|p| p.selects.is_empty()) => {
+                if let Some(name) = h.path.last().map(|s| s.name.name.as_str()) {
+                    if let Some(body) = sim.module.property_decls.get(name).cloned() {
+                        if seen.insert(name.to_string()) {
+                            Self::collect_sva_clocks(&body, sim, lists, seen);
+                        }
+                    }
+                }
+            }
+            ExprKind::Call { func, .. } => {
+                if let Some(name) = sim.sva_named_key(func) {
+                    if let Some(body) = sim.module.property_decls.get(&name).cloned() {
+                        if seen.insert(name.clone()) {
+                            Self::collect_sva_clocks(&body, sim, lists, seen);
+                        }
+                    }
+                }
+                Self::collect_sva_clocks(func, sim, lists, seen);
+            }
+            ExprKind::Paren(p) => Self::collect_sva_clocks(p, sim, lists, seen),
+            ExprKind::Unary { operand, .. } => {
+                Self::collect_sva_clocks(operand, sim, lists, seen)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::collect_sva_clocks(left, sim, lists, seen);
+                Self::collect_sva_clocks(right, sim, lists, seen);
+            }
+            ExprKind::SystemCall { args, .. } => {
+                for a in args {
+                    Self::collect_sva_clocks(a, sim, lists, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A canonical, span-independent string for a clock event
+    /// (`@(posedge x iff g)`), used to tell whether two embedded clock event
+    /// lists describe the same clock. Comparing raw `Debug` output would
+    /// differ on every iterator's `Span`, so the clock expression is reduced
+    /// to its flat name.
+    fn sva_event_key(ev: &crate::ast::stmt::EventExpr) -> String {
+        let edge = match ev.edge {
+            Some(crate::ast::stmt::Edge::Posedge) => "posedge ",
+            Some(crate::ast::stmt::Edge::Negedge) => "negedge ",
+            Some(crate::ast::stmt::Edge::Edge) => "edge ",
+            None => "",
+        };
+        // A span-free name of the clock expression: flatten a hierarchical
+        // identifier into its dotted segment names. Clock expressions are
+        // idents / hierarchical idents, so this covers them; anything else
+        // falls back to the variant name only.
+        fn hier_name(e: &crate::ast::expr::Expression) -> String {
+            match &e.kind {
+                crate::ast::expr::ExprKind::Ident(h) => h
+                    .path
+                    .iter()
+                    .map(|s| s.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("."),
+                crate::ast::expr::ExprKind::MemberAccess { expr, member } => {
+                    format!("{}.{}", hier_name(expr), member.name)
+                }
+                _ => format!("{:?}", std::mem::discriminant(&e.kind)),
+            }
+        }
+        let expr = hier_name(&ev.expr);
+        match &ev.iff {
+            Some(iff) => format!("{}{} iff {:?}", edge, expr, std::mem::discriminant(&iff.kind)),
+            None => format!("{}{}", edge, expr),
+        }
+    }
+
     /// §16.5.1: the operands of a named property or sequence are sampled like
     /// those of an assertion written inline. The parser spells `u.st` as a
     /// member access, which the elaborator folds into a hierarchical name in
