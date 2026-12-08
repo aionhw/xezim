@@ -445,7 +445,7 @@ impl Simulator {
     pub(super) fn struct_cell_widths(
         &self,
         cname: &str,
-    ) -> HashMap<String, u32> {
+    ) -> HashMap<String, (u32, bool)> {
         use crate::ast::types::DataType;
         let mut out = HashMap::default();
         let mut cur = Some(cname.to_string());
@@ -488,7 +488,11 @@ impl Simulator {
                             Some(&self.module.typedefs),
                         );
                         if w > 0 && !Self::member_is_string_or_real(&m.data_type) {
-                            out.insert(key, w.max(1));
+                            let signed = super::elaborate::is_type_signed_resolved(
+                                &m.data_type,
+                                &self.module.typedef_types,
+                            );
+                            out.insert(key, (w, signed));
                         }
                     }
                 }
@@ -4549,13 +4553,21 @@ impl Simulator {
         };
         let setter_field = if coerce.len() == 1 {
             match meaningful.as_slice() {
+                // A struct member cell (`p.a = x`) is fitted to the member
+                // width by the instruction itself, which the setter shortcut
+                // skips.
                 [Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v == rc_entry.this_reg + 1 =>
+                    if *h == rc_entry.this_reg
+                        && *v == rc_entry.this_reg + 1
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }
                 [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v1 == rc_entry.this_reg + 1 && *v == *v2 =>
+                    if *h == rc_entry.this_reg
+                        && *v1 == rc_entry.this_reg + 1
+                        && *v == *v2
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }

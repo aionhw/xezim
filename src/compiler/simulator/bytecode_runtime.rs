@@ -3502,13 +3502,19 @@ impl Simulator {
                         // `fit_member_cell(key, w.max(1), val)`: the member
                         // is admitted integral (non-string/non-real), so
                         // `resize_for_assign` is exact and no string-overflow
-                        // guard is needed. No `is_signed` overwrite (the
-                        // interpreter's unpacked write does not set one) and
-                        // no real conversion.
-                        let nv = self.vm_regs[*value as usize].resize_for_assign(w.max(1));
+                        // guard is needed, and no real conversion. The cell
+                        // holds the member's own signedness (§6.11.3), not
+                        // the right-hand side's. The cell is the whole store:
+                        // the declared-property path below finds no property
+                        // named `p.<member>` and would write the unfitted
+                        // value over it.
+                        let mut nv = self.vm_regs[*value as usize].resize_for_assign(w.max(1));
+                        nv.is_signed = mref.agg_signed;
                         if let Some(Some(o)) = self.heap.get_mut(h) {
                             o.insert_unslotted_prop(mref.field.to_string(), nv);
                         }
+                        pc += 1;
+                        continue;
                     }
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`

@@ -221,7 +221,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let p = h.path[0].name.name.as_str();
                     let key = format!("{}.{}", p, member.name);
                     if !self.local_var_regs.contains_key(p)
-                        && let Some(w) = self.method_admission.as_ref().and_then(|facts| {
+                        && let Some((w, _)) = self.method_admission.as_ref().and_then(|facts| {
                             facts
                                 .instance_struct_cell_widths
                                 .get(self.method_class.as_deref().unwrap_or(""))
