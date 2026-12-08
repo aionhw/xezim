@@ -1648,3 +1648,5 @@ mod fixed_outer_coll;
 mod multi_dyn_queue_coll;
 #[path = "classes/fixed_scalar_nd.rs"]
 mod fixed_scalar_nd;
+#[path = "classes/implicit_return_null.rs"]
+mod implicit_return_null;
