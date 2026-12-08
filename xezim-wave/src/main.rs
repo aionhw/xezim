@@ -968,16 +968,6 @@ impl App {
                 if ui.button("Fit").clicked() {
                     self.needs_fit = true;
                 }
-                // Radix is per signal: these act on the selected one (also in its right-click menu).
-                if let Some(sel) = self.selected {
-                    let mut r = self.radix_of(sel);
-                    ui.selectable_value(&mut r, Radix::Hex, "hex");
-                    ui.selectable_value(&mut r, Radix::Bin, "bin");
-                    ui.selectable_value(&mut r, Radix::Dec, "dec");
-                    self.view.radix.insert(sel, r);
-                } else {
-                    ui.weak("select a signal to set its radix");
-                }
                 ui.checkbox(&mut self.follow, "Follow");
                 if let Some(c) = &self.ctl {
                     let (txt, col) = match c.state {
