@@ -4,14 +4,21 @@
 mod cmd;
 mod ctl;
 mod model;
+mod msgs;
 mod view;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use model::{Radix, Scope, Wave, format_value, is_unknown};
+use model::{Radix, Scope, Wave, is_unknown};
 use view::{Line, PALETTE, Row, View};
 
 const ROW_H: f32 = 24.0;
 const RULER_H: f32 = 22.0;
+const CURSOR_COLORS: [Color32; 4] = [
+    Color32::from_rgb(240, 150, 60),
+    Color32::from_rgb(220, 100, 220),
+    Color32::from_rgb(120, 220, 120),
+    Color32::from_rgb(130, 170, 255),
+];
 
 struct App {
     wave: Wave,
@@ -30,16 +37,30 @@ struct App {
     marker: Option<u64>,        // second cursor (shift+click); the toolbar shows the delta
     last_search: Option<(usize, Vec<u8>)>, // signal and bit string, for n / Shift+N
     analog_range: std::collections::HashMap<usize, (usize, f64, f64)>, // signal -> (changes seen, min, max)
+    sel: std::collections::BTreeSet<usize>, // all selected rows (sel_row is the primary one)
+    sel_anchor: Option<usize>,              // where a shift-click range starts
+    undo: Vec<View>,
+    redo: Vec<View>,
+    last_snap: View, // the view as of the last frame, to see whether an edit happened
+    extra: Vec<(String, u64)>, // named cursors C1, C2, ... beside the cursor and the marker
+    snap: bool,      // clicks snap to the nearest transition of the selected signal
+    name_w: f32,     // width of the name column (drag its edge)
+    resizing_names: bool,
+    msgs: Vec<msgs::Message>, // from the simulation's log, oldest first
+    msg_rx: Option<std::sync::mpsc::Receiver<msgs::Raw>>,
+    show_msgs: bool,
+    msg_show: [bool; 4], // info, warning, error, fatal: which kinds the pane and markers show
+    log_unit: Option<i8>, // the unit of UVM log times (10^n s); None: the dump's own ticks
     drag_block: Option<std::ops::Range<usize>>, // a whole group being dragged
     range_start: Option<f64>, // time where a drag on the ruler began: zoom to the range
-    menu_header: bool,        // the menu is for a group header, not a row
+    menu_header: bool,   // the menu is for a group header, not a row
     layout: Option<std::path::PathBuf>, // where this design's window layout is remembered
-    drag_row: Option<usize>,  // row being dragged to reorder
-    selected: Option<usize>,  // signal index; Tab / Shift+Tab step through its changes
-    sel_row: Option<usize>,   // the selected row (a signal or a divider), an index into view.rows
-    menu_row: Option<usize>,  // the row the right-click menu is for
-    edit_text: String,        // the menu's name / divider text box
-    edit_group: String,       // the menu's group text box
+    drag_row: Option<usize>, // row being dragged to reorder
+    selected: Option<usize>, // signal index; Tab / Shift+Tab step through its changes
+    sel_row: Option<usize>, // the selected row (a signal or a divider), an index into view.rows
+    menu_row: Option<usize>, // the row the right-click menu is for
+    edit_text: String,   // the menu's name / divider text box
+    edit_group: String,  // the menu's group text box
     filter: String,
     err: String,
     child: Option<std::process::Child>, // the simulation, when we started it
@@ -55,15 +76,17 @@ impl App {
         let wave = Wave::open(&path)?;
         let span = (wave.end - wave.start).max(1) as f64;
         let first = wave.initial_signals(32); // start with something to look at
+        let view = View {
+            rows: first.into_iter().map(Row::Sig).collect(),
+            ..Default::default()
+        };
         Ok(App {
             t0: wave.start as f64,
             per_px: span / 900.0,
             wave,
             path,
-            view: View {
-                rows: first.into_iter().map(Row::Sig).collect(),
-                ..Default::default()
-            },
+            last_snap: view.clone(),
+            view,
             cursor: None,
             queue: Default::default(),
             ctl: None,
@@ -75,6 +98,19 @@ impl App {
             marker: None,
             last_search: None,
             analog_range: Default::default(),
+            sel: Default::default(),
+            sel_anchor: None,
+            undo: vec![],
+            redo: vec![],
+            extra: vec![],
+            snap: true,
+            name_w: 200.0,
+            resizing_names: false,
+            msgs: vec![],
+            msg_rx: None,
+            show_msgs: false,
+            msg_show: [false, true, true, true],
+            log_unit: None,
             drag_block: None,
             range_start: None,
             menu_header: false,
@@ -119,13 +155,64 @@ impl App {
         self.view.radix_of(idx)
     }
 
-    /// Select a row (a signal or a divider); Tab, r and d follow the selected signal.
+    /// Select just this row (a signal or a divider); Tab, r and d follow the selected signal.
     fn select_row(&mut self, row: usize) {
+        self.sel = [row].into();
+        self.sel_anchor = Some(row);
         self.sel_row = Some(row);
         self.selected = match self.view.rows.get(row) {
             Some(Row::Sig(s)) => Some(*s),
             _ => None,
         };
+    }
+
+    /// Ctrl+click: add the row to the selection, or take it out.
+    fn toggle_row(&mut self, row: usize) {
+        if !self.sel.remove(&row) {
+            self.sel.insert(row);
+            self.sel_row = Some(row);
+            self.selected = match self.view.rows.get(row) {
+                Some(Row::Sig(s)) => Some(*s),
+                _ => self.selected,
+            };
+        }
+        self.sel_anchor = Some(row);
+    }
+
+    /// Shift+click: select every row from the anchor to this one.
+    fn select_range(&mut self, row: usize) {
+        let from = self.sel_anchor.unwrap_or(row);
+        self.sel = (from.min(row)..=from.max(row))
+            .filter(|&r| r < self.view.rows.len())
+            .collect();
+        self.sel_row = Some(row);
+        self.selected = match self.view.rows.get(row) {
+            Some(Row::Sig(s)) => Some(*s),
+            _ => self.selected,
+        };
+    }
+
+    fn clear_selection(&mut self) {
+        self.sel.clear();
+        self.sel_row = None;
+        self.selected = None;
+        self.sel_anchor = None;
+    }
+
+    /// The signals a menu or a key acts on: all selected ones when `row` is among them,
+    /// else only `row`'s.
+    fn menu_targets(&self, row: usize) -> Vec<usize> {
+        let rows: Vec<usize> = if self.sel.contains(&row) {
+            self.sel.iter().copied().collect()
+        } else {
+            vec![row]
+        };
+        rows.into_iter()
+            .filter_map(|r| match self.view.rows.get(r) {
+                Some(Row::Sig(s)) => Some(*s),
+                _ => None,
+            })
+            .collect()
     }
 
     fn running(&mut self) -> bool {
@@ -179,6 +266,66 @@ impl App {
     }
 
     /// Scroll so that time `t` is on screen (centred when it is not).
+    /// `t` moved to the nearest change of the selected signal when one is within 8 pixels.
+    fn snap_time(&mut self, t: f64) -> u64 {
+        let raw = t.max(0.0).round() as u64;
+        let Some(sig) = self.selected else { return raw };
+        let tol = 8.0 * self.per_px;
+        let Ok(ch) = self.wave.changes(sig) else {
+            return raw;
+        };
+        let k = ch.partition_point(|c| (c.0 as f64) <= t);
+        [k.checked_sub(1), Some(k)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| ch.get(j))
+            .map(|c| c.0)
+            .min_by(|a, b| (*a as f64 - t).abs().total_cmp(&(*b as f64 - t).abs()))
+            .filter(|&c| (c as f64 - t).abs() <= tol)
+            .unwrap_or(raw)
+    }
+
+    /// A named cursor at `t`, named C1, C2, ...
+    fn add_cursor(&mut self, t: u64) {
+        let mut n = 1; // the smallest number not in use
+        while self.extra.iter().any(|(c, _)| *c == format!("C{n}")) {
+            n += 1;
+        }
+        self.extra.push((format!("C{n}"), t));
+    }
+
+    /// The messages the filters let through, as (time, index), in time order.
+    fn visible_msgs(&self) -> Vec<usize> {
+        (0..self.msgs.len())
+            .filter(|&i| self.msg_show[self.msgs[i].sev as usize])
+            .collect()
+    }
+
+    /// Move the cursor to the next (`forward`) or previous message after/before it.
+    fn jump_message(&mut self, forward: bool) {
+        let here = self.cursor.unwrap_or(self.t0.max(0.0) as u64);
+        let v = self.visible_msgs();
+        let hit = if forward {
+            v.iter().copied().find(|&i| self.msgs[i].t > here)
+        } else {
+            v.iter().rev().copied().find(|&i| self.msgs[i].t < here)
+        };
+        match hit {
+            Some(i) => {
+                let t = self.msgs[i].t;
+                self.cursor = Some(t);
+                self.reveal(t);
+                self.log.push(format!(
+                    "{} {} {}",
+                    self.wave.time_label(t),
+                    self.msgs[i].sev.word(),
+                    self.msgs[i].text
+                ));
+            }
+            None => self.log.push("no more messages in that direction".into()),
+        }
+    }
+
     fn reveal(&mut self, t: u64) {
         let (lo, hi) = (self.t0, self.t0 + self.view_w as f64 * self.per_px);
         if (t as f64) < lo || (t as f64) > hi {
@@ -227,6 +374,13 @@ impl App {
                             "add wave -label: the pattern matches more than one signal".into()
                         );
                     }
+                    let radix = radix
+                        .map(|r| {
+                            self.view
+                                .radix_by_name(&r)
+                                .ok_or(format!("unknown radix '{r}'"))
+                        })
+                        .transpose()?;
                     for &i in &m {
                         self.add(i);
                         if let Some(r) = radix {
@@ -306,7 +460,7 @@ impl App {
                 Cmd::WaveClear => {
                     self.view.rows.clear();
                     self.selected = None;
-                    self.sel_row = None;
+                    self.clear_selection();
                 }
                 Cmd::WaveColor { pat, color } => {
                     let c = view::parse_color(&color).ok_or(format!("unknown color '{color}'"))?;
@@ -350,17 +504,97 @@ impl App {
                     if self.selected.is_some_and(|s| m.contains(&s)) {
                         self.selected = None;
                     }
-                    self.sel_row = None;
+                    self.clear_selection();
                 }
                 Cmd::SetRadix { pat, radix } => {
                     let m = self.matching(&pat);
                     if m.is_empty() {
                         return Err(format!("no signal matches '{pat}'"));
                     }
+                    let r = self.view.radix_by_name(&radix).ok_or(format!(
+                        "unknown radix '{radix}' (hex bin dec signed octal ascii, or a defined one)"
+                    ))?;
                     for i in m {
-                        self.view.radix.insert(i, radix);
+                        self.view.radix.insert(i, r);
                     }
                 }
+                Cmd::RadixDefine { name, pairs } => {
+                    let map = pairs
+                        .into_iter()
+                        .map(|(v, l)| {
+                            view::parse_num(&v)
+                                .map(|n| (n, l))
+                                .ok_or(format!("radix define: '{v}' is not a number"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    self.view.define_radix(&name, map)?;
+                }
+                Cmd::WaveNames(m) => {
+                    self.view.name_mode = view::NameMode::parse(&m).ok_or(format!(
+                        "wave names: '{m}' is not leaf, full or a number of levels"
+                    ))?;
+                }
+                Cmd::Snap(on) => self.snap = on,
+                Cmd::CursorAdd(t) => {
+                    let t = match t {
+                        Some(t) => time(&t)?,
+                        None => self
+                            .cursor
+                            .ok_or("wave cursor add: no time given and no cursor to copy")?,
+                    };
+                    self.add_cursor(t);
+                }
+                Cmd::CursorDelete(n) => {
+                    if n == "all" {
+                        self.extra.clear();
+                    } else if let Some(k) = self.extra.iter().position(|(c, _)| *c == n) {
+                        self.extra.remove(k);
+                    } else {
+                        return Err(format!("no cursor named '{n}'"));
+                    }
+                }
+                Cmd::Messages(args) => match args
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
+                    [] | ["show"] => self.show_msgs = true,
+                    ["hide"] => self.show_msgs = false,
+                    ["clear"] => self.msgs.clear(),
+                    ["next"] => self.jump_message(true),
+                    ["prev"] => self.jump_message(false),
+                    ["list"] => {
+                        let lines: Vec<String> = self
+                            .msgs
+                            .iter()
+                            .map(|m| {
+                                format!(
+                                    "{} {} {} {}",
+                                    self.wave.time_label(m.t),
+                                    m.sev.word(),
+                                    m.scope,
+                                    m.text
+                                )
+                            })
+                            .collect();
+                        self.log.extend(lines);
+                    }
+                    ["unit", u] => {
+                        // `ticks` (or `none`): the log uses the dump's own ticks
+                        self.log_unit = match *u {
+                            "ticks" | "none" => None,
+                            u => Some(
+                                unit_exp(u)
+                                    .map_err(|_| format!("messages unit: unknown unit '{u}'"))?,
+                            ),
+                        };
+                    }
+                    _ => return Err(
+                        "messages [show|hide|clear|list|next|prev|unit <fs|ps|ns|us|ms|s|ticks>]"
+                            .into(),
+                    ),
+                },
                 Cmd::Zoom(Zoom::Full) => self.needs_fit = true,
                 Cmd::Zoom(z @ (Zoom::In | Zoom::Out)) => {
                     let at = self
@@ -411,7 +645,7 @@ impl App {
                             .iter()
                             .rev()
                             .find(|c| c.0 <= at)
-                            .map(|c| format_value(&c.1, r));
+                            .map(|c| self.view.format(r, &c.1));
                         self.log.push(format!(
                             "{path} = {}",
                             v.unwrap_or_else(|| "(no value yet)".into())
@@ -488,7 +722,7 @@ impl App {
                 self.reveal(t);
                 self.log.push(format!(
                     "{name} = {} at {}",
-                    format_value(&bits, self.radix_of(idx)),
+                    self.view.format(self.radix_of(idx), &bits),
                     self.wave.time_label(t)
                 ));
             }
@@ -517,6 +751,22 @@ impl App {
         use egui::Key;
         // Shift+Tab first: egui's plain-Tab pattern also matches Shift+Tab, which
         // would otherwise be taken as a forward step.
+        // Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z. The shifted pattern first: a plain Ctrl+Z pattern
+        // also matches Ctrl+Shift+Z.
+        let (redo_z, undo, redo_y) = ui.input_mut(|i| {
+            let m = egui::Modifiers::COMMAND;
+            (
+                i.consume_key(m | egui::Modifiers::SHIFT, Key::Z),
+                i.consume_key(m, Key::Z),
+                i.consume_key(m, Key::Y),
+            )
+        });
+        if undo {
+            self.undo_edit();
+        }
+        if redo_z || redo_y {
+            self.redo_edit();
+        }
         let (stab, tab) = ui.input_mut(|i| {
             let stab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
             (stab, i.consume_key(egui::Modifiers::NONE, Key::Tab))
@@ -545,11 +795,15 @@ impl App {
                     p(Key::Delete),
                     p(Key::Escape),
                     p(Key::N),
+                    p(Key::M),
                 ],
                 i.modifiers.shift,
             )
         });
-        let [fit, plus, minus, z, home, end, r, d, del, esc, n] = pressed;
+        let [fit, plus, minus, z, home, end, r, d, del, esc, n, m] = pressed;
+        if m {
+            self.jump_message(!shift);
+        }
         if n {
             self.repeat_search(!shift);
         }
@@ -590,9 +844,14 @@ impl App {
             self.marker = None;
         }
         if del {
-            if let Some(row) = self.sel_row.take().filter(|&r| r < self.view.rows.len()) {
-                self.view.rows.remove(row);
-                self.selected = None;
+            let gone = std::mem::take(&mut self.sel);
+            if !gone.is_empty() {
+                let mut k = 0;
+                self.view.rows.retain(|_| {
+                    k += 1;
+                    !gone.contains(&(k - 1))
+                });
+                self.clear_selection();
             }
         }
     }
@@ -672,6 +931,9 @@ impl App {
         }
         if let Some(m) = self.marker {
             out += &format!("wave marker {}\n", self.wave.time_label(m));
+        }
+        for (_, t) in &self.extra {
+            out += &format!("wave cursor add {}\n", self.wave.time_label(*t));
         }
         out
     }
@@ -903,7 +1165,7 @@ impl App {
                     Pos2::new(x0, mid),
                 ];
                 p.add(egui::Shape::line(pts.to_vec(), s));
-                let text = format_value(v, radix);
+                let text = self.view.format(radix, v);
                 if x1 - x0 > 8.0 * text.len() as f32 + 6.0 {
                     p.text(
                         Pos2::new((x0 + x1) / 2.0, mid),
@@ -927,6 +1189,67 @@ impl eframe::App for App {
 
 impl App {
     fn show(&mut self, ui: &mut egui::Ui) {
+        self.show_inner(ui);
+        self.track_edits();
+    }
+
+    /// An edit of the window (anything but folding a group) becomes one undo step.
+    fn track_edits(&mut self) {
+        if self.view.same_edit(&self.last_snap) {
+            self.last_snap.collapsed = self.view.collapsed.clone();
+            return;
+        }
+        self.undo
+            .push(std::mem::replace(&mut self.last_snap, self.view.clone()));
+        self.redo.clear();
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+    }
+
+    fn undo_edit(&mut self) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(self.view.clone());
+            self.view = prev.clone();
+            self.last_snap = prev;
+            self.clear_selection();
+        }
+    }
+
+    fn redo_edit(&mut self) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(self.view.clone());
+            self.view = next.clone();
+            self.last_snap = next;
+            self.clear_selection();
+        }
+    }
+
+    fn show_inner(&mut self, ui: &mut egui::Ui) {
+        // Messages from the simulation's log, kept in time order.
+        let raws: Vec<msgs::Raw> = self
+            .msg_rx
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for r in raws {
+            let t = match (r.uvm, self.log_unit) {
+                (true, Some(e)) => (r.t as f64
+                    * 10f64.powi(e as i32 - self.wave.timescale_exp as i32))
+                .round() as u64,
+                _ => r.t,
+            };
+            let k = self.msgs.partition_point(|m| m.t <= t);
+            self.msgs.insert(
+                k,
+                msgs::Message {
+                    t,
+                    sev: r.sev,
+                    scope: r.scope,
+                    text: r.text,
+                },
+            );
+        }
         // After the first frame's initial fit, so a script's zoom is not overridden.
         if !self.needs_fit {
             if let Some(f) = self.startup_do.take() {
@@ -969,6 +1292,32 @@ impl App {
                     self.needs_fit = true;
                 }
                 ui.checkbox(&mut self.follow, "Follow");
+                if self.msg_rx.is_some() || !self.msgs.is_empty() {
+                    let e = self
+                        .msgs
+                        .iter()
+                        .filter(|m| m.sev >= msgs::Sev::Error)
+                        .count();
+                    let w = self
+                        .msgs
+                        .iter()
+                        .filter(|m| m.sev == msgs::Sev::Warning)
+                        .count();
+                    let label = format!("Messages ({e}E {w}W)");
+                    let col = if e > 0 {
+                        Color32::from_rgb(235, 90, 90)
+                    } else if w > 0 {
+                        Color32::from_rgb(235, 210, 80)
+                    } else {
+                        Color32::GRAY
+                    };
+                    if ui
+                        .selectable_label(self.show_msgs, egui::RichText::new(label).color(col))
+                        .clicked()
+                    {
+                        self.show_msgs = !self.show_msgs;
+                    }
+                }
                 if let Some(c) = &self.ctl {
                     let (txt, col) = match c.state {
                         ctl::State::Running => {
@@ -1072,8 +1421,92 @@ impl App {
                 }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
-            ui.weak("click: cursor · shift+click: marker (Δ) · Tab / Shift+Tab: next/prev change · r / Shift+R, d / Shift+D: next/prev rising/falling edge (1-bit) · f: fit · + / - or z / Shift+Z: zoom · Home/End · Del: remove · drag name: reorder · right-click name: radix, color, height, analog, name, group, divider · drag a name or group header: reorder · drag the ruler: zoom to range · n / Shift+N: next/prev search hit · click group: fold · Save/Load: wave.do · dbl-click scope: add as group");
+            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click: named cursor · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
         });
+        if self.show_msgs {
+            let mut jump = None;
+            egui::Panel::bottom("messages")
+                .resizable(true)
+                .default_size(140.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (k, label) in ["info", "warning", "error", "fatal"].into_iter().enumerate() {
+                            ui.checkbox(&mut self.msg_show[k], label);
+                        }
+                        if ui.small_button("clear").clicked() {
+                            self.msgs.clear();
+                        }
+                        ui.weak("click a message to put the cursor there · m / Shift+M: next / previous");
+                    });
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        for i in self.visible_msgs() {
+                            let m = &self.msgs[i];
+                            let text = format!("{}  {}  {}  {}", self.wave.time_label(m.t), m.sev.word(), m.scope, m.text);
+                            if ui
+                                .selectable_label(false, egui::RichText::new(text).monospace().size(12.0).color(sev_color(m.sev)))
+                                .clicked()
+                            {
+                                jump = Some(m.t);
+                            }
+                        }
+                    });
+                });
+            if let Some(t) = jump {
+                self.cursor = Some(t);
+                self.reveal(t);
+            }
+        }
+        // Cursor table: times of the cursor, the marker and the named cursors, with their
+        // distance from the cursor.
+        if !self.extra.is_empty() || (self.cursor.is_some() && self.marker.is_some()) {
+            let mut remove = None;
+            egui::Panel::bottom("cursors").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let delta = |t: u64, c: Option<u64>| {
+                        c.map_or(String::new(), |c| {
+                            format!("  Δ {}", self.wave.time_label(t.abs_diff(c)))
+                        })
+                    };
+                    if let Some(c) = self.cursor {
+                        ui.colored_label(
+                            Color32::YELLOW,
+                            format!("Cursor {}", self.wave.time_label(c)),
+                        );
+                    }
+                    if let Some(m) = self.marker {
+                        ui.colored_label(
+                            Color32::from_rgb(80, 200, 230),
+                            format!(
+                                "Marker {}{}",
+                                self.wave.time_label(m),
+                                delta(m, self.cursor)
+                            ),
+                        );
+                    }
+                    for (k, (name, t)) in self.extra.iter().enumerate() {
+                        let c = CURSOR_COLORS[k % CURSOR_COLORS.len()];
+                        ui.colored_label(
+                            c,
+                            format!(
+                                "{name} {}{}",
+                                self.wave.time_label(*t),
+                                delta(*t, self.cursor)
+                            ),
+                        );
+                        if ui
+                            .small_button("x")
+                            .on_hover_text("remove this cursor")
+                            .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    }
+                });
+            });
+            if let Some(k) = remove {
+                self.extra.remove(k);
+            }
+        }
         egui::Panel::left("scopes")
             .default_size(240.0)
             .show(ui, |ui| {
@@ -1095,7 +1528,7 @@ impl App {
             let avail = ui.available_size();
             let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
             let area = resp.rect;
-            let name_w = 200.0;
+            let name_w = self.name_w.clamp(100.0, (area.width() - 120.0).max(100.0));
             self.view_w = area.width() - name_w;
             if self.needs_fit {
                 self.t0 = self.wave.start as f64;
@@ -1154,8 +1587,11 @@ impl App {
                 // On a row's name: reorder it. On a group header: move the group. On the
                 // ruler: zoom to the range. Elsewhere: pan.
                 (self.drag_row, self.drag_block, self.range_start) = (None, None, None);
+                self.resizing_names = false;
                 if let Some(m) = resp.interact_pointer_pos() {
-                    if m.x < wave_rect.left() {
+                    if (m.x - wave_rect.left()).abs() < 6.0 {
+                        self.resizing_names = true; // the edge of the name column
+                    } else if m.x < wave_rect.left() {
                         match line_at(m.y) {
                             Some(Line::Row(i)) => self.drag_row = Some(i),
                             Some(Line::Header(i)) => {
@@ -1169,9 +1605,26 @@ impl App {
                     }
                 }
             }
+            if self.resizing_names {
+                if let Some(m) = ui.ctx().pointer_latest_pos() {
+                    self.name_w =
+                        (m.x - area.left()).clamp(100.0, (area.width() - 120.0).max(100.0));
+                }
+                if resp.drag_stopped() {
+                    self.resizing_names = false;
+                }
+            }
+            if resp
+                .hover_pos()
+                .is_some_and(|m| (m.x - wave_rect.left()).abs() < 6.0)
+                || self.resizing_names
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
             let pan = if self.drag_row.is_none()
                 && self.drag_block.is_none()
                 && self.range_start.is_none()
+                && !self.resizing_names
             {
                 resp.drag_delta().x
             } else {
@@ -1202,7 +1655,7 @@ impl App {
                         target.unwrap_or(0)
                     };
                     self.view.move_block(block, before);
-                    self.sel_row = None;
+                    self.clear_selection();
                 } else if let Some(from) = self.drag_row.take() {
                     let to = if below_all {
                         self.view.rows.len().saturating_sub(1)
@@ -1210,7 +1663,7 @@ impl App {
                         target.unwrap_or(from)
                     };
                     self.view.move_row(from, to);
-                    self.sel_row = None;
+                    self.clear_selection();
                 } else if let (Some(a), Some(m)) = (self.range_start.take(), pos) {
                     let b = self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px;
                     if (b - a).abs() / self.per_px > 4.0 {
@@ -1234,7 +1687,17 @@ impl App {
                                     }
                                 }
                             }
-                            Some(Line::Row(i)) => self.select_row(i),
+                            Some(Line::Row(i)) => {
+                                let (ctrl, shift) =
+                                    ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                                if shift {
+                                    self.select_range(i);
+                                } else if ctrl {
+                                    self.toggle_row(i);
+                                } else {
+                                    self.select_row(i);
+                                }
+                            }
                             None => {}
                         }
                     } else {
@@ -1243,10 +1706,20 @@ impl App {
                             self.select_row(i);
                         }
                         let t = self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px;
-                        if ui.input(|i| i.modifiers.shift) {
-                            self.marker = Some(t.max(0.0) as u64);
+                        let (shift, ctrl, alt) =
+                            ui.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.alt));
+                        // Snap to the selected signal's nearest change (hold Alt to place freely).
+                        let t = if self.snap && !alt {
+                            self.snap_time(t)
                         } else {
-                            self.cursor = Some(t.max(0.0) as u64);
+                            t.max(0.0) as u64
+                        };
+                        if ctrl {
+                            self.add_cursor(t);
+                        } else if shift {
+                            self.marker = Some(t);
+                        } else {
+                            self.cursor = Some(t);
                         }
                     }
                 }
@@ -1266,7 +1739,9 @@ impl App {
                     }
                     if let Some(Line::Row(i)) = line_at(m.y) {
                         self.menu_header = false;
-                        self.select_row(i);
+                        if !self.sel.contains(&i) {
+                            self.select_row(i); // a right-click inside the selection keeps it
+                        }
                         self.menu_row = Some(i);
                         (self.edit_text, self.edit_group) = match &self.view.rows[i] {
                             Row::Sig(s) => (
@@ -1310,7 +1785,7 @@ impl App {
                     }
                     if ui.button("Remove group from window").clicked() {
                         self.view.remove_group(&g);
-                        self.sel_row = None;
+                        self.clear_selection();
                         self.selected = None;
                         ui.close();
                     }
@@ -1326,18 +1801,25 @@ impl App {
                 }
                 match self.view.rows[row].clone() {
                     Row::Sig(sel) => {
-                        ui.horizontal(|ui| {
-                            ui.label("Radix");
-                            for (r, label) in [
-                                (Radix::Hex, "hex"),
-                                (Radix::Bin, "bin"),
-                                (Radix::Dec, "dec"),
-                            ] {
+                        // With several rows selected, the choices apply to all of them.
+                        let targets = self.menu_targets(row);
+                        if targets.len() > 1 {
+                            ui.weak(format!("{} signals selected", targets.len()));
+                        }
+                        ui.label("Radix");
+                        ui.horizontal_wrapped(|ui| {
+                            for r in self.view.radix_choices() {
+                                let label = match r {
+                                    Radix::Named(_) => self.view.radix_name(r),
+                                    r => radix_label(r).to_string(),
+                                };
                                 if ui
                                     .selectable_label(self.radix_of(sel) == r, label)
                                     .clicked()
                                 {
-                                    self.view.radix.insert(sel, r);
+                                    for &t in &targets {
+                                        self.view.radix.insert(t, r);
+                                    }
                                 }
                             }
                         });
@@ -1352,11 +1834,15 @@ impl App {
                                     Color32::from_rgb(c[0], c[1], c[2]),
                                 );
                                 if r.clicked() {
-                                    self.view.color.insert(sel, c);
+                                    for &t in &targets {
+                                        self.view.color.insert(t, c);
+                                    }
                                 }
                             }
                             if ui.small_button("auto").clicked() {
-                                self.view.color.remove(&sel);
+                                for &t in &targets {
+                                    self.view.color.remove(&t);
+                                }
                             }
                         });
                         ui.horizontal(|ui| {
@@ -1366,54 +1852,81 @@ impl App {
                                     .selectable_label(self.view.height_of(sel) == px, label)
                                     .clicked()
                                 {
-                                    self.view.set_height(sel, px);
+                                    for &t in &targets {
+                                        self.view.set_height(t, px);
+                                    }
                                 }
                             }
                             if self.wave.signals[sel].width > 1 {
                                 let mut on = self.view.analog.contains(&sel);
                                 if ui.checkbox(&mut on, "analog").changed() {
-                                    if on {
-                                        self.view.analog.insert(sel);
-                                        if self.view.height_of(sel) == view::ROW_PX {
-                                            self.view.set_height(sel, 72); // a line needs some height
+                                    for &t in
+                                        targets.iter().filter(|&&t| self.wave.signals[t].width > 1)
+                                    {
+                                        if on {
+                                            self.view.analog.insert(t);
+                                            if self.view.height_of(t) == view::ROW_PX {
+                                                self.view.set_height(t, 72); // a line needs some height
+                                            }
+                                        } else {
+                                            self.view.analog.remove(&t);
                                         }
-                                    } else {
-                                        self.view.analog.remove(&sel);
                                     }
                                 }
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.label("Name");
-                            if ui.text_edit_singleline(&mut self.edit_text).changed() {
-                                let t = self.edit_text.trim().to_string();
-                                if t.is_empty() || t == self.wave.signals[sel].name {
-                                    self.view.alias.remove(&sel);
-                                } else {
-                                    self.view.alias.insert(sel, t);
+                        if targets.len() == 1 {
+                            ui.horizontal(|ui| {
+                                ui.label("Name");
+                                if ui.text_edit_singleline(&mut self.edit_text).changed() {
+                                    let t = self.edit_text.trim().to_string();
+                                    if t.is_empty() || t == self.wave.signals[sel].name {
+                                        self.view.alias.remove(&sel);
+                                    } else {
+                                        self.view.alias.insert(sel, t);
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Group");
                             let r = ui.text_edit_singleline(&mut self.edit_group);
                             if enter(ui, &r) {
-                                self.view
-                                    .set_group(sel, Some(self.edit_group.trim().to_string()));
-                                self.sel_row =
-                                    self.view.rows.iter().position(|r| *r == Row::Sig(sel));
+                                for &t in &targets {
+                                    self.view
+                                        .set_group(t, Some(self.edit_group.trim().to_string()));
+                                }
+                                self.clear_selection();
                                 ui.close();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Names");
+                            for (label, m) in [
+                                ("leaf", view::NameMode::Leaf),
+                                ("1", view::NameMode::Levels(1)),
+                                ("2", view::NameMode::Levels(2)),
+                                ("3", view::NameMode::Levels(3)),
+                                ("full", view::NameMode::Full),
+                            ] {
+                                if ui
+                                    .selectable_label(self.view.name_mode == m, label)
+                                    .clicked()
+                                {
+                                    self.view.name_mode = m;
+                                }
                             }
                         });
                         if ui.button("Insert divider above").clicked() {
                             self.view.rows.insert(row, Row::Div(String::new()));
-                            self.sel_row = None;
+                            self.clear_selection();
                             ui.close();
                         }
                         if ui.button("Remove from window").clicked() {
-                            self.view.rows.remove(row);
-                            self.sel_row = None;
-                            self.selected = None;
+                            self.view
+                                .rows
+                                .retain(|r| !matches!(r, Row::Sig(i) if targets.contains(i)));
+                            self.clear_selection();
                             ui.close();
                         }
                     }
@@ -1426,7 +1939,7 @@ impl App {
                         });
                         if ui.button("Remove divider").clicked() {
                             self.view.rows.remove(row);
-                            self.sel_row = None;
+                            self.clear_selection();
                             ui.close();
                         }
                     }
@@ -1463,6 +1976,39 @@ impl App {
                 t += step;
             }
 
+            // Log messages: a triangle on the ruler, and a faint line down the waveform for
+            // warnings and worse.
+            let (t_lo, t_hi) = (self.t0, self.t0 + self.view_w as f64 * self.per_px);
+            let first = self.msgs.partition_point(|m| (m.t as f64) < t_lo);
+            for m in self.msgs[first..]
+                .iter()
+                .take_while(|m| (m.t as f64) <= t_hi)
+            {
+                if !self.msg_show[m.sev as usize] {
+                    continue;
+                }
+                let x = self.x_of(m.t as f64, wave_rect.left());
+                let c = sev_color(m.sev);
+                let y = area.top() + RULER_H;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(x - 4.0, y - 8.0),
+                        Pos2::new(x + 4.0, y - 8.0),
+                        Pos2::new(x, y - 1.0),
+                    ],
+                    c,
+                    Stroke::NONE,
+                ));
+                if m.sev >= msgs::Sev::Warning {
+                    painter.line_segment(
+                        [Pos2::new(x, y), Pos2::new(x, area.bottom())],
+                        Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 50),
+                        ),
+                    );
+                }
+            }
             if let Err(e) = self.wave.ensure(&self.view.sigs()) {
                 self.err = e;
             } // one pass for all newly shown signals
@@ -1515,7 +2061,7 @@ impl App {
                         );
                     }
                     Line::Row(i) => {
-                        if self.sel_row == Some(i) {
+                        if self.sel.contains(&i) {
                             painter.rect_filled(
                                 full,
                                 0.0,
@@ -1553,17 +2099,16 @@ impl App {
                                     Vec2::new(wave_rect.width(), h),
                                 );
                                 self.draw_signal(&wp, idx, r);
-                                let name = self
-                                    .view
-                                    .alias
-                                    .get(&idx)
-                                    .cloned()
-                                    .unwrap_or_else(|| self.wave.signals[idx].name.clone());
+                                let name =
+                                    self.view.alias.get(&idx).cloned().unwrap_or_else(|| {
+                                        let sg = &self.wave.signals[idx];
+                                        self.view.name_mode.label(&sg.path, &sg.name)
+                                    });
                                 let radix = self.radix_of(idx);
                                 let cur_val = self.cursor.and_then(|c| {
                                     let ch = self.wave.changes(idx).ok()?;
                                     let k = ch.partition_point(|x| x.0 <= c).checked_sub(1)?;
-                                    Some(format_value(&ch[k].1, radix))
+                                    Some(self.view.format(radix, &ch[k].1))
                                 });
                                 let label = match cur_val {
                                     Some(v) => format!("{name} = {v}"),
@@ -1615,6 +2160,23 @@ impl App {
                     Stroke::new(2.0, Color32::from_rgb(230, 180, 60)),
                 );
             }
+            for (k, (name, t)) in self.extra.iter().enumerate() {
+                let x = self.x_of(*t as f64, wave_rect.left());
+                if x >= wave_rect.left() && x <= area.right() {
+                    let c = CURSOR_COLORS[k % CURSOR_COLORS.len()];
+                    painter.line_segment(
+                        [Pos2::new(x, area.top()), Pos2::new(x, area.bottom())],
+                        Stroke::new(1.0, c),
+                    );
+                    painter.text(
+                        Pos2::new(x + 3.0, area.top() + 22.0),
+                        Align2::LEFT_TOP,
+                        name,
+                        FontId::proportional(11.0),
+                        c,
+                    );
+                }
+            }
             if let (Some(a), Some(m)) = (self.range_start, ui.ctx().pointer_latest_pos()) {
                 let (xa, xb) = (
                     self.x_of(a, wave_rect.left()),
@@ -1660,6 +2222,67 @@ impl App {
     }
 }
 
+/// `fs`..`s` as the exponent n of 10^n seconds.
+fn sev_color(s: msgs::Sev) -> Color32 {
+    match s {
+        msgs::Sev::Info => Color32::GRAY,
+        msgs::Sev::Warning => Color32::from_rgb(235, 210, 80),
+        msgs::Sev::Error => Color32::from_rgb(235, 90, 90),
+        msgs::Sev::Fatal => Color32::from_rgb(230, 80, 200),
+    }
+}
+
+fn radix_label(r: Radix) -> &'static str {
+    match r {
+        Radix::Hex => "hex",
+        Radix::Bin => "bin",
+        Radix::Dec => "dec",
+        Radix::Signed => "signed",
+        Radix::Octal => "oct",
+        Radix::Ascii => "ascii",
+        Radix::Named(_) => "",
+    }
+}
+
+/// Copy a stream of the simulation's output to our own, and send what looks like a
+/// message to the window.
+fn forward_log(
+    stream: impl std::io::Read + Send + 'static,
+    is_err: bool,
+    tx: std::sync::mpsc::Sender<msgs::Raw>,
+) {
+    use std::io::{BufRead, Write};
+    std::thread::spawn(move || {
+        let mut parser = msgs::Parser::default();
+        for line in std::io::BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+        {
+            // Ignore write errors: the reader of our output may be gone.
+            if is_err {
+                let _ = writeln!(std::io::stderr().lock(), "{line}");
+            } else {
+                let _ = writeln!(std::io::stdout().lock(), "{line}");
+            }
+            if let Some(m) = parser.feed(&line) {
+                let _ = tx.send(m);
+            }
+        }
+    });
+}
+
+fn unit_exp(u: &str) -> Result<i8, String> {
+    match u {
+        "fs" => Ok(-15),
+        "ps" => Ok(-12),
+        "ns" => Ok(-9),
+        "us" => Ok(-6),
+        "ms" => Ok(-3),
+        "s" => Ok(0),
+        u => Err(format!("unknown unit '{u}'")),
+    }
+}
+
 fn locate_xezim() -> std::path::PathBuf {
     let sibling = std::env::current_exe()
         .ok()
@@ -1698,6 +2321,7 @@ fn main() -> Result<(), String> {
     };
     let mut child = None;
     let mut ctl = None;
+    let mut msg_rx = None;
     let path = if first.ends_with(".fst") {
         first.clone()
     } else {
@@ -1711,10 +2335,21 @@ fn main() -> Result<(), String> {
         if interactive {
             cmd.arg("--control").arg(&sock);
         }
-        let ch = cmd
+        let mut ch = cmd
             .args(&args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot run xezim: {e}"))?;
+        // Pass the simulation's output on as before, and read it for messages.
+        let (tx, rx) = std::sync::mpsc::channel::<msgs::Raw>();
+        msg_rx = Some(rx);
+        if let Some(o) = ch.stdout.take() {
+            forward_log(o, false, tx.clone());
+        }
+        if let Some(e) = ch.stderr.take() {
+            forward_log(e, true, tx);
+        }
         child = Some(ch);
         if interactive {
             // the simulation waits for us before time 0
@@ -1755,6 +2390,7 @@ fn main() -> Result<(), String> {
         app.restore_layout();
     }
     app.ctl = ctl;
+    app.msg_rx = msg_rx;
     eframe::run_native(
         "xezim-wave",
         eframe::NativeOptions::default(),
@@ -2050,5 +2686,198 @@ mod ui_tests {
             app.per_px
         );
         assert!(app.touched);
+    }
+
+    fn key_event(k: Key, mods: Modifiers) -> Vec<Event> {
+        [true, false]
+            .map(|pressed| Event::Key {
+                key: k,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: mods,
+            })
+            .to_vec()
+    }
+
+    #[test]
+    fn several_rows_are_selected_and_changed_together() {
+        let Some(mut app) = with_dump() else { return };
+        for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
+            app.exec(l);
+        }
+        let (clk, cnt) = (0usize, 1usize);
+        app.select_row(clk);
+        app.toggle_row(cnt);
+        assert_eq!(app.sel.len(), 2);
+        let sigs = app.menu_targets(cnt);
+        assert_eq!(
+            sigs.len(),
+            2,
+            "a menu on a selected row acts on all selected rows"
+        );
+        assert_eq!(app.menu_targets(7), Vec::<usize>::new(), "no such row");
+        app.select_range(clk); // anchor was cnt: the range is cnt..=clk
+        assert_eq!(app.sel.len(), 2);
+        // Delete removes every selected row.
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, key_event(Key::Delete, Modifiers::NONE));
+        assert!(app.view.rows.is_empty(), "{:?}", app.view.rows);
+    }
+
+    #[test]
+    fn undo_and_redo_step_through_edits() {
+        let Some(mut app) = with_dump() else { return };
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let start = app.view.rows.clone();
+        app.exec("wave clear");
+        frame(&ctx, &mut app, vec![]);
+        app.exec("add wave -color red /t/cnt");
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.view.rows.len(), 1);
+        let ctrl = Modifiers::COMMAND;
+        frame(&ctx, &mut app, key_event(Key::Z, ctrl));
+        assert!(
+            app.view.rows.is_empty() && app.view.color.is_empty(),
+            "undo: back to the cleared window"
+        );
+        frame(&ctx, &mut app, key_event(Key::Z, ctrl));
+        assert_eq!(app.view.rows, start, "undo again: back to the start");
+        frame(&ctx, &mut app, key_event(Key::Z, ctrl | Modifiers::SHIFT));
+        assert!(app.view.rows.is_empty(), "Ctrl+Shift+Z redoes");
+        frame(&ctx, &mut app, key_event(Key::Y, ctrl));
+        assert_eq!(app.view.rows.len(), 1, "Ctrl+Y redoes");
+        // Folding a group is not an edit.
+        let n = app.undo.len();
+        app.view.collapsed.insert("g".into());
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.undo.len(), n);
+    }
+
+    #[test]
+    fn names_snap_and_cursors() {
+        let Some(mut app) = with_dump() else { return };
+        app.exec("wave names full");
+        assert_eq!(app.view.name_mode, view::NameMode::Full);
+        assert!(app.export_do(false).contains("wave names full"));
+        app.exec("wave names bogus");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        app.selected = Some(cnt);
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.snap_time(35.2), 35, "snaps to the change at 35");
+        assert_eq!(app.snap_time(30.0), 30, "nothing close: stays");
+        app.exec("wave cursor add 20ns");
+        app.exec("wave cursor add 40ns");
+        assert_eq!(
+            app.extra,
+            vec![("C1".to_string(), 20), ("C2".to_string(), 40)]
+        );
+        assert!(app.export_do(true).contains("wave cursor add 20ns"));
+        app.exec("wave cursor delete C1");
+        app.exec("wave cursor add 50ns");
+        assert_eq!(
+            app.extra.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["C2", "C1"]
+        );
+        app.exec("wave cursor delete all");
+        assert!(app.extra.is_empty());
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]); // draws without extra cursors
+        }
+    }
+
+    #[test]
+    fn a_defined_radix_names_values() {
+        let Some(mut app) = with_dump() else { return };
+        app.exec("radix define st 0 IDLE 3 BUSY");
+        app.exec("radix st /t/cnt");
+        app.exec("wave cursor 25ns"); // cnt is 3 here
+        app.exec("examine /t/cnt");
+        assert!(
+            app.log.iter().any(|l| l == "t.cnt = BUSY"),
+            "examine uses the signal's radix: {:?}",
+            app.log
+        );
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        assert_eq!(app.view.format(app.radix_of(cnt), b"00000011"), "BUSY");
+        assert_eq!(app.view.format(app.radix_of(cnt), b"00000000"), "IDLE");
+        app.exec("radix nosuch /t/cnt");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        let text = app.export_do(false);
+        assert!(
+            text.contains("radix define {st} 0 {IDLE} 3 {BUSY}") && text.contains("-radix {st}"),
+            "{text}"
+        );
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.err.is_empty());
+    }
+
+    #[test]
+    fn messages_become_markers_and_can_be_jumped_to() {
+        let Some(mut app) = with_dump() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.msg_rx = Some(rx);
+        let raw = |t, uvm, sev| msgs::Raw {
+            t,
+            uvm,
+            sev,
+            scope: "s".into(),
+            text: format!("m{t}"),
+        };
+        tx.send(raw(60, false, msgs::Sev::Error)).unwrap();
+        tx.send(raw(20, true, msgs::Sev::Warning)).unwrap(); // out of order: kept sorted
+        tx.send(raw(40, false, msgs::Sev::Info)).unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(
+            app.msgs.iter().map(|m| m.t).collect::<Vec<_>>(),
+            [20, 40, 60]
+        );
+        assert_eq!(app.visible_msgs().len(), 2, "info is hidden by default");
+        app.cursor = Some(0);
+        app.jump_message(true);
+        assert_eq!(app.cursor, Some(20));
+        app.jump_message(true);
+        assert_eq!(app.cursor, Some(60), "skips the hidden info message");
+        app.jump_message(true);
+        assert!(app.log.last().unwrap().contains("no more"));
+        app.jump_message(false);
+        assert_eq!(app.cursor, Some(20));
+        // UVM times in ns on a dump in ps are converted to ticks.
+        app.log_unit = Some(-9);
+        app.wave.timescale_exp = -12;
+        tx.send(raw(7, true, msgs::Sev::Error)).unwrap();
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.msgs.iter().any(|m| m.t == 7000), "{:?}", app.msgs);
+        app.show_msgs = true;
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]); // draws the pane and the markers
+        }
+        assert!(app.err.is_empty());
     }
 }

@@ -231,6 +231,10 @@ pub enum Radix {
     Hex,
     Bin,
     Dec,
+    Signed, // two's complement decimal
+    Octal,
+    Ascii,
+    Named(u8), // a `radix define` mapping: an index into View::defs
 }
 
 /// Format a bit string ('0','1','x','z', MSB first) in `radix`.
@@ -263,6 +267,67 @@ pub fn format_value(bits: &[u8], radix: Radix) -> String {
                 })
                 .collect()
         }
+        Radix::Octal => {
+            let pad = (3 - bits.len() % 3) % 3;
+            let mut padded = vec![b'0'; pad];
+            padded.extend_from_slice(bits);
+            padded
+                .chunks(3)
+                .map(|c| {
+                    if c.iter().all(|b| matches!(b, b'z' | b'Z')) {
+                        'z'
+                    } else if c.iter().any(|b| !matches!(b, b'0' | b'1')) {
+                        'x'
+                    } else {
+                        char::from_digit(c.iter().fold(0, |a, b| a * 2 + (b - b'0')) as u32, 8)
+                            .unwrap()
+                    }
+                })
+                .collect()
+        }
+        Radix::Signed => {
+            if bits.iter().any(|b| !matches!(b, b'0' | b'1')) {
+                "x".into()
+            } else if bits.len() > 128 {
+                format_value(bits, Radix::Hex)
+            } else {
+                let u = bits.iter().fold(0u128, |a, b| a * 2 + (b - b'0') as u128);
+                let n = bits.len() as u32;
+                // sign-extend from bit n-1
+                let v = if bits[0] == b'1' && n < 128 {
+                    (u as i128) - (1i128 << n)
+                } else {
+                    u as i128
+                };
+                v.to_string()
+            }
+        }
+        Radix::Ascii => {
+            let pad = (8 - bits.len() % 8) % 8;
+            let mut padded = vec![b'0'; pad];
+            padded.extend_from_slice(bits);
+            let chars: Vec<char> = padded
+                .chunks(8)
+                .map(|c| {
+                    if c.iter().any(|b| !matches!(b, b'0' | b'1')) {
+                        '?'
+                    } else {
+                        match c.iter().fold(0u32, |a, b| a * 2 + (b - b'0') as u32) {
+                            0 => '\0',
+                            v @ 0x20..=0x7e => v as u8 as char,
+                            _ => '.',
+                        }
+                    }
+                })
+                .collect();
+            let t: String = chars
+                .into_iter()
+                .skip_while(|c| *c == '\0')
+                .map(|c| if c == '\0' { '.' } else { c })
+                .collect();
+            if t.is_empty() { ".".into() } else { t }
+        }
+        Radix::Named(_) => format_value(bits, Radix::Hex), // the caller maps names; this is the fallback
         Radix::Dec => {
             if bits.iter().any(|b| !matches!(b, b'0' | b'1')) {
                 "x".into()
@@ -329,8 +394,23 @@ pub fn parse_value(s: &str, radix: Radix, width: usize) -> Result<Vec<u8>, Strin
     if digits.is_empty() {
         return Err("empty value".into());
     }
+    let radix = match radix {
+        Radix::Signed => Radix::Dec,
+        Radix::Ascii | Radix::Named(_) => Radix::Hex,
+        r => r,
+    };
     let mut bits: Vec<u8> = match radix {
         Radix::Bin => digits.bytes().collect(),
+        Radix::Octal => digits
+            .chars()
+            .flat_map(|c| match c {
+                'x' | 'z' => vec![c as u8; 3],
+                c => match c.to_digit(8) {
+                    Some(v) => format!("{v:03b}").into_bytes(),
+                    None => vec![b'?'; 3],
+                },
+            })
+            .collect(),
         Radix::Hex => digits
             .chars()
             .flat_map(|c| match c {
@@ -341,7 +421,7 @@ pub fn parse_value(s: &str, radix: Radix, width: usize) -> Result<Vec<u8>, Strin
                 },
             })
             .collect(),
-        Radix::Dec => {
+        _ => {
             let v: u128 = digits
                 .parse()
                 .map_err(|_| format!("'{digits}' is not a decimal number"))?;
@@ -483,6 +563,22 @@ mod tests {
         assert_eq!(find_value(&ch, 99, false, b"11"), Some(20));
         assert_eq!(as_number(b"0101"), Some(5.0));
         assert_eq!(as_number(b"01x1"), None);
+    }
+
+    #[test]
+    fn more_radixes() {
+        assert_eq!(format_value(b"11111110", Radix::Signed), "-2");
+        assert_eq!(format_value(b"01111110", Radix::Signed), "126");
+        assert_eq!(format_value(b"1", Radix::Signed), "-1");
+        assert_eq!(format_value(b"x1", Radix::Signed), "x");
+        assert_eq!(format_value(b"11111111", Radix::Octal), "377");
+        assert_eq!(format_value(b"1xx", Radix::Octal), "x");
+        assert_eq!(format_value(b"0100000101000010", Radix::Ascii), "AB");
+        assert_eq!(format_value(b"0000000001000001", Radix::Ascii), "A"); // leading NULs dropped
+        assert_eq!(format_value(b"00000000", Radix::Ascii), ".");
+        assert_eq!(format_value(b"00000001", Radix::Ascii), ".");
+        assert_eq!(parse_value("377", Radix::Octal, 8).unwrap(), b"11111111");
+        assert_eq!(parse_value("-0", Radix::Signed, 8).is_err(), true);
     }
 
     #[test]

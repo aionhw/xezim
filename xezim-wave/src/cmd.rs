@@ -1,6 +1,5 @@
 //! The console's command language: a small subset in the style of common simulator consoles, one command
 //! per line, `#` comments. Parsing only; `App::exec` carries the commands out.
-use crate::model::Radix;
 
 #[derive(Debug, PartialEq)]
 pub enum Zoom {
@@ -14,7 +13,7 @@ pub enum Zoom {
 pub enum Cmd {
     AddWave {
         pat: String,
-        radix: Option<Radix>,
+        radix: Option<String>, // a radix name, resolved by the window (it knows the definitions)
         color: Option<String>,
         label: Option<String>,
         group: Option<String>,
@@ -52,8 +51,17 @@ pub enum Cmd {
     DeleteWave(String),
     SetRadix {
         pat: String,
-        radix: Radix,
+        radix: String,
     },
+    RadixDefine {
+        name: String,
+        pairs: Vec<(String, String)>, // value, label
+    },
+    WaveNames(String),
+    CursorAdd(Option<String>),
+    CursorDelete(String), // a name, or "all"
+    Snap(bool),
+    Messages(Vec<String>),
     Zoom(Zoom),
     Cursor(String),
     Marker(String),
@@ -115,15 +123,6 @@ pub fn needs_sim(line: &str) -> bool {
     matches!(parse(line), Ok(Cmd::Run(_) | Cmd::Examine(_) | Cmd::Now))
 }
 
-fn radix(s: &str) -> Result<Radix, String> {
-    match s {
-        "hex" | "hexadecimal" => Ok(Radix::Hex),
-        "bin" | "binary" => Ok(Radix::Bin),
-        "dec" | "decimal" | "unsigned" => Ok(Radix::Dec),
-        _ => Err(format!("unknown radix '{s}' (hex, bin, dec)")),
-    }
-}
-
 pub fn parse(line: &str) -> Result<Cmd, String> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -143,7 +142,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             while i < w.len() {
                 match w[i].as_str() {
                     "-radix" => {
-                        radix_o = Some(radix(&a(i + 1, "radix")?)?);
+                        radix_o = Some(a(i + 1, "radix")?);
                         i += 1
                     }
                     "-color" => {
@@ -189,12 +188,25 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             })
         }
         ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
+        ("radix", Some("define")) => {
+            // radix define <name> <value> <label> [<value> <label> ...]
+            let name = a(2, "name")?;
+            if w.len() < 5 || (w.len() - 3) % 2 != 0 {
+                return Err("radix define <name> <value> <label> [<value> <label> ...]".into());
+            }
+            Ok(Cmd::RadixDefine {
+                name,
+                pairs: w[3..]
+                    .chunks(2)
+                    .map(|c| (c[0].clone(), c[1].clone()))
+                    .collect(),
+            })
+        }
         ("radix", _) => {
-            // radix <hex|bin|dec> <pattern>   (a leading dash, `radix -hex ...`, is also accepted)
-            let r = radix(w.get(1).map_or("", |s| s.trim_start_matches('-')))?;
+            // radix <name> <pattern>   (a leading dash, `radix -hex ...`, is also accepted)
             Ok(Cmd::SetRadix {
                 pat: a(2, "signal pattern")?,
-                radix: r,
+                radix: a(1, "radix")?.trim_start_matches('-').to_string(),
             })
         }
         ("wave", Some("zoom")) => match w.get(2).map(String::as_str) {
@@ -258,6 +270,19 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
         ("wave", Some("clear")) => Ok(Cmd::WaveClear),
         ("write", Some("wave")) => Ok(Cmd::WriteWave(a(2, "file")?)),
+        ("wave", Some("names")) => Ok(Cmd::WaveNames(a(2, "leaf, full or a number of levels")?)),
+        ("wave", Some("snap")) => Ok(Cmd::Snap(match a(2, "on or off")?.as_str() {
+            "on" => true,
+            "off" => false,
+            o => return Err(format!("wave snap: expected on or off, not '{o}'")),
+        })),
+        ("wave", Some("cursor")) if w.get(2).map(String::as_str) == Some("add") => {
+            Ok(Cmd::CursorAdd(w.get(3).cloned()))
+        }
+        ("wave", Some("cursor")) if w.get(2).map(String::as_str) == Some("delete") => {
+            Ok(Cmd::CursorDelete(a(3, "cursor name or all")?))
+        }
+        ("messages", _) => Ok(Cmd::Messages(w[1..].to_vec())),
         ("wave", Some("cursor")) => Ok(Cmd::Cursor(a(2, "time")?)),
         ("wave", Some("marker")) => Ok(Cmd::Marker(a(2, "time")?)),
         ("run", _) => Ok(Cmd::Run(a(1, "time or -all")?)),
@@ -271,7 +296,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 }
 
 pub const HELP: &str = "\
-add wave [-radix hex|bin|dec] [-color red|#rrggbb] [-label <name>] [-group <name>] <pattern>
+add wave [-radix <name>] [-color red|#rrggbb] [-label <name>] [-group <name>] <pattern>
                                           add signals (e.g. /t/*, t.u1.**, clk)
 add wave -divider <text>                  a divider row (also: wave divider <text>)
 wave color <pattern> <color>              wave rename <pattern> <label>
@@ -282,7 +307,11 @@ search [-prev] <signal> <value>           move the cursor to the next/previous t
                                           with no prefix). `n` / Shift+N repeat it
 write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
-radix hex|bin|dec <pattern>               set the radix of matching signals
+radix <name> <pattern>                    hex bin dec signed octal ascii, or a defined one
+radix define <name> <value> <label> ...   show values as names (an enum); values: 3, 0x3, b11
+wave names leaf|full|<n>                  the name column: leaf, full path, or the last n scopes
+wave cursor add [time]   wave cursor delete <name>|all   wave snap on|off
+messages [show|hide|clear|list|unit <ns|ps|..>]   log messages on the timeline (m / Shift+M: next / prev)
 wave zoom full | in | out | range <t0> <t1>
 wave cursor <time>      wave marker <time>      (time: 50ns, 1.5us; ns when no unit)
 examine <pattern>                         value at the cursor (end of dump without one);
@@ -351,7 +380,7 @@ mod tests {
             parse("add wave -radix bin /t/cnt"),
             Ok(Cmd::AddWave {
                 pat: "/t/cnt".into(),
-                radix: Some(Radix::Bin),
+                radix: Some("bin".into()),
                 color: None,
                 label: None,
                 group: None,
@@ -364,7 +393,7 @@ mod tests {
             parse("radix -hex t.*"),
             Ok(Cmd::SetRadix {
                 pat: "t.*".into(),
-                radix: Radix::Hex
+                radix: "hex".into()
             })
         );
         assert_eq!(
@@ -405,6 +434,30 @@ mod tests {
             })
         );
         assert!(parse("add wave -height tall cnt").is_err());
+        assert_eq!(
+            parse("radix define states 0 IDLE 1 {RUN NOW}"),
+            Ok(Cmd::RadixDefine {
+                name: "states".into(),
+                pairs: vec![("0".into(), "IDLE".into()), ("1".into(), "RUN NOW".into())]
+            })
+        );
+        assert!(parse("radix define states 0").is_err());
+        assert_eq!(parse("wave names 2"), Ok(Cmd::WaveNames("2".into())));
+        assert_eq!(parse("wave snap off"), Ok(Cmd::Snap(false)));
+        assert_eq!(
+            parse("wave cursor add 35ns"),
+            Ok(Cmd::CursorAdd(Some("35ns".into())))
+        );
+        assert_eq!(parse("wave cursor add"), Ok(Cmd::CursorAdd(None)));
+        assert_eq!(
+            parse("wave cursor delete C1"),
+            Ok(Cmd::CursorDelete("C1".into()))
+        );
+        assert_eq!(parse("wave cursor 35ns"), Ok(Cmd::Cursor("35ns".into())));
+        assert_eq!(
+            parse("messages unit ns"),
+            Ok(Cmd::Messages(vec!["unit".into(), "ns".into()]))
+        );
         assert!(parse("add wave").is_err());
         assert!(parse("add wave -bogus x").is_err());
         assert!(parse("frobnicate").is_err());

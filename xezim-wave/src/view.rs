@@ -58,7 +58,73 @@ pub fn color_hex(c: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
-#[derive(Default)]
+/// A `radix define` mapping: values shown as names (an enum, a state machine).
+#[derive(Clone, PartialEq, Debug)]
+pub struct RadixDef {
+    pub name: String,
+    pub map: Vec<(u128, String)>,
+}
+
+/// How a signal's name is shown in the name column (an alias always wins).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum NameMode {
+    #[default]
+    Leaf,
+    Levels(usize), // the last n scopes and the name: `u1.cnt`
+    Full,
+}
+
+impl NameMode {
+    pub fn parse(s: &str) -> Option<NameMode> {
+        match s {
+            "leaf" => Some(NameMode::Leaf),
+            "full" => Some(NameMode::Full),
+            n => n
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n >= 1)
+                .map(NameMode::Levels),
+        }
+    }
+
+    pub fn word(&self) -> String {
+        match self {
+            NameMode::Leaf => "leaf".into(),
+            NameMode::Full => "full".into(),
+            NameMode::Levels(n) => n.to_string(),
+        }
+    }
+
+    /// `path` is the dotted path, `name` its last part.
+    pub fn label(&self, path: &str, name: &str) -> String {
+        match self {
+            NameMode::Leaf => name.to_string(),
+            NameMode::Full => path.to_string(),
+            NameMode::Levels(n) => {
+                let parts: Vec<&str> = path.split('.').collect();
+                parts[parts.len().saturating_sub(*n + 1)..].join(".")
+            }
+        }
+    }
+}
+
+/// A number: decimal, or `0x`/`h` hex, `0b`/`b` binary, `0d`/`d` decimal.
+pub fn parse_num(s: &str) -> Option<u128> {
+    let s = s.trim().to_lowercase().replace('_', "");
+    if let Some(h) = s.strip_prefix("0x").or(s.strip_prefix('h')) {
+        u128::from_str_radix(h, 16).ok()
+    } else if let Some(b) = s.strip_prefix("0b").or(s.strip_prefix('b')) {
+        u128::from_str_radix(b, 2).ok()
+    } else {
+        s.strip_prefix("0d")
+            .or(s.strip_prefix('d'))
+            .unwrap_or(&s)
+            .parse()
+            .ok()
+    }
+}
+
+#[derive(Default, Clone, PartialEq)]
 pub struct View {
     pub rows: Vec<Row>,
     pub radix: HashMap<usize, Radix>,  // absent = hex
@@ -66,6 +132,8 @@ pub struct View {
     pub alias: HashMap<usize, String>, // the name shown instead of the signal's own
     pub group: HashMap<usize, String>,
     pub collapsed: HashSet<String>,
+    pub defs: Vec<RadixDef>,
+    pub name_mode: NameMode,
     pub analog: HashSet<usize>, // a bus drawn as a stepped line instead of boxes
     pub height: HashMap<usize, u32>, // row height in pixels; absent = ROW_PX
 }
@@ -84,6 +152,91 @@ impl View {
             .iter()
             .filter_map(|r| if let Row::Sig(i) = r { Some(*i) } else { None })
             .collect()
+    }
+
+    pub fn radix_by_name(&self, n: &str) -> Option<Radix> {
+        match n.to_lowercase().as_str() {
+            "hex" | "hexadecimal" => Some(Radix::Hex),
+            "bin" | "binary" => Some(Radix::Bin),
+            "dec" | "decimal" | "unsigned" => Some(Radix::Dec),
+            "signed" => Some(Radix::Signed),
+            "oct" | "octal" => Some(Radix::Octal),
+            "ascii" => Some(Radix::Ascii),
+            _ => self
+                .defs
+                .iter()
+                .position(|d| d.name == n)
+                .map(|i| Radix::Named(i as u8)),
+        }
+    }
+
+    pub fn radix_name(&self, r: Radix) -> String {
+        match r {
+            Radix::Hex => "hexadecimal".into(),
+            Radix::Bin => "binary".into(),
+            Radix::Dec => "decimal".into(),
+            Radix::Signed => "signed".into(),
+            Radix::Octal => "octal".into(),
+            Radix::Ascii => "ascii".into(),
+            Radix::Named(i) => self
+                .defs
+                .get(i as usize)
+                .map_or("hexadecimal".into(), |d| d.name.clone()),
+        }
+    }
+
+    /// Every radix a signal can use: the built-in ones, then the defined ones.
+    pub fn radix_choices(&self) -> Vec<Radix> {
+        let mut v = vec![
+            Radix::Hex,
+            Radix::Bin,
+            Radix::Dec,
+            Radix::Signed,
+            Radix::Octal,
+            Radix::Ascii,
+        ];
+        v.extend((0..self.defs.len()).map(|i| Radix::Named(i as u8)));
+        v
+    }
+
+    /// Add or replace a `radix define`. At most 255 are kept.
+    pub fn define_radix(&mut self, name: &str, map: Vec<(u128, String)>) -> Result<(), String> {
+        if self
+            .radix_by_name(name)
+            .is_some_and(|r| !matches!(r, Radix::Named(_)))
+        {
+            return Err(format!("'{name}' is a built-in radix"));
+        }
+        if let Some(d) = self.defs.iter_mut().find(|d| d.name == name) {
+            d.map = map;
+        } else if self.defs.len() >= 255 {
+            return Err("too many radix definitions".into());
+        } else {
+            self.defs.push(RadixDef {
+                name: name.into(),
+                map,
+            });
+        }
+        Ok(())
+    }
+
+    /// A value in `r`; a defined radix shows its name, or hex for a value it does not list.
+    pub fn format(&self, r: Radix, bits: &[u8]) -> String {
+        if let Radix::Named(i) = r {
+            if let (Some(d), Some(n)) = (self.defs.get(i as usize), crate::model::as_number(bits)) {
+                if let Some((_, label)) = d.map.iter().find(|(v, _)| *v as f64 == n) {
+                    return label.clone();
+                }
+            }
+        }
+        crate::model::format_value(bits, r)
+    }
+
+    /// Equal apart from what is only on screen (which groups are folded).
+    pub fn same_edit(&self, o: &View) -> bool {
+        let mut a = self.clone();
+        a.collapsed = o.collapsed.clone();
+        a == *o
     }
 
     pub fn height_of(&self, idx: usize) -> u32 {
@@ -219,17 +372,23 @@ impl View {
     /// gives a signal's dotted path.
     pub fn export(&self, path_of: &dyn Fn(usize) -> String) -> String {
         let mut out = String::new();
+        for d in &self.defs {
+            out += &format!("radix define {{{}}}", d.name);
+            for (v, l) in &d.map {
+                out += &format!(" {v} {{{l}}}");
+            }
+            out += "\n";
+        }
+        if self.name_mode != NameMode::Leaf {
+            out += &format!("wave names {}\n", self.name_mode.word());
+        }
         for r in &self.rows {
             match r {
                 Row::Div(l) => out += &format!("add wave -divider {{{l}}}\n"),
                 Row::Sig(i) => {
                     out += "add wave -noupdate";
                     if let Some(r) = self.radix.get(i) {
-                        out += match r {
-                            Radix::Hex => " -radix hexadecimal",
-                            Radix::Bin => " -radix binary",
-                            Radix::Dec => " -radix decimal",
-                        };
+                        out += &format!(" -radix {{{}}}", self.radix_name(*r));
                     }
                     if let Some(c) = self.color.get(i) {
                         out += &format!(" -color {}", color_hex(*c));
@@ -292,6 +451,51 @@ mod tests {
             v.add(s);
         }
         v
+    }
+
+    #[test]
+    fn radix_names_and_definitions() {
+        let mut v = View::default();
+        assert_eq!(v.radix_by_name("Hex"), Some(Radix::Hex));
+        assert_eq!(v.radix_by_name("signed"), Some(Radix::Signed));
+        assert_eq!(v.radix_by_name("states"), None);
+        v.define_radix("states", vec![(0, "IDLE".into()), (1, "RUN".into())])
+            .unwrap();
+        let r = v.radix_by_name("states").unwrap();
+        assert_eq!(v.format(r, b"00"), "IDLE");
+        assert_eq!(v.format(r, b"01"), "RUN");
+        assert_eq!(v.format(r, b"10"), "2"); // not listed: hex
+        assert_eq!(v.format(r, b"0x"), "x");
+        assert!(v.define_radix("hex", vec![]).is_err());
+        v.define_radix("states", vec![(5, "FIVE".into())]).unwrap(); // replaces
+        assert_eq!(v.defs.len(), 1);
+        assert_eq!(parse_num("0x1f"), Some(31));
+        assert_eq!(parse_num("b101"), Some(5));
+        assert_eq!(parse_num("12"), Some(12));
+        assert_eq!(parse_num("zz"), None);
+    }
+
+    #[test]
+    fn names_by_mode() {
+        let (path, name) = ("tb.dut.u1.cnt", "cnt");
+        assert_eq!(NameMode::Leaf.label(path, name), "cnt");
+        assert_eq!(NameMode::Full.label(path, name), "tb.dut.u1.cnt");
+        assert_eq!(NameMode::Levels(2).label(path, name), "dut.u1.cnt");
+        assert_eq!(NameMode::Levels(9).label(path, name), "tb.dut.u1.cnt");
+        assert_eq!(NameMode::parse("3"), Some(NameMode::Levels(3)));
+        assert_eq!(NameMode::parse("0"), None);
+        assert_eq!(NameMode::parse("full"), Some(NameMode::Full));
+    }
+
+    #[test]
+    fn undo_ignores_folding() {
+        let mut a = view(&[0, 1]);
+        a.set_group(0, Some("g".into()));
+        let mut b = a.clone();
+        b.collapsed.insert("g".into());
+        assert!(a.same_edit(&b));
+        b.color.insert(1, [1, 2, 3]);
+        assert!(!a.same_edit(&b));
     }
 
     #[test]
@@ -425,7 +629,7 @@ mod tests {
             cmds[0],
             Cmd::AddWave {
                 pat: "/t/u0/sig".into(),
-                radix: Some(Radix::Bin),
+                radix: Some("binary".into()),
                 color: Some("#ff0000".into()),
                 label: Some("the counter".into()),
                 group: Some("grp one".into()),
