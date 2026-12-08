@@ -6502,6 +6502,12 @@ impl Simulator {
             return None;
         }
         if let Some(rl) = rhs_array_len {
+            // §7.6: the source is a 1-D array, so the row must have one
+            // unpacked dimension of the same size; a deeper row (`d[1]` of a
+            // 3-D `d`) is laid out below by its first dimension only.
+            if dims.len() - k != 1 {
+                return None;
+            }
             let row_len = dims[k..]
                 .iter()
                 .fold(1i64, |acc, &(l, r)| acc.saturating_mul((r - l).abs() + 1));
