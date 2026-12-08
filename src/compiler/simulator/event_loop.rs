@@ -1663,6 +1663,13 @@ impl Simulator {
                 self.settle_combinatorial();
             }
             let ready = std::mem::take(&mut self.ready_condition_waiters);
+            // Same-time-ready condition waiters run in pid (declaration /
+            // instance) order, not re-park recency: a waiter that parked,
+            // woke, and re-parked is appended to the back and would
+            // otherwise overtake a still-parked lower-pid peer. The reference
+            // simulator schedules same-time ready processes by identity.
+            let mut ready: Vec<_> = ready.into_iter().collect();
+            ready.sort_by_key(|&(p, _)| p);
             for (cpid, cont) in ready {
                 self.unindex_cond_waiter(cpid);
                 self.cond_waiter_conditions.remove(&cpid);
@@ -1705,7 +1712,11 @@ impl Simulator {
                 .collect();
             dirty_sigs.clear();
             self.cond_dirty_scratch = dirty_sigs;
-            let woken = parked.take_marked(&wake);
+            let mut woken = parked.take_marked(&wake);
+            // Same pid-order discipline as the `ready` path above.
+            if woken.len() > 1 {
+                woken.sort_by_key(|&(p, _)| p);
+            }
             for (cpid, cont) in woken {
                 if from_repass {
                     // Entries only matter for the current time slot; drop
