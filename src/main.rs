@@ -396,6 +396,9 @@ fn print_usage() {
     eprintln!("                   active dump forces loops onto the slower AST path and");
     eprintln!("                   builds a per-signal trace table, so a run that never");
     eprintln!("                   dumps should not pay for it. `--fst`/`--xtrace` imply it.");
+    eprintln!("  --gui            Run the design and show its waveforms live in the xezim-wave");
+    eprintln!("                   viewer (a separate program, see xezim-wave/). Takes the usual");
+    eprintln!("                   arguments; do not combine with --fst.");
     eprintln!("  --fst <file>     Emit an FST (GTKWave binary) waveform dump to <file>.");
     eprintln!("  --fst-scope <hier>  Restrict the FST dump to signals under <hier>");
     eprintln!("                   (exact name or '<hier>.' prefix). Repeatable.");
@@ -2167,11 +2170,34 @@ fn smaller_worker_stack_ladder() {
     }
 }
 
+/// Run `xezim-wave` (next to this binary, else on PATH) with every argument
+/// but `--gui`. Returns the process exit code.
+fn launch_gui() -> i32 {
+    let args: Vec<String> = env::args().skip(1).filter(|a| a != "--gui").collect();
+    let sibling = env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("xezim-wave")));
+    let viewer = match sibling {
+        Some(p) if p.exists() => p,
+        _ => "xezim-wave".into(),
+    };
+    match std::process::Command::new(&viewer).args(&args).status() {
+        Ok(st) => st.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("xezim: --gui needs the xezim-wave viewer ({e}); build it with `cargo build --release` in xezim-wave/ and put it next to xezim or on PATH");
+            1
+        }
+    }
+}
+
 fn main() {
     // `-xezim_env <file>` before anything reads an `XEZIM_*` variable (this
     // very function reads XEZIM_HUGEPAGE and XEZIM_STACK_MB). The process is
     // still single-threaded here, so setting the environment is sound.
     apply_xezim_env_files();
+    // `--gui`: hand the rest of the command line to the xezim-wave viewer, which
+    // runs this binary with its own `--fst` and shows the dump live.
+    if env::args().skip(1).any(|a| a == "--gui") {
+        std::process::exit(launch_gui());
+    }
     // Standalone informational commands need neither compilation nor a worker
     // stack. Keep their output available even under a tight address-space limit.
     if env::args().len() == 1

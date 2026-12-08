@@ -565,6 +565,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--gui` runs the design and shows its waveforms live in the separate `xezim-wave` egui viewer (`xezim-wave/`, its own crate); `xezim-wave dump.fst` opens an existing or still-growing FST dump
 - `--compile -o` without a DPI or VPI library or C file no longer keeps
   each net driver's own value in the image; `--vpi-net-drivers` asks for it.
   That staging is a signal and an assignment more per net driver (24% of the
