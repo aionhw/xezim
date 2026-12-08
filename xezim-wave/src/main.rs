@@ -20,6 +20,13 @@ const CURSOR_COLORS: [Color32; 4] = [
     Color32::from_rgb(130, 170, 255),
 ];
 
+/// A cursor's time being typed in the table.
+struct EditTime {
+    key: String,  // which cursor
+    text: String, // what has been typed
+    fresh: bool,  // the first frame: take focus and select the old value
+}
+
 struct App {
     wave: Wave,
     path: String,
@@ -42,6 +49,7 @@ struct App {
     undo: Vec<View>,
     redo: Vec<View>,
     last_snap: View, // the view as of the last frame, to see whether an edit happened
+    edit_time: Option<EditTime>, // a cursor's time being typed into the table
     locked: std::collections::BTreeSet<String>, // cursors that clicks and searches do not move
     active: Option<String>, // the cursor chosen in the table: clicks, Tab and search move it
     extra: Vec<(String, u64)>, // named cursors C1, C2, ... beside the cursor and the marker
@@ -107,6 +115,7 @@ impl App {
             undo: vec![],
             redo: vec![],
             extra: vec![],
+            edit_time: None,
             locked: Default::default(),
             active: None,
             snap: true,
@@ -276,6 +285,30 @@ impl App {
     }
 
     /// Scroll so that time `t` is on screen (centred when it is not).
+    /// The unit times are shown in, as the exponent n of 10^n seconds.
+    fn display_unit_exp(&self) -> i8 {
+        match self.wave.timescale_exp {
+            e if e >= 0 => 0,
+            -3..=-1 => -3,
+            -6..=-4 => -6,
+            -9..=-7 => -9,
+            -12..=-10 => -12,
+            _ => -15,
+        }
+    }
+
+    /// A time typed by the user: `5ns`, `1.5us`, or a bare number in the unit the times
+    /// are shown in.
+    fn parse_cursor_time(&self, s: &str) -> Result<u64, String> {
+        let s = s.trim();
+        if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            let n: f64 = s.parse().map_err(|_| format!("bad time '{s}'"))?;
+            let scale = 10f64.powi(self.display_unit_exp() as i32 - self.wave.timescale_exp as i32);
+            return Ok((n * scale).round() as u64);
+        }
+        cmd::parse_time(s, self.wave.timescale_exp)
+    }
+
     /// `2`, `C2` and `Cursor 2` name the same cursor; `1` is the cursor you click with.
     fn cursor_key(s: &str) -> String {
         let s = s.trim();
@@ -1595,7 +1628,7 @@ impl App {
                 }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
-            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; pick or lock one in the table under the waveform · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
+            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; in the table under the waveform: click a name to pick a cursor, the padlock to lock it, the time to type one · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
         });
         if self.show_msgs {
             let mut jump = None;
@@ -1655,6 +1688,9 @@ impl App {
         {
             let mut remove = None;
             let (mut pick_cursor, mut toggle_lock) = (None::<String>, None::<String>);
+            let (mut start_edit, mut commit, mut edit_done) =
+                (None::<String>, None::<(String, String)>, false);
+            let mut edit = self.edit_time.take(); // used inside the panel; put back below
             egui::Panel::bottom("cursors").show(ui, |ui| {
                 const ROW: f32 = 20.0;
                 let w = ui.available_width();
@@ -1716,9 +1752,10 @@ impl App {
                     if is_cursor {
                         // Click the name or time to make this the cursor that clicks and
                         // searches move; click again to go back to "closest cursor".
+                        let time_x = r.left() + name_w * 0.55 + 6.0;
                         let pick = Rect::from_min_max(
                             Pos2::new(r.left() + 2.0 * ROW, y),
-                            Pos2::new(left, y + ROW),
+                            Pos2::new(time_x, y + ROW),
                         );
                         if ui
                             .interact(pick, ui.id().with(("cursor-pick", i)), Sense::click())
@@ -1751,13 +1788,56 @@ impl App {
                         FontId::monospace(12.0),
                         *col,
                     );
-                    p.text(
-                        Pos2::new(left - 8.0, cy),
-                        Align2::RIGHT_CENTER,
-                        t.map_or("-".to_string(), |t| self.wave.time_label(t)),
-                        FontId::monospace(12.0),
-                        Color32::LIGHT_GRAY,
+                    // The time: click it and type a number (or `5ns`) to jump this cursor there.
+                    let time_r = Rect::from_min_max(
+                        Pos2::new(r.left() + name_w * 0.55 + 6.0, y + 1.0),
+                        Pos2::new(left - 4.0, y + ROW - 1.0),
                     );
+                    let editing = is_cursor && edit.as_ref().is_some_and(|e| e.key == *label);
+                    if editing {
+                        let e = edit.as_mut().unwrap();
+                        let id = ui.id().with(("cursor-time-edit", i));
+                        let resp = ui.put(
+                            time_r,
+                            egui::TextEdit::singleline(&mut e.text)
+                                .id(id)
+                                .font(egui::FontId::monospace(12.0))
+                                .horizontal_align(egui::Align::RIGHT),
+                        );
+                        if e.fresh {
+                            resp.request_focus();
+                            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                                let n = e.text.chars().count();
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(n),
+                                )));
+                                st.store(ui.ctx(), id);
+                            }
+                            e.fresh = false;
+                        } else if resp.lost_focus() {
+                            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                commit = Some((e.key.clone(), e.text.clone()));
+                            }
+                            edit_done = true; // Enter applies; Esc or a click elsewhere cancels
+                        }
+                    } else {
+                        if is_cursor
+                            && ui
+                                .interact(time_r, ui.id().with(("cursor-time", i)), Sense::click())
+                                .on_hover_text("click and type a time to move this cursor")
+                                .clicked()
+                        {
+                            start_edit = Some(label.clone());
+                        }
+                        p.text(
+                            Pos2::new(left - 8.0, cy),
+                            Align2::RIGHT_CENTER,
+                            t.map_or("-".to_string(), |t| self.wave.time_label(t)),
+                            FontId::monospace(12.0),
+                            Color32::LIGHT_GRAY,
+                        );
+                    }
                     if let Some(k) = rm {
                         let b = Rect::from_min_size(
                             Pos2::new(r.left() + 4.0, y + 2.0),
@@ -1801,6 +1881,33 @@ impl App {
                     }
                 }
             });
+            // The typed time: Enter jumps the cursor there.
+            self.edit_time = if edit_done { None } else { edit };
+            if let Some(k) = start_edit {
+                let text = self.cursor_time(&k).map_or(String::new(), |t| {
+                    // the number alone, in the unit the times are shown in
+                    let unit =
+                        10f64.powi(self.wave.timescale_exp as i32 - self.display_unit_exp() as i32);
+                    format!("{}", (t as f64 * unit * 1e6).round() / 1e6)
+                });
+                self.edit_time = Some(EditTime {
+                    key: k,
+                    text,
+                    fresh: true,
+                });
+            }
+            if let Some((k, text)) = commit {
+                match self.parse_cursor_time(&text) {
+                    Ok(t) => {
+                        if self.set_cursor_time(&k, t) {
+                            self.reveal(t);
+                        } else {
+                            self.log.push(format!("{k} is locked"));
+                        }
+                    }
+                    Err(e) => self.log.push(format!("error: {e}")),
+                }
+            }
             if let Some(k) = remove {
                 let (name, _) = self.extra.remove(k);
                 self.locked.remove(&name);
@@ -3462,5 +3569,80 @@ mod ui_tests {
         app.step_change(false, None);
         assert_eq!(app.cursor, c1);
         assert!(app.extra[0].1 < 82);
+    }
+
+    #[test]
+    fn typed_cursor_times_use_the_unit_shown() {
+        let Some(mut app) = with_dump() else { return };
+        assert_eq!(app.parse_cursor_time("45"), Ok(45)); // a bare number: ns, as shown
+        assert_eq!(app.parse_cursor_time(" 1.5 "), Ok(2)); // rounds to a whole tick
+        assert_eq!(app.parse_cursor_time("2us"), Ok(2000));
+        assert!(app.parse_cursor_time("abc").is_err());
+        assert!(app.parse_cursor_time("").is_err());
+        app.wave.timescale_exp = -12; // a dump in ps, shown in ps
+        assert_eq!(app.parse_cursor_time("5000"), Ok(5000));
+        assert_eq!(app.parse_cursor_time("5ns"), Ok(5000));
+        app.wave.timescale_exp = -10; // 100 ps ticks, shown in ps
+        assert_eq!(app.display_unit_exp(), -12);
+        assert_eq!(
+            app.parse_cursor_time("500"),
+            Ok(5),
+            "500 ps is 5 ticks of 100 ps"
+        );
+    }
+
+    /// Click a cursor's time, type a number, press Enter: the cursor jumps there.
+    #[test]
+    fn typing_a_time_into_the_table_moves_the_cursor() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        app.edit_time = Some(EditTime {
+            key: "Cursor 2".into(),
+            text: "80".into(),
+            fresh: true,
+        });
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]); // the field takes focus and selects its text
+        }
+        frame(&ctx, &mut app, vec![Event::Text("45".into())]);
+        frame(&ctx, &mut app, key_event(Key::Enter, Modifiers::NONE));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.extra[0].1, 45, "{:?} {:?}", app.extra, app.log);
+        assert!(app.edit_time.is_none(), "the field closes after Enter");
+        // A locked cursor does not jump.
+        app.exec("wave cursor lock 2");
+        app.edit_time = Some(EditTime {
+            key: "Cursor 2".into(),
+            text: "10".into(),
+            fresh: true,
+        });
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("70".into())]);
+        frame(&ctx, &mut app, key_event(Key::Enter, Modifiers::NONE));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.extra[0].1, 45);
+        assert!(
+            app.log.iter().any(|l| l.contains("Cursor 2 is locked")),
+            "{:?}",
+            app.log
+        );
+        // Escape cancels without moving anything.
+        app.exec("wave cursor unlock 2");
+        app.edit_time = Some(EditTime {
+            key: "Cursor 2".into(),
+            text: "10".into(),
+            fresh: true,
+        });
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("99".into())]);
+        frame(&ctx, &mut app, key_event(Key::Escape, Modifiers::NONE));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.extra[0].1, 45);
+        assert!(app.edit_time.is_none());
     }
 }
