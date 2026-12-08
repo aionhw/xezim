@@ -183,6 +183,9 @@ impl Simulator {
         };
         let class_name = src_inst.class_name.to_string();
         let new_handle = self.heap.push(Some(src_inst));
+        if self.has_extra_class_colls {
+            self.rewrite_cloned_extra_compounds(src_handle, new_handle);
+        }
         // Walk the class hierarchy to clone instance-scoped collections.
         let mut classes = Vec::new();
         let mut cur = Some(class_name);
@@ -195,7 +198,6 @@ impl Simulator {
             }
         }
         let mut seen_props: HashSet<String> = HashSet::default();
-        let mut rewritten_fixed_roots: HashSet<String> = HashSet::default();
         for cd in &classes {
             // §8.12 item 2: "The object handle of an embedded covergroup shall
             // be set to null in the new object."
@@ -271,23 +273,19 @@ impl Simulator {
                     // Per-object `extra`-routed fixed-of-collection (Category A)
                     // or multi-dim dynamic/queue-of-collection (Category B)
                     // parent: `src_inst.clone()` already cloned the parent and
-                    // any materialized element rows in place. Rewrite cloned
-                    // `Compound` prefixes if the tail contains any Assoc level.
-                    || {
-                        let extra_info = self
-                            .heap
-                            .get(new_handle)
-                            .and_then(|o| o.as_deref())
-                            .and_then(|inst| {
-                                let root = prop.split('[').next().unwrap_or(prop);
-                                inst.extra_coll(root)
-                            })
-                            .and_then(|ec| {
-                                let is_fixed = matches!(
-                                    ec.kind,
-                                    Some(super::class_state::StructCollKind::Fixed)
-                                );
-                                let is_cat_b = ec.rows_external
+                    // any materialized element rows in place (their `Compound`
+                    // names were moved to the copy above).
+                    || self
+                        .heap
+                        .get(new_handle)
+                        .and_then(|o| o.as_deref())
+                        .and_then(|inst| {
+                            let root = prop.split('[').next().unwrap_or(prop);
+                            inst.extra_coll(root)
+                        })
+                        .is_some_and(|ec| {
+                            matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                                || (ec.rows_external
                                     && !ec.tail_levels.is_empty()
                                     && matches!(
                                         ec.kind,
@@ -295,24 +293,8 @@ impl Simulator {
                                             super::class_state::StructCollKind::Dynamic
                                                 | super::class_state::StructCollKind::Queue
                                         )
-                                    );
-                                (is_fixed || is_cat_b).then(|| {
-                                    ec.rows_assoc
-                                        || ec.tail_levels.iter().any(|t| {
-                                            matches!(t, super::class_state::ExtraTailLevel::Assoc { .. })
-                                        })
-                                })
-                            });
-                        if let Some(has_assoc) = extra_info {
-                            let root = prop.split('[').next().unwrap_or(prop);
-                            if has_assoc && rewritten_fixed_roots.insert(root.to_string()) {
-                                self.rewrite_cloned_extra_compounds(src_handle, new_handle, root);
-                            }
-                            true
-                        } else {
-                            false
-                        }
-                    }
+                                    ))
+                        })
                 {
                     // Slotted 1-D sequence: `src_inst.clone()` already cloned
                     // `ObjectCollection::Seq(VecDeque<Value>)` in place.
@@ -390,13 +372,8 @@ impl Simulator {
                 ) {
                     // Per-object `extra`-routed assoc-of-assoc (Category C) or
                     // fixed-of-assoc (Category A): `src_inst.clone()` already
-                    // cloned the parent and every nested row in `extra`;
-                    // rewrite cloned `Compound` prefixes from `{src_handle}#`
-                    // to `{new_handle}#` so delete/clear targets the copy, not
-                    // the source object.
-                    if rewritten_fixed_roots.insert(root.to_string()) {
-                        self.rewrite_cloned_extra_compounds(src_handle, new_handle, root);
-                    }
+                    // cloned the parent and every nested row in `extra`, and
+                    // their `Compound` names were moved to the copy above.
                     continue;
                 }
                 let s_name = format!("{}#{}", src_handle, prop);
@@ -555,26 +532,27 @@ impl Simulator {
         Value::from_u64(new_handle as u64, 32)
     }
 
-    /// Rewrite cloned `AssocEntry::Compound` prefixes in `extra` from
-    /// `{src_handle}#` to `{new_handle}#` for a per-object parent `root`
-    /// (`StructCollKind::Assoc` or `StructCollKind::Fixed`), so delete/clear on
-    /// the copy targets the copy rather than the source object.
-    fn rewrite_cloned_extra_compounds(&mut self, src_handle: usize, new_handle: usize, root: &str) {
+    /// §8.12: rewrite the cloned `AssocEntry::Compound` row names in
+    /// `extra` from `{src_handle}#` to `{new_handle}#` wherever the row is
+    /// itself one of the copy's per-object collections, so a `delete` or
+    /// write through the copy reaches the copy's row and not the source
+    /// object's. Covers every per-object parent: dynamic, queue, fixed and
+    /// associative properties and struct-member collections alike.
+    fn rewrite_cloned_extra_compounds(&mut self, src_handle: usize, new_handle: usize) {
         let src_pre = format!("{}#", src_handle);
         let new_pre = format!("{}#", new_handle);
-        let row_pre = format!("{}[", root);
         if let Some(Some(inst)) = self.heap.get_mut(new_handle)
             && let Some(colls) = inst.collections.as_deref_mut()
         {
-            for (rel, ec) in &mut colls.extra {
-                if (rel == root || rel.starts_with(&row_pre))
-                    && let super::class_state::ObjectCollection::Assoc(table) = &mut ec.data
-                {
+            let rows: HashSet<String> = colls.extra.keys().cloned().collect();
+            for ec in colls.extra.values_mut() {
+                if let super::class_state::ObjectCollection::Assoc(table) = &mut ec.data {
                     for entry in table.entries.values_mut() {
                         if let super::assoc_store::AssocEntry::Compound(p) = entry
-                            && let Some(rest) = p.strip_prefix(&src_pre)
+                            && let Some(rel) = p.strip_prefix(&src_pre)
+                            && rows.contains(rel)
                         {
-                            *p = format!("{}{}", new_pre, rest);
+                            *p = format!("{}{}", new_pre, rel);
                         }
                     }
                 }
