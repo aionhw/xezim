@@ -2123,9 +2123,7 @@ impl Simulator {
                 self.ready_condition_waiters
                     .retain(|(p, _)| !to_kill.contains(p));
                 for p in &to_kill {
-                    self.cond_waiter_gate.remove(p);
-                    self.cond_waiter_reads.remove(p);
-                    self.cond_read_union_dirty = true;
+                    self.unindex_cond_waiter(*p);
                     self.cond_waiter_conditions.remove(p);
                 }
                 self.inactive_queue.retain(|(p, _)| !to_kill.contains(p));

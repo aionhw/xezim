@@ -3647,6 +3647,13 @@ pub struct Simulator {
     /// constant condition (`wait(0)`) reads no name and is never re-checked.
     /// `None` keeps the unconditional re-schedule (RTL signals, calls).
     cond_waiter_gate: HashMap<usize, Option<Box<[u64]>>>,
+    /// Per signal-gated parked condition waiter: watched `signal_id`s in
+    /// `signal_table` (sorted & deduped). Kept indexed in `event_waiters`
+    /// (`WATCH_COND`) so the waiter is only woken when one of those signals
+    /// receives a write.
+    cond_waiter_sig_gate: HashMap<usize, Box<[usize]>>,
+    /// Scratch buffer for signal IDs dirtied since the last condition check.
+    cond_dirty_scratch: Vec<u32>,
     /// Timestamp of each UNGATED parked waiter's last unconditional re-check
     /// by a re-pass drain (`drain_condition_waiters(_, from_repass: true)`);
     /// see that method for why one re-check per timestamp is enough.

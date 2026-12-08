@@ -5563,11 +5563,1019 @@ impl Simulator {
         let mut reads = HashSet::default();
         Self::collect_condition_read_names(cond, &mut reads);
         let gate = self.cond_gate_for(cond, &reads);
-        self.cond_waiter_gate.insert(pid, gate);
+        if let Some(bits) = gate {
+            self.cond_waiter_gate.insert(pid, Some(bits));
+        } else if let Some((sig_ids, extra_bits)) = self.cond_signal_gate(cond) {
+            let can_hook = !self.settling
+                && (sig_ids.iter().all(|&id| self.waiter_signal_hooked(id))
+                    || self.may_hook_waiter_signal());
+            if can_hook {
+                for &id in &sig_ids {
+                    if !self.waiter_signal_hooked(id) {
+                        self.hook_waiter_signal(id);
+                    }
+                }
+                let nsig = self.signal_table.len();
+                self.event_waiters.cond_index(&sig_ids, nsig);
+                self.cond_waiter_sig_gate
+                    .insert(pid, sig_ids.into_boxed_slice());
+                self.cond_waiter_gate.insert(pid, extra_bits);
+            } else {
+                self.cond_waiter_gate.insert(pid, None);
+            }
+        } else {
+            self.cond_waiter_gate.insert(pid, None);
+        }
         self.cond_waiter_reads.insert(pid, reads);
         self.cond_read_union_dirty = true;
         self.cond_waiter_conditions.insert(pid, cond.clone());
         self.condition_waiters.push((pid, cont));
+    }
+
+    /// Resolve a `wait(expr)` condition that `cond_gate_for` declined into a
+    /// sorted, deduplicated list of `signal_table` `signal_id`s (plus any
+    /// handle/property `name_bit`s for virtual-interface receivers or hybrid
+    /// class-property operands). Returns `None` if any operand cannot be
+    /// safely resolved or has side effects, leaving the waiter ungated.
+    pub(super) fn cond_signal_gate(
+        &mut self,
+        cond: &Expression,
+    ) -> Option<(Vec<usize>, Option<Box<[u64]>>)> {
+        if !Self::cond_triggered_monotone(cond) {
+            return None;
+        }
+        let handle = self
+            .this_stack
+            .last()
+            .copied()
+            .flatten()
+            .filter(|&h| h != 0);
+        let cls_ctx = match handle {
+            Some(h) => self
+                .heap
+                .get(h)
+                .and_then(|o| o.as_ref())
+                .map(|i| (h, i.class_name.to_string())),
+            None => self
+                .class_context_stack
+                .last()
+                .cloned()
+                .flatten()
+                .map(|c| (0usize, c)),
+        };
+        let mut sig_ids = Vec::new();
+        let mut extra_names = HashSet::default();
+        if !self.collect_cond_signal_ids(
+            cond,
+            &mut sig_ids,
+            &mut extra_names,
+            cls_ctx.as_ref().map(|(h, c)| (*h, c.as_str())),
+            4,
+        ) {
+            return None;
+        }
+        sig_ids.sort_unstable();
+        sig_ids.dedup();
+        let extra_bits = if extra_names.is_empty() {
+            None
+        } else {
+            Some(extra_names.iter().map(|n| name_bit(n)).collect())
+        };
+        Some((sig_ids, extra_bits))
+    }
+
+    fn cond_expr_has_call(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Call { .. }
+            | ExprKind::RandomizeWith { .. }
+            | ExprKind::AssignExpr { .. }
+            | ExprKind::ShallowCopy { .. } => true,
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => Self::cond_expr_has_call(x),
+            ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
+                Self::cond_expr_has_call(left) || Self::cond_expr_has_call(right)
+            }
+            ExprKind::MemberAccess { expr, .. } => Self::cond_expr_has_call(expr),
+            ExprKind::Index { expr, index } => {
+                Self::cond_expr_has_call(expr) || Self::cond_expr_has_call(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::cond_expr_has_call(expr)
+                    || Self::cond_expr_has_call(left)
+                    || Self::cond_expr_has_call(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::cond_expr_has_call(condition)
+                    || Self::cond_expr_has_call(then_expr)
+                    || Self::cond_expr_has_call(else_expr)
+            }
+            ExprKind::Concatenation(parts) => parts.iter().any(Self::cond_expr_has_call),
+            ExprKind::Replication { count, exprs } => {
+                Self::cond_expr_has_call(count) || exprs.iter().any(Self::cond_expr_has_call)
+            }
+            ExprKind::Ident(h) => h
+                .path
+                .iter()
+                .any(|s| s.selects.iter().any(Self::cond_expr_has_call)),
+            _ => false,
+        }
+    }
+
+    fn strip_top_prefix<'a>(&self, name: &'a str) -> &'a str {
+        let top = self.module.name.as_str();
+        if !top.is_empty()
+            && name.len() > top.len()
+            && name.as_bytes()[top.len()] == b'.'
+            && name.starts_with(top)
+        {
+            &name[top.len() + 1..]
+        } else {
+            name
+        }
+    }
+
+    fn is_unpacked_array_or_coll(&self, name: &str) -> bool {
+        let bare = self.strip_top_prefix(name);
+        let check = |n: &str| {
+            self.has_array_entry(n)
+                || self.module.arrays_2d.contains_key(n)
+                || self.module.arrays_nd.contains_key(n)
+                || self.has_dynamic_array(n)
+                || self.has_assoc_entry(n)
+                || self.has_queue_var(n)
+        };
+        check(name) || (bare != name && check(bare))
+    }
+
+    fn resolve_signal_name_to_id(&self, name: &str) -> Option<usize> {
+        let valid = |id: usize| (!is_packed_id(id) && id < self.signal_table.len()).then_some(id);
+        if self.sig_contains_key(name) {
+            return None;
+        }
+        if !name.contains('.') {
+            if let Some(h) = self.name_resolve_hint.borrow().as_deref() {
+                let mut k = self.hint_key_scratch.borrow_mut();
+                k.clear();
+                k.push_str(h);
+                k.push('.');
+                k.push_str(name);
+                if self.sig_contains_key(k.as_str()) {
+                    return None;
+                }
+                if let Some(&id) = self.signal_name_to_id.get(k.as_str()) {
+                    return valid(id);
+                }
+            }
+        }
+        if let Some(&id) = self.signal_name_to_id.get(name) {
+            return valid(id);
+        }
+        let bare = self.strip_top_prefix(name);
+        if bare != name {
+            if self.sig_contains_key(bare) {
+                return None;
+            }
+            if let Some(&id) = self.signal_name_to_id.get(bare) {
+                return valid(id);
+            }
+        }
+        if let Some(id) = resolve_array_elem_id(name, &self.array_first_id)
+            .or_else(|| resolve_nd_array_elem_id(name, &self.array_nd_first_id))
+        {
+            return valid(id);
+        }
+        if bare != name
+            && let Some(id) = resolve_array_elem_id(bare, &self.array_first_id)
+                .or_else(|| resolve_nd_array_elem_id(bare, &self.array_nd_first_id))
+        {
+            return valid(id);
+        }
+        if let Some((base, _, _)) = self.packed_leaf_of_hier(name) {
+            let in_frame = self
+                .local_stack
+                .last()
+                .is_some_and(|l| l.contains_key(&base))
+                || self
+                    .ref_alias_stack
+                    .last()
+                    .is_some_and(|m| m.contains_key(&base));
+            if !in_frame && !self.sig_contains_key(&base) {
+                if let Some(&id) = self.signal_name_to_id.get(base.as_str()) {
+                    return valid(id);
+                }
+                let base_bare = self.strip_top_prefix(&base);
+                if base_bare != base
+                    && !self.sig_contains_key(base_bare)
+                    && let Some(&id) = self.signal_name_to_id.get(base_bare)
+                {
+                    return valid(id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Record any handle names and index expressions on the virtual-interface
+    /// prefix of `e` before `vif_rebase_expr` replaces that prefix.
+    fn collect_vif_prefix_deps(
+        &mut self,
+        e: &Expression,
+        sig_ids: &mut Vec<usize>,
+        extra_names: &mut HashSet<String>,
+        cls_ctx: Option<(usize, &str)>,
+        budget: u8,
+    ) -> bool {
+        fn walk_recv(
+            sim: &mut Simulator,
+            r: &Expression,
+            sig_ids: &mut Vec<usize>,
+            extra_names: &mut HashSet<String>,
+            cls_ctx: Option<(usize, &str)>,
+            budget: u8,
+        ) -> bool {
+            match &r.kind {
+                ExprKind::Paren(inner) => {
+                    walk_recv(sim, inner, sig_ids, extra_names, cls_ctx, budget)
+                }
+                ExprKind::This => true,
+                ExprKind::Ident(h) => {
+                    for seg in &h.path {
+                        if seg.name.name != "this" && seg.name.name != "super" {
+                            extra_names.insert(seg.name.name.clone());
+                        }
+                        for sel in &seg.selects {
+                            if !sim.collect_cond_signal_ids(
+                                sel,
+                                sig_ids,
+                                extra_names,
+                                cls_ctx,
+                                budget,
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                    if h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && let Some(id) = sim.resolve_signal_name_to_id(&h.path[0].name.name)
+                    {
+                        sig_ids.push(id);
+                    }
+                    true
+                }
+                ExprKind::MemberAccess { expr, member } => {
+                    extra_names.insert(member.name.clone());
+                    walk_recv(sim, expr, sig_ids, extra_names, cls_ctx, budget)
+                }
+                ExprKind::Index { expr, index } => {
+                    if !sim.collect_cond_signal_ids(index, sig_ids, extra_names, cls_ctx, budget) {
+                        return false;
+                    }
+                    walk_recv(sim, expr, sig_ids, extra_names, cls_ctx, budget)
+                }
+                _ => false,
+            }
+        }
+        match &e.kind {
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                // Only record prefix segments up to the leaf signal: if the
+                // whole path is a vif chain, the last segment is the signal.
+                for seg in &h.path[..h.path.len() - 1] {
+                    if seg.name.name != "this" && seg.name.name != "super" {
+                        extra_names.insert(seg.name.name.clone());
+                    }
+                    for sel in &seg.selects {
+                        if !self.collect_cond_signal_ids(
+                            sel,
+                            sig_ids,
+                            extra_names,
+                            cls_ctx,
+                            budget,
+                        ) {
+                            return false;
+                        }
+                    }
+                }
+                if h.path.len() >= 2
+                    && let Some(id) = self.resolve_signal_name_to_id(&h.path[0].name.name)
+                    && self.viface_var_aliases.contains_key(&h.path[0].name.name)
+                {
+                    sig_ids.push(id);
+                }
+                true
+            }
+            ExprKind::MemberAccess { expr: recv, .. } => {
+                if self.vif_recv_target(recv).is_some() {
+                    walk_recv(self, recv, sig_ids, extra_names, cls_ctx, budget)
+                } else {
+                    self.collect_vif_prefix_deps(recv, sig_ids, extra_names, cls_ctx, budget)
+                }
+            }
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.collect_vif_prefix_deps(expr, sig_ids, extra_names, cls_ctx, budget)
+            }
+            _ => false,
+        }
+    }
+
+    fn collect_cond_signal_ids(
+        &mut self,
+        e: &Expression,
+        sig_ids: &mut Vec<usize>,
+        extra_names: &mut HashSet<String>,
+        cls_ctx: Option<(usize, &str)>,
+        budget: u8,
+    ) -> bool {
+        if budget > 0
+            && matches!(
+                e.kind,
+                ExprKind::Ident(_)
+                    | ExprKind::MemberAccess { .. }
+                    | ExprKind::Index { .. }
+                    | ExprKind::RangeSelect { .. }
+            )
+            && !Self::cond_expr_has_call(e)
+            && let Some(rebased) = self.vif_rebase_expr(e)
+        {
+            if !self.collect_vif_prefix_deps(e, sig_ids, extra_names, cls_ctx, budget - 1) {
+                return false;
+            }
+            return self.collect_cond_signal_ids(
+                &rebased,
+                sig_ids,
+                extra_names,
+                cls_ctx,
+                budget - 1,
+            );
+        }
+
+        match &e.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+            | ExprKind::TypeLiteral(_) => true,
+            ExprKind::This => cls_ctx.is_some(),
+            ExprKind::Paren(inner) => {
+                self.collect_cond_signal_ids(inner, sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::Unary { op, operand } => {
+                !matches!(
+                    op,
+                    UnaryOp::PreIncr
+                        | UnaryOp::PostIncr
+                        | UnaryOp::PreDecr
+                        | UnaryOp::PostDecr
+                        | UnaryOp::HashHash
+                ) && self.collect_cond_signal_ids(operand, sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::Binary { op, left, right } => {
+                !matches!(
+                    op,
+                    BinaryOp::Assign
+                        | BinaryOp::HashHash
+                        | BinaryOp::Throughout
+                        | BinaryOp::Within
+                        | BinaryOp::Intersect
+                        | BinaryOp::SeqAnd
+                        | BinaryOp::SeqOr
+                        | BinaryOp::Until
+                        | BinaryOp::SUntil
+                        | BinaryOp::SvaAnd
+                        | BinaryOp::SvaDisableIff
+                        | BinaryOp::OrMinusArrow
+                        | BinaryOp::OrFatArrow
+                ) && self.collect_cond_signal_ids(left, sig_ids, extra_names, cls_ctx, budget)
+                    && self.collect_cond_signal_ids(right, sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.collect_cond_signal_ids(condition, sig_ids, extra_names, cls_ctx, budget)
+                    && self.collect_cond_signal_ids(
+                        then_expr,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget,
+                    )
+                    && self.collect_cond_signal_ids(
+                        else_expr,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget,
+                    )
+            }
+            ExprKind::Concatenation(parts) => parts
+                .iter()
+                .all(|p| self.collect_cond_signal_ids(p, sig_ids, extra_names, cls_ctx, budget)),
+            ExprKind::Replication { count, exprs } => {
+                self.collect_cond_signal_ids(count, sig_ids, extra_names, cls_ctx, budget)
+                    && exprs.iter().all(|p| {
+                        self.collect_cond_signal_ids(p, sig_ids, extra_names, cls_ctx, budget)
+                    })
+            }
+            ExprKind::Inside { expr, ranges } => {
+                self.collect_cond_signal_ids(expr, sig_ids, extra_names, cls_ctx, budget)
+                    && ranges.iter().all(|r| {
+                        self.collect_cond_signal_ids(r, sig_ids, extra_names, cls_ctx, budget)
+                    })
+            }
+            ExprKind::Range(lo, hi) => {
+                self.collect_cond_signal_ids(lo, sig_ids, extra_names, cls_ctx, budget)
+                    && self.collect_cond_signal_ids(hi, sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::SystemCall { name, args } if name == VC_CHANGED_MARKER => args
+                .get(1)
+                .is_some_and(|a| {
+                    self.collect_cond_signal_ids(a, sig_ids, extra_names, cls_ctx, budget)
+                }),
+            ExprKind::SystemCall { name, args } if name == VC_EDGE_MARKER => {
+                args.get(1).is_some_and(|a| {
+                    self.collect_cond_signal_ids(a, sig_ids, extra_names, cls_ctx, budget)
+                }) && args.get(3).is_none_or(|iff| {
+                    self.collect_cond_signal_ids(iff, sig_ids, extra_names, cls_ctx, budget)
+                })
+            }
+            ExprKind::SystemCall { name, args }
+                if matches!(name.as_str(), "$signed" | "$unsigned") && args.len() == 1 =>
+            {
+                self.collect_cond_signal_ids(&args[0], sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::SystemCall { name, args }
+                if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
+                    && args.len() == 2 =>
+            {
+                self.collect_cond_signal_ids(&args[1], sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::SystemCall { name, args }
+                if name == "$__xz_size_cast" && args.len() == 2 =>
+            {
+                super::elaborate::const_eval_i64_with_params(&args[0], Some(&self.module.parameters))
+                    .is_some()
+                    && self.collect_cond_signal_ids(
+                        &args[1],
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget,
+                    )
+            }
+            ExprKind::Call { .. } => {
+                if let Some((this_h, this_cls)) = cls_ctx
+                    && self.cond_operand_gated(e, this_h, this_cls)
+                {
+                    Self::collect_condition_read_names(e, extra_names);
+                    return true;
+                }
+                false
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                if budget > 0
+                    && let Some(folded) = self.fold_indexed_hier_path(e)
+                {
+                    return self.collect_cond_signal_ids(
+                        &folded,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget - 1,
+                    );
+                }
+                self.collect_cond_signal_ids(expr, sig_ids, extra_names, cls_ctx, budget)
+                    && self.collect_cond_signal_ids(left, sig_ids, extra_names, cls_ctx, budget)
+                    && self.collect_cond_signal_ids(right, sig_ids, extra_names, cls_ctx, budget)
+            }
+            ExprKind::Index { expr, index } => {
+                if budget > 0
+                    && let Some(folded) = self
+                        .fold_indexed_elem_path(e)
+                        .or_else(|| self.fold_indexed_hier_path(e))
+                {
+                    return self.collect_cond_signal_ids(
+                        &folded,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget - 1,
+                    );
+                }
+                if let Some((this_h, this_cls)) = cls_ctx
+                    && self.cond_operand_gated(e, this_h, this_cls)
+                {
+                    Self::collect_condition_read_names(e, extra_names);
+                    return true;
+                }
+                // Peel nested Index nodes: `base[idx_0][idx_1]...`
+                let mut indices = vec![index.as_ref()];
+                let mut base = expr.as_ref();
+                while let ExprKind::Index {
+                    expr: inner,
+                    index: idx,
+                } = &base.kind
+                {
+                    indices.push(idx.as_ref());
+                    base = inner.as_ref();
+                }
+                indices.reverse();
+                // Check if `base` names an unpacked array/collection: only constant
+                // unpacked element indices can resolve to individual `signal_id`s.
+                let base_name_opt: Option<String> = match &base.kind {
+                    ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                        let head = h.path[0].name.name.as_str();
+                        let shadowed = (h.path.len() == 1
+                            && (self
+                                .local_stack
+                                .last()
+                                .is_some_and(|l| l.contains_key(head))
+                                || self
+                                    .ref_alias_stack
+                                    .last()
+                                    .is_some_and(|m| m.contains_key(head))
+                                || self.dyn_name_lookup(head).is_some()))
+                            || self.bare_name_is_class_channel(head);
+                        if shadowed {
+                            return false;
+                        }
+                        Some(self.resolve_hier_name(h).into_owned())
+                    }
+                    ExprKind::MemberAccess { .. } => {
+                        Self::member_chain_as_flat_ident_for_sens(base).and_then(|flat| {
+                            if let ExprKind::Ident(h) = &flat.kind {
+                                let head = h.path[0].name.name.as_str();
+                                if self.bare_name_is_class_channel(head) {
+                                    return None;
+                                }
+                                Some(self.resolve_hier_name(h).into_owned())
+                            } else {
+                                None
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(base_name) = base_name_opt
+                    && self.is_unpacked_array_or_coll(&base_name)
+                {
+                    if self.has_dynamic_array(&base_name)
+                        || self.has_assoc_entry(&base_name)
+                        || self.has_queue_var(&base_name)
+                    {
+                        return false;
+                    }
+                    let dims = if self.module.arrays_2d.contains_key(&base_name) {
+                        2
+                    } else if let Some(d) = self.module.arrays_nd.get(&base_name) {
+                        d.0.len()
+                    } else if self.has_array_entry(&base_name) {
+                        1
+                    } else {
+                        return false;
+                    };
+                    if indices.len() < dims {
+                        return false;
+                    }
+                    let mut elem_name = base_name;
+                    for idx_expr in &indices[..dims] {
+                        let Some(k) = super::elaborate::const_eval_i64_with_params(
+                            idx_expr,
+                            Some(&self.module.parameters),
+                        ) else {
+                            return false;
+                        };
+                        use std::fmt::Write as _;
+                        let _ = write!(elem_name, "[{}]", k);
+                    }
+                    let Some(elem_id) = self.resolve_signal_name_to_id(&elem_name) else {
+                        return false;
+                    };
+                    sig_ids.push(elem_id);
+                    return indices[dims..].iter().all(|rem| {
+                        self.collect_cond_signal_ids(rem, sig_ids, extra_names, cls_ctx, budget)
+                    });
+                }
+                self.collect_cond_signal_ids(base, sig_ids, extra_names, cls_ctx, budget)
+                    && indices.iter().all(|idx| {
+                        self.collect_cond_signal_ids(idx, sig_ids, extra_names, cls_ctx, budget)
+                    })
+            }
+            ExprKind::MemberAccess { expr: recv, member } => {
+                if Self::cond_triggered_event(e).is_some()
+                    || Self::is_parenless_zero_arg_builtin(&member.name)
+                {
+                    return false;
+                }
+                if self.any_events_possible()
+                    && (self.class_event_names().contains(member.name.as_str())
+                        || self.module.events.contains(member.name.as_str()))
+                {
+                    return false;
+                }
+                // Virtual-interface identity-guard fallback (`vif.ready` when
+                // `vif` is bound to an instance also named `vif`).
+                if let ExprKind::Ident(vh) = &recv.kind
+                    && vh.path.len() == 1
+                    && vh.path[0].selects.is_empty()
+                {
+                    let seg0 = &vh.path[0].name.name;
+                    if let Some(bound) = self.iface_alias_for(seg0) {
+                        extra_names.insert(seg0.clone());
+                        if let Some(vid) = self.resolve_signal_name_to_id(seg0) {
+                            sig_ids.push(vid);
+                        }
+                        let resolved = format!("{}.{}", bound, member.name);
+                        if let Some(id) = self.resolve_signal_name_to_id(&resolved) {
+                            sig_ids.push(id);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if let Some(Some(this_h)) = self.this_stack.last().copied()
+                        && let Some(cn) = self
+                            .heap
+                            .get(this_h)
+                            .and_then(|o| o.as_ref())
+                            .map(|i| i.class_name.as_str())
+                        && self.class_vif_decl(cn, seg0).is_some()
+                    {
+                        extra_names.insert(seg0.clone());
+                        if let Some((bound, _)) = self
+                            .virtual_iface_bindings
+                            .get(&(this_h, seg0.clone()))
+                        {
+                            let resolved = format!("{}.{}", bound, member.name);
+                            if let Some(id) = self.resolve_signal_name_to_id(&resolved) {
+                                sig_ids.push(id);
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                if let Some((this_h, this_cls)) = cls_ctx
+                    && self.cond_operand_gated(e, this_h, this_cls)
+                {
+                    Self::collect_condition_read_names(e, extra_names);
+                    return true;
+                }
+                if let ExprKind::Ident(h) = &recv.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                {
+                    let scope = &h.path[0].name.name;
+                    if self.scoped_enum_literal(scope, &member.name) {
+                        return true;
+                    }
+                }
+                if budget > 0
+                    && let Some(folded) = self
+                        .inst_array_member_canon_parts(recv, member)
+                        .or_else(|| self.indexed_modport_member(e))
+                        .or_else(|| self.fold_indexed_hier_path(e))
+                {
+                    return self.collect_cond_signal_ids(
+                        &folded,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget - 1,
+                    );
+                }
+                if budget > 0
+                    && let Some(flat) = Self::member_chain_as_flat_ident_for_sens(e)
+                {
+                    return self.collect_cond_signal_ids(
+                        &flat,
+                        sig_ids,
+                        extra_names,
+                        cls_ctx,
+                        budget - 1,
+                    );
+                }
+                false
+            }
+            ExprKind::Ident(h) => {
+                if h.path.is_empty() || Self::cond_triggered_event(e).is_some() {
+                    return false;
+                }
+                if self.any_events_possible() {
+                    if h.path.len() == 1 {
+                        let n = h.path[0].name.name.as_str();
+                        if self.local_event_handle(n).is_some()
+                            || self.module.events.contains(n)
+                            || self.event_aliases.contains_key(n)
+                            || (!self.ref_binding_stack.is_empty()
+                                && self
+                                    .ref_binding_stack
+                                    .iter()
+                                    .rev()
+                                    .any(|m| m.contains_key(n)))
+                            || (self.this_stack.last().copied().flatten().is_some()
+                                && self.class_event_names().contains(n))
+                        {
+                            return false;
+                        }
+                    } else {
+                        let leaf = h.path.last().unwrap().name.name.as_str();
+                        if self.class_event_names().contains(leaf)
+                            || self.module.events.contains(leaf)
+                        {
+                            return false;
+                        }
+                    }
+                }
+                if h.path.len() == 1 && h.path[0].selects.is_empty() {
+                    let name = h.path[0].name.name.as_str();
+                    if name == "UVM_ACTIVE" || name == "UVM_PASSIVE" {
+                        return true;
+                    }
+                    if self
+                        .ref_alias_stack
+                        .last()
+                        .is_some_and(|m| m.contains_key(name))
+                    {
+                        return false;
+                    }
+                    if self
+                        .local_stack
+                        .last()
+                        .is_some_and(|l| l.contains_key(name))
+                    {
+                        if let Some((this_h, this_cls)) = cls_ctx
+                            && self.cond_operand_gated(e, this_h, this_cls)
+                        {
+                            extra_names.insert(name.to_string());
+                            return true;
+                        }
+                        return false;
+                    }
+                    if !self.in_const_param_eval
+                        && !self.static_local_names.is_empty()
+                        && self.static_local_names.contains(name)
+                        && self
+                            .static_local_key_for(name)
+                            .is_some_and(|k| self.static_local_keys.contains(&k))
+                    {
+                        return false;
+                    }
+                    if self.dyn_name_lookup(name).is_some() {
+                        return false;
+                    }
+                    if let Some((this_h, this_cls)) = cls_ctx {
+                        if self.cond_operand_gated(e, this_h, this_cls) {
+                            extra_names.insert(name.to_string());
+                            return true;
+                        }
+                        if self.class_member_names().vif_props.contains(name)
+                            || self.this_has_prop_vif(name)
+                        {
+                            return false;
+                        }
+                        if self.class_enum_member(this_cls, name).is_some()
+                            || self
+                                .module
+                                .classes
+                                .get(this_cls)
+                                .is_some_and(|cd| cd.param_defaults.iter().any(|(n, _)| n == name))
+                        {
+                            return true;
+                        }
+                        if self.static_prop_key(this_cls, name).is_some()
+                            || self.class_parameterless_function(this_cls, name)
+                            || self.is_static_method(this_cls, name)
+                        {
+                            return false;
+                        }
+                    }
+                    if self.has_dynamic_array(name)
+                        || self.has_assoc_entry(name)
+                        || self.has_queue_var(name)
+                        || self.module.functions.contains_key(name)
+                        || self.module.lets.contains_key(name)
+                    {
+                        return false;
+                    }
+                    let resolved = self.resolve_hier_name(h);
+                    if let Some(id) = self.resolve_signal_name_to_id(resolved.as_ref()) {
+                        sig_ids.push(id);
+                        return true;
+                    }
+                    let hint = self.name_resolve_hint.borrow().clone().unwrap_or_default();
+                    if self.event_param_value(h, &hint).is_some() {
+                        return true;
+                    }
+                    if !self.sig_contains_key(resolved.as_ref())
+                        && !self.sig_contains_key(name)
+                        && self
+                            .module
+                            .enum_members
+                            .values()
+                            .any(|ms| ms.iter().any(|(n, _)| n == name))
+                    {
+                        return true;
+                    }
+                    return false;
+                }
+
+                // Multi-segment or selected `Ident`.
+                if let Some((this_h, this_cls)) = cls_ctx
+                    && self.cond_operand_gated(e, this_h, this_cls)
+                {
+                    Self::collect_condition_read_names(e, extra_names);
+                    return true;
+                }
+                let all_no_selects = h.path.iter().all(|s| s.selects.is_empty());
+                if all_no_selects {
+                    let dotted = h
+                        .path
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    if self
+                        .local_stack
+                        .last()
+                        .is_some_and(|l| l.contains_key(&dotted))
+                    {
+                        return false;
+                    }
+                    if h.path.len() == 2 {
+                        let h0 = h.path[0].name.name.as_str();
+                        let h1 = h.path[1].name.name.as_str();
+                        if h0 == "process" {
+                            return true;
+                        }
+                        if self.scoped_enum_literal(h0, h1) {
+                            return true;
+                        }
+                        if self.module.packages.contains(&h.path[0].name.name) {
+                            let qual = format!("{h0}::{h1}");
+                            if self.module.parameters.contains_key(&qual) {
+                                return true;
+                            }
+                        }
+                    }
+                    if h.path.len() == 3
+                        && h.path[0].name.name == "std"
+                        && h.path[1].name.name == "process"
+                    {
+                        return true;
+                    }
+                    if (self.this_stack.last().copied().flatten().is_some()
+                        || !self.local_stack.is_empty())
+                        && let Some(target) = self.resolve_sens_name_via_handles(&dotted)
+                        && let Some(id) = self.resolve_signal_name_to_id(&target)
+                    {
+                        for seg in &h.path[..h.path.len() - 1] {
+                            if seg.name.name != "this" && seg.name.name != "super" {
+                                extra_names.insert(seg.name.name.clone());
+                            }
+                        }
+                        sig_ids.push(id);
+                        return true;
+                    }
+                }
+                let head = h.path[0].name.name.as_str();
+                let is_vif_head = h.path.len() >= 2
+                    && (self.vif_name_possible(head) || self.this_has_prop_vif(head));
+                if is_vif_head {
+                    extra_names.insert(head.to_string());
+                    if let Some(vid) = self.resolve_signal_name_to_id(head) {
+                        sig_ids.push(vid);
+                    }
+                } else if self.hier_parent_handle(h).is_some()
+                    || self.bare_name_is_class_channel(head)
+                    || self.module.classes.contains_key(head)
+                {
+                    return false;
+                }
+                let scoped = Self::clocking_scoped_segs(h);
+                let csegs = Self::clocking_segs(h, &scoped);
+                if (csegs.len() >= 2
+                    && self
+                        .resolve_clocking_key(&csegs[..csegs.len() - 1])
+                        .is_some())
+                    || self.resolve_clocking_key(&csegs).is_some()
+                {
+                    return false;
+                }
+                if all_no_selects {
+                    let leaf = h.path.last().unwrap().name.name.as_str();
+                    let joined = h
+                        .path
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let scoped_fn = h
+                        .path
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    if self.module.functions.contains_key(&joined)
+                        || (self.module.packages.contains(&h.path[0].name.name)
+                            && self.module.functions.contains_key(&scoped_fn))
+                    {
+                        return false;
+                    }
+                    // Reject parenless enum / collection / string builtins when
+                    // the prefix could be a collection, string, or enum var.
+                    if (Self::is_parenless_zero_arg_builtin(leaf)
+                        || matches!(leaf, "num" | "first" | "last" | "next" | "prev" | "name"))
+                        && !is_vif_head
+                    {
+                        let pfx = h.path[..h.path.len() - 1]
+                            .iter()
+                            .map(|s| s.name.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(".");
+                        if self.is_unpacked_array_or_coll(&pfx)
+                            || self.signal_name_to_id.get(pfx.as_str()).is_some_and(|&id| {
+                                self.signal_is_string.get(id).copied().unwrap_or(false)
+                            })
+                            || self.type_name_of_var(&pfx).is_some_and(|tn| {
+                                self.module.enum_members.contains_key(&tn)
+                            })
+                        {
+                            return false;
+                        }
+                    }
+                }
+                // Check intermediate selects (must be constant, e.g. generate scope).
+                if h.path[..h.path.len() - 1].iter().any(|s| {
+                    s.selects
+                        .iter()
+                        .any(|sel| Self::try_const_u64(sel).is_none())
+                }) {
+                    return false;
+                }
+                let last_sels = &h.path.last().unwrap().selects;
+                if last_sels.is_empty() {
+                    let resolved = self.resolve_hier_name(h);
+                    if self.is_unpacked_array_or_coll(resolved.as_ref()) {
+                        return false;
+                    }
+                    if let Some(id) = self.resolve_signal_name_to_id(resolved.as_ref()) {
+                        sig_ids.push(id);
+                        return true;
+                    }
+                    let hint = self.name_resolve_hint.borrow().clone().unwrap_or_default();
+                    return self.event_param_value(h, &hint).is_some();
+                }
+                // Last segment has selects: recurse on selects and resolve base.
+                for sel in last_sels {
+                    if !self.collect_cond_signal_ids(sel, sig_ids, extra_names, cls_ctx, budget) {
+                        return false;
+                    }
+                }
+                let mut base_h = h.clone();
+                base_h.path.last_mut().unwrap().selects.clear();
+                base_h.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                base_h.cached_resolved_name = crate::ast::cache::NameCache::new();
+                let base_name = self.resolve_hier_name(&base_h);
+                if self.is_unpacked_array_or_coll(base_name.as_ref()) {
+                    if self.has_dynamic_array(base_name.as_ref())
+                        || self.has_assoc_entry(base_name.as_ref())
+                        || self.has_queue_var(base_name.as_ref())
+                    {
+                        return false;
+                    }
+                    let mut elem = base_name.into_owned();
+                    for sel in last_sels {
+                        let Some(k) = super::elaborate::const_eval_i64_with_params(
+                            sel,
+                            Some(&self.module.parameters),
+                        ) else {
+                            return false;
+                        };
+                        use std::fmt::Write as _;
+                        let _ = write!(elem, "[{}]", k);
+                    }
+                    if let Some(id) = self.resolve_signal_name_to_id(&elem) {
+                        sig_ids.push(id);
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(id) = self.resolve_signal_name_to_id(base_name.as_ref()) {
+                    sig_ids.push(id);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
     }
 
     /// Can the bulk re-schedule skip this waiter until a write notes one of

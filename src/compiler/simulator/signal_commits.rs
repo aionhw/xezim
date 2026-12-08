@@ -103,7 +103,8 @@ impl Simulator {
                 self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont,
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers(),
                 self.armed_edge,
             ))
         }
@@ -1214,7 +1215,8 @@ impl Simulator {
                 && (self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont);
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers());
             let armed = plan & 2 != 0 && self.armed_edge;
             let global = self.value_trace_ids.is_some()
                 || self.dump_dirty_active

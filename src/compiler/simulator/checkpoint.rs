@@ -1101,6 +1101,7 @@ impl Simulator {
         }
         // Rebuild the derived edge routes and gate queues together after restore.
         self.gate_lane_valid = false;
+        self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
         self.fsm_clobber_cache.clear();
@@ -1395,6 +1396,7 @@ checkpoint_state!(
     compiled_method_plans,
     compiled_method_skip,
     compiled_spec_intern,
+    cond_dirty_scratch,
     cond_progress,
     cond_read_union,
     cond_read_union_dirty,
@@ -1403,6 +1405,7 @@ checkpoint_state!(
     cond_waiter_gate,
     cond_waiter_reads,
     cond_waiter_rechecks,
+    cond_waiter_sig_gate,
     condition_waiters,
     constraint_mode_disabled,
     cross_block_wakeup_count,

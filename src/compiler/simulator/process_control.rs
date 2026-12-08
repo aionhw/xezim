@@ -206,9 +206,7 @@ impl Simulator {
         self.ready_condition_waiters
             .retain(|(p, _)| !to_kill.contains(p));
         for p in &to_kill {
-            self.cond_waiter_gate.remove(p);
-            self.cond_waiter_reads.remove(p);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(*p);
             self.cond_waiter_conditions.remove(p);
         }
         self.inactive_queue.retain(|(p, _)| !to_kill.contains(p));
@@ -289,8 +287,7 @@ impl Simulator {
         // 3) Condition wait (wait(expr))
         if let Some(idx) = self.condition_waiters.iter().position(|(p, _)| *p == pid) {
             let (_, stmts) = self.condition_waiters.remove(idx);
-            self.cond_waiter_reads.remove(&pid);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(pid);
             self.cond_waiter_conditions.remove(&pid);
             self.suspended_pids.insert(pid);
             self.suspended_proc_info.insert(
@@ -308,8 +305,7 @@ impl Simulator {
             .position(|(p, _)| *p == pid)
         {
             let (_, stmts) = self.ready_condition_waiters.remove(idx);
-            self.cond_waiter_reads.remove(&pid);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(pid);
             self.cond_waiter_conditions.remove(&pid);
             self.suspended_pids.insert(pid);
             self.suspended_proc_info.insert(

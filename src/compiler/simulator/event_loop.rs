@@ -148,9 +148,7 @@ impl Simulator {
             let is_true = self.eval_waiter_condition(pid, &cond);
             if is_true {
                 let (wpid, wcont) = self.condition_waiters.remove(i);
-                self.cond_waiter_gate.remove(&wpid);
-                self.cond_waiter_reads.remove(&wpid);
-                self.cond_read_union_dirty = true;
+                self.unindex_cond_waiter(wpid);
                 self.ready_condition_waiters.push((wpid, wcont));
             } else {
                 self.cond_waiter_conditions.insert(pid, cond);
@@ -169,6 +167,16 @@ impl Simulator {
     /// a `wait (go)` the edge-woken writer released stayed parked until the
     /// end-of-tick drain, after the NBA region, and a process woken by one
     /// of those NBAs ran first. Returns whether a waiter is ready.
+    #[inline]
+    fn cond_sigs_hit_dirty(sigs: &[usize], dirty_sigs: &[u32]) -> bool {
+        if dirty_sigs.len() <= 8 {
+            sigs.iter().any(|&id| dirty_sigs.contains(&(id as u32)))
+        } else {
+            sigs.iter()
+                .any(|&id| dirty_sigs.binary_search(&(id as u32)).is_ok())
+        }
+    }
+
     pub(super) fn promote_true_ungated_waiters(&mut self) -> bool {
         if self.condition_waiters.is_empty() {
             return !self.ready_condition_waiters.is_empty();
@@ -177,10 +185,21 @@ impl Simulator {
         if self.dirty_any {
             self.settle_combinatorial();
         }
+        let mut dirty_sigs = std::mem::take(&mut self.cond_dirty_scratch);
+        self.event_waiters.take_cond_dirty(&mut dirty_sigs);
+        if dirty_sigs.len() > 8 {
+            dirty_sigs.sort_unstable();
+            dirty_sigs.dedup();
+        }
         let mut i = 0;
         while i < self.condition_waiters.len() {
             let (pid, _) = self.condition_waiters[i];
-            if matches!(self.cond_waiter_gate.get(&pid), Some(Some(_))) {
+            if let Some(sigs) = self.cond_waiter_sig_gate.get(&pid) {
+                if dirty_sigs.is_empty() || !Self::cond_sigs_hit_dirty(sigs, &dirty_sigs) {
+                    i += 1;
+                    continue;
+                }
+            } else if matches!(self.cond_waiter_gate.get(&pid), Some(Some(_))) {
                 i += 1;
                 continue;
             }
@@ -190,15 +209,15 @@ impl Simulator {
             };
             if self.eval_waiter_condition(pid, &cond) {
                 let (wpid, wcont) = self.condition_waiters.remove(i);
-                self.cond_waiter_gate.remove(&wpid);
-                self.cond_waiter_reads.remove(&wpid);
-                self.cond_read_union_dirty = true;
+                self.unindex_cond_waiter(wpid);
                 self.ready_condition_waiters.push((wpid, wcont));
             } else {
                 self.cond_waiter_conditions.insert(pid, cond);
                 i += 1;
             }
         }
+        dirty_sigs.clear();
+        self.cond_dirty_scratch = dirty_sigs;
         !self.ready_condition_waiters.is_empty()
     }
 
@@ -1645,9 +1664,7 @@ impl Simulator {
             }
             let ready = std::mem::take(&mut self.ready_condition_waiters);
             for (cpid, cont) in ready {
-                self.cond_waiter_gate.remove(&cpid);
-                self.cond_waiter_reads.remove(&cpid);
-                self.cond_read_union_dirty = true;
+                self.unindex_cond_waiter(cpid);
                 self.cond_waiter_conditions.remove(&cpid);
                 self.event_queue.schedule(self.time, cpid, cont);
             }
@@ -1656,22 +1673,38 @@ impl Simulator {
             // phase hopper's `.size() != 0`, `wait(0)`) each restored a
             // process, re-evaluated, merged fork frames and parked again —
             // ~40 µs per tick, most of a 5 GHz-clock UVM run. A gated
-            // waiter (`cond_gate_for`) is skipped until one of the names it
-            // reads is written.
+            // waiter (`cond_gate_for` / `cond_signal_gate`) is skipped until
+            // one of the names or signal IDs it reads is written.
             let mut parked = std::mem::take(&mut self.condition_waiters);
             let written = take_store_writes();
+            let mut dirty_sigs = std::mem::take(&mut self.cond_dirty_scratch);
+            self.event_waiters.take_cond_dirty(&mut dirty_sigs);
+            if dirty_sigs.len() > 8 {
+                dirty_sigs.sort_unstable();
+                dirty_sigs.dedup();
+            }
             // Decide first, then move only the woken entries out: the ones
             // that stay parked keep their place and their pid counts.
             let wake: Vec<bool> = parked
                 .iter()
                 .map(|(cpid, _)| {
-                    if let Some(Some(bits)) = self.cond_waiter_gate.get(cpid) {
+                    if let Some(sigs) = self.cond_waiter_sig_gate.get(cpid) {
+                        let sig_hit =
+                            !dirty_sigs.is_empty() && Self::cond_sigs_hit_dirty(sigs, &dirty_sigs);
+                        let name_hit = matches!(
+                            self.cond_waiter_gate.get(cpid),
+                            Some(Some(bits)) if bits.iter().any(|&b| written & b == b)
+                        );
+                        sig_hit || name_hit
+                    } else if let Some(Some(bits)) = self.cond_waiter_gate.get(cpid) {
                         bits.iter().any(|&b| written & b == b)
                     } else {
                         !(from_repass && self.cond_repass_recheck.get(cpid) == Some(&self.time))
                     }
                 })
                 .collect();
+            dirty_sigs.clear();
+            self.cond_dirty_scratch = dirty_sigs;
             let woken = parked.take_marked(&wake);
             for (cpid, cont) in woken {
                 if from_repass {
@@ -1683,9 +1716,7 @@ impl Simulator {
                     }
                     self.cond_repass_recheck.insert(cpid, self.time);
                 }
-                self.cond_waiter_gate.remove(&cpid);
-                self.cond_waiter_reads.remove(&cpid);
-                self.cond_read_union_dirty = true;
+                self.unindex_cond_waiter(cpid);
                 self.cond_waiter_conditions.remove(&cpid);
                 self.cond_waiter_rechecks += 1;
                 self.event_queue.schedule(self.time, cpid, cont);

@@ -5836,6 +5836,8 @@ impl Simulator {
             cond_waiter_reads: HashMap::default(),
             cond_waiter_conditions: HashMap::default(),
             cond_waiter_gate: HashMap::default(),
+            cond_waiter_sig_gate: HashMap::default(),
+            cond_dirty_scratch: Vec::new(),
             cond_repass_recheck: HashMap::default(),
             inactive_queue: PidVec::default(),
             nba_region_waiters: Vec::new(),
