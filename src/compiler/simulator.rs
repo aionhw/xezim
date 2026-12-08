@@ -254,7 +254,9 @@ thread_local! {}
 // #1867: ref formal inlining gate; #1879: ArrayOperand::Dense carries elem_two_state.
 // §16.3, §16.4 (#1855): immediate and deferred assertions of an instance carry its file;
 // §7.2.1, §11.5.1 (core #341): parameters folded from constant-function selects.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a0;
+// §6.11.3, §7.2, §8.25 (#1714): ClassMemberRef::agg_width/agg_signed, a compiled struct-member
+// property store, and a string type-parameter return kept whole.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -661,7 +663,8 @@ macro_rules! write_sig {
 // §7.6, §10.3, §10.7 (#1865): a row driven by a whole 1-D or same-shape N-D unpacked array is
 // expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB097";
+// §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB098";
 
 mod aggregate_assignments;
 mod pattern_array_items;

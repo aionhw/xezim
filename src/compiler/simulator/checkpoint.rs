@@ -62,7 +62,10 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
 // §7.2, §12.7.3 (#1814, #1815, #1816): ClassMemberNames::struct_members.
 // §8.30: Simulator::weak_references, ::weak_ref_by_referent, ::weak_ref_ids, ::next_weak_ref_id.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2e";
+// §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
+// extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
+// ::has_extra_fixed_scalar.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2f";
 
 #[derive(Default)]
 struct Session {
