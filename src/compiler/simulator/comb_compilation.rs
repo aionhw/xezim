@@ -6476,7 +6476,18 @@ impl Simulator {
             }
             _ => None,
         };
-        if !rhs_is_pattern && rhs_array_len.is_none() {
+        // §7.6: a multi-dimensional source (`assign d[1] = src;` with a 2-D
+        // `src` and a 3-D `d`) is paired with the row element by element.
+        let rhs_nd_dims = match &f.rhs.kind {
+            ExprKind::Ident(rh) => match rh.path.as_slice() {
+                [rs] if rs.selects.is_empty() => {
+                    decl_dims.get(&rs.name.name).filter(|d| d.len() >= 2)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if !rhs_is_pattern && rhs_array_len.is_none() && rhs_nd_dims.is_none() {
             return None;
         }
         let mut idx_exprs: Vec<&Expression> = Vec::new();
@@ -6500,6 +6511,9 @@ impl Simulator {
         let k = idx_exprs.len();
         if k >= dims.len() {
             return None;
+        }
+        if let Some(sdims) = rhs_nd_dims {
+            return Self::row_from_nd_array_parts(f, &idx_exprs, dims, sdims, params);
         }
         if let Some(rl) = rhs_array_len {
             // §7.6: the source is a 1-D array, so the row must have one
@@ -6593,6 +6607,59 @@ impl Simulator {
                 })
                 .collect(),
         )
+    }
+
+    /// §7.6, §10.3: `assign d[i] = src;` where `src` has the same unpacked
+    /// shape as the row below `d[i]` (same number of dimensions, same size in
+    /// each): one element assignment per position, the left bound of each
+    /// dimension pairing with the left bound of the other side.
+    fn row_from_nd_array_parts(
+        f: &crate::compiler::elaborate::FullContinuousAssignment,
+        idx_exprs: &[&Expression],
+        dims: &[(i64, i64)],
+        sdims: &[(i64, i64)],
+        params: &HashMap<String, Value>,
+    ) -> Option<Vec<crate::compiler::elaborate::ContinuousAssignment>> {
+        let row = &dims[idx_exprs.len()..];
+        let ext = |&(l, r): &(i64, i64)| (r - l).abs() + 1;
+        if row.len() != sdims.len() || row.iter().map(ext).ne(sdims.iter().map(ext)) {
+            return None;
+        }
+        for (ie, &(l, r)) in idx_exprs.iter().zip(dims) {
+            let i = crate::compiler::elaborate::const_eval_i64_with_params(ie, Some(params))?;
+            if i < l.min(r) || i > l.max(r) {
+                return None;
+            }
+        }
+        let total = row.iter().map(ext).product::<i64>();
+        if total > 1 << 16 {
+            return None;
+        }
+        let at = |(l, r): (i64, i64), j: i64| if l <= r { l + j } else { l - j };
+        let mut parts = Vec::with_capacity(total as usize);
+        for flat in 0..total {
+            let mut pos = Vec::with_capacity(row.len());
+            let mut rem = flat;
+            for d in row.iter().rev() {
+                pos.push(rem % ext(d));
+                rem /= ext(d);
+            }
+            pos.reverse();
+            let mut lhs = f.lhs.clone();
+            let mut rhs = f.rhs.clone();
+            for (k, &j) in pos.iter().enumerate() {
+                lhs = Self::index_expr(&lhs, at(row[k], j));
+                rhs = Self::index_expr(&rhs, at(sdims[k], j));
+            }
+            parts.push(crate::compiler::elaborate::ContinuousAssignment::Full(Box::new(
+                crate::compiler::elaborate::FullContinuousAssignment {
+                    lhs,
+                    rhs,
+                    ..f.clone()
+                },
+            )));
+        }
+        Some(parts)
     }
 
     /// Lower a continuous whole/slice/row unpacked-array assignment into
