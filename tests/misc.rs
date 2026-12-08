@@ -467,6 +467,8 @@ mod elaboration_shape_fixes;
 mod env_var_registry;
 #[path = "misc/exit_codes.rs"]
 mod exit_codes;
+#[path = "misc/force_through_scalar_buffer.rs"]
+mod force_through_scalar_buffer;
 #[path = "misc/fresh_audit_finds.rs"]
 mod fresh_audit_finds;
 #[path = "misc/hier_force_holds_against_drivers.rs"]
