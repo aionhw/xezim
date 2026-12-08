@@ -12,9 +12,33 @@ pub enum Zoom {
 
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
-    AddWave { pat: String, radix: Option<Radix> },
+    AddWave {
+        pat: String,
+        radix: Option<Radix>,
+        color: Option<String>,
+        label: Option<String>,
+        group: Option<String>,
+    },
+    AddDivider(String),
+    WaveColor {
+        pat: String,
+        color: String,
+    },
+    WaveRename {
+        pat: String,
+        label: String,
+    },
+    WaveGroup {
+        pat: String,
+        name: Option<String>,
+    }, // None: leave the group
+    WaveClear,
+    WriteWave(String),
     DeleteWave(String),
-    SetRadix { pat: String, radix: Radix },
+    SetRadix {
+        pat: String,
+        radix: Radix,
+    },
     Zoom(Zoom),
     Cursor(String),
     Marker(String),
@@ -98,14 +122,29 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
     };
     match (w[0].as_str(), w.get(1).map(String::as_str)) {
         ("add", Some("wave")) => {
-            let (mut r, mut pat, mut i) = (None, None, 2);
+            let (mut radix_o, mut pat, mut i) = (None, None, 2);
+            let (mut color, mut label, mut group) = (None, None, None);
             while i < w.len() {
                 match w[i].as_str() {
                     "-radix" => {
-                        r = Some(radix(&a(i + 1, "radix")?)?);
+                        radix_o = Some(radix(&a(i + 1, "radix")?)?);
                         i += 1
                     }
-                    "-r" | "-recursive" => {} // `**` already crosses scopes; accepted for .do compatibility
+                    "-color" => {
+                        color = Some(a(i + 1, "color")?);
+                        i += 1
+                    }
+                    "-label" | "-name" => {
+                        label = Some(a(i + 1, "label")?);
+                        i += 1
+                    }
+                    "-group" => {
+                        group = Some(a(i + 1, "group name")?);
+                        i += 1
+                    }
+                    "-divider" => return Ok(Cmd::AddDivider(w[i + 1..].join(" "))),
+                    "-height" | "-position" => i += 1, // accepted, ignored: wave.do files carry them
+                    "-noupdate" | "-r" | "-recursive" => {} // `**` already crosses scopes
                     p if p.starts_with('-') => return Err(format!("add wave: unknown option {p}")),
                     p => pat = Some(p.to_string()),
                 }
@@ -113,7 +152,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             }
             Ok(Cmd::AddWave {
                 pat: pat.ok_or("add wave: missing signal pattern")?,
-                radix: r,
+                radix: radix_o,
+                color,
+                label,
+                group,
             })
         }
         ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
@@ -135,6 +177,25 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             ))),
             _ => Err("wave zoom: full | in | out | range <t0> <t1>".into()),
         },
+        ("wave", Some("color")) => Ok(Cmd::WaveColor {
+            pat: a(2, "signal pattern")?,
+            color: a(3, "color")?,
+        }),
+        ("wave", Some("rename")) => Ok(Cmd::WaveRename {
+            pat: a(2, "signal pattern")?,
+            label: a(3, "label")?,
+        }),
+        ("wave", Some("group")) => Ok(Cmd::WaveGroup {
+            pat: a(2, "signal pattern")?,
+            name: Some(a(3, "group name")?),
+        }),
+        ("wave", Some("ungroup")) => Ok(Cmd::WaveGroup {
+            pat: a(2, "signal pattern")?,
+            name: None,
+        }),
+        ("wave", Some("divider")) => Ok(Cmd::AddDivider(w[2..].join(" "))),
+        ("wave", Some("clear")) => Ok(Cmd::WaveClear),
+        ("write", Some("wave")) => Ok(Cmd::WriteWave(a(2, "file")?)),
         ("wave", Some("cursor")) => Ok(Cmd::Cursor(a(2, "time")?)),
         ("wave", Some("marker")) => Ok(Cmd::Marker(a(2, "time")?)),
         ("run", _) => Ok(Cmd::Run(a(1, "time or -all")?)),
@@ -148,7 +209,12 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
 }
 
 pub const HELP: &str = "\
-add wave [-radix hex|bin|dec] <pattern>   add signals (e.g. /t/*, t.u1.**, clk)
+add wave [-radix hex|bin|dec] [-color red|#rrggbb] [-label <name>] [-group <name>] <pattern>
+                                          add signals (e.g. /t/*, t.u1.**, clk)
+add wave -divider <text>                  a divider row (also: wave divider <text>)
+wave color <pattern> <color>              wave rename <pattern> <label>
+wave group <pattern> <name>               wave ungroup <pattern>      wave clear
+write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
 radix hex|bin|dec <pattern>               set the radix of matching signals
 wave zoom full | in | out | range <t0> <t1>
@@ -219,7 +285,10 @@ mod tests {
             parse("add wave -radix bin /t/cnt"),
             Ok(Cmd::AddWave {
                 pat: "/t/cnt".into(),
-                radix: Some(Radix::Bin)
+                radix: Some(Radix::Bin),
+                color: None,
+                label: None,
+                group: None
             })
         );
         assert_eq!(parse("  # comment"), Ok(Cmd::Nop));
