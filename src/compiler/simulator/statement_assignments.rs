@@ -54,6 +54,29 @@ impl Simulator {
                     NumberBase::Decimal => 10,
                 };
                 let mut v = Value::from_literal_text(value, r, w);
+                // §5.7.1/§27.4: a NEGATIVE literal whose TEXT carries the minus
+                // sign (spelled `-2`, as `genvar_const_expr` substitutes a
+                // negative genvar into a generate body) carries a sign `..1`
+                // MSB. Mirror the cached fast-path's inline-storage
+                // convention — width-`w` signed bits held sign-extended in the
+                // 64-bit inline word (`genvar_const_expr` caches `(value as
+                // u64, 0, 32)` = the 64-bit two's-complement already) — so a
+                // widen in an unsigned expression context (a delay's 64-bit
+                // tick arithmetic) keeps the sign instead of zero-extending
+                // `-2` to 4294967294 (`-2 + 5` must be 3, not 4294967299).
+                if *signed
+                    && value.starts_with('-')
+                    && w > 0
+                    && w <= 64
+                {
+                    if let Some((vb, xz)) = v.inline_bits()
+                        && (vb >> (w - 1)) & 1 == 1
+                        && (xz >> (w - 1)) & 1 == 0
+                        && w < 64
+                    {
+                        v = Value::from_inline(vb | (u64::MAX << w as u32), xz, w);
+                    }
+                }
                 // Cache inline values (width <= 64)
                 if w <= 64 {
                     if let Some((vb, xz)) = v.inline_bits() {
