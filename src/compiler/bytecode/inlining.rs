@@ -1185,6 +1185,20 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("Expr_Call_impure");
             return None;
         }
+        // §13.5.2 (#1867): an inlined callee holds its `ref` formals in
+        // registers and writes them back on return, which is copy-in/copy-out.
+        // Admit it only when the callee cannot observe any external state
+        // (`allow_ext_reads = false`) and no other writable actual can alias
+        // the same variable or mutate a `ref` actual's index.
+        if fd.ports.iter().any(|p| p.direction == PortDirection::Ref) {
+            let prefix = name.rsplit_once('.').map(|(p, _)| p);
+            if !self.fn_is_pure_in_ext(&fd, prefix, false)
+                || Self::ref_actuals_may_overlap(&fd.ports, args)
+            {
+                self.bail("Expr_Call_ref_alias");
+                return None;
+            }
+        }
         // Unwrap the body, through one level of begin/end.
         let items: Vec<Statement> = match fd.items.as_slice() {
             [one] => match &one.kind {
@@ -2880,5 +2894,149 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Call { args, .. } => args.iter().any(sub),
             _ => false,
         }
+    }
+
+    /// §13.5.2 (#1867): conservatively check whether a `ref` actual in a call
+    /// could alias another writable actual (`ref`/`output`/`inout`) or have its
+    /// index/select mutated by another writable actual during an inlined call.
+    fn ref_actuals_may_overlap(
+        ports: &[crate::ast::decl::FunctionPort],
+        args: &[Expression],
+    ) -> bool {
+        fn actual_root_and_selects<'a>(
+            mut e: &'a Expression,
+            selects: &mut Vec<&'a Expression>,
+        ) -> Option<&'a str> {
+            loop {
+                match &e.kind {
+                    ExprKind::Paren(inner) => e = inner,
+                    ExprKind::Index { expr, index } => {
+                        selects.push(index);
+                        e = expr;
+                    }
+                    ExprKind::RangeSelect {
+                        expr, left, right, ..
+                    } => {
+                        selects.push(left);
+                        selects.push(right);
+                        e = expr;
+                    }
+                    ExprKind::MemberAccess { expr, .. } => e = expr,
+                    ExprKind::Ident(h) if !h.path.is_empty() => {
+                        for seg in &h.path {
+                            for s in &seg.selects {
+                                selects.push(s);
+                            }
+                        }
+                        return Some(h.path[0].name.name.as_str());
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        fn expr_mentions_any(e: &Expression, names: &HashSet<&str>) -> bool {
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    h.path.iter().any(|seg| {
+                        names.contains(seg.name.name.as_str())
+                            || seg.selects.iter().any(|s| expr_mentions_any(s, names))
+                    })
+                }
+                ExprKind::Paren(i) | ExprKind::Unary { operand: i, .. } => {
+                    expr_mentions_any(i, names)
+                }
+                ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
+                    expr_mentions_any(left, names) || expr_mentions_any(right, names)
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    expr_mentions_any(condition, names)
+                        || expr_mentions_any(then_expr, names)
+                        || expr_mentions_any(else_expr, names)
+                }
+                ExprKind::Index { expr, index } => {
+                    expr_mentions_any(expr, names) || expr_mentions_any(index, names)
+                }
+                ExprKind::RangeSelect {
+                    expr, left, right, ..
+                } => {
+                    expr_mentions_any(expr, names)
+                        || expr_mentions_any(left, names)
+                        || expr_mentions_any(right, names)
+                }
+                ExprKind::MemberAccess { expr, .. } => expr_mentions_any(expr, names),
+                ExprKind::Concatenation(xs) => xs.iter().any(|x| expr_mentions_any(x, names)),
+                ExprKind::Replication { count, exprs } => {
+                    expr_mentions_any(count, names)
+                        || exprs.iter().any(|x| expr_mentions_any(x, names))
+                }
+                ExprKind::SystemCall { args, .. } => args.iter().any(|x| expr_mentions_any(x, names)),
+                ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::Null | ExprKind::Dollar => false,
+                _ => true,
+            }
+        }
+
+        // Bind positional / named actuals to ports.
+        let mut bound: Vec<Option<&Expression>> = vec![None; ports.len()];
+        let mut pos = 0usize;
+        for a in args {
+            if let ExprKind::NamedArg { name, expr } = &a.kind {
+                if let Some(idx) = ports.iter().position(|p| p.name.name == name.name) {
+                    bound[idx] = expr.as_deref();
+                }
+            } else {
+                if pos < ports.len() {
+                    bound[pos] = Some(a);
+                }
+                pos += 1;
+            }
+        }
+
+        let mut writable_roots: Vec<(bool, &str)> = Vec::new();
+        let mut ref_selects: Vec<&Expression> = Vec::new();
+        for (port, actual) in ports.iter().zip(bound.iter()) {
+            let is_ref = port.direction == PortDirection::Ref;
+            let is_writable = matches!(
+                port.direction,
+                PortDirection::Ref | PortDirection::Output | PortDirection::Inout
+            );
+            if !is_writable {
+                continue;
+            }
+            let Some(actual) = actual else {
+                if is_ref {
+                    return true;
+                }
+                continue;
+            };
+            let mut sels = Vec::new();
+            let Some(root) = actual_root_and_selects(actual, &mut sels) else {
+                return true;
+            };
+            if is_ref {
+                ref_selects.extend(sels);
+            }
+            writable_roots.push((is_ref, root));
+        }
+
+        let mut all_writable: HashSet<&str> = HashSet::default();
+        let mut ref_roots: HashSet<&str> = HashSet::default();
+        for &(is_ref, root) in &writable_roots {
+            if is_ref {
+                if all_writable.contains(root) {
+                    return true;
+                }
+                ref_roots.insert(root);
+            } else if ref_roots.contains(root) {
+                return true;
+            }
+            all_writable.insert(root);
+        }
+        ref_selects
+            .iter()
+            .any(|s| expr_mentions_any(s, &all_writable))
     }
 }

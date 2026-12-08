@@ -967,13 +967,34 @@ impl Simulator {
             self.coverage_over_instances(cg_name, &insts)
         } else {
             // §19.11 `type_option.merge_instances = 0` (the default): type
-            // coverage is the average of the instances' coverages — each
-            // instance may bin differently (constructor arguments).
-            insts
-                .iter()
-                .map(|i| self.coverage_over_instances(cg_name, std::slice::from_ref(i)))
-                .sum::<f64>()
-                / insts.len() as f64
+            // coverage is the weighted average of the instances' coverages
+            // using each instance's `option.weight` (§19.7, #1883).
+            let def = self.module.covergroups.get(cg_name);
+            let mut weighted_sum = 0.0f64;
+            let mut total_weight = 0.0f64;
+            for i in &insts {
+                let w = i
+                    .options
+                    .get("weight")
+                    .and_then(|v| v.to_i64())
+                    .or_else(|| {
+                        let d = def?;
+                        let scope = Self::cg_bin_scope(i);
+                        self.cg_option_i64(d, &[], "weight", &scope)
+                    })
+                    .unwrap_or(1)
+                    .max(0) as f64;
+                if w > 0.0 {
+                    weighted_sum +=
+                        w * self.coverage_over_instances(cg_name, std::slice::from_ref(i));
+                    total_weight += w;
+                }
+            }
+            if total_weight > 0.0 {
+                weighted_sum / total_weight
+            } else {
+                0.0
+            }
         }
     }
 
@@ -1226,6 +1247,37 @@ impl Simulator {
             })
     }
 
+    /// §19.7 (#1883): resolve an item/instance option with precedence:
+    /// item declaration option > procedural instance write (`cg.option.<name>`)
+    /// (for a single instance) > covergroup declaration option.
+    pub(super) fn cg_inst_option_i64(
+        &self,
+        def: &crate::ast::decl::CovergroupDeclaration,
+        item_opts: &[(String, Expression)],
+        name: &str,
+        insts: &[&CovergroupInstance],
+        ctor: &[(String, Value)],
+    ) -> Option<i64> {
+        item_opts
+            .iter()
+            .find_map(|(n, v)| (n == name).then(|| self.cg_const_i64(v, ctor)).flatten())
+            .or_else(|| {
+                if insts.len() == 1 {
+                    insts[0].options.get(name).and_then(|v| v.to_i64())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                def.items.iter().find_map(|it| match it {
+                    CovergroupItem::Option { name: n, val } if n == name => {
+                        self.cg_const_i64(val, ctor)
+                    }
+                    _ => None,
+                })
+            })
+    }
+
     /// §19.7 `option.at_least` (default 1) of an item.
     pub(super) fn cg_at_least(
         &self,
@@ -1238,7 +1290,7 @@ impl Simulator {
             .map(|i| Self::cg_bin_scope(i))
             .unwrap_or_default();
         let ctor: &[(String, Value)] = &scope;
-        self.cg_option_i64(def, item_opts, "at_least", ctor)
+        self.cg_inst_option_i64(def, item_opts, "at_least", insts, ctor)
             .unwrap_or(1)
             .max(1) as u64
     }
@@ -1361,7 +1413,7 @@ impl Simulator {
             .collect();
         if explicit.is_empty() {
             let auto_bin_max = self
-                .cg_option_i64(def, &cp.options, "auto_bin_max", ctor)
+                .cg_inst_option_i64(def, &cp.options, "auto_bin_max", insts, ctor)
                 .filter(|&n| n > 0)
                 .unwrap_or(64) as u64;
             let (space, group, nbins) = Self::cg_auto_shape(

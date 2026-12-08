@@ -4572,7 +4572,14 @@ impl Simulator {
         }
         // §10.10: `cfg.r = {…}` writes a queue member before the right side runs as a value.
         // §8.9: so does a static queue reached through the object.
-        if let ExprKind::MemberAccess { .. } = &lvalue.kind
+        if (matches!(&lvalue.kind, ExprKind::MemberAccess { .. })
+            || matches!(
+                &lvalue.kind,
+                ExprKind::Ident(hi)
+                    if hi.path.len() >= 2
+                        && hi.path.last().is_some_and(|p| p.selects.is_empty())
+                        && hi.path[..hi.path.len() - 1].iter().any(|p| !p.selects.is_empty())
+            ))
             && let ExprKind::Concatenation(_) = &rvalue.kind
             && let Some(n) = self
                 .expr_assoc_name(lvalue)

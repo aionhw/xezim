@@ -899,7 +899,7 @@ impl Simulator {
                         };
                         let i = v!(op.idx) as i64;
                         let p = if x!(op.idx) != 0 || i < op.lo || i > op.hi {
-                            (0, xmask(ew))
+                            (0, if op.two_state { 0 } else { xmask(ew) })
                         } else {
                             let eid = op.first + (i - op.lo) as usize;
                             if is_packed_id(eid) {
@@ -937,7 +937,11 @@ impl Simulator {
                         let (iv, ix) = self.sig_planes(op.idx_sig);
                         let i = iv as i64;
                         if ix != 0 || i < op.lo || i > op.hi {
-                            let mut v = Value::new(op.w.max(1));
+                            let mut v = if op.two_state {
+                                Value::zero(op.w.max(1))
+                            } else {
+                                Value::new(op.w.max(1))
+                            };
                             v.is_signed = self
                                 .signal_signed
                                 .get(op.dst as usize)

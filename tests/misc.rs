@@ -724,3 +724,6 @@ mod ifdef_boolean_expr_1758;
 
 #[path = "misc/batch21_standalone_fixes.rs"]
 mod batch21_standalone_fixes;
+
+#[path = "misc/batch22_core_and_sva_fixes.rs"]
+mod batch22_core_and_sva_fixes;

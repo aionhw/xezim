@@ -218,3 +218,6 @@ mod module_string_loop_index;
 
 #[path = "strings/batch21_dpi_typedef_arrays.rs"]
 mod batch21_dpi_typedef_arrays;
+
+#[path = "strings/batch22_dpi_fixes.rs"]
+mod batch22_dpi_fixes;

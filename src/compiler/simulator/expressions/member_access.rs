@@ -961,14 +961,20 @@ impl Simulator {
                         })
                         .or_else(|| self.module.var_decl_types.get(&*base_name).cloned())
                         .or_else(|| {
-                            if let ExprKind::Call { func, .. } = &expr.kind
-                                && let ExprKind::Ident(h) = &func.kind
-                                && let Some(fn_name) = h.path.last().map(|s| s.name.name.as_str())
-                            {
-                                self.module
-                                    .functions
-                                    .get(fn_name)
-                                    .map(|fd| fd.return_type.clone())
+                            if let ExprKind::Call { func, .. } = &expr.kind {
+                                self.call_return_type(func).or_else(|| {
+                                    if let ExprKind::Ident(h) = &func.kind
+                                        && let Some(fn_name) =
+                                            h.path.last().map(|s| s.name.name.as_str())
+                                    {
+                                        self.module
+                                            .functions
+                                            .get(fn_name)
+                                            .map(|fd| fd.return_type.clone())
+                                    } else {
+                                        None
+                                    }
+                                })
                             } else {
                                 None
                             }
@@ -1004,17 +1010,20 @@ impl Simulator {
                     .or_else(|| {
                         // For Call base: resolve the function's return type
                         if let ExprKind::Call { func, .. } = &expr.kind {
-                            if let ExprKind::Ident(h) = &func.kind {
-                                let fn_name = h.path.last()?.name.name.as_str();
-                                let fd = self.module.functions.get(fn_name)?;
-                                let resolved = Self::resolve_type_ref(
-                                    &fd.return_type,
-                                    &self.module.typedef_types,
-                                );
-                                self.struct_field_layout(&resolved)
-                            } else {
-                                None
-                            }
+                            let ret_dt = self.call_return_type(func).or_else(|| {
+                                if let ExprKind::Ident(h) = &func.kind {
+                                    let fn_name = h.path.last()?.name.name.as_str();
+                                    self.module
+                                        .functions
+                                        .get(fn_name)
+                                        .map(|fd| fd.return_type.clone())
+                                } else {
+                                    None
+                                }
+                            })?;
+                            let resolved =
+                                Self::resolve_type_ref(&ret_dt, &self.module.typedef_types);
+                            self.struct_field_layout(&resolved)
                         } else if let Some(type_name) = self.var_typedef_types.get(&*base_name) {
                             // Local variable/parameter with typedef type
                             let dt = self.module.typedef_types.get(type_name.as_str())?;

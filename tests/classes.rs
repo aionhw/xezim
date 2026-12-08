@@ -1628,3 +1628,5 @@ mod class_typedef_nested_struct_layout;
 mod class_typedef_packed_array_local;
 #[path = "classes/batch21_class_struct_foreach_fixes.rs"]
 mod batch21_class_struct_foreach_fixes;
+#[path = "classes/batch22_class_and_cg_fixes.rs"]
+mod batch22_class_and_cg_fixes;

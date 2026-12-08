@@ -319,18 +319,35 @@ impl Simulator {
             ExprKind::MemberAccess { expr: base, member } => {
                 let h = match &base.kind {
                     ExprKind::This => self.this_stack.last().copied().flatten().unwrap_or(0),
-                    ExprKind::Ident(b) if b.path.len() == 1 => {
+                    ExprKind::Ident(b) if b.path.len() == 1 && b.path[0].selects.is_empty() => {
                         let nm = b.path[0].name.name.clone();
                         self.eval_ident_handle(&nm).unwrap_or(0)
                     }
+                    _ if self.coll_member_possible(&member.name) => self
+                        .eval_handle_expr(base)
+                        .or_else(|| self.eval_expr(base).to_u64().map(|v| v as usize))
+                        .unwrap_or(0),
                     _ => 0,
                 };
                 (h, member.name.clone())
             }
-            ExprKind::Ident(hi) if hi.path.len() == 2 => {
-                let base_nm = hi.path[0].name.name.clone();
-                let h = self.eval_ident_handle(&base_nm).unwrap_or(0);
-                (h, hi.path[1].name.name.clone())
+            ExprKind::Ident(hi)
+                if hi.path.len() >= 2
+                    && hi.path.last().is_some_and(|s| s.selects.is_empty()) =>
+            {
+                let leaf = hi.path.last().unwrap().name.name.clone();
+                let h = if hi.path.len() == 2 && hi.path[0].selects.is_empty() {
+                    let base_nm = hi.path[0].name.name.clone();
+                    self.eval_ident_handle(&base_nm).unwrap_or(0)
+                } else if self.coll_member_possible(&leaf) {
+                    let recv = Self::hier_receiver_expr(hi, lvalue.span);
+                    self.eval_handle_expr(&recv)
+                        .or_else(|| self.eval_expr(&recv).to_u64().map(|v| v as usize))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                (h, leaf)
             }
             // A bare member inside a method (`m = '{...}`): `this`'s store.
             ExprKind::Ident(hi) if hi.path.len() == 1 && hi.path[0].selects.is_empty() => {

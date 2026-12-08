@@ -311,6 +311,9 @@ fn check_unit<'a>(
     let is_top = ConstScope::of(elab, u.name).top;
     check_param_value_refs(u.params, u.items, is_top, pkg_names, elab, errs);
     check_pattern_counts(unit_typedefs, u.items, elab, is_top, errs);
+    if xezim_core::sv_parser::strict_checks() {
+        check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
+    }
     check_foreach_dims(u.items, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
@@ -4031,6 +4034,259 @@ fn check_pattern_counts(
                 ));
             }
         }
+    }
+}
+
+/// IEEE 1800-2023 §10.9.2 (#1864): an assignment pattern targeting a struct
+/// must cover every member (unless a `default:` or type key is present).
+/// Checked consistently across initializers, procedural assignments, continuous
+/// assignments, and typed patterns (`s_t'{...}`). Unions are excluded (§7.3.1).
+fn check_struct_pattern_coverage(
+    unit_typedefs: &HashMap<&str, &DataType>,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut local_typedefs: HashMap<&str, &DataType> = HashMap::default();
+    for item in items {
+        if let ModuleItem::TypedefDeclaration(t) = item {
+            local_typedefs.entry(t.name.name.as_str()).or_insert(&t.data_type);
+        }
+    }
+    let resolve_struct_members = |dt: &DataType| -> Option<Vec<String>> {
+        let mut cur: &DataType = dt;
+        for _ in 0..16 {
+            match cur {
+                DataType::TypeReference {
+                    name, dimensions, ..
+                } if dimensions.is_empty() => {
+                    cur = if name.scopes.is_empty() {
+                        local_typedefs
+                            .get(name.name.name.as_str())
+                            .copied()
+                            .or_else(|| unit_typedefs.get(name.name.name.as_str()).copied())
+                            .or_else(|| elab.typedef_types.get(&name.name.name))?
+                    } else {
+                        let q = name.qualified();
+                        elab.typedef_types.get(&q)?
+                    };
+                }
+                DataType::Struct(su)
+                    if matches!(su.kind, xezim_core::ast::types::StructUnionKind::Struct)
+                        && su.dimensions.is_empty()
+                        && !su.members.is_empty() =>
+                {
+                    let mut out = Vec::new();
+                    for m in &su.members {
+                        for d in &m.declarators {
+                            out.push(d.name.name.clone());
+                        }
+                    }
+                    return (!out.is_empty()).then_some(out);
+                }
+                _ => return None,
+            }
+        }
+        None
+    };
+
+    let check_pat = |target: &str,
+                     pat: &[AssignmentPatternItem],
+                     members: &[String],
+                     check_ordered: bool,
+                     errs: &mut Vec<String>| {
+        if pat.is_empty() {
+            return;
+        }
+        if pat.iter().any(|p| {
+            matches!(
+                p,
+                AssignmentPatternItem::Default(_) | AssignmentPatternItem::Typed(_, _)
+            )
+        }) {
+            return;
+        }
+        let all_ordered = pat.iter().all(|p| {
+            matches!(
+                p,
+                AssignmentPatternItem::Ordered(e) if !matches!(e.kind, ExprKind::Replication { .. })
+            )
+        });
+        if all_ordered {
+            if check_ordered && pat.len() != members.len() {
+                errs.push(format!(
+                    "assignment pattern for '{target}' has {} element(s), but struct has {} \
+                     member(s) — leaves a member uncovered (LRM 1800-2023 §10.9.2)",
+                    pat.len(),
+                    members.len()
+                ));
+            }
+            return;
+        }
+        let mut covered: HashSet<&str> = HashSet::default();
+        for p in pat {
+            let key: Option<&str> = match p {
+                AssignmentPatternItem::Named(k, _) => Some(k.name.as_str()),
+                AssignmentPatternItem::Keyed(k, _) => match &k.kind {
+                    ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty() =>
+                    {
+                        Some(h.path[0].name.name.as_str())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(k) = key else {
+                return;
+            };
+            // A key not naming any member may be a typedef type key (`u8_t: 0`).
+            if !members.iter().any(|m| m == k) {
+                return;
+            }
+            covered.insert(k);
+        }
+        if let Some(missing) = members.iter().find(|m| !covered.contains(m.as_str())) {
+            errs.push(format!(
+                "assignment pattern for '{target}' leaves struct member '{missing}' uncovered \
+                 (LRM 1800-2023 §10.9.2)"
+            ));
+        }
+    };
+
+    // Map module-scope struct variable name -> (unpacked_dim_count, member_names).
+    let mut vars: HashMap<String, (usize, Vec<String>)> = HashMap::default();
+    let mut shadowed: HashSet<String> = HashSet::default();
+    for it in items {
+        let ModuleItem::DataDeclaration(d) = it else {
+            continue;
+        };
+        let Some(members) = resolve_struct_members(&d.data_type) else {
+            continue;
+        };
+        for decl in &d.declarators {
+            if vars
+                .insert(decl.name.name.clone(), (decl.dimensions.len(), members.clone()))
+                .is_some()
+            {
+                shadowed.insert(decl.name.name.clone());
+            }
+            if decl.dimensions.is_empty()
+                && let Some(init) = &decl.init
+                && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
+            {
+                // Ordered initializers are already checked by `check_pattern_counts`.
+                check_pat(&decl.name.name, pat, &members, false, errs);
+            }
+        }
+    }
+
+    let check_typed_in_expr = |e: &Expression, errs: &mut Vec<String>| {
+        if let ExprKind::TypedPattern { ty, pattern } = &e.kind
+            && let ExprKind::AssignmentPattern(pat) = &pattern.kind
+            && let Some(members) = resolve_struct_members(ty)
+        {
+            let label = match &**ty {
+                DataType::TypeReference { name, .. } => name.name.name.as_str(),
+                _ => "struct",
+            };
+            check_pat(label, pat, &members, true, errs);
+        }
+    };
+
+    let check_pair = |lhs: &Expression,
+                      rhs: &Expression,
+                      vars: &HashMap<String, (usize, Vec<String>)>,
+                      shadowed: &HashSet<String>,
+                      errs: &mut Vec<String>| {
+        check_typed_in_expr(rhs, errs);
+        let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
+            return;
+        };
+        let mut base = lhs;
+        let mut k = 0usize;
+        while let ExprKind::Index { expr, index } = &base.kind {
+            if matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeSelect { .. }) {
+                return;
+            }
+            k += 1;
+            base = expr;
+        }
+        let ExprKind::Ident(h) = &base.kind else {
+            return;
+        };
+        if h.root.is_some() || h.path.len() != 1 {
+            return;
+        }
+        k += h.path[0].selects.len();
+        let name = &h.path[0].name.name;
+        if shadowed.contains(name) {
+            return;
+        }
+        if let Some((dim_count, members)) = vars.get(name)
+            && k == *dim_count
+        {
+            check_pat(name, pat, members, true, errs);
+        }
+    };
+
+    for it in items {
+        if let ModuleItem::ContinuousAssign(ca) = it {
+            for a in &ca.assignments {
+                check_pair(&a.0, &a.1, &vars, &shadowed, errs);
+            }
+        }
+    }
+
+    let procs: Vec<&Statement> = items
+        .iter()
+        .filter_map(|it| match it {
+            ModuleItem::InitialConstruct(i) => Some(&i.stmt),
+            ModuleItem::AlwaysConstruct(a) => Some(&a.stmt),
+            ModuleItem::FinalConstruct(f) => Some(&f.stmt),
+            _ => None,
+        })
+        .collect();
+    for s in &procs {
+        for_each_stmt(s, &mut |st| {
+            if let StatementKind::VarDecl {
+                data_type,
+                declarators,
+                ..
+            } = &st.kind
+            {
+                let local_members = resolve_struct_members(data_type);
+                for d in declarators {
+                    shadowed.insert(d.name.name.clone());
+                    if d.dimensions.is_empty()
+                        && let Some(members) = &local_members
+                        && let Some(init) = &d.init
+                        && let ExprKind::AssignmentPattern(pat) = &init.peel_typed_pattern().kind
+                    {
+                        check_pat(&d.name.name, pat, members, true, errs);
+                    }
+                }
+            }
+            if let StatementKind::ParamDecl { declarators, .. } = &st.kind {
+                for d in declarators {
+                    shadowed.insert(d.name.name.clone());
+                }
+            }
+            if let StatementKind::For { init, .. } = &st.kind {
+                for i in init {
+                    if let xezim_core::ast::stmt::ForInit::VarDecl { name, .. } = i {
+                        shadowed.insert(name.name.clone());
+                    }
+                }
+            }
+        });
+    }
+    for s in &procs {
+        for_each_assign_pair(s, &mut |lhs, rhs| {
+            check_pair(lhs, rhs, &vars, &shadowed, errs);
+        });
     }
 }
 

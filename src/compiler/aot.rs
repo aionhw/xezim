@@ -1215,6 +1215,7 @@ fn emit_insn_rust(
                 lo,
                 hi,
                 elem_w,
+                elem_two_state,
                 ..
             } = arr.as_ref()
             else {
@@ -1224,7 +1225,11 @@ fn emit_insn_rust(
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
             let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
-            let xall = mask_c(ew.max(rw(*d)).max(1));
+            let xall = if *elem_two_state {
+                0u64
+            } else {
+                mask_c(ew.max(rw(*d)).max(1))
+            };
             let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
@@ -1281,7 +1286,11 @@ fn emit_insn_rust(
             // it; only an audit of every id interpolation finds it.
             let idx_sig = sref(*idx_sig);
             let ArrayOperand::Dense {
-                first_id, lo, hi, ..
+                first_id,
+                lo,
+                hi,
+                elem_two_state,
+                ..
             } = arr.as_ref()
             else {
                 return None;
@@ -1289,7 +1298,11 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
-            let xall = mask_c((*width).max(1));
+            let xall = if *elem_two_state {
+                0u64
+            } else {
+                mask_c((*width).max(1))
+            };
             let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,

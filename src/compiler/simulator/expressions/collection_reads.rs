@@ -268,7 +268,11 @@ impl Simulator {
                 return Value::from_string("");
             }
             if let Some(ew) = self.array_bounds_opt(&*name).map(|a| a.2) {
-                return Value::new(ew.max(1));
+                return if self.module.two_state_signals.contains(&*name) {
+                    Value::zero(ew.max(1))
+                } else {
+                    Value::new(ew.max(1))
+                };
             }
         }
         // §7.9 / §7.10.4: an element of a queue or dynamic
@@ -298,13 +302,25 @@ impl Simulator {
         // every element, silently corrupting reads.
         if !self.is_associative_array(&name) {
             if let Some(&(first_id, lo, hi)) = self.array_first_id.get(name) {
-                // §7.4.6: SIGNED index — negative-lo arrays.
-                // §11.5.1: an x/z index reads an all-x element.
+                // §7.4.5 / §11.5.1: an x/z index reads 0 for 2-state elements
+                // and all-x for 4-state elements.
                 let Some(idx) = idx_val.to_index() else {
+                    if let Some(v) = self.coll_missing_elem_value(&name) {
+                        return v;
+                    }
                     let ew = self.array_bounds_opt(&*name)
                         .map(|a| a.2)
                         .unwrap_or(ctx_width.max(1));
-                    return Value::new(ew.max(1));
+                    let is_ts = self
+                        .signal_two_state
+                        .get(first_id)
+                        .copied()
+                        .unwrap_or_else(|| self.module.two_state_signals.contains(&*name));
+                    return if is_ts {
+                        Value::zero(ew.max(1))
+                    } else {
+                        Value::new(ew.max(1))
+                    };
                 };
                 if !out_of_range && idx >= lo && idx <= hi {
                     let eid = first_id + (idx - lo) as usize;

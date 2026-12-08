@@ -985,23 +985,39 @@ impl Simulator {
     /// evaluates (tests/prtest/pr2011429.v: `c_ph_val[0]` selects which tap
     /// is watched, so the waiter follows the index).
     pub(super) fn event_list_shape(stmt: &Statement) -> EventListShape {
+        fn is_plain_ident(mut e: &Expression) -> bool {
+            while let ExprKind::Paren(inner) = &e.kind {
+                e = inner;
+            }
+            matches!(
+                &e.kind,
+                ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty())
+            )
+        }
         fn check(control: &TimingControl) -> EventListShape {
-            let TimingControl::Event(EventControl::EventExpr(exprs)) = control else {
-                // `@*`, a named event, or any other form: leave the existing
-                // routing untouched.
-                return EventListShape::Implicit;
-            };
-            let plain = exprs.iter().all(|ee| {
-                let mut e = &ee.expr;
-                while let ExprKind::Paren(inner) = &e.kind {
-                    e = inner;
+            match control {
+                // §9.4.2 (#1877): unparenthesized single-item `always @ clk`
+                // parses as `Identifier` / `HierIdentifier`, NOT `EventExpr`.
+                // Treat it as an explicit sensitivity list just like
+                // `always @(clk)` so it runs `comb_sensitivity_is_faithful`
+                // instead of falling into `EventListShape::Implicit` (`@*`).
+                TimingControl::Event(EventControl::Identifier(_)) => EventListShape::Plain,
+                TimingControl::Event(EventControl::HierIdentifier(expr)) => {
+                    if is_plain_ident(expr) {
+                        EventListShape::Plain
+                    } else {
+                        EventListShape::NonPlain
+                    }
                 }
-                matches!(&e.kind, ExprKind::Ident(_))
-            });
-            if plain {
-                EventListShape::Plain
-            } else {
-                EventListShape::NonPlain
+                TimingControl::Event(EventControl::EventExpr(exprs)) => {
+                    if exprs.iter().all(|ee| is_plain_ident(&ee.expr)) {
+                        EventListShape::Plain
+                    } else {
+                        EventListShape::NonPlain
+                    }
+                }
+                // `@*`, `@(*)`, a named event, or any other form.
+                _ => EventListShape::Implicit,
             }
         }
         match &stmt.kind {
@@ -3597,22 +3613,25 @@ impl Simulator {
             map: &mut HashMap<usize, u32>,
             _smap: &mut HashMap<u32, u32>,
             a: &ArrayOperand,
-        ) -> (u32, i64, i64) {
+        ) -> (u32, i64, i64, bool) {
             match a {
                 ArrayOperand::Dense {
-                    first_id, lo, hi, ..
+                    first_id,
+                    lo,
+                    hi,
+                    elem_two_state,
+                    ..
                 } => {
                     let next = map.len() as u32;
-                    (*map.entry(*first_id).or_insert(next), *lo, *hi)
+                    (*map.entry(*first_id).or_insert(next), *lo, *hi, *elem_two_state)
                 }
                 ArrayOperand::Named(n) => {
                     // Name-keyed arrays canonicalize by first-use order too.
                     let key = n.as_ptr() as usize;
                     let next = map.len() as u32;
-                    (*map.entry(key).or_insert(next) | 0x8000_0000, 0, 0)
+                    (*map.entry(key).or_insert(next) | 0x8000_0000, 0, 0, false)
                 }
             }
-            .into()
         }
         fn hv(h: &mut impl Hasher, v: &Value) {
             let (b, x) = v.raw_bits();

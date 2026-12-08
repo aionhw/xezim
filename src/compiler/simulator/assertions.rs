@@ -740,6 +740,9 @@ impl Simulator {
                     Box::new(self.sva_compile_node(right)),
                 )
             }
+            ExprKind::SystemCall { name, args } if name == "$sva_not" && args.len() == 1 => {
+                SvaNode::Not(Box::new(self.sva_compile_node(&args[0])))
+            }
             ExprKind::Unary { op, operand }
                 if matches!(op, UnaryOp::LogNot) && Self::sva_is_temporal(operand) =>
             {
@@ -1133,7 +1136,7 @@ impl Simulator {
             ExprKind::SystemCall { name, .. }
                 if matches!(
                     name.as_str(),
-                    "$sva_follow_overlap" | "$sva_follow_nonoverlap" | "$sva_implies"
+                    "$sva_follow_overlap" | "$sva_follow_nonoverlap" | "$sva_implies" | "$sva_not"
                 ) || Self::sva_abort_marker(name) =>
             {
                 true
@@ -1246,6 +1249,12 @@ impl Simulator {
     /// Evaluate `e` for a thread whose local variables (§16.10) are `env`:
     /// they are installed as `sva_lv` for the reads of their slot markers.
     pub(super) fn sva_eval_env(&mut self, e: &Expression, env: &mut SvaEnv) -> Value {
+        if let ExprKind::SystemCall { name, args } = &e.kind
+            && name == "$sva_not"
+            && args.len() == 1
+        {
+            return Value::from_u64(u64::from(!self.sva_eval_env(&args[0], env).is_true()), 1);
+        }
         if env.is_empty() {
             return self.eval_expr(e);
         }
@@ -4388,13 +4397,73 @@ impl Simulator {
                 self.collect_past_arg_names(then_expr, out);
                 self.collect_past_arg_names(else_expr, out);
             }
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { func, args } => {
+                self.collect_past_arg_names(func, out);
                 for a in args {
                     self.collect_past_arg_names(a, out);
                 }
             }
             ExprKind::SvaClocked { body, .. } => {
                 self.collect_past_arg_names(body, out);
+            }
+            ExprKind::Inside { expr, ranges } => {
+                self.collect_past_arg_names(expr, out);
+                for r in ranges {
+                    self.collect_past_arg_names(r, out);
+                }
+            }
+            ExprKind::Range(lo, hi) => {
+                self.collect_past_arg_names(lo, out);
+                self.collect_past_arg_names(hi, out);
+            }
+            ExprKind::Concatenation(items) => {
+                for i in items {
+                    self.collect_past_arg_names(i, out);
+                }
+            }
+            ExprKind::Replication { count, exprs } => {
+                self.collect_past_arg_names(count, out);
+                for i in exprs {
+                    self.collect_past_arg_names(i, out);
+                }
+            }
+            ExprKind::Index { expr, index } => {
+                self.collect_past_arg_names(expr, out);
+                self.collect_past_arg_names(index, out);
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                self.collect_past_arg_names(expr, out);
+                self.collect_past_arg_names(left, out);
+                self.collect_past_arg_names(right, out);
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                self.collect_past_arg_names(expr, out);
+            }
+            ExprKind::AssignmentPattern(items) => {
+                for it in items {
+                    if let crate::ast::expr::AssignmentPatternItem::Keyed(k, _) = it {
+                        self.collect_past_arg_names(k, out);
+                    }
+                    self.collect_past_arg_names(it.expr(), out);
+                }
+            }
+            ExprKind::TypedPattern { pattern, .. } => {
+                self.collect_past_arg_names(pattern, out);
+            }
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                if let Some(s) = slice_size {
+                    self.collect_past_arg_names(s, out);
+                }
+                for i in exprs {
+                    self.collect_past_arg_names(i, out);
+                }
+            }
+            ExprKind::NamedArg { expr: Some(e), .. } => {
+                self.collect_past_arg_names(e, out);
             }
             _ => {}
         }

@@ -696,7 +696,11 @@ impl Simulator {
                                 bytecode_array_elem_width(array_name, array_first_id, signal_table)
                             }
                         };
-                        vm_regs[*dest as usize] = Value::new(w);
+                        vm_regs[*dest as usize] = if array_name.elem_two_state() {
+                            Value::zero(w)
+                        } else {
+                            Value::new(w)
+                        };
                     }
                 }
                 Insn::NbaAssignArray(array_name, idx_reg, val_reg, width) => {
@@ -739,10 +743,17 @@ impl Simulator {
                 // directly. The unresolved-element fallback reproduces
                 // `LoadArrayElem`'s 1-bit X exactly.
                 Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
-                    // §11.5.1: an x/z index reads an all-x element (it used to
-                    // read element 0 through `to_u64`, which masks x to 0).
+                    // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
+                    // elements and all-x for 4-state elements.
+                    let miss_val = || {
+                        if array_name.elem_two_state() {
+                            Value::zero((*width).max(1))
+                        } else {
+                            Value::new((*width).max(1))
+                        }
+                    };
                     let val = match signal_table[*idx_sig as usize].to_index() {
-                        None => Value::new((*width).max(1)),
+                        None => miss_val(),
                         Some(idx) => match resolve_bytecode_array_elem(
                             array_name,
                             idx,
@@ -751,10 +762,10 @@ impl Simulator {
                         ) {
                             Some(eid) if is_packed_id(eid) => match packed {
                                 Some(p) => p.read(eid).resize_for_assign(*width),
-                                None => Value::new((*width).max(1)),
+                                None => miss_val(),
                             },
                             Some(eid) => signal_table[eid].resize_for_assign(*width),
-                            None => Value::new((*width).max(1)),
+                            None => miss_val(),
                         },
                     };
                     let sig_id = &(*sig_id as usize);
@@ -1421,8 +1432,12 @@ impl Simulator {
                     if let Some(eid) = id {
                         vm_regs[*dest as usize] = view[eid].clone();
                     } else {
-                        vm_regs[*dest as usize] =
-                            Value::new(bytecode_array_elem_width(array_name, array_first_id, view));
+                        let w = bytecode_array_elem_width(array_name, array_first_id, view);
+                        vm_regs[*dest as usize] = if array_name.elem_two_state() {
+                            Value::zero(w)
+                        } else {
+                            Value::new(w)
+                        };
                     }
                 }
                 // ── Immediate (blocking) writes — comb semantics ──
@@ -1620,9 +1635,17 @@ impl Simulator {
                 // Fused LoadSignal + LoadArrayElem + NbaAssign — see the
                 // `exec_insns_isolated` sibling; reads come from `view`.
                 Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
-                    // §11.5.1: an x/z index reads an all-x element.
+                    // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
+                    // elements and all-x for 4-state elements.
+                    let miss_val = || {
+                        if array_name.elem_two_state() {
+                            Value::zero((*width).max(1))
+                        } else {
+                            Value::new((*width).max(1))
+                        }
+                    };
                     let val = match view[*idx_sig as usize].to_index() {
-                        None => Value::new((*width).max(1)),
+                        None => miss_val(),
                         Some(idx) => match resolve_bytecode_array_elem(
                             array_name,
                             idx,
@@ -1634,7 +1657,7 @@ impl Simulator {
                                 break;
                             }
                             Some(eid) => view[eid].resize_for_assign(*width),
-                            None => Value::new((*width).max(1)),
+                            None => miss_val(),
                         },
                     };
                     let sig_id = &(*sig_id as usize);
@@ -4221,9 +4244,22 @@ impl Simulator {
                 // for signals whose inline bits are asserted equal to the
                 // canonical table cell, so reading the table is the same value.
                 Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
-                    // §11.5.1: an x/z index reads an all-x element.
+                    // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
+                    // elements and all-x for 4-state elements.
+                    let two_state_elem = bytecode_array_is_two_state(
+                        array_name,
+                        &self.array_first_id,
+                        Some(&self.signal_two_state),
+                    );
+                    let miss_val = || {
+                        if two_state_elem {
+                            Value::zero((*width).max(1))
+                        } else {
+                            Value::new((*width).max(1))
+                        }
+                    };
                     let Some(idx) = self.signal_table[*idx_sig as usize].to_index() else {
-                        let val = Value::new((*width).max(1));
+                        let val = miss_val();
                         let sig_id = *sig_id as usize;
                         if let Some(i) = self.nba_fast_index.get(sig_id) {
                             self.nba_fast[i].value = val;
@@ -4253,7 +4289,7 @@ impl Simulator {
                             }
                         }
                         Some(eid) => self.signal_table[eid].resize_for_assign(*width),
-                        None => Value::new((*width).max(1)),
+                        None => miss_val(),
                     };
                     let sig_id = *sig_id as usize;
                     if let Some(i) = self.nba_fast_index.get(sig_id) {
@@ -4983,8 +5019,27 @@ impl Simulator {
                                     &self.signal_table,
                                 )
                             });
-                        let xm = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                        vm_store(&mut self.vm_regs[*dest as usize], 0, xm, w, false);
+                        let two_state_elem = bytecode_array_is_two_state(
+                            array_name,
+                            &self.array_first_id,
+                            Some(&self.signal_two_state),
+                        );
+                        if w > 64 {
+                            self.vm_regs[*dest as usize] = if two_state_elem {
+                                Value::zero(w)
+                            } else {
+                                Value::new(w)
+                            };
+                        } else {
+                            let xm = if two_state_elem {
+                                0
+                            } else if w >= 64 {
+                                u64::MAX
+                            } else {
+                                (1u64 << w) - 1
+                            };
+                            vm_store(&mut self.vm_regs[*dest as usize], 0, xm, w, false);
+                        }
                     }
                 }
                 Insn::NbaAssignArray(array_name, idx_reg, val_reg, width) => {

@@ -3173,13 +3173,14 @@ impl Simulator {
                 TsInsn::NbaFromElem(op) => {
                     let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
                     if ix != 0 {
-                        // §11.5.1: an x/z index reads an all-x element. Queue
-                        // it as a 4-state value (the NBA queue holds Values)
-                        // instead of bailing the block: an idle RAM whose
-                        // address input holds x fired this bail on every
-                        // clock edge (c906: 1.7M x-read bails per 100
-                        // iterations, all from the 32 SPSRAM blocks).
-                        let mut v = Value::new(op.w.max(1));
+                        // §7.4.5 / §11.5.1: an x/z index reads 0 for 2-state
+                        // elements and all-x for 4-state elements. Queue it as
+                        // a 4-state value instead of bailing the block.
+                        let mut v = if op.two_state {
+                            Value::zero(op.w.max(1))
+                        } else {
+                            Value::new(op.w.max(1))
+                        };
                         v.is_signed = self
                             .signal_signed
                             .get(op.dst as usize)
@@ -4068,9 +4069,13 @@ impl Simulator {
                     TsInsn::NbaFromElem(op) => {
                         let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
                         if ix != 0 {
-                            // §11.5.1: an x/z index reads an all-x element (see
-                            // the straight-line executor's arm).
-                            let mut v = Value::new(op.w.max(1));
+                            // §7.4.5 / §11.5.1: an x/z index reads 0 for
+                            // 2-state elements and all-x for 4-state elements.
+                            let mut v = if op.two_state {
+                                Value::zero(op.w.max(1))
+                            } else {
+                                Value::new(op.w.max(1))
+                            };
                             v.is_signed = self
                                 .signal_signed
                                 .get(op.dst as usize)
@@ -4795,8 +4800,13 @@ impl Simulator {
                 TsInsn::WNbaFromElem(op) => {
                     let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
                     if ix != 0 {
-                        // §11.5.1: an x/z index reads an all-x element.
-                        let mut v = Value::new(op.w.max(1));
+                        // §7.4.5 / §11.5.1: an x/z index reads 0 for 2-state
+                        // elements and all-x for 4-state elements.
+                        let mut v = if op.two_state {
+                            Value::zero(op.w.max(1))
+                        } else {
+                            Value::new(op.w.max(1))
+                        };
                         v.is_signed = self
                             .signal_signed
                             .get(op.dst as usize)
@@ -5809,9 +5819,13 @@ impl Simulator {
                     TsInsn::NbaFromElem(op) => {
                         let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
                         if ix != 0 {
-                            // §11.5.1: an x/z index reads an all-x element (see
-                            // the straight-line executor's arm).
-                            let mut v = Value::new(op.w.max(1));
+                            // §7.4.5 / §11.5.1: an x/z index reads 0 for
+                            // 2-state elements and all-x for 4-state elements.
+                            let mut v = if op.two_state {
+                                Value::zero(op.w.max(1))
+                            } else {
+                                Value::new(op.w.max(1))
+                            };
                             v.is_signed = self
                                 .signal_signed
                                 .get(op.dst as usize)

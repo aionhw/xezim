@@ -106,6 +106,26 @@ pub(super) fn bytecode_array_first_id(
     }
 }
 
+/// §7.4.5: whether an out-of-range or x/z-index read of `array` returns 0
+/// (2-state element type) instead of x (4-state element type).
+#[inline(always)]
+pub(super) fn bytecode_array_is_two_state(
+    array: &super::bytecode::ArrayOperand,
+    array_first_id: &HashMap<Arc<str>, (usize, i64, i64)>,
+    signal_two_state: Option<&[bool]>,
+) -> bool {
+    match array {
+        super::bytecode::ArrayOperand::Dense { elem_two_state, .. } => *elem_two_state,
+        super::bytecode::ArrayOperand::Named(name) => signal_two_state
+            .and_then(|ts| {
+                array_first_id
+                    .get(name.as_str())
+                    .and_then(|&(f, _, _)| ts.get(f).copied())
+            })
+            .unwrap_or(false),
+    }
+}
+
 /// Every array access in a compiled block lands here; on a CPU core all of
 /// them are `Dense` (a bounds check and an add), so that arm is inlined
 /// at the thirteen call sites and only the name-keyed lookup stays out of

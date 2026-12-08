@@ -148,7 +148,6 @@ fn c11_9_tagged_union_inactive_member() {
 fn c11_operators() {
     // Known gap (§11.4.3): `11.4.3i` reference `13`, xezim `-3`
     // Known gap (§11.4.11): `11.4.11c` reference `0.000000`, xezim `2.000000`
-    // Known gap (§11.4.13): `11.4.13c` reference `x 1`, xezim `0 1`
     check(
         "c11_ops",
         include_str!("sv/c11_ops.sv"),
@@ -200,6 +199,7 @@ fn c11_operators() {
             "T|11.4.12h|zzz",
             "T|11.4.13a|1 0 1",
             "T|11.4.13b|1",
+            "T|11.4.13c|x 1",
             "T|11.4.13d|1",
             "T|11.4.13e|0",
             "T|11.4.13f|1",
@@ -266,6 +266,6 @@ fn c11_operators() {
             "T|11.10|1",
             "T|11.4.11f|3.000000",
         ],
-        &["T|11.4.3i|", "T|11.4.11c|", "T|11.4.13c|"],
+        &["T|11.4.3i|", "T|11.4.11c|"],
     );
 }

@@ -227,6 +227,8 @@ impl Simulator {
                 let w = self
                     .assoc_elem_width(name)
                     .or_else(|| self.array_bounds_opt(name).map(|a| a.2))
+                    .or_else(|| self.module.arrays_2d.get(name).map(|a| a.2))
+                    .or_else(|| self.module.arrays_nd.get(name).map(|a| a.1))
                     .or_else(|| self.width_get(name))
                     .unwrap_or(32)
                     .max(1);
@@ -243,6 +245,9 @@ impl Simulator {
         };
         let w = self
             .assoc_elem_width(name)
+            .or_else(|| self.array_bounds_opt(name).map(|a| a.2))
+            .or_else(|| self.module.arrays_2d.get(name).map(|a| a.2))
+            .or_else(|| self.module.arrays_nd.get(name).map(|a| a.1))
             .or_else(|| self.width_get(name))
             .unwrap_or_else(|| {
                 super::elaborate::resolve_type_width(
