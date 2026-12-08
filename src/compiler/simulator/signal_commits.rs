@@ -193,6 +193,14 @@ impl Simulator {
         if cur == new_bit {
             return false;
         }
+        // §10.6.2: a forced destination keeps its forced bit. Forcing the
+        // source of a 1-bit `assign`, `buf` or output port connection wakes
+        // this lane, so the write could land on a forced net; the full commit
+        // restores the forced bit. Checked only on a change.
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            let sdf_any = !self.sdf_delays.is_empty();
+            return self.fused_bit_commit(dst, new_bit, sdf_any);
+        }
         let nv = if new_bit & 1 != 0 { v | m } else { v & !m };
         let nx = if new_bit & 2 != 0 { x | m } else { x & !m };
         if !entry.set_inline_bits(nv, nx) {
