@@ -65,7 +65,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x31";
+// §16.9.3: SampledWatch retains the assertion that clocks nested samples.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x32";
 
 #[derive(Default)]
 struct Session {

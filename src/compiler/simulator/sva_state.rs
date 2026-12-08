@@ -759,4 +759,7 @@ pub(super) struct SampledWatch {
     /// tick before the first one. Known only for a watch registered before
     /// the run starts.
     pub(super) default: Option<Value>,
+    /// The concurrent assertion that clocks this watch, if any.
+    #[serde(default)]
+    pub(super) site: Option<usize>,
 }
