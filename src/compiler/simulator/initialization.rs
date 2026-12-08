@@ -5016,6 +5016,7 @@ impl Simulator {
             warn_x_drivers: None,
             cont_driven: HashSet::default(),
             collapsed_port_children: HashSet::default(),
+            port_net_peers: None,
             port_formal_two_state,
             collapse_settled: None,
             deferred_always,
