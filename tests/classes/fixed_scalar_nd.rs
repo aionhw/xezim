@@ -112,7 +112,7 @@ const FIXED_SCALAR_ND_SV: &str = r#"module top;
     return s;
   endfunction
 
-  function void bump_3d(ref int a[2][2][2]);
+  function automatic void bump_3d(ref int a[2][2][2]);
     a[1][1][1] += 100;
   endfunction
 
@@ -162,11 +162,11 @@ const FIXED_SCALAR_ND_SV: &str = r#"module top;
     s1 = new();
     p1 = new();
     p1.set_val(2, 2, 16'hBEEF);
-    $display("OUT|sub_param sub=%0d/%0d p=%0h sz=%0d/%0d bits=%0d oob=%0b",
+    $display("OUT|sub_param sub=%0d/%0d p=%0h sz=%0d/%0d bits=%0d oob=%b",
       s1.sub2d[0][0], s1.sub2d[1][1], p1.arr[2][2],
       $size(p1.arr, 1), $size(p1.arr, 2), $bits(p1.arr[0][0]), p1.arr[9][0]);
 
-    $display("OUT|oob fv=%0d sb=%0d lv=%0b f4=%0d",
+    $display("OUT|oob fv=%0d sb=%0d lv=%b f4=%0d",
       c.fv[9][0], c.sb[9][0], c.lv[9][0], c.f4[9][0][0][0]);
   end
 endmodule
