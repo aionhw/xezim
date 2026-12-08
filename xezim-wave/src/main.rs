@@ -823,23 +823,28 @@ impl App {
                     }
                 }
             }
-            resp.context_menu(|ui| match self.selected.filter(|_| self.menu_on_names) {
-                Some(sel) => {
-                    for (r, label) in [
-                        (Radix::Hex, "Hexadecimal"),
-                        (Radix::Bin, "Binary"),
-                        (Radix::Dec, "Decimal"),
-                    ] {
-                        if ui
-                            .selectable_label(self.radix_of(sel) == r, label)
-                            .clicked()
-                        {
-                            self.radix.insert(sel, r);
-                            ui.close();
+            resp.context_menu(|ui| {
+                // The menu sits over a narrow strip: without this its labels wrap per letter.
+                ui.set_min_width(130.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                match self.selected.filter(|_| self.menu_on_names) {
+                    Some(sel) => {
+                        for (r, label) in [
+                            (Radix::Hex, "Hexadecimal"),
+                            (Radix::Bin, "Binary"),
+                            (Radix::Dec, "Decimal"),
+                        ] {
+                            if ui
+                                .selectable_label(self.radix_of(sel) == r, label)
+                                .clicked()
+                            {
+                                self.radix.insert(sel, r);
+                                ui.close();
+                            }
                         }
                     }
+                    None => ui.close(),
                 }
-                None => ui.close(),
             });
 
             // Ruler: ~100px between ticks, rounded to 1/2/5 x 10^n.
@@ -1129,5 +1134,47 @@ mod ui_tests {
             frame(&ctx, &mut app, vec![]);
             assert_eq!(app.cursor, Some(want), "Shift+Tab goes back");
         }
+    }
+
+    /// The right-click radix menu must be wide enough to read (its labels once
+    /// wrapped one letter per line).
+    #[test]
+    fn radix_menu_is_not_squeezed() {
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
+            return;
+        };
+        let mut app = App::new(p, None).unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        // A secondary click on the first signal's name (names column, first row).
+        let pos = Pos2::new(380.0, 62.0);
+        let btn = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, &mut app, vec![btn(true)]);
+        frame(&ctx, &mut app, vec![btn(false)]);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            app.menu_on_names && app.selected.is_some(),
+            "the click did not land on a signal name"
+        );
+        let widest = ctx.memory(|m| {
+            m.areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|l| l.order == egui::Order::Foreground)
+                .filter_map(|l| m.area_rect(l.id))
+                .map(|r| r.width())
+                .fold(0.0f32, f32::max)
+        });
+        assert!(widest >= 100.0, "menu popup is only {widest}px wide");
     }
 }
