@@ -66,7 +66,13 @@ pub struct View {
     pub alias: HashMap<usize, String>, // the name shown instead of the signal's own
     pub group: HashMap<usize, String>,
     pub collapsed: HashSet<String>,
+    pub analog: HashSet<usize>, // a bus drawn as a stepped line instead of boxes
+    pub height: HashMap<usize, u32>, // row height in pixels; absent = ROW_PX
 }
+
+/// The default row height, and the range a signal's height is kept in.
+pub const ROW_PX: u32 = 24;
+pub const MAX_PX: u32 = 240;
 
 impl View {
     pub fn radix_of(&self, idx: usize) -> Radix {
@@ -78,6 +84,14 @@ impl View {
             .iter()
             .filter_map(|r| if let Row::Sig(i) = r { Some(*i) } else { None })
             .collect()
+    }
+
+    pub fn height_of(&self, idx: usize) -> u32 {
+        self.height.get(&idx).copied().unwrap_or(ROW_PX)
+    }
+
+    pub fn set_height(&mut self, idx: usize, px: u32) {
+        self.height.insert(idx, px.clamp(ROW_PX, MAX_PX));
     }
 
     pub fn has(&self, idx: usize) -> bool {
@@ -147,6 +161,60 @@ impl View {
         }
     }
 
+    /// The rows of the group block that starts at `row` (rows are consecutive and in the
+    /// same group). A row that is in no group is a block of one.
+    pub fn group_block(&self, row: usize) -> std::ops::Range<usize> {
+        let g = self.group_of_row(row);
+        let mut end = row + 1;
+        while g.is_some() && self.group_of_row(end) == g {
+            end += 1;
+        }
+        row..end.min(self.rows.len()).max(row + 1)
+    }
+
+    /// Move the rows `block` so they sit before row `before` (an index in the rows as
+    /// they are now; `rows.len()` appends). A drop inside the block does nothing.
+    pub fn move_block(&mut self, block: std::ops::Range<usize>, before: usize) {
+        if block.end > self.rows.len()
+            || before > self.rows.len()
+            || (block.start..=block.end).contains(&before)
+        {
+            return;
+        }
+        let n = block.len();
+        let moved: Vec<Row> = self.rows.drain(block.clone()).collect();
+        let at = if before > block.start {
+            before - n
+        } else {
+            before
+        };
+        for (k, r) in moved.into_iter().enumerate() {
+            self.rows.insert(at + k, r);
+        }
+    }
+
+    pub fn rename_group(&mut self, old: &str, new: &str) {
+        for g in self.group.values_mut().filter(|g| *g == old) {
+            *g = new.to_string();
+        }
+        if self.collapsed.remove(old) {
+            self.collapsed.insert(new.to_string());
+        }
+    }
+
+    pub fn ungroup(&mut self, name: &str) {
+        self.group.retain(|_, g| g != name);
+        self.collapsed.remove(name);
+    }
+
+    /// Take every signal of group `name` out of the window.
+    pub fn remove_group(&mut self, name: &str) {
+        let g = &self.group;
+        self.rows
+            .retain(|r| !matches!(r, Row::Sig(i) if g.get(i).map(String::as_str) == Some(name)));
+        self.collapsed.remove(name);
+    }
+
     /// The window as a script of console commands (`do` reads it back). `path_of`
     /// gives a signal's dotted path.
     pub fn export(&self, path_of: &dyn Fn(usize) -> String) -> String {
@@ -168,6 +236,12 @@ impl View {
                     }
                     if let Some(a) = self.alias.get(i) {
                         out += &format!(" -label {{{a}}}");
+                    }
+                    if self.analog.contains(i) {
+                        out += " -format analog-step";
+                    }
+                    if let Some(h) = self.height.get(i) {
+                        out += &format!(" -height {h}");
                     }
                     if let Some(g) = self.group.get(i) {
                         out += &format!(" -group {{{g}}}");
@@ -203,6 +277,8 @@ impl View {
         self.color = carry(&self.color, &mv);
         self.alias = carry(&self.alias, &mv);
         self.group = carry(&self.group, &mv);
+        self.height = carry(&self.height, &mv);
+        self.analog = self.analog.iter().filter_map(|&i| mv(i)).collect();
     }
 }
 
@@ -260,6 +336,62 @@ mod tests {
     }
 
     #[test]
+    fn blocks_move_and_groups_change_as_one() {
+        let mut v = view(&[0, 1, 2, 3, 4]);
+        v.set_group(1, Some("g".into()));
+        v.set_group(2, Some("g".into()));
+        assert_eq!(v.group_block(1), 1..3);
+        assert_eq!(v.group_block(0), 0..1); // ungrouped: a block of one
+        v.move_block(1..3, 5); // to the end
+        assert_eq!(
+            v.rows,
+            vec![
+                Row::Sig(0),
+                Row::Sig(3),
+                Row::Sig(4),
+                Row::Sig(1),
+                Row::Sig(2)
+            ]
+        );
+        v.move_block(3..5, 0); // back to the top
+        assert_eq!(
+            v.rows,
+            vec![
+                Row::Sig(1),
+                Row::Sig(2),
+                Row::Sig(0),
+                Row::Sig(3),
+                Row::Sig(4)
+            ]
+        );
+        v.move_block(0..2, 1); // dropped inside itself: nothing
+        assert_eq!(v.rows[0], Row::Sig(1));
+        v.rename_group("g", "h");
+        assert_eq!(v.group.get(&1), Some(&"h".to_string()));
+        v.ungroup("h");
+        assert!(v.group.is_empty());
+        v.set_group(3, Some("k".into()));
+        v.remove_group("k");
+        assert!(!v.has(3) && v.has(4));
+    }
+
+    #[test]
+    fn heights_are_clamped_and_exported() {
+        let mut v = view(&[0]);
+        v.set_height(0, 5);
+        assert_eq!(v.height_of(0), ROW_PX);
+        v.set_height(0, 9999);
+        assert_eq!(v.height_of(0), MAX_PX);
+        v.set_height(0, 72);
+        v.analog.insert(0);
+        let text = v.export(&|_| "t.x".into());
+        assert!(
+            text.contains("-format analog-step") && text.contains("-height 72"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_divider_ends_a_group() {
         let mut v = view(&[0, 1]);
         v.rows.insert(1, Row::Div("next".into()));
@@ -297,6 +429,8 @@ mod tests {
                 color: Some("#ff0000".into()),
                 label: Some("the counter".into()),
                 group: Some("grp one".into()),
+                format: None,
+                height: None,
             }
         );
         assert_eq!(cmds[1], Cmd::AddDivider("regs".into()));

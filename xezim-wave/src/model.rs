@@ -312,6 +312,80 @@ pub fn step_edge(ch: &Changes, here: u64, forward: bool, rising: bool) -> Option
     }
 }
 
+/// Parse a user-typed value into a bit string of `width` bits (MSB first, 0/1/x/z).
+/// `0x..`/`h..` is hex, `0b..`/`b..` binary, `0d..`/`d..` decimal; with no prefix `radix`
+/// decides. An error when it does not fit.
+pub fn parse_value(s: &str, radix: Radix, width: usize) -> Result<Vec<u8>, String> {
+    let s = s.trim().to_lowercase().replace('_', "");
+    let (radix, digits) = if let Some(r) = s.strip_prefix("0x").or(s.strip_prefix('h')) {
+        (Radix::Hex, r.to_string())
+    } else if let Some(r) = s.strip_prefix("0b").or(s.strip_prefix('b')) {
+        (Radix::Bin, r.to_string())
+    } else if let Some(r) = s.strip_prefix("0d").or(s.strip_prefix('d')) {
+        (Radix::Dec, r.to_string())
+    } else {
+        (radix, s.clone())
+    };
+    if digits.is_empty() {
+        return Err("empty value".into());
+    }
+    let mut bits: Vec<u8> = match radix {
+        Radix::Bin => digits.bytes().collect(),
+        Radix::Hex => digits
+            .chars()
+            .flat_map(|c| match c {
+                'x' | 'z' => vec![c as u8; 4],
+                c => match c.to_digit(16) {
+                    Some(v) => format!("{v:04b}").into_bytes(),
+                    None => vec![b'?'; 4],
+                },
+            })
+            .collect(),
+        Radix::Dec => {
+            let v: u128 = digits
+                .parse()
+                .map_err(|_| format!("'{digits}' is not a decimal number"))?;
+            format!("{v:b}").into_bytes()
+        }
+    };
+    if bits.iter().any(|b| !matches!(b, b'0' | b'1' | b'x' | b'z')) {
+        return Err(format!("'{s}' has a digit that is not valid here"));
+    }
+    if bits.len() > width {
+        let (extra, keep) = bits.split_at(bits.len() - width);
+        if extra.iter().any(|&b| b != b'0') {
+            return Err(format!("'{s}' does not fit in {width} bits"));
+        }
+        bits = keep.to_vec();
+    }
+    let mut out = vec![b'0'; width - bits.len()];
+    out.extend(bits);
+    Ok(out)
+}
+
+/// Time of the next (`forward`) or previous change after/before `here` to exactly `bits`.
+pub fn find_value(ch: &Changes, here: u64, forward: bool, bits: &[u8]) -> Option<u64> {
+    let hit = |k: usize| ch[k].1.eq_ignore_ascii_case(bits);
+    if forward {
+        (ch.partition_point(|c| c.0 <= here)..ch.len())
+            .find(|&k| hit(k))
+            .map(|k| ch[k].0)
+    } else {
+        (0..ch.partition_point(|c| c.0 < here))
+            .rev()
+            .find(|&k| hit(k))
+            .map(|k| ch[k].0)
+    }
+}
+
+/// A bus value as a number, for the analog view. None for x/z, reals and over 128 bits.
+pub fn as_number(bits: &[u8]) -> Option<f64> {
+    if bits.is_empty() || bits.len() > 128 || bits.iter().any(|b| !matches!(b, b'0' | b'1')) {
+        return None;
+    }
+    Some(bits.iter().fold(0u128, |a, b| a * 2 + (b - b'0') as u128) as f64)
+}
+
 pub fn is_unknown(bits: &[u8]) -> bool {
     bits.iter().any(|b| matches!(b, b'x' | b'X' | b'z' | b'Z'))
 }
@@ -388,6 +462,27 @@ mod tests {
         };
         assert_eq!(w.initial_signals(32), vec![2, 3, 6, 0, 1]); // the design, then the top's own
         assert_eq!(w.initial_signals(2), vec![2, 3]);
+    }
+
+    #[test]
+    fn values_parse_and_are_found() {
+        assert_eq!(parse_value("0x40", Radix::Dec, 8).unwrap(), b"01000000");
+        assert_eq!(parse_value("40", Radix::Hex, 8).unwrap(), b"01000000");
+        assert_eq!(parse_value("64", Radix::Dec, 8).unwrap(), b"01000000");
+        assert_eq!(parse_value("b101", Radix::Hex, 4).unwrap(), b"0101");
+        assert_eq!(parse_value("xz", Radix::Hex, 8).unwrap(), b"xxxxzzzz");
+        assert!(parse_value("1ff", Radix::Hex, 8).is_err()); // does not fit
+        assert!(parse_value("g", Radix::Hex, 8).is_err());
+        assert!(parse_value("", Radix::Hex, 8).is_err());
+        let v = |t: u64, b: &str| (t, b.as_bytes().to_vec());
+        let ch: Changes = vec![v(0, "00"), v(5, "01"), v(9, "10"), v(15, "01"), v(20, "11")];
+        assert_eq!(find_value(&ch, 0, true, b"01"), Some(5));
+        assert_eq!(find_value(&ch, 5, true, b"01"), Some(15));
+        assert_eq!(find_value(&ch, 15, true, b"01"), None);
+        assert_eq!(find_value(&ch, 15, false, b"01"), Some(5));
+        assert_eq!(find_value(&ch, 99, false, b"11"), Some(20));
+        assert_eq!(as_number(b"0101"), Some(5.0));
+        assert_eq!(as_number(b"01x1"), None);
     }
 
     #[test]

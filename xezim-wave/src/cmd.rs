@@ -18,8 +18,23 @@ pub enum Cmd {
         color: Option<String>,
         label: Option<String>,
         group: Option<String>,
+        format: Option<String>, // analog-step | literal
+        height: Option<u32>,
     },
     AddDivider(String),
+    WaveHeight {
+        pat: String,
+        px: u32,
+    },
+    WaveAnalog {
+        pat: String,
+        on: bool,
+    },
+    Search {
+        pat: String,
+        value: String,
+        backward: bool,
+    },
     WaveColor {
         pat: String,
         color: String,
@@ -124,6 +139,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("add", Some("wave")) => {
             let (mut radix_o, mut pat, mut i) = (None, None, 2);
             let (mut color, mut label, mut group) = (None, None, None);
+            let (mut format, mut height) = (None, None);
             while i < w.len() {
                 match w[i].as_str() {
                     "-radix" => {
@@ -143,8 +159,20 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                         i += 1
                     }
                     "-divider" => return Ok(Cmd::AddDivider(w[i + 1..].join(" "))),
-                    "-height" | "-position" => i += 1, // accepted, ignored: wave.do files carry them
-                    "-noupdate" | "-r" | "-recursive" => {} // `**` already crosses scopes
+                    "-format" => {
+                        format = Some(a(i + 1, "format")?);
+                        i += 1
+                    }
+                    "-height" => {
+                        let h = a(i + 1, "height")?;
+                        height = Some(
+                            h.parse::<u32>()
+                                .map_err(|_| format!("add wave -height: '{h}' is not a number"))?,
+                        );
+                        i += 1
+                    }
+                    "-position" | "-max" | "-min" => i += 1, // accepted, ignored: wave.do files carry them
+                    "-noupdate" | "-r" | "-recursive" => {}  // `**` already crosses scopes
                     p if p.starts_with('-') => return Err(format!("add wave: unknown option {p}")),
                     p => pat = Some(p.to_string()),
                 }
@@ -156,6 +184,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 color,
                 label,
                 group,
+                format,
+                height,
             })
         }
         ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
@@ -194,6 +224,38 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             name: None,
         }),
         ("wave", Some("divider")) => Ok(Cmd::AddDivider(w[2..].join(" "))),
+        ("wave", Some("height")) => {
+            let px = a(3, "height in pixels")?;
+            Ok(Cmd::WaveHeight {
+                pat: a(2, "signal pattern")?,
+                px: px
+                    .parse()
+                    .map_err(|_| format!("wave height: '{px}' is not a number"))?,
+            })
+        }
+        ("wave", Some("analog")) => Ok(Cmd::WaveAnalog {
+            pat: a(2, "signal pattern")?,
+            on: match a(3, "on or off")?.as_str() {
+                "on" => true,
+                "off" => false,
+                o => return Err(format!("wave analog: expected on or off, not '{o}'")),
+            },
+        }),
+        ("search", _) => {
+            let backward = w.iter().any(|x| x == "-prev" || x == "-back");
+            let rest: Vec<&String> = w[1..]
+                .iter()
+                .filter(|x| !matches!(x.as_str(), "-prev" | "-back"))
+                .collect();
+            match rest.as_slice() {
+                [pat, value] => Ok(Cmd::Search {
+                    pat: (*pat).clone(),
+                    value: (*value).clone(),
+                    backward,
+                }),
+                _ => Err("search [-prev] <signal> <value>".into()),
+            }
+        }
         ("wave", Some("clear")) => Ok(Cmd::WaveClear),
         ("write", Some("wave")) => Ok(Cmd::WriteWave(a(2, "file")?)),
         ("wave", Some("cursor")) => Ok(Cmd::Cursor(a(2, "time")?)),
@@ -214,6 +276,10 @@ add wave [-radix hex|bin|dec] [-color red|#rrggbb] [-label <name>] [-group <name
 add wave -divider <text>                  a divider row (also: wave divider <text>)
 wave color <pattern> <color>              wave rename <pattern> <label>
 wave group <pattern> <name>               wave ungroup <pattern>      wave clear
+wave height <pattern> <pixels>            wave analog <pattern> on|off   (a bus as a stepped line)
+search [-prev] <signal> <value>           move the cursor to the next/previous time the signal
+                                          equals the value (0x40, b0101, d64; the signal's radix
+                                          with no prefix). `n` / Shift+N repeat it
 write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
 radix hex|bin|dec <pattern>               set the radix of matching signals
@@ -288,7 +354,9 @@ mod tests {
                 radix: Some(Radix::Bin),
                 color: None,
                 label: None,
-                group: None
+                group: None,
+                format: None,
+                height: None
             })
         );
         assert_eq!(parse("  # comment"), Ok(Cmd::Nop));
@@ -312,6 +380,31 @@ mod tests {
         assert_eq!(parse("run 100ns"), Ok(Cmd::Run("100ns".into())));
         assert_eq!(parse("run -all"), Ok(Cmd::Run("-all".into())));
         assert!(parse("run").is_err());
+        assert_eq!(
+            parse("search -prev cnt 0x40"),
+            Ok(Cmd::Search {
+                pat: "cnt".into(),
+                value: "0x40".into(),
+                backward: true
+            })
+        );
+        assert!(parse("search cnt").is_err());
+        assert_eq!(
+            parse("wave analog cnt on"),
+            Ok(Cmd::WaveAnalog {
+                pat: "cnt".into(),
+                on: true
+            })
+        );
+        assert!(parse("wave analog cnt maybe").is_err());
+        assert_eq!(
+            parse("wave height cnt 72"),
+            Ok(Cmd::WaveHeight {
+                pat: "cnt".into(),
+                px: 72
+            })
+        );
+        assert!(parse("add wave -height tall cnt").is_err());
         assert!(parse("add wave").is_err());
         assert!(parse("add wave -bogus x").is_err());
         assert!(parse("frobnicate").is_err());
