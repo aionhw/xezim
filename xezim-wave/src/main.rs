@@ -48,6 +48,8 @@ struct App {
     resizing_names: bool,
     msgs: Vec<msgs::Message>, // from the simulation's log, oldest first
     msg_rx: Option<std::sync::mpsc::Receiver<msgs::Raw>>,
+    log_rx: Option<std::sync::mpsc::Receiver<String>>, // the simulation's output, for the transcript
+    wave_left: f32, // where the waveform starts on screen, as of the last frame
     show_msgs: bool,
     msg_show: [bool; 4], // info, warning, error, fatal: which kinds the pane and markers show
     log_unit: Option<i8>, // the unit of UVM log times (10^n s); None: the dump's own ticks
@@ -108,6 +110,8 @@ impl App {
             resizing_names: false,
             msgs: vec![],
             msg_rx: None,
+            log_rx: None,
+            wave_left: 0.0,
             show_msgs: false,
             msg_show: [false, true, true, true],
             log_unit: None,
@@ -287,11 +291,12 @@ impl App {
 
     /// A named cursor at `t`, named C1, C2, ...
     fn add_cursor(&mut self, t: u64) {
-        let mut n = 1; // the smallest number not in use
-        while self.extra.iter().any(|(c, _)| *c == format!("C{n}")) {
+        // Cursor 1 is the one you click with; the others start at 2, the smallest free number.
+        let mut n = 2;
+        while self.extra.iter().any(|(c, _)| *c == format!("Cursor {n}")) {
             n += 1;
         }
-        self.extra.push((format!("C{n}"), t));
+        self.extra.push((format!("Cursor {n}"), t));
     }
 
     /// The messages the filters let through, as (time, index), in time order.
@@ -547,7 +552,16 @@ impl App {
                 Cmd::CursorDelete(n) => {
                     if n == "all" {
                         self.extra.clear();
-                    } else if let Some(k) = self.extra.iter().position(|(c, _)| *c == n) {
+                    } else if let Some(k) = self.extra.iter().position(|(c, _)| {
+                        // `2`, `C2` and `Cursor 2` all name the same cursor
+                        let num = |s: &str| {
+                            s.trim_start_matches("Cursor")
+                                .trim_start_matches('C')
+                                .trim()
+                                .to_string()
+                        };
+                        num(c) == num(&n)
+                    }) {
                         self.extra.remove(k);
                     } else {
                         return Err(format!("no cursor named '{n}'"));
@@ -796,11 +810,31 @@ impl App {
                     p(Key::Escape),
                     p(Key::N),
                     p(Key::M),
+                    p(Key::A),
                 ],
                 i.modifiers.shift,
             )
         });
-        let [fit, plus, minus, z, home, end, r, d, del, esc, n, m] = pressed;
+        let [fit, plus, minus, z, home, end, r, d, del, esc, n, m, a] = pressed;
+        if a {
+            // another cursor: under the pointer when it is over the waveform, else at the
+            // cursor, else in the middle of the view.
+            let hover = ui
+                .ctx()
+                .pointer_hover_pos()
+                .filter(|p| p.x > self.wave_left);
+            let t = match (hover, self.cursor) {
+                (Some(p), _) => self.t0 + (p.x - self.wave_left) as f64 * self.per_px,
+                (None, Some(c)) => c as f64,
+                (None, None) => self.t0 + self.view_w as f64 * self.per_px / 2.0,
+            };
+            let t = if self.snap && hover.is_some() {
+                self.snap_time(t)
+            } else {
+                t.max(0.0).round() as u64
+            };
+            self.add_cursor(t);
+        }
         if m {
             self.jump_message(!shift);
         }
@@ -1235,6 +1269,13 @@ impl App {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) {
+        // The simulation's own output goes into the transcript, with our command output.
+        if let Some(rx) = &self.log_rx {
+            self.log.extend(rx.try_iter());
+            if self.log.len() > 60_000 {
+                self.log.drain(..20_000); // a long UVM run: keep the recent end
+            }
+        }
         // Messages from the simulation's log, kept in time order.
         let raws: Vec<msgs::Raw> = self
             .msg_rx
@@ -1382,14 +1423,19 @@ impl App {
         });
         egui::Panel::bottom("console")
             .resizable(true)
-            .default_size(110.0)
+            .default_size(170.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .max_height(ui.available_height() - 26.0)
-                    .show(ui, |ui| {
-                        for l in &self.log {
-                            ui.label(egui::RichText::new(l).monospace().size(12.0));
+                    .auto_shrink([false, false])
+                    .show_rows(ui, 14.0, self.log.len(), |ui, rows| {
+                        for l in &self.log[rows] {
+                            let mut t = egui::RichText::new(l).monospace().size(12.0);
+                            if let Some(c) = transcript_color(l) {
+                                t = t.color(c);
+                            }
+                            ui.label(t);
                         }
                     });
                 let r = ui.add(
@@ -1430,7 +1476,7 @@ impl App {
                 }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
-            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click: named cursor · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
+            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
         });
         if self.show_msgs {
             let mut jump = None;
@@ -1465,57 +1511,6 @@ impl App {
                 self.reveal(t);
             }
         }
-        // Cursor table: times of the cursor, the marker and the named cursors, with their
-        // distance from the cursor.
-        if !self.extra.is_empty() || (self.cursor.is_some() && self.marker.is_some()) {
-            let mut remove = None;
-            egui::Panel::bottom("cursors").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let delta = |t: u64, c: Option<u64>| {
-                        c.map_or(String::new(), |c| {
-                            format!("  Δ {}", self.wave.time_label(t.abs_diff(c)))
-                        })
-                    };
-                    if let Some(c) = self.cursor {
-                        ui.colored_label(
-                            Color32::YELLOW,
-                            format!("Cursor {}", self.wave.time_label(c)),
-                        );
-                    }
-                    if let Some(m) = self.marker {
-                        ui.colored_label(
-                            Color32::from_rgb(80, 200, 230),
-                            format!(
-                                "Marker {}{}",
-                                self.wave.time_label(m),
-                                delta(m, self.cursor)
-                            ),
-                        );
-                    }
-                    for (k, (name, t)) in self.extra.iter().enumerate() {
-                        let c = CURSOR_COLORS[k % CURSOR_COLORS.len()];
-                        ui.colored_label(
-                            c,
-                            format!(
-                                "{name} {}{}",
-                                self.wave.time_label(*t),
-                                delta(*t, self.cursor)
-                            ),
-                        );
-                        if ui
-                            .small_button("x")
-                            .on_hover_text("remove this cursor")
-                            .clicked()
-                        {
-                            remove = Some(k);
-                        }
-                    }
-                });
-            });
-            if let Some(k) = remove {
-                self.extra.remove(k);
-            }
-        }
         egui::Panel::left("scopes")
             .default_size(240.0)
             .show(ui, |ui| {
@@ -1533,6 +1528,119 @@ impl App {
                     }
                 }
             });
+        // Cursors, stacked under the names as rows: Now, Cursor 1 (the one you click with),
+        // the marker, then the other cursors. Each row has its time in the name column and
+        // a labelled box where the cursor is in the waveform. Declared after the scope
+        // list so it is exactly as wide as the waveform area above it.
+        {
+            let mut remove = None;
+            egui::Panel::bottom("cursors").show(ui, |ui| {
+                const ROW: f32 = 20.0;
+                let w = ui.available_width();
+                // (label, time, colour, index into `extra` when removable)
+                let mut rows: Vec<(String, Option<u64>, Color32, Option<usize>)> = vec![(
+                    "Now".into(),
+                    Some(match &self.ctl {
+                        Some(c) if !c.state.is_running() => c.state.time(),
+                        _ => self.wave.end,
+                    }),
+                    Color32::LIGHT_GRAY,
+                    None,
+                )];
+                rows.push(("Cursor 1".into(), self.cursor, Color32::YELLOW, None));
+                if self.marker.is_some() {
+                    rows.push((
+                        "Marker".into(),
+                        self.marker,
+                        Color32::from_rgb(80, 200, 230),
+                        None,
+                    ));
+                }
+                for (k, (name, t)) in self.extra.iter().enumerate() {
+                    rows.push((
+                        name.clone(),
+                        Some(*t),
+                        CURSOR_COLORS[k % CURSOR_COLORS.len()],
+                        Some(k),
+                    ));
+                }
+                let (resp, p) =
+                    ui.allocate_painter(Vec2::new(w, rows.len() as f32 * ROW), Sense::hover());
+                let r = resp.rect;
+                let name_w = self.name_w.clamp(100.0, (w - 120.0).max(100.0));
+                let left = r.left() + name_w;
+                p.line_segment(
+                    [Pos2::new(left, r.top()), Pos2::new(left, r.bottom())],
+                    Stroke::new(1.0, Color32::from_gray(60)),
+                );
+                for (i, (label, t, col, rm)) in rows.iter().enumerate() {
+                    let y = r.top() + i as f32 * ROW;
+                    if i % 2 == 1 {
+                        p.rect_filled(
+                            Rect::from_min_size(Pos2::new(r.left(), y), Vec2::new(w, ROW)),
+                            0.0,
+                            Color32::from_white_alpha(6),
+                        );
+                    }
+                    let cy = y + ROW / 2.0;
+                    p.text(
+                        Pos2::new(r.left() + name_w * 0.55, cy),
+                        Align2::RIGHT_CENTER,
+                        label,
+                        FontId::monospace(12.0),
+                        *col,
+                    );
+                    p.text(
+                        Pos2::new(left - 8.0, cy),
+                        Align2::RIGHT_CENTER,
+                        t.map_or("-".to_string(), |t| self.wave.time_label(t)),
+                        FontId::monospace(12.0),
+                        Color32::LIGHT_GRAY,
+                    );
+                    if let Some(k) = rm {
+                        let b = Rect::from_min_size(
+                            Pos2::new(r.left() + 4.0, y + 2.0),
+                            Vec2::splat(ROW - 4.0),
+                        );
+                        if ui
+                            .put(b, egui::Button::new("x").small().frame(false))
+                            .on_hover_text("remove this cursor")
+                            .clicked()
+                        {
+                            remove = Some(*k);
+                        }
+                    }
+                    // The cursor's time in a box at its place on the time axis.
+                    if let Some(t) = t.filter(|_| label != "Now") {
+                        let x = self.x_of(t as f64, left);
+                        if x >= left && x <= r.right() {
+                            let mut text = self.wave.time_label(t);
+                            if let (Some(c), true) = (self.cursor, label != "Cursor 1") {
+                                text += &format!("  Δ {}", self.wave.time_label(t.abs_diff(c)));
+                            }
+                            let g = p.layout_no_wrap(text, FontId::monospace(11.0), *col);
+                            let bx = Rect::from_center_size(
+                                Pos2::new(x, cy),
+                                g.size() + Vec2::new(8.0, 2.0),
+                            );
+                            let bx =
+                                bx.translate(Vec2::new((r.right() - bx.right()).min(0.0), 0.0));
+                            p.rect_filled(bx, 2.0, Color32::from_gray(25));
+                            p.rect_stroke(
+                                bx,
+                                2.0,
+                                Stroke::new(1.0, *col),
+                                egui::StrokeKind::Inside,
+                            );
+                            p.galley(bx.min + Vec2::new(4.0, 1.0), g, *col);
+                        }
+                    }
+                }
+            });
+            if let Some(k) = remove {
+                self.extra.remove(k);
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_size();
             let (resp, painter) = ui.allocate_painter(avail, Sense::click_and_drag());
@@ -1550,6 +1658,7 @@ impl App {
                 Pos2::new(area.left() + name_w, area.top() + RULER_H),
                 area.max,
             );
+            self.wave_left = wave_rect.left();
 
             self.shortcuts(ui);
             // What is drawn, top to bottom: group headers, dividers and signals.
@@ -2232,6 +2341,23 @@ impl App {
 }
 
 /// `fs`..`s` as the exponent n of 10^n seconds.
+/// Errors red and warnings yellow in the transcript.
+fn transcript_color(l: &str) -> Option<Color32> {
+    let l = l.trim_start();
+    if l.starts_with("UVM_ERROR")
+        || l.starts_with("UVM_FATAL")
+        || l.starts_with("** Error")
+        || l.starts_with("** Fatal")
+        || l.starts_with("error:")
+    {
+        Some(sev_color(msgs::Sev::Error))
+    } else if l.starts_with("UVM_WARNING") || l.starts_with("** Warning") {
+        Some(sev_color(msgs::Sev::Warning))
+    } else {
+        None
+    }
+}
+
 fn sev_color(s: msgs::Sev) -> Color32 {
     match s {
         msgs::Sev::Info => Color32::GRAY,
@@ -2259,6 +2385,7 @@ fn forward_log(
     stream: impl std::io::Read + Send + 'static,
     is_err: bool,
     tx: std::sync::mpsc::Sender<msgs::Raw>,
+    lines: std::sync::mpsc::Sender<String>,
 ) {
     use std::io::{BufRead, Write};
     std::thread::spawn(move || {
@@ -2273,6 +2400,7 @@ fn forward_log(
             } else {
                 let _ = writeln!(std::io::stdout().lock(), "{line}");
             }
+            let _ = lines.send(msgs::strip_ansi(&line));
             if let Some(m) = parser.feed(&line) {
                 let _ = tx.send(m);
             }
@@ -2331,6 +2459,7 @@ fn main() -> Result<(), String> {
     let mut child = None;
     let mut ctl = None;
     let mut msg_rx = None;
+    let mut log_rx = None;
     let path = if first.ends_with(".fst") {
         first.clone()
     } else {
@@ -2352,12 +2481,14 @@ fn main() -> Result<(), String> {
             .map_err(|e| format!("cannot run xezim: {e}"))?;
         // Pass the simulation's output on as before, and read it for messages.
         let (tx, rx) = std::sync::mpsc::channel::<msgs::Raw>();
+        let (ltx, lrx) = std::sync::mpsc::channel::<String>();
         msg_rx = Some(rx);
+        log_rx = Some(lrx);
         if let Some(o) = ch.stdout.take() {
-            forward_log(o, false, tx.clone());
+            forward_log(o, false, tx.clone(), ltx.clone());
         }
         if let Some(e) = ch.stderr.take() {
-            forward_log(e, true, tx);
+            forward_log(e, true, tx, ltx);
         }
         child = Some(ch);
         if interactive {
@@ -2400,6 +2531,7 @@ fn main() -> Result<(), String> {
     }
     app.ctl = ctl;
     app.msg_rx = msg_rx;
+    app.log_rx = log_rx;
     eframe::run_native(
         "xezim-wave",
         eframe::NativeOptions::default(),
@@ -2794,15 +2926,18 @@ mod ui_tests {
         app.exec("wave cursor add 40ns");
         assert_eq!(
             app.extra,
-            vec![("C1".to_string(), 20), ("C2".to_string(), 40)]
+            vec![("Cursor 2".to_string(), 20), ("Cursor 3".to_string(), 40)]
         );
         assert!(app.export_do(true).contains("wave cursor add 20ns"));
-        app.exec("wave cursor delete C1");
+        app.exec("wave cursor delete 2"); // `2`, `C2` and `Cursor 2` all work
         app.exec("wave cursor add 50ns");
         assert_eq!(
             app.extra.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
-            ["C2", "C1"]
+            ["Cursor 3", "Cursor 2"],
+            "the smallest free number is reused"
         );
+        app.exec("wave cursor delete {Cursor 3}");
+        assert_eq!(app.extra.len(), 1);
         app.exec("wave cursor delete all");
         assert!(app.extra.is_empty());
         for _ in 0..2 {
@@ -2929,5 +3064,67 @@ mod ui_tests {
             fills.contains(&Color32::from_rgb(90, 220, 110)),
             "the clock bar is green"
         );
+    }
+
+    #[test]
+    fn the_a_key_adds_a_cursor_and_the_stack_draws() {
+        let Some(mut app) = with_dump() else { return };
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.cursor = Some(35);
+        frame(&ctx, &mut app, key_event(Key::A, Modifiers::NONE)); // no pointer over the waveform
+        assert_eq!(
+            app.extra,
+            vec![("Cursor 2".to_string(), 35)],
+            "a copies the cursor"
+        );
+        app.marker = Some(10);
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        let text: String = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        for want in ["Now", "Cursor 1", "Marker", "Cursor 2"] {
+            assert!(text.contains(want), "the stack shows {want}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_simulations_output_lands_in_the_transcript() {
+        let Some(mut app) = with_dump() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.log_rx = Some(rx);
+        for l in ["UVM_ERROR x.sv(1) @ 5: top [ID] boom", "plain line"] {
+            tx.send(l.to_string()).unwrap();
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            app.log.iter().any(|l| l.contains("boom")) && app.log.iter().any(|l| l == "plain line")
+        );
+        assert_eq!(
+            transcript_color("UVM_ERROR a"),
+            Some(sev_color(msgs::Sev::Error))
+        );
+        assert_eq!(
+            transcript_color("** Warning: w"),
+            Some(sev_color(msgs::Sev::Warning))
+        );
+        assert_eq!(transcript_color("plain"), None);
     }
 }
