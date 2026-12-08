@@ -1,5 +1,5 @@
 //! FST loading and value formatting. No GUI code here, so it can be tested.
-use fst_reader::{FstFilter, FstHierarchyEntry, FstReader, FstSignalValue};
+use fst_reader::{FstFilter, FstHierarchyEntry, FstReader, FstScopeType, FstSignalValue};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
@@ -14,6 +14,7 @@ pub struct Signal {
 #[derive(Default)]
 pub struct Scope {
     pub name: String,
+    pub design: bool, // a module, interface, program or generate: hardware, not a task, class or package
     pub children: Vec<Scope>,
     pub signals: Vec<usize>, // indexes into Wave::signals
 }
@@ -35,6 +36,30 @@ pub struct Wave {
 }
 
 impl Wave {
+    /// Up to `max` signals worth showing first: those of hardware scopes below the top
+    /// (the design under test, interfaces), then the top's own signals. Skips tasks,
+    /// classes and packages, so a UVM testbench does not open on its library variables.
+    pub fn initial_signals(&self, max: usize) -> Vec<usize> {
+        fn walk(s: &Scope, depth: usize, deep: &mut Vec<usize>, top: &mut Vec<usize>) {
+            if depth > 0 && !s.design {
+                return;
+            }
+            if depth >= 2 {
+                deep.extend(&s.signals);
+            } else if depth == 1 {
+                top.extend(&s.signals);
+            }
+            for c in &s.children {
+                walk(c, depth + 1, deep, top);
+            }
+        }
+        let (mut deep, mut top) = (vec![], vec![]);
+        walk(&self.root, 0, &mut deep, &mut top);
+        deep.extend(top);
+        deep.truncate(max);
+        deep
+    }
+
     pub fn open(path: &str) -> Result<Wave, String> {
         let f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
         let mut r = FstReader::open(BufReader::new(f)).map_err(|e| format!("{path}: {e}"))?;
@@ -42,8 +67,16 @@ impl Wave {
         let mut signals = Vec::new();
         let mut stack = vec![Scope::default()];
         r.read_hierarchy(|e| match e {
-            FstHierarchyEntry::Scope { name, .. } => stack.push(Scope {
+            FstHierarchyEntry::Scope { name, tpe, .. } => stack.push(Scope {
                 name,
+                design: matches!(
+                    tpe,
+                    FstScopeType::Module
+                        | FstScopeType::Interface
+                        | FstScopeType::Program
+                        | FstScopeType::Generate
+                        | FstScopeType::Begin
+                ),
                 ..Default::default()
             }),
             FstHierarchyEntry::UpScope => {
@@ -318,6 +351,43 @@ mod tests {
         assert_eq!(step_edge(&ch, 5, false, true), None);
         let bus: Changes = vec![(0, b"01".to_vec()), (5, b"10".to_vec())];
         assert_eq!(step_edge(&bus, 0, true, true), None); // top bit 0 -> 1 on a bus is no edge
+    }
+
+    #[test]
+    fn initial_signals_prefer_hardware_below_the_top() {
+        let sc = |name: &str, design: bool, signals: Vec<usize>, children: Vec<Scope>| Scope {
+            name: name.into(),
+            design,
+            signals,
+            children,
+        };
+        let w = Wave {
+            signals: vec![],
+            root: sc(
+                "",
+                true,
+                vec![],
+                vec![sc(
+                    "tb",
+                    true,
+                    vec![0, 1],
+                    vec![
+                        sc("dut", true, vec![2, 3], vec![]),
+                        sc("uvm_pkg_like", false, vec![4, 5], vec![]),
+                        sc("vif", true, vec![6], vec![]),
+                    ],
+                )],
+            ),
+            start: 0,
+            end: 0,
+            timescale_exp: -9,
+            path: String::new(),
+            file_len: 0,
+            loaded_to: 0,
+            cache: HashMap::new(),
+        };
+        assert_eq!(w.initial_signals(32), vec![2, 3, 6, 0, 1]); // the design, then the top's own
+        assert_eq!(w.initial_signals(2), vec![2, 3]);
     }
 
     #[test]

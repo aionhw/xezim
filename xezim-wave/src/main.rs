@@ -36,6 +36,7 @@ struct App {
     follow: bool,
     view_w: f32,
     needs_fit: bool, // fit to the real window width on the first frame
+    touched: bool,   // the user zoomed or panned: follow keeps the zoom instead of refitting
     last_poll: std::time::Instant,
 }
 
@@ -43,7 +44,7 @@ impl App {
     fn new(path: String, child: Option<std::process::Child>) -> Result<App, String> {
         let wave = Wave::open(&path)?;
         let span = (wave.end - wave.start).max(1) as f64;
-        let first: Vec<usize> = (0..wave.signals.len().min(32)).collect(); // start with something to look at
+        let first = wave.initial_signals(32); // start with something to look at
         Ok(App {
             t0: wave.start as f64,
             per_px: span / 900.0,
@@ -69,6 +70,7 @@ impl App {
             child,
             view_w: 900.0,
             needs_fit: true,
+            touched: false,
             last_poll: std::time::Instant::now(),
         })
     }
@@ -119,8 +121,12 @@ impl App {
                 Err(e) => self.err = e, // a half-written moment: retried on the next poll
             }
             if self.follow {
-                let w = self.view_w as f64 * self.per_px;
-                self.t0 = (self.wave.end as f64 - w * 0.95).max(self.wave.start as f64);
+                if self.touched {
+                    let w = self.view_w as f64 * self.per_px;
+                    self.t0 = (self.wave.end as f64 - w * 0.95).max(self.wave.start as f64);
+                } else {
+                    self.needs_fit = true; // until you zoom, the whole run stays in view
+                }
             }
         }
     }
@@ -218,6 +224,7 @@ impl App {
                     if b <= a {
                         return Err("zoom range: end must be after start".into());
                     }
+                    self.touched = true;
                     self.t0 = a as f64;
                     self.per_px = (b - a) as f64 / self.view_w.max(100.0) as f64;
                 }
@@ -312,6 +319,7 @@ impl App {
 
     /// Zoom by `factor` (>1 zooms in), keeping time `t` at the same screen position.
     fn zoom_at(&mut self, t: f64, factor: f64) {
+        self.touched = true;
         let frac = (t - self.t0) / self.per_px;
         self.per_px = (self.per_px / factor).clamp(1e-6, 1e15);
         self.t0 = t - frac * self.per_px;
@@ -372,6 +380,9 @@ impl App {
         }
         if minus || (z && shift) {
             self.zoom_at(at, 0.5);
+        }
+        if home || end {
+            self.touched = true;
         }
         if home {
             self.t0 = self.wave.start as f64;
@@ -704,6 +715,7 @@ impl eframe::App for App {
                 self.per_px =
                     (self.wave.end - self.wave.start).max(1) as f64 / self.view_w.max(100.0) as f64;
                 self.needs_fit = false;
+                self.touched = false;
             }
             let wave_rect = Rect::from_min_max(
                 Pos2::new(area.left() + name_w, area.top() + RULER_H),
@@ -735,6 +747,9 @@ impl eframe::App for App {
             } else {
                 0.0
             };
+            if pan != 0.0 || scroll.x != 0.0 || zoom != 1.0 {
+                self.touched = true;
+            }
             self.t0 -= (pan + scroll.x) as f64 * self.per_px;
             let drop_row = ui.ctx().pointer_latest_pos().map(|m| {
                 (((m.y - wave_rect.top()) / ROW_H).floor().max(0.0) as usize)
