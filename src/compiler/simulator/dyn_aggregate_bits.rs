@@ -13,11 +13,8 @@ impl Simulator {
     /// or a row of one, from their current contents; `None` for any other
     /// operand.
     pub(super) fn dyn_aggregate_bits(&mut self, arg: &Expression) -> Option<u64> {
-        if self.module.associative_arrays.is_empty() && self.module.coll_shapes.is_empty() {
-            let names = self.class_member_names();
-            if names.assoc_props.is_empty() && names.shaped_props.is_empty() {
-                return None;
-            }
+        if self.no_dyn_aggregates(arg) {
+            return None;
         }
         let (base, index) = match &arg.kind {
             ExprKind::Index { expr, index } => (expr.as_ref(), Some(index.as_ref())),
@@ -41,12 +38,10 @@ impl Simulator {
             name = format!("{name}[{}]", i.to_i64()?);
         }
         let root_end = name.find('[').unwrap_or(name.len());
-        let ew = u64::from(self.coll_elem_width(&name[..root_end]).or_else(|| {
-            self.module
-                .assoc_elem_widths
-                .get(&name[..root_end])
-                .copied()
-        })?);
+        let ew = u64::from(
+            self.coll_elem_width(&name[..root_end])
+                .or_else(|| self.assoc_elem_width(&name[..root_end]))?,
+        );
         if let Some((shape, depth)) = self.coll_shape_at(&name) {
             let dims = shape.dims.get(depth..)?.to_vec();
             return self.dims_bits(&name, &dims, ew);
@@ -57,10 +52,44 @@ impl Simulator {
         None
     }
 
+    /// No associative array or collection of collections can be named by
+    /// `e`: none in the design tables, no class property of that shape, and
+    /// `e` does not end in a member some struct declares as a collection
+    /// (`obj.st.aa` lives only in the object's own storage).
+    fn no_dyn_aggregates(&self, e: &Expression) -> bool {
+        if !self.module.associative_arrays.is_empty() || !self.module.coll_shapes.is_empty() {
+            return false;
+        }
+        let names = self.class_member_names();
+        if !names.assoc_props.is_empty() || !names.shaped_props.is_empty() {
+            return false;
+        }
+        let mut base = e;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &base.kind {
+            base = expr;
+        }
+        let trailing = match &base.kind {
+            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::Ident(h) if h.path.len() > 1 => {
+                h.path.last().map_or("", |s| s.name.name.as_str())
+            }
+            _ => return true,
+        };
+        !self.struct_coll_member_possible(trailing)
+    }
+
     /// The store of an associative array or a collection of collections
     /// that `e` names: a property of an object (`<handle>#m`) or a design
     /// variable.
     pub(super) fn dyn_aggregate_store(&mut self, e: &Expression) -> Option<String> {
+        // §7.2: a collection member of an object's struct property
+        // (`obj.st.aa`) is stored as `<handle>#st.aa`; the property arms
+        // below would take `st` for the object.
+        if let Some(n) = self.class_struct_coll_name(e)
+            && (self.is_associative_array(&n) || self.root_coll_shape(&n).is_some())
+        {
+            return Some(n);
+        }
         let prop = match &e.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let n = h.path[0].name.name.as_str();
@@ -128,11 +157,8 @@ impl Simulator {
     /// collection of collections: its store and element width. `None` for
     /// any other operand, or a shape the element walk below does not cover.
     pub(super) fn dyn_stream_operand(&mut self, e: &Expression) -> Option<(String, u32)> {
-        if self.module.associative_arrays.is_empty() && self.module.coll_shapes.is_empty() {
-            let names = self.class_member_names();
-            if names.assoc_props.is_empty() && names.shaped_props.is_empty() {
-                return None;
-            }
+        if self.no_dyn_aggregates(e) {
+            return None;
         }
         let e = match &e.kind {
             ExprKind::Paren(i) => i.as_ref(),
@@ -146,7 +172,7 @@ impl Simulator {
         let name = self.dyn_aggregate_store(e)?;
         let ew = self
             .coll_elem_width(&name)
-            .or_else(|| self.module.assoc_elem_widths.get(&name).copied())?
+            .or_else(|| self.assoc_elem_width(&name))?
             .max(1);
         if let Some((shape, 0)) = self.coll_shape_at(&name) {
             // Rows of one dynamic, queue or associative level under fixed
