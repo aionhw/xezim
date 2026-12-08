@@ -812,6 +812,8 @@ pub enum ArrayOperand {
         elem_w: u32,
         #[serde(default)]
         elem_signed: bool,
+        #[serde(default)]
+        elem_two_state: bool,
     },
     Named(String),
 }
@@ -820,6 +822,14 @@ impl ArrayOperand {
     pub fn name(&self) -> &str {
         match self {
             Self::Dense { name, .. } | Self::Named(name) => name,
+        }
+    }
+
+    #[inline(always)]
+    pub fn elem_two_state(&self) -> bool {
+        match self {
+            Self::Dense { elem_two_state, .. } => *elem_two_state,
+            Self::Named(_) => false,
         }
     }
 }

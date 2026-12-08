@@ -2165,7 +2165,9 @@ impl Simulator {
                     // (`n.h.tag`, `this.h.tag`): `%s` padded the string to
                     // its container width because only a one-level
                     // receiver was resolved.
-                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => {
+                    ExprKind::Ident(_)
+                    | ExprKind::MemberAccess { .. }
+                    | ExprKind::Index { .. } => {
                         self.eval_handle_expr(recv)
                     }
                     _ => None,
@@ -2945,6 +2947,9 @@ impl Simulator {
             if self.is_collection_store(&fm) {
                 return None;
             }
+        }
+        if Self::operand_chain_effect_free(root) && self.expr_assoc_name(root).is_some() {
+            return None;
         }
         Some((true, 0, true))
     }

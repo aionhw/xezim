@@ -257,6 +257,7 @@ impl Simulator {
         // return (e.g. `get_int_arg_value(string s, ref int val)`).
         let mut output_bindings: Vec<(String, Expression)> = Vec::new();
         let mut default_output_bindings = Vec::new();
+        let mut ref_aliases: HashMap<String, String> = HashMap::default();
         let mut array_writebacks: Vec<(String, String, i64, i64)> = Vec::new();
         let mut array_inputs: Vec<(String, String, i64, i64)> = Vec::new();
         let mut assoc_params: Vec<(String, String, bool, Option<bool>)> = Vec::new();
@@ -394,7 +395,15 @@ impl Simulator {
             // default binds the default as its actual, so `output o = a`
             // copies `o` back to `a` on return.
             if is_out {
-                if let Some(actual) = actual.filter(|a| arg_supplied(i) || Self::is_lvalue_expr(a))
+                let ref_storage = if port.direction == PortDirection::Ref && arg_supplied(i) {
+                    self.ref_call_alias_target(port, &args[i])
+                } else {
+                    None
+                };
+                if let Some(storage) = ref_storage {
+                    ref_aliases.insert(port.name.name.clone(), storage);
+                } else if let Some(actual) =
+                    actual.filter(|a| arg_supplied(i) || Self::is_lvalue_expr(a))
                 {
                     if arg_supplied(i) {
                         output_bindings.push((port.name.name.clone(), actual.clone()));
@@ -784,6 +793,12 @@ impl Simulator {
             {
                 iface_alias_frame.insert(port.name.name.clone(), bound);
             }
+            if iface_alias_frame.contains_key(&port.name.name)
+                && ref_aliases.remove(&port.name.name).is_some()
+                && let Some(actual) = supplied_arg
+            {
+                output_bindings.push((port.name.name.clone(), actual.clone()));
+            }
         }
         let vif_frame = if iface_alias_frame.is_empty() {
             None
@@ -795,6 +810,21 @@ impl Simulator {
             }))
         };
         self.local_iface_aliases.push(vif_frame);
+        let aliased_formals = !ref_aliases.is_empty();
+        let ref_frame = aliased_formals || self.ref_redirect_possible();
+        if ref_frame {
+            if ref_aliases
+                .values()
+                .any(|s| Self::is_ref_elem_storage(s))
+            {
+                self.ref_park_flags |= super::ref_aliases::REF_PARK_ELEMS;
+            }
+            self.ref_pins_acquire(&ref_aliases);
+            self.ref_alias_stack.push(ref_aliases);
+            self.ref_identity_stack.push(Vec::new());
+            self.ref_binding_stack.push(HashMap::default());
+            self.refresh_ref_redirect_hot();
+        }
         self.commit_formal_dyn(formal_dyn);
         self.push_local_frame_typed(locals, frame_types);
         // §6.21, §13.4.2: the caller's task lifetime governs the actuals,
@@ -819,7 +849,7 @@ impl Simulator {
                 }
             }
         }
-        self.return_value = None;
+        let saved_return_value = self.return_value.take();
         let saved_break = self.break_flag;
         let saved_continue = self.continue_flag;
         let saved_return = self.return_flag;
@@ -923,13 +953,55 @@ impl Simulator {
         // unchanged, exactly as after an interpreted `return`.
         // Register-backed formals cannot expose writes during a recursive call.
         let compiled = if !has_live_outputs && compiled_methods_enabled() {
-            self.try_run_compiled_free_function(fd, pkg_scope.as_deref())
+            if !aliased_formals {
+                self.try_run_compiled_free_function(fd, pkg_scope.as_deref())
+            } else {
+                let body_refs: Vec<&Statement> = fd.items.iter().collect();
+                let exact = self.ref_alias_stack.last().is_some_and(|a| {
+                    self.ref_copy_is_exact(
+                        a,
+                        &output_bindings,
+                        &default_output_bindings,
+                        None,
+                        &body_refs,
+                    )
+                });
+                if exact {
+                    let parked = std::mem::take(self.ref_alias_stack.last_mut().unwrap());
+                    self.refresh_ref_redirect_hot();
+                    let res = self.try_run_compiled_free_function(fd, pkg_scope.as_deref());
+                    if res.is_some() {
+                        for (formal, storage) in &parked {
+                            if let Some(v) =
+                                self.local_stack.last().and_then(|f| f.get(formal)).cloned()
+                            {
+                                self.ref_alias_write(storage, &v);
+                            }
+                        }
+                    }
+                    *self.ref_alias_stack.last_mut().unwrap() = parked;
+                    self.refresh_ref_redirect_hot();
+                    res
+                } else {
+                    None
+                }
+            }
         } else {
             None
         };
         if let Some(cval) = compiled {
             self.return_value = Some(cval);
         } else {
+            if aliased_formals
+                && let Some(aliases) = self.ref_alias_stack.last()
+                && let Some(frame) = self.local_stack.last_mut()
+            {
+                for (formal, storage) in aliases {
+                    if formal == storage {
+                        frame.remove(formal);
+                    }
+                }
+            }
             // Execute function body
             for stmt in &fd.items {
                 self.exec_statement(stmt);
@@ -1017,6 +1089,7 @@ impl Simulator {
                 .and_then(|l| l.get(&ret_name).cloned())
                 .unwrap_or(Value::zero(32))
         };
+        self.return_value = saved_return_value;
         // §13.4.1: the return value takes the function's declared type — a
         // `function signed [7:0]` truncates its result to 8 bits (150 -> -106),
         // a `function [3:0]` to 4 bits. The return var was sized 32 and never
@@ -1110,6 +1183,13 @@ impl Simulator {
                     .map(|v| (caller_lval.clone(), v))
             })
             .collect();
+        if ref_frame {
+            let frame = self.ref_alias_stack.pop().unwrap();
+            self.ref_pins_release(&frame);
+            self.ref_binding_stack.pop();
+            self.ref_identity_stack.pop();
+            self.refresh_ref_redirect_hot();
+        }
         self.pop_local_frame();
         // A vif binding an out/inout formal ended with propagates to the
         // caller's actual — instance prop or another plain name — whatever

@@ -807,4 +807,276 @@ impl Simulator {
             class_metadata!(self.queue_elem_ids, remove(queue));
         }
     }
+
+    /// §13.5.2 (#1867): whether a `ref` formal uses scalar binding rather than
+    /// dedicated aggregate/virtual-interface/event formal machinery.
+    pub(super) fn ref_formal_scalar_bound(&self, port: &crate::ast::decl::FunctionPort) -> bool {
+        if !port.dimensions.is_empty()
+            || self.is_event_data_type(&port.data_type)
+            || self.port_is_assoc_array(port)
+            || self.is_virtual_iface_type(&port.data_type)
+            || self.ref_formal_is_unpacked_aggregate(&port.data_type)
+        {
+            return false;
+        }
+        if let crate::ast::types::DataType::TypeReference { name, .. } = &port.data_type {
+            let mut key = name.qualified();
+            if name.scopes.is_empty()
+                && let Some(bound) = self.resolve_type_param_binding(&name.name.name)
+            {
+                if bound.starts_with("virtual ")
+                    || self.module.interfaces.contains(&bound)
+                    || self.module.typedef_unpacked_dims.contains_key(&bound)
+                {
+                    return false;
+                }
+                if let Some(dt) = self.module.typedef_types.get(&bound)
+                    && (self.ref_formal_is_unpacked_aggregate(dt)
+                        || self.is_virtual_iface_type(dt))
+                {
+                    return false;
+                }
+                key = bound;
+            }
+            if self.module.typedef_unpacked_dims.contains_key(&key)
+                || self.module.typedef_unpacked_dims.contains_key(&name.name.name)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// §13.5.2 (#1867): resolve a function or class-method `ref` actual to the
+    /// caller's storage key (module/package/child variable, unpacked-struct
+    /// member, fixed/dynamic/queue/assoc array element, class property, static
+    /// class property, or chained `ref` formal).
+    pub(super) fn ref_call_alias_target(
+        &mut self,
+        port: &crate::ast::decl::FunctionPort,
+        arg: &Expression,
+    ) -> Option<String> {
+        if !self.ref_formal_scalar_bound(port) {
+            return None;
+        }
+        self.ref_scope_alias_target(port, arg)
+            .or_else(|| self.ref_alias_target_at(arg, 0))
+    }
+
+    /// §13.5.2 (#1867): whether running a compiled copy-in/copy-out function or
+    /// class-method body with aliased `ref` formals is observationally
+    /// indistinguishable from direct by-reference aliasing.
+    pub(super) fn ref_copy_is_exact(
+        &self,
+        aliases: &HashMap<String, String>,
+        output_bindings: &[(String, Expression)],
+        default_outs: &[(String, Expression)],
+        class_name: Option<&str>,
+        body: &[&crate::ast::stmt::Statement],
+    ) -> bool {
+        if aliases.is_empty() {
+            return true;
+        }
+        let mut storages: HashSet<&str> = HashSet::default();
+        for s in aliases.values() {
+            if s.starts_with(REF_PIN_PREFIX)
+                || s.starts_with(REF_STATIC_PREFIX)
+                || s.starts_with(REF_QELEM_PREFIX)
+                || s.starts_with(REF_AELEM_PREFIX)
+                || s.contains('.')
+                || s.contains('#')
+                || s.contains(':')
+                || s.contains('[')
+                || s.contains('\x1f')
+            {
+                return false;
+            }
+            if !storages.insert(s.as_str()) {
+                return false;
+            }
+        }
+        for (_, actual) in output_bindings.iter().chain(default_outs.iter()) {
+            if Self::ref_expr_may_name(actual, &storages, None) {
+                return false;
+            }
+        }
+        if let Some(cn) = class_name
+            && self.class_enclosing_module_walk(cn).is_none()
+        {
+            return true;
+        }
+        !body
+            .iter()
+            .any(|s| Self::ref_stmt_may_name(s, &storages, Some(aliases)))
+    }
+
+    fn ref_expr_may_name(
+        e: &Expression,
+        storages: &HashSet<&str>,
+        aliases: Option<&HashMap<String, String>>,
+    ) -> bool {
+        use crate::ast::expr::{AssignmentPatternItem, ExprKind};
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1
+                    && let Some(nm) = h.path.first().map(|s| s.name.name.as_str())
+                {
+                    if storages.contains(nm) {
+                        // A bare reference to a formal whose own name equals
+                        // its storage key (`formal == storage`) accesses the
+                        // formal itself, not the outer variable separately.
+                        let is_self_formal =
+                            aliases.is_some_and(|a| a.get(nm).is_some_and(|s| s == nm));
+                        if !is_self_formal {
+                            return true;
+                        }
+                    }
+                    return h.path[0]
+                        .selects
+                        .iter()
+                        .any(|s| Self::ref_expr_may_name(s, storages, aliases));
+                }
+                h.path.iter().any(|seg| {
+                    storages.contains(seg.name.name.as_str())
+                        || seg
+                            .selects
+                            .iter()
+                            .any(|s| Self::ref_expr_may_name(s, storages, aliases))
+                })
+            }
+            ExprKind::Call { .. } => true,
+            ExprKind::SystemCall { args, .. } => args
+                .iter()
+                .any(|a| Self::ref_expr_may_name(a, storages, aliases)),
+            ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
+                Self::ref_expr_may_name(operand, storages, aliases)
+            }
+            ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
+                Self::ref_expr_may_name(left, storages, aliases)
+                    || Self::ref_expr_may_name(right, storages, aliases)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::ref_expr_may_name(condition, storages, aliases)
+                    || Self::ref_expr_may_name(then_expr, storages, aliases)
+                    || Self::ref_expr_may_name(else_expr, storages, aliases)
+            }
+            ExprKind::Concatenation(items) => items
+                .iter()
+                .any(|x| Self::ref_expr_may_name(x, storages, aliases)),
+            ExprKind::Replication { count, exprs } => {
+                Self::ref_expr_may_name(count, storages, aliases)
+                    || exprs
+                        .iter()
+                        .any(|x| Self::ref_expr_may_name(x, storages, aliases))
+            }
+            ExprKind::Index { expr, index } => {
+                Self::ref_expr_may_name(expr, storages, aliases)
+                    || Self::ref_expr_may_name(index, storages, aliases)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::ref_expr_may_name(expr, storages, aliases)
+                    || Self::ref_expr_may_name(left, storages, aliases)
+                    || Self::ref_expr_may_name(right, storages, aliases)
+            }
+            ExprKind::MemberAccess { expr, .. } => Self::ref_expr_may_name(expr, storages, aliases),
+            ExprKind::AssignmentPattern(items) => items.iter().any(|it| {
+                Self::ref_expr_may_name(it.expr(), storages, aliases)
+                    || matches!(it, AssignmentPatternItem::Keyed(k, _) if Self::ref_expr_may_name(k, storages, aliases))
+            }),
+            ExprKind::TypedPattern { pattern, .. } => {
+                Self::ref_expr_may_name(pattern, storages, aliases)
+            }
+            ExprKind::Inside { expr, ranges } => {
+                Self::ref_expr_may_name(expr, storages, aliases)
+                    || ranges
+                        .iter()
+                        .any(|r| Self::ref_expr_may_name(r, storages, aliases))
+            }
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                slice_size
+                    .as_ref()
+                    .is_some_and(|s| Self::ref_expr_may_name(s, storages, aliases))
+                    || exprs
+                        .iter()
+                        .any(|x| Self::ref_expr_may_name(x, storages, aliases))
+            }
+            ExprKind::NamedArg { expr, .. } => expr
+                .as_ref()
+                .is_some_and(|x| Self::ref_expr_may_name(x, storages, aliases)),
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+            | ExprKind::This
+            | ExprKind::Dollar
+            | ExprKind::TypeLiteral(_) => false,
+            _ => true,
+        }
+    }
+
+    fn ref_stmt_may_name(
+        s: &crate::ast::stmt::Statement,
+        storages: &HashSet<&str>,
+        aliases: Option<&HashMap<String, String>>,
+    ) -> bool {
+        use crate::ast::stmt::{ForInit, StatementKind};
+        let ex = |e: &Expression| Self::ref_expr_may_name(e, storages, aliases);
+        let st = |sub: &crate::ast::stmt::Statement| Self::ref_stmt_may_name(sub, storages, aliases);
+        match &s.kind {
+            StatementKind::Null
+            | StatementKind::Break
+            | StatementKind::Continue
+            | StatementKind::ParamDecl { .. } => false,
+            StatementKind::VarDecl { declarators, .. } => declarators
+                .iter()
+                .any(|d| d.init.as_deref().is_some_and(&ex)),
+            StatementKind::BlockingAssign { lvalue, rvalue, .. }
+            | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => ex(lvalue) || ex(rvalue),
+            StatementKind::Expr(e) => ex(e),
+            StatementKind::Return(e) => e.as_ref().is_some_and(&ex),
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(&st)
+            }
+            StatementKind::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => ex(condition) || st(then_stmt) || else_stmt.as_deref().is_some_and(&st),
+            StatementKind::Case { expr, items, .. } => {
+                ex(expr)
+                    || items.iter().any(|it| {
+                        it.patterns.iter().any(&ex)
+                            || it.guard.as_deref().is_some_and(&ex)
+                            || st(&it.stmt)
+                    })
+            }
+            StatementKind::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                init.iter().any(|i| match i {
+                    ForInit::Assign { lvalue, rvalue } => ex(lvalue) || ex(rvalue),
+                    ForInit::VarDecl { init, .. } => ex(init),
+                }) || condition.as_ref().is_some_and(&ex)
+                    || step.iter().any(&ex)
+                    || st(body)
+            }
+            StatementKind::While { condition, body }
+            | StatementKind::DoWhile { condition, body } => ex(condition) || st(body),
+            StatementKind::Repeat { count, body } => ex(count) || st(body),
+            StatementKind::Forever { body } => st(body),
+            StatementKind::Foreach { array, body, .. } => ex(array) || st(body),
+            _ => true,
+        }
+    }
 }

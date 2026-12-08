@@ -903,7 +903,7 @@ it.
 | Automatic bins of a signed coverpoint | They cover 0 to 2^width-1: a negative value falls in no automatic bin |
 | `matches` in a cross bin select | Ignored |
 | A file-scope covergroup created in a module instance | A separate type per module instance, like a covergroup declared in the module |
-| `option.per_instance`, `option.goal`, `option.name`, `option.comment` | Readable as `cg.option.goal` (the covergroup's setting, a value written at run time, or the default), but they change nothing else. An option written at run time (`cg.option.at_least = 2`) does not change the coverage either, as in the reference simulator. The results file always has one entry per instance, named after the type |
+| `option.per_instance`, `option.goal`, `option.name`, `option.comment` | Readable as `cg.option.goal` (the covergroup's setting, a value written at run time, or the default), but they change nothing else. Procedural writes to `option.at_least`, `option.weight`, and `option.auto_bin_max` take effect on the instance's coverage (§19.7). The results file always has one entry per instance, named after the type |
 
 ---
 

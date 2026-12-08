@@ -2069,20 +2069,31 @@ impl Simulator {
     }
 
     pub(super) fn ref_alias_target(&mut self, arg: &Expression) -> Option<String> {
+        self.ref_alias_target_at(arg, 1)
+    }
+
+    pub(super) fn ref_alias_target_at(
+        &mut self,
+        arg: &Expression,
+        caller_depth: usize,
+    ) -> Option<String> {
         // §13.5.2: `ref arr[i]` — the ELEMENT identity is frozen at CALL
         // time; a later change to `i` must not retarget the alias (the old
         // copy-out re-evaluated the index at return and wrote a different
         // element).
+        let is_caller_local = |sim: &Self, nm: &str| -> bool {
+            let base = sim.method_local_base.last().copied().unwrap_or(0);
+            let end = sim.local_stack.len().saturating_sub(caller_depth);
+            sim.local_stack
+                .get(base..end)
+                .is_some_and(|fs| fs.iter().any(|f| f.contains_key(nm)))
+        };
         if let ExprKind::Index { expr: base, index } = &arg.kind {
             if let ExprKind::Ident(bh) = &base.kind {
                 if bh.path.len() == 1 && bh.path[0].selects.is_empty() {
                     let bname = bh.path[0].name.name.clone();
-                    let caller_local = self
-                        .local_stack
-                        .iter()
-                        .rev()
-                        .nth(1)
-                        .is_some_and(|f| f.contains_key(&bname));
+                    let caller_local = is_caller_local(self, &bname)
+                        || self.dyn_name_lookup(&bname).is_some();
                     if !caller_local
                         && self.has_array_entry(bname.as_str())
                         && !self.has_dynamic_array(&bname)
@@ -2159,8 +2170,7 @@ impl Simulator {
         }
         // A caller-frame local (including a non-aliased ref formal) is not
         // module-visible — the callee cannot reach its storage by name.
-        let caller_frame = self.local_stack.iter().rev().nth(1);
-        if caller_frame.is_some_and(|f| f.contains_key(name)) {
+        if is_caller_local(self, name) {
             return None;
         }
         if self
@@ -2190,7 +2200,14 @@ impl Simulator {
                 return None;
             }
         }
-        // Plain module-visible variable storage only.
+        // Plain module-visible variable storage only (including child-instance
+        // variables reached by bare name under `name_resolve_hint`).
+        if let Some(scoped) = self.hint_scoped(name)
+            && (self.signal_name_to_id.contains_key(scoped.as_str())
+                || self.sig_contains_key(&scoped))
+        {
+            return Some(scoped);
+        }
         if self.signal_name_to_id.contains_key(name) || self.sig_contains_key(name) {
             Some(name.to_string())
         } else {

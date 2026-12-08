@@ -29,7 +29,9 @@ impl Simulator {
         self.method_local_base.push(self.local_stack.len() - 1);
         let saved_dyn = std::mem::take(&mut self.local_dyn);
         let saved_formal = std::mem::take(&mut self.formal_dyn);
+        let saved_return_value = self.return_value.take();
         let result = run(self);
+        self.return_value = saved_return_value;
         self.local_dyn = saved_dyn;
         self.formal_dyn = saved_formal;
         self.method_local_base.pop();

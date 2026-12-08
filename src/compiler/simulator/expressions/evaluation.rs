@@ -4831,17 +4831,55 @@ impl Simulator {
                     }
                     None => me.eval_expr(e),
                 };
+                // §11.4.13 (#1866): each member comparison yields 1 (match),
+                // 0 (definite mismatch), or x (ambiguous x/z in LHS or range
+                // bound). Return 1 immediately on any match; otherwise return
+                // x if any comparison was x, else 0.
+                let mut saw_x = false;
                 for r in ranges {
                     match &r.kind {
                         ExprKind::Range(lo, hi) => {
-                            // §11.4.13: `$` bound = type extreme (see
-                            // case_inside_match).
-                            let lo_ok = matches!(lo.kind, ExprKind::Dollar)
-                                || val.greater_equal(&item(self, lo)).is_true();
-                            let hi_ok = matches!(hi.kind, ExprKind::Dollar)
-                                || val.less_equal(&item(self, hi)).is_true();
-                            if lo_ok && hi_ok {
+                            // §11.4.13: `$` bound = type extreme; an empty
+                            // range (`lo > hi`) never matches (gives 0).
+                            let lo_v = (!matches!(lo.kind, ExprKind::Dollar))
+                                .then(|| item(self, lo));
+                            let hi_v = (!matches!(hi.kind, ExprKind::Dollar))
+                                .then(|| item(self, hi));
+                            if let (Some(lv), Some(hv)) = (&lo_v, &hi_v) {
+                                // §11.4.13 / §11.8.1: compare bounds using the
+                                // same signedness as the range comparisons
+                                // (`val >= lo && val <= hi`) — if any operand
+                                // is unsigned, the empty-range check is
+                                // unsigned too.
+                                let empty = if !val.is_real
+                                    && !lv.is_real
+                                    && !hv.is_real
+                                    && (!val.is_signed || !lv.is_signed || !hv.is_signed)
+                                {
+                                    let mut lu = lv.clone();
+                                    let mut hu = hv.clone();
+                                    lu.is_signed = false;
+                                    hu.is_signed = false;
+                                    lu.greater_than(&hu).is_true()
+                                } else {
+                                    lv.greater_than(hv).is_true()
+                                };
+                                if empty {
+                                    continue;
+                                }
+                            }
+                            let lo_cmp = lo_v
+                                .as_ref()
+                                .map_or_else(|| Value::from_u64(1, 1), |lv| val.greater_equal(lv));
+                            let hi_cmp = hi_v
+                                .as_ref()
+                                .map_or_else(|| Value::from_u64(1, 1), |hv| val.less_equal(hv));
+                            let cmp = lo_cmp.logic_and(&hi_cmp);
+                            if cmp.is_true() {
                                 return Value::from_u64(1, 1);
+                            }
+                            if cmp.has_xz() {
+                                saw_x = true;
                             }
                         }
                         _ => {
@@ -4850,8 +4888,12 @@ impl Simulator {
                             // {supported_isa}`). Scalars compare directly.
                             if let Some(vals) = self.inside_operand_values(r) {
                                 for ev in vals {
-                                    if Self::inside_values_equal(&val, &ev).is_true() {
+                                    let cmp = Self::inside_values_equal(&val, &ev);
+                                    if cmp.is_true() {
                                         return Value::from_u64(1, 1);
+                                    }
+                                    if cmp.has_xz() {
+                                        saw_x = true;
                                     }
                                 }
                                 continue;
@@ -4867,8 +4909,12 @@ impl Simulator {
                             if let Some(c) = self.resolve_class_scope_array_const(r) {
                                 for i in c.lo..=c.hi {
                                     if let Some(ev) = self.class_scope_array_const_elem(&c, i) {
-                                        if Self::inside_values_equal(&val, &ev).is_true() {
+                                        let cmp = Self::inside_values_equal(&val, &ev);
+                                        if cmp.is_true() {
                                             return Value::from_u64(1, 1);
+                                        }
+                                        if cmp.has_xz() {
+                                            saw_x = true;
                                         }
                                     }
                                 }
@@ -4877,13 +4923,21 @@ impl Simulator {
                             // §11.4.13: real pairs use `==`; integral pairs
                             // use `==?`, with x/z in the item as don't-cares.
                             let ev = item(self, r);
-                            if Self::inside_values_equal(&val, &ev).is_true() {
+                            let cmp = Self::inside_values_equal(&val, &ev);
+                            if cmp.is_true() {
                                 return Value::from_u64(1, 1);
+                            }
+                            if cmp.has_xz() {
+                                saw_x = true;
                             }
                         }
                     }
                 }
-                Value::zero(1)
+                if saw_x {
+                    Value::new(1)
+                } else {
+                    Value::zero(1)
+                }
             }
             ExprKind::Range(lo, hi) => {
                 // Standalone range shouldn't really happen except inside Inside, but handle it

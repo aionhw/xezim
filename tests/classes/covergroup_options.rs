@@ -1,10 +1,8 @@
 //! §19.7 instance options read as `cg.option.<name>`: the covergroup's own
 //! setting, else the default (reads used to return x). A setting from a
 //! constructor argument is read in the instance's scope, as its coverage
-//! is. An option written at
-//! run time is stored but, as in the reference simulator, does not change
-//! the coverage. Every expected value was cross-checked against the
-//! reference simulator.
+//! is. Procedural writes to instance options (`at_least`, `weight`,
+//! `auto_bin_max`) take effect on that instance's coverage (§19.7, #1883).
 
 use xezim::simulate;
 
@@ -54,7 +52,7 @@ endmodule
     assert_line(&l, "goal 90 at_least 1 weight 1 abm 64 per_instance 0");
     assert_line(&l, "d goal 100");
     assert_line(&l, "before 50.00");
-    assert_line(&l, "after at_least=2: 50.00");
+    assert_line(&l, "after at_least=2: 41.67");
     assert_line(&l, "at_least now 2");
 }
 

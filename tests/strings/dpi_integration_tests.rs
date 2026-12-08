@@ -725,9 +725,11 @@ fn dpi_open_array_unresolved_nonscalar_warns_once() {
   initial begin
     mm = '{10, 20, 30, 40};
     ok &= oa_check_in("resolved", mm, 16, 0, 3, 10, 40);
+    // Unpacked array slices resolve cleanly without warning (§35.5.6.1, #1862).
+    ok &= oa_check_in("slice", mm[0:1], 8, 0, 1, 10, 20);
     for (int i = 0; i < 3; i++) begin
-      // Array slice actual falls through to the 1-element fallback and warns once.
-      void'(oa_check_in("slice", mm[0:1], 4, 0, 0, 0, 0));
+      // Keyed pattern actual falls through to the 1-element fallback and warns once.
+      void'(oa_check_in("unresolved_pat", '{default: 7}, 4, 0, 0, 0, 0));
     end
     // Scalar literal falls back without warning.
     ok &= oa_check_in("scalar", 42, 4, 0, 0, 42, 42);

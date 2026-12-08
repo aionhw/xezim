@@ -4004,7 +4004,10 @@ impl Simulator {
                 ExprKind::Ident(bh) if bh.path.len() == 1 => {
                     let bname = bh.path[0].name.name.as_str();
                     let scoped = self
-                        .instance_assoc_member(bname)
+                        .dyn_name_lookup_innermost(bname)
+                        .map(str::to_string)
+                        .or_else(|| self.instance_assoc_member(bname))
+                        .or_else(|| self.dyn_name_lookup_enclosing(bname).map(str::to_string))
                         .unwrap_or_else(|| bname.to_string());
                     self.coll_elem_handle(&scoped, bname, index)
                 }

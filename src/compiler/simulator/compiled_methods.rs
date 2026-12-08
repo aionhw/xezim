@@ -4060,6 +4060,7 @@ impl Simulator {
             };
             self.method_string_frame_begin(cname, ports, is_function, string_ret, None)
         });
+        let saved_return_value = self.return_value.take();
         self.return_flag = false;
         self.exec_insns(&block.instructions);
         if let Some(f) = string_frame {
@@ -4077,6 +4078,7 @@ impl Simulator {
                 self.vm_regs[result_reg as usize] = rv;
             }
         }
+        self.return_value = saved_return_value;
         if let Some(prev) = _prev_comp {
             CUR_METHOD_COMPILED.store(prev, Ordering::Relaxed);
         }

@@ -2534,17 +2534,16 @@ impl Simulator {
                         port.dimensions.is_empty() && self.class_dt_is_event(cname, &port.data_type);
                     // Freeze the actual in the caller, before installing this method's
                     // receiver and locals. Ref writes go directly to that storage.
-                    let ref_storage =
-                        if !is_event_port && port.direction == PortDirection::Ref && arg_supplied(i)
-                        {
-                            self.ref_scope_alias_target(port, &args[i]).or_else(|| {
-                                let ExprKind::Ident(h) = &args[i].kind else { return None };
-                                if h.path.len() != 1 || !h.path[0].selects.is_empty() { return None; }
-                                self.ref_alias_stack.last()?.get(&h.path[0].name.name).cloned()
-                            })
-                        } else {
-                            None
-                        };
+                    let ref_storage = if !is_event_port
+                        && !is_assoc
+                        && port.direction == PortDirection::Ref
+                        && arg_supplied(i)
+                        && self.method_formal_vif_kind(handle, cname, &port.data_type) != Some(true)
+                    {
+                        self.ref_call_alias_target(port, &args[i])
+                    } else {
+                        None
+                    };
                     // An associative-array `output`/`inout`/`ref` formal
                     // is copied back via the assoc-param signal-namespace
                     // merge, NOT the scalar `output_bindings` path (which
@@ -3281,6 +3280,7 @@ impl Simulator {
                 let saved_break = self.break_flag;
                 let saved_continue = self.continue_flag;
                 let saved_return = self.return_flag;
+                let saved_return_value = self.return_value.take();
                 self.break_flag = false;
                 self.continue_flag = false;
                 self.return_flag = false;
@@ -3335,6 +3335,12 @@ impl Simulator {
                             && let Some(bound) = self.resolve_vif_rhs_name_strict(actual)
                         {
                             iface_alias_frame.insert(port.name.name.clone(), bound);
+                        }
+                        if iface_alias_frame.contains_key(&port.name.name)
+                            && ref_aliases.remove(&port.name.name).is_some()
+                            && let Some(actual) = supplied_arg
+                        {
+                            output_bindings.push((port.name.name.clone(), actual.clone()));
                         }
                     }
                 }
@@ -3417,6 +3423,12 @@ impl Simulator {
                 let aliased_formals = !ref_aliases.is_empty();
                 let ref_frame = aliased_formals || self.ref_redirect_possible();
                 if ref_frame {
+                    if ref_aliases
+                        .values()
+                        .any(|s| Self::is_ref_elem_storage(s))
+                    {
+                        self.ref_park_flags |= super::ref_aliases::REF_PARK_ELEMS;
+                    }
                     self.ref_pins_acquire(&ref_aliases);
                     self.ref_alias_stack.push(ref_aliases);
                     self.ref_identity_stack.push(Vec::new());
@@ -3635,8 +3647,8 @@ impl Simulator {
                 // paid a whole plan + compile for each of the many tasks a
                 // UVM run calls only a few times.
                 let mut ast_string_cleanup = None;
-                if let Some(cval) = (compiled_methods_enabled() && !aliased_formals)
-                    .then(|| {
+                let compiled_val = if compiled_methods_enabled() {
+                    if !aliased_formals {
                         self.try_run_compiled_method(
                             handle,
                             cname,
@@ -3647,11 +3659,62 @@ impl Simulator {
                             ret_is_string,
                             CompiledBodyKind::of(&method.kind),
                         )
-                    })
-                    .flatten()
-                {
+                    } else {
+                        let body_refs: Vec<&Statement> = body.iter().collect();
+                        let exact = self.ref_alias_stack.last().is_some_and(|a| {
+                            self.ref_copy_is_exact(
+                                a,
+                                &output_bindings,
+                                &default_out_bindings,
+                                Some(cname),
+                                &body_refs,
+                            )
+                        });
+                        if exact {
+                            let parked = std::mem::take(self.ref_alias_stack.last_mut().unwrap());
+                            self.refresh_ref_redirect_hot();
+                            let res = self.try_run_compiled_method(
+                                handle,
+                                cname,
+                                method_name,
+                                ports,
+                                body,
+                                fn_ret_name,
+                                ret_is_string,
+                                CompiledBodyKind::of(&method.kind),
+                            );
+                            if res.is_some() {
+                                for (formal, storage) in &parked {
+                                    if let Some(v) =
+                                        self.local_stack.last().and_then(|f| f.get(formal)).cloned()
+                                    {
+                                        self.ref_alias_write(storage, &v);
+                                    }
+                                }
+                            }
+                            *self.ref_alias_stack.last_mut().unwrap() = parked;
+                            self.refresh_ref_redirect_hot();
+                            res
+                        } else {
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(cval) = compiled_val {
                     self.return_value = Some(cval);
                 } else {
+                    if aliased_formals
+                        && let Some(aliases) = self.ref_alias_stack.last()
+                        && let Some(frame) = self.local_stack.last_mut()
+                    {
+                        for (formal, storage) in aliases {
+                            if formal == storage {
+                                frame.remove(formal);
+                            }
+                        }
+                    }
                     let string_ret = match &method.kind {
                         ClassMethodKind::Function(f)
                             if plan.ret.as_ref().is_some_and(|r| r.decl_string) =>
@@ -3824,6 +3887,7 @@ impl Simulator {
                     .take()
                     .or(implicit)
                     .unwrap_or(Value::zero(32));
+                self.return_value = saved_return_value;
                 if Self::ret_needs_convert(&ret, ret_conv)
                     && !ret_is_string
                     && let ClassMethodKind::Function(f) = &method.kind

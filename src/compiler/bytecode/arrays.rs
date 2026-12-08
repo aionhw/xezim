@@ -28,6 +28,7 @@ impl<'a> BytecodeCompiler<'a> {
         {
             let elem_w = self.arrays.get(&name).map_or(0, |&(_, _, w)| w);
             let elem_signed = self.array_elem_signed(&name, first_id);
+            let elem_two_state = self.array_elem_two_state(&name, first_id);
             return Some(Box::new(ArrayOperand::Dense {
                 name,
                 first_id,
@@ -35,6 +36,7 @@ impl<'a> BytecodeCompiler<'a> {
                 hi,
                 elem_w,
                 elem_signed,
+                elem_two_state,
             }));
         }
         let lo = self.arrays.get(&name).map_or(0, |&(lo, _, _)| lo);
@@ -533,6 +535,7 @@ impl<'a> BytecodeCompiler<'a> {
             Box::new(Value::from_u64(count as u64, 32)),
         ));
         self.insns[br] = Insn::BranchIfFalse(ok, oob);
+        let elem_two_state = self.array_elem_two_state(&key, first_id);
         Some((
             Box::new(ArrayOperand::Dense {
                 name: key,
@@ -541,6 +544,7 @@ impl<'a> BytecodeCompiler<'a> {
                 hi: count - 1,
                 elem_w,
                 elem_signed,
+                elem_two_state,
             }),
             flat,
         ))
@@ -566,6 +570,41 @@ impl<'a> BytecodeCompiler<'a> {
         dt.is_some_and(|dt| match self.typedef_types {
             Some(tt) => crate::compiler::elaborate::is_type_signed_resolved(dt, tt),
             None => crate::compiler::elaborate::is_type_signed(dt),
+        })
+    }
+
+    pub(super) fn array_elem_two_state(&self, name: &str, first_id: usize) -> bool {
+        if let Some(ts) = self.signal_two_state
+            && let Some(&is_ts) = ts.get(first_id)
+        {
+            let is_real = self
+                .signal_real
+                .and_then(|r| r.get(first_id).copied())
+                .unwrap_or(false);
+            return is_ts && !is_real;
+        }
+        let Some(types) = self.var_decl_types else {
+            return false;
+        };
+        let dt = types.get(name).or_else(|| {
+            let mut b = name;
+            while let Some(p) = b.rfind('[') {
+                b = &b[..p];
+                if let Some(dt) = types.get(b) {
+                    return Some(dt);
+                }
+            }
+            None
+        });
+        dt.is_some_and(|dt| match self.typedef_types {
+            Some(tt) => {
+                !crate::compiler::elaborate::is_type_real_resolved(dt, tt)
+                    && crate::compiler::elaborate::is_type_two_state_resolved(dt, tt)
+            }
+            None => {
+                !crate::compiler::elaborate::is_type_real(dt)
+                    && crate::compiler::elaborate::is_type_two_state(dt)
+            }
         })
     }
 

@@ -2344,7 +2344,11 @@ mod enabled {
             // indices schedule an all-x element, like the interpreter.
             NbaAssignArrayRead(dst_sig, arr, idx_sig, width) => {
                 let crate::compiler::bytecode::ArrayOperand::Dense {
-                    first_id, lo, hi, ..
+                    first_id,
+                    lo,
+                    hi,
+                    elem_two_state,
+                    ..
                 } = arr.as_ref()
                 else {
                     return Err(());
@@ -2392,8 +2396,13 @@ mod enabled {
                 let minus1 = builder.ins().iconst(types::I64, -1);
                 let inb_mask = builder.ins().select(inb, minus1, zero);
                 let v = builder.ins().band(ev, inb_mask);
-                // Miss: every bit of the element width is x.
-                let xall = builder.ins().iconst(types::I64, width_mask_i64(*width));
+                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
+                let xall_bits = if *elem_two_state {
+                    0
+                } else {
+                    width_mask_i64(*width)
+                };
+                let xall = builder.ins().iconst(types::I64, xall_bits);
                 let x = builder.ins().select(inb, ex, xall);
                 let dc = builder.ins().iconst(types::I64, *dst_sig as i64);
                 let wc = builder.ins().iconst(types::I32, *width as i64);
@@ -2803,7 +2812,11 @@ mod enabled {
             // 1-bit X. Named arrays abort the block's compilation.
             LoadArrayElem(d, arr, idx_reg) => {
                 let crate::compiler::bytecode::ArrayOperand::Dense {
-                    first_id, lo, hi, ..
+                    first_id,
+                    lo,
+                    hi,
+                    elem_two_state,
+                    ..
                 } = arr.as_ref()
                 else {
                     return Err(());
@@ -2841,9 +2854,14 @@ mod enabled {
                 let minus1 = builder.ins().iconst(types::I64, -1);
                 let inb_mask = builder.ins().select(inb, minus1, zero);
                 let v = builder.ins().band(val, inb_mask);
-                // Miss: every bit of the element width is x.
+                // Miss: 0 for 2-state element type (§7.4.5), all-x for 4-state.
                 let dw = reg_w.get(*d as usize).copied().unwrap_or(0);
-                let xall = builder.ins().iconst(types::I64, width_mask_i64(dw));
+                let xall_bits = if *elem_two_state {
+                    0
+                } else {
+                    width_mask_i64(dw)
+                };
+                let xall = builder.ins().iconst(types::I64, xall_bits);
                 let x = builder.ins().select(inb, xzv, xall);
                 st2(builder, pointer_type, regs, xz, *d, v, x);
             }

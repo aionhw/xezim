@@ -42,6 +42,8 @@ pub struct TsElemOp {
     pub s: u16,
     pub w: u32,
     pub mask: u64,
+    #[serde(default)]
+    pub two_state: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -52,6 +54,8 @@ pub struct TsNbaFromElem {
     pub hi: i64,
     pub idx_sig: u32,
     pub w: u32,
+    #[serde(default)]
+    pub two_state: bool,
 }
 
 /// One two-state instruction. Register file is `u64`; every value is kept
@@ -4265,6 +4269,7 @@ pub fn lower_two_state(
                     s: *d as u16,
                     w: ew,
                     mask: 0,
+                    two_state: array.elem_two_state(),
                 });
                 out.push(if wide {
                     TsInsn::WElemLoad(op)
@@ -4305,6 +4310,7 @@ pub fn lower_two_state(
                             s: *val_reg as u16,
                             w: *w,
                             mask: 0,
+                            two_state: false,
                         })));
                     }
                     continue;
@@ -4342,6 +4348,7 @@ pub fn lower_two_state(
                         s: *val_reg as u16,
                         w: *w,
                         mask: ts_mask(*w),
+                        two_state: false,
                     })));
                 }
             }
@@ -4377,6 +4384,7 @@ pub fn lower_two_state(
                             s: *val_reg as u16,
                             w: *w,
                             mask: 0,
+                            two_state: false,
                         })));
                     }
                     continue;
@@ -4411,6 +4419,7 @@ pub fn lower_two_state(
                         s: *val_reg as u16,
                         w: *w,
                         mask: ts_mask(*w),
+                        two_state: false,
                     })));
                 }
             }
@@ -4448,6 +4457,7 @@ pub fn lower_two_state(
                         hi,
                         idx_sig: isig as u32,
                         w: *w,
+                        two_state: array.elem_two_state(),
                     })));
                     continue;
                 }
@@ -4492,6 +4502,7 @@ pub fn lower_two_state(
                     hi,
                     idx_sig: isig as u32,
                     w: *w,
+                    two_state: array.elem_two_state(),
                 })));
             }
             Insn::Mul(d, a, b) => {

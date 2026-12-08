@@ -154,7 +154,7 @@ impl Simulator {
                 // `C obj;` shadowed `T obj;` inside a parameterized class
                 // method, so `obj = new(...)` constructed `C` instead of `T`.
                 let in_any_frame = hier.path.len() == 1
-                    && self
+                    && (self
                         .method_local_base
                         .last()
                         .map(|&base| {
@@ -174,7 +174,15 @@ impl Simulator {
                                 .iter()
                                 .rev()
                                 .any(|m| m.contains_key(&*name))
-                        });
+                        })
+                        // §13.5.2 (#1867): an aliased `ref` formal whose actual
+                        // has the same name had its value slot dropped from
+                        // `local_stack` so plain reads/writes reach the actual,
+                        // while its declared type still lives in `local_type_stack`.
+                        || self
+                            .ref_alias_stack
+                            .last()
+                            .is_some_and(|m| m.contains_key(&*name)));
                 if in_any_frame {
                     // The frame overlay first: `var_class_types` is one flat
                     // map, so while another process is suspended in a

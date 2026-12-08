@@ -550,8 +550,9 @@ endmodule
     assert!(!out.contains("[FALLBACK]"), "{out}");
 }
 
-/// §10.9.1, §10.9.2: an uncovered member is an error; a compiled process
-/// leaves the pattern to the interpreter, which warns and sets it to 0.
+/// §10.9.1, §10.9.2 (#1864): an uncovered struct member is rejected by default
+/// (strict mode), and under `--no-strict` a compiled process leaves the pattern
+/// to the interpreter, which warns and sets the uncovered member to 0.
 #[test]
 fn compiled_uncovered_pattern_warns() {
     const SRC: &str = r#"
@@ -563,7 +564,28 @@ module tb;
   initial begin #1 clk = 1; #1 $display("q=%h", q); $finish; end
 endmodule
 "#;
-    let out = run_bin(SRC, "uncovered", &[]);
+    let strict_out = run_bin(SRC, "uncovered_strict", &[]);
+    assert!(strict_out.contains("uncovered"), "{strict_out}");
+    assert!(!strict_out.contains("q=10"), "{strict_out}");
+
+    let dir = std::env::temp_dir().join(format!(
+        "xezim_pat_uncovered_nostrict_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let sv = dir.join("t.sv");
+    std::fs::write(&sv, SRC).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .args(["--no-cache", "--no-strict", "--simulate", "-s", "tb"])
+        .arg(&sv)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(out.contains("q=10"), "{out}");
     assert!(out.contains("uncovered"), "{out}");
 }

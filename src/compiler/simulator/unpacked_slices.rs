@@ -204,6 +204,111 @@ impl Simulator {
         self.unpacked_elems_from_layout(layout, false)
     }
 
+    /// §35.5.6.1, §7.4.6 (#1862): collect an unpacked-array slice (`a[1:3]`,
+    /// `a[i+:3]`, `desc[3:1]`, `dyn[1:3]`) or sub-array row (`m[1]`) for a
+    /// DPI-C open-array formal. Evaluates index/range expressions ONCE and
+    /// returns `(values, shape, elem_names, elem_width)` with `values` and
+    /// `elem_names` laid out row-major in ascending index order per dimension
+    /// (matching `DpiOpenArrayArg::new` and `svGetArrElemPtr*`).
+    pub(super) fn dpi_collect_open_array_slice(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(Vec<Value>, Vec<(i64, i64)>, Vec<Option<String>>, u32)> {
+        let e = Self::unparen(e);
+        if !matches!(e.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. }) {
+            return None;
+        }
+        let UnpackedLayout {
+            root_name,
+            dims,
+            ew,
+            steps,
+            ..
+        } = self.unpacked_operand_layout::<false>(e)?;
+        let sliced = matches!(steps.last(), Some(Step::Range(..)));
+        if !sliced && steps.len() >= dims.len() {
+            // Scalar element select (`a[0]`, `m[1][2]`), not a slice or row.
+            return None;
+        }
+        let mut names: Vec<Option<String>> = vec![Some(root_name.clone())];
+        let mut shape: Vec<(i64, i64)> = Vec::new();
+        for (d, step) in steps.iter().enumerate() {
+            let (l, r) = dims[d];
+            let (lo, hi) = (l.min(r), l.max(r));
+            match step {
+                Step::Index(ix) => {
+                    let i = self.eval_expr(ix).to_index()?;
+                    names = names
+                        .into_iter()
+                        .map(|p| {
+                            p.filter(|_| (lo..=hi).contains(&i))
+                                .map(|p| format!("{p}[{i}]"))
+                        })
+                        .collect();
+                }
+                Step::Range(kind, sl, sr) => {
+                    let mut idx = self.slice_indices(*kind, sl, sr, l > r)?;
+                    if idx.is_empty() {
+                        shape.push((0, -1));
+                        names.clear();
+                    } else {
+                        let (sl_bound, sr_bound) = (idx[0], *idx.last().unwrap());
+                        shape.push((sl_bound, sr_bound));
+                        if sl_bound > sr_bound {
+                            // `DpiOpenArrayArg::new` addresses elements in
+                            // ascending index order (`idx - lo`).
+                            idx.reverse();
+                        }
+                        names = names
+                            .iter()
+                            .flat_map(|p| {
+                                idx.iter().map(move |&i| {
+                                    p.as_ref()
+                                        .filter(|_| (lo..=hi).contains(&i))
+                                        .map(|p| format!("{p}[{i}]"))
+                                })
+                            })
+                            .collect();
+                    }
+                }
+            }
+        }
+        for &(l, r) in &dims[steps.len()..] {
+            shape.push((l, r));
+            let (lo, hi) = (l.min(r), l.max(r));
+            names = names
+                .iter()
+                .flat_map(|p| {
+                    (lo..=hi).map(move |i| p.as_ref().map(|p| format!("{p}[{i}]")))
+                })
+                .collect();
+        }
+        if shape.is_empty() || shape.len() > 4 {
+            return None;
+        }
+        // Only plain-value elements (not unpacked structs stored member-wise).
+        if let Some(first) = names.iter().flatten().next()
+            && self.get_signal_value_by_name(first).is_none()
+        {
+            return None;
+        }
+        let default_val = self.coll_missing_elem_value(&root_name).unwrap_or_else(|| {
+            if self.module.two_state_signals.contains(&root_name) {
+                Value::zero(ew.max(1))
+            } else {
+                Value::new(ew.max(1))
+            }
+        });
+        let values = names
+            .iter()
+            .map(|n| {
+                self.read_unpacked_elem(n.as_deref())
+                    .unwrap_or_else(|| default_val.clone())
+            })
+            .collect();
+        Some((values, shape, names, ew.max(1)))
+    }
+
     fn unpacked_operand_layout<'e, const FIXED_ROW: bool>(
         &mut self,
         e: &'e Expression,
