@@ -1,0 +1,13 @@
+[package]
+name = "xezim-wave"
+version = "0.1.0"
+edition = "2024"
+description = "Native waveform viewer for xezim FST dumps (egui)."
+license = "MIT OR Apache-2.0"
+
+# Standalone on purpose: the simulator must not pick up GUI dependencies.
+[workspace]
+
+[dependencies]
+eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+fst-reader = "0.17"
