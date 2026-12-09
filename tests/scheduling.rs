@@ -689,3 +689,6 @@ mod checker_event_formal_edge_actual;
 
 #[path = "scheduling/first_match_match_items.rs"]
 mod first_match_match_items;
+
+#[path = "scheduling/program_exit_24_7.rs"]
+mod program_exit_24_7;
