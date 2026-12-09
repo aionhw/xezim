@@ -875,6 +875,13 @@ pub struct Simulator {
     /// `unresolved_force_count` for the assign layer).
     proc_assign_refresh_done_gen: u64,
     unresolved_proc_assign_count: usize,
+    /// `XEZIM_DEPOSIT_STICKY`: nets carrying a VPI deposit that outlives the
+    /// design's own driver updates, kept as a pull-strength contribution.
+    #[serde(skip)]
+    sticky_net_deposits: HashMap<usize, Value>,
+    /// `XEZIM_DEPOSIT_STICKY_DEBUG`: report each sticky deposit and merge.
+    #[serde(skip)]
+    sticky_dbg: bool,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]
