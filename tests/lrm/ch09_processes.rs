@@ -15,6 +15,21 @@ fn c9_6_2_disable_block_from_fork() {
     );
 }
 
+// §9.6.2: a `fork..join_none` spawned inside a named block, followed by a
+// `disable` of that block in the same synchronous block, must terminate the
+// child (it must not fire its `#5` body afterwards).
+#[test]
+fn c9_6_2_disable_block_terminates_sync_fork_child() {
+    check(
+        "9.6.2_disable_block_sync_fork",
+        include_str!("sv/9.6.2_disable_block_sync_fork.sv"),
+        "dsync",
+        Order::Exact,
+        &["T|9.6.2d|child_done=0"],
+        &[],
+    );
+}
+
 // §9.6.2: `disable <function_name>` is illegal (a function cannot be disabled)
 #[test]
 fn c9_6_2_disable_function() {

@@ -2746,6 +2746,15 @@ impl Simulator {
                 Self::call_is_blocking_task(e) || self.callee_transitively_blocks(e)
             }
             StatementKind::Repeat { body, .. } => self.stmt_is_blocking(body),
+            // §9.6.2: a `disable` terminates the named block/task AND every
+            // process forked inside it. That only works from the suspend-aware
+            // runner, which records fork spawn points (`note_fork_spawn`) so
+            // unwinding can find and kill a `fork..join_none` child spawned
+            // just before the `disable` in the same synchronous block. The
+            // plain `exec_statement` path spawns the child without recording
+            // it, so the child survives (`disable blk1` inside `begin : blk1
+            // fork .. join_none; disable blk1; end` left the child alive).
+            StatementKind::Disable(_) => true,
             _ => false,
         }
     }
