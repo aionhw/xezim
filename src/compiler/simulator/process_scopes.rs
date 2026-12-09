@@ -3357,15 +3357,16 @@ impl Simulator {
         idx: usize,
     ) {
         let resume_at = pc.start + idx + 1;
-        // §9.6.2, §21.2.1.7: a NAMED body (`always begin : ab`, `forever
-        // begin : it`) is a block entered again on every iteration. Run it as
-        // the block statement, so the process loop gives it a named frame:
-        // `%m` names it, and `disable ab` ends the iteration. Flattening it
-        // into the loop dropped the name.
-        if let StatementKind::SeqBlock {
-            name: Some(_),
-            stmts,
-        } = &body.kind
+        // §9.6.2, §21.2.1.7, §6.21: a NAMED body (`always begin : ab`, `forever
+        // begin : it`) or an unnamed body that declares variables (`forever
+        // begin uvm_phase phase; ... end`) opens a fresh block scope on every
+        // iteration. Run blocking bodies as the `SeqBlock` statement so
+        // `block_scope_enter`/`block_scope_exit` give each iteration a distinct
+        // `scope_gen` (without which `sync_parent_frames_to_fork_children` cannot
+        // distinguish the parent's next-iteration declaration from a parked fork
+        // child's captured iteration variable).
+        if let StatementKind::SeqBlock { name, stmts } = &body.kind
+            && (name.is_some() || Self::stmts_declare_vars(stmts))
             && self.stmts_have_blocking(stmts)
         {
             let cont = self.forever_cont(pid, body, std::slice::from_ref(body), 0, 4, body);
@@ -3380,7 +3381,9 @@ impl Simulator {
             return;
         }
         let body_stmts: &[Statement] = match &body.kind {
-            StatementKind::SeqBlock { stmts, .. } => stmts.as_slice(),
+            StatementKind::SeqBlock { stmts, name: None } if !Self::stmts_declare_vars(stmts) => {
+                stmts.as_slice()
+            }
             _ => std::slice::from_ref(body),
         };
         for (i, s) in body_stmts.iter().enumerate() {
