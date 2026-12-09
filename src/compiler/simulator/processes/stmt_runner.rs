@@ -365,6 +365,11 @@ impl Simulator {
             // inside them are properly handled with process suspension.
             if let StatementKind::SeqBlock { stmts: inner, name } = &stmt.kind {
                 if self.stmts_have_blocking(inner) {
+                    let owns_loop_frame =
+                        self.local_stack.is_empty() && Self::stmts_declare_automatic_vars(inner);
+                    if owns_loop_frame {
+                        self.push_loop_frame();
+                    }
                     // §6.21: a block that declares variables opens a scope,
                     // closed by its frame's trailing `Null`.
                     let scope = self.block_scope_enter(inner);
@@ -383,6 +388,7 @@ impl Simulator {
                     }
                     if let Some(mut sv) = scope {
                         sv.frame_key = Self::frame_key(&frame);
+                        sv.owns_loop_frame = owns_loop_frame;
                         self.block_scope_saves.push(sv);
                     }
                     self.run_process_stmts(pid, &pc.pushed_frame(frame, pc.start + i + 1));
@@ -2358,10 +2364,13 @@ impl Simulator {
                             .insert(for_key, (Arc::clone(&pc.stmts), f.clone()));
                         f
                     };
-                    if !saved.is_empty() || static_hidden.is_some() {
+                    if !saved.is_empty() || static_hidden.is_some() || !names.is_empty() {
+                        let scope_gen = self.next_frame_gen();
                         self.block_scope_saves.push(BlockScopeSave {
+                            scope_gen,
                             frame_key: Self::frame_key(&frame),
                             frame_gen: self.local_gen_stack.last().copied().unwrap_or(0),
+                            declared_names: names,
                             loop_vars: saved,
                             owns_loop_frame,
                             static_hidden,
@@ -2454,7 +2463,8 @@ impl Simulator {
             {
                 // Fork-block declarations run in THIS process first (§9.3.2), so
                 // the children snapshot them instead of racing over them.
-                let (spawnable, saved_auto_len) = self.exec_fork_block_decls(sub_stmts);
+                let (spawnable, saved_auto_len, fork_has_scope) =
+                    self.exec_fork_block_decls(sub_stmts);
                 let mut child_pids = HashSet::default();
                 // §9.3.2 children start in THIS time slot, ahead of whatever
                 // is already queued for it; collected here and pushed to the
@@ -2504,6 +2514,11 @@ impl Simulator {
                     );
                 }
                 self.auto_loop_vars.truncate(saved_auto_len);
+                if fork_has_scope
+                    && let Some(sv) = self.block_scope_saves.pop()
+                {
+                    self.block_scope_exit(sub_stmts, sv);
+                }
                 if let Some(nm) = block_name {
                     self.register_named_fork(&nm.name, &child_pids);
                 }

@@ -917,6 +917,7 @@ impl Simulator {
     }
 
     pub(super) fn pop_loop_frame(&mut self) {
+        self.sync_parent_frames_to_fork_children();
         if let Some(g) = self.local_gen_stack.last() {
             // §9.3.2: a surviving fork child still owns its capture frame.
             // Keep that generation classified as a process frame after the

@@ -433,6 +433,7 @@ impl Simulator {
                     || self.current_spec.is_some()
                     || !self.spec_scope_stack.is_empty()
                 {
+                    self.sync_parent_frames_to_fork_children();
                     let ctx = self.take_process_context();
                     self.process_contexts.insert(pid, ctx);
                 }
@@ -483,6 +484,7 @@ impl Simulator {
         }
         // The caller's context is MOVED aside (the restore below overwrites
         // every field, so a clone bought nothing) and moved back at the end.
+        self.sync_parent_frames_to_fork_children();
         let mut saved = self.take_process_context();
         let ctx = self.process_contexts.remove(&pid).unwrap_or_default();
         let sibling_baseline = self.fork_baselines.get(&pid).cloned();
@@ -490,6 +492,9 @@ impl Simulator {
         self.restore_process_context(ctx);
         self.run_process_payload(pid, stmts);
         let suspended = self.is_pid_suspended(pid);
+        if suspended {
+            self.sync_parent_frames_to_fork_children();
+        }
         // The process's own context is moved out once; its frames are read
         // for the fork merge below and the whole context is parked in the
         // table only if the process suspended.

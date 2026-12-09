@@ -922,6 +922,21 @@ impl Simulator {
                 if shadow_frame {
                     self.push_loop_frame();
                 }
+                let for_scope_pushed = if !shadow_frame
+                    && !fv_names.is_empty()
+                    && !self.local_stack.is_empty()
+                {
+                    let scope_gen = self.next_frame_gen();
+                    self.block_scope_saves.push(BlockScopeSave {
+                        scope_gen,
+                        frame_gen: self.local_gen_stack.last().copied().unwrap_or(0),
+                        declared_names: fv_names.clone(),
+                        ..Default::default()
+                    });
+                    true
+                } else {
+                    false
+                };
                 // Init-declared loop vars are automatic. With the frame push
                 // above they always live in a local frame, never in the bare
                 // signal table, so a fork in the body captures the
@@ -1032,6 +1047,10 @@ impl Simulator {
                     }
                 }
                 self.loop_scope_close(body, body_scope);
+                if for_scope_pushed {
+                    self.sync_parent_frames_to_fork_children();
+                    self.block_scope_saves.pop();
+                }
                 if shadow_frame {
                     self.pop_loop_frame();
                 }
@@ -1255,6 +1274,12 @@ impl Simulator {
                             .any(|d| self.signal_name_to_id.contains_key(d.name.name.as_str())),
                         _ => false,
                     });
+                let owns_loop_frame = self.local_stack.last().is_none()
+                    && !shadow_frame
+                    && Self::stmts_declare_automatic_vars(stmts);
+                if owns_loop_frame {
+                    self.push_loop_frame();
+                }
                 // With a call frame, the block's declarations land in it:
                 // open the block's scope so they end with it (§6.21), unless
                 // the loop running this body holds it open.
@@ -1280,6 +1305,13 @@ impl Simulator {
                 } else {
                     false
                 };
+                let scope_pushed = if let Some(mut sv) = scope {
+                    sv.owns_loop_frame = owns_loop_frame;
+                    self.block_scope_saves.push(sv);
+                    true
+                } else {
+                    false
+                };
                 for s in stmts {
                     if self.finished || self.break_flag || self.continue_flag {
                         break;
@@ -1292,8 +1324,12 @@ impl Simulator {
                 if shadow_frame {
                     self.pop_local_frame();
                 }
-                if let Some(sv) = scope {
+                if scope_pushed
+                    && let Some(sv) = self.block_scope_saves.pop()
+                {
                     self.block_scope_exit(stmts, sv);
+                } else if owns_loop_frame {
+                    self.pop_loop_frame();
                 }
                 self.auto_loop_vars.truncate(seq_auto_len);
                 // A `disable` naming THIS block ends here; execution resumes
@@ -1322,7 +1358,8 @@ impl Simulator {
                 // (LRM §9.3.2 automatic-variable semantics).
                 // As in run_process_stmts: fork-block declarations are not
                 // processes; run them here so each child snapshots them.
-                let (spawnable, saved_auto_len) = self.exec_fork_block_decls(stmts);
+                let (spawnable, saved_auto_len, fork_has_scope) =
+                    self.exec_fork_block_decls(stmts);
                 let mut child_set = HashSet::default();
                 for s in spawnable {
                     let pid = self.next_pid;
@@ -1342,6 +1379,11 @@ impl Simulator {
                     child_set.insert(pid);
                 }
                 self.auto_loop_vars.truncate(saved_auto_len);
+                if fork_has_scope
+                    && let Some(sv) = self.block_scope_saves.pop()
+                {
+                    self.block_scope_exit(stmts, sv);
+                }
                 if let Some(nm) = block_name {
                     self.register_named_fork(&nm.name, &child_set);
                 }

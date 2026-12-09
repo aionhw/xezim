@@ -300,6 +300,9 @@ impl Simulator {
         if !self.auto_loop_vars.is_empty() {
             let mut caps: HashMap<String, Value> = HashMap::default();
             for nm in &self.auto_loop_vars {
+                if ctx.local_stack.last().is_some_and(|top| top.contains_key(nm)) {
+                    continue;
+                }
                 if let Some(v) = self.sig_get(nm) {
                     caps.insert(nm.clone(), v.clone());
                     signal_caps.push(nm.clone());
@@ -366,6 +369,98 @@ impl Simulator {
                 .insert(pid, Arc::new(ctx.local_stack.clone()));
             self.fork_signal_captures.insert(pid, signal_caps);
             self.process_contexts.insert(pid, ctx);
+        }
+    }
+
+    /// Push live values of shared enclosing-scope frame locals from the
+    /// currently-running parent activation into any parked fork descendants
+    /// that share both the frame generation and the lexical block scope.
+    /// Called before parking/switching away from the parent or exiting a loop/
+    /// block scope so nested child reads see live enclosing automatic values
+    /// while distinct per-fork / per-iteration declarations stay isolated.
+    pub(in crate::compiler::simulator) fn sync_parent_frames_to_fork_children(&mut self) {
+        if self.fork_gen_pids.is_empty() || self.local_stack.is_empty() {
+            return;
+        }
+        let parent_pid = self.current_pid;
+        let local_stack = &self.local_stack;
+        let local_gen_stack = &self.local_gen_stack;
+        let block_scope_saves = &self.block_scope_saves;
+        let fork_gen_pids = &self.fork_gen_pids;
+        let fork_local_scopes = &self.fork_local_scopes;
+        let process_parents = &self.process_parents;
+        let process_contexts = &mut self.process_contexts;
+        let fork_baselines = &mut self.fork_baselines;
+        let is_anc = |mut pid: usize| -> bool {
+            for _ in 0..100_000 {
+                let Some(&p) = process_parents.get(&pid) else {
+                    return false;
+                };
+                if p == parent_pid {
+                    return true;
+                }
+                if p == pid {
+                    return false;
+                }
+                pid = p;
+            }
+            false
+        };
+        let parent_base_scopes = fork_local_scopes.get(&parent_pid);
+        for (i, frame) in local_stack.iter().enumerate() {
+            let Some(&g) = local_gen_stack.get(i) else {
+                continue;
+            };
+            let Some(pids) = fork_gen_pids.get(&g) else {
+                continue;
+            };
+            for &child_pid in pids {
+                if child_pid == parent_pid || !is_anc(child_pid) {
+                    continue;
+                }
+                let Some(other) = process_contexts.get_mut(&child_pid) else {
+                    continue;
+                };
+                if other.local_gen_stack.get(i) != Some(&g) {
+                    continue;
+                }
+                let other_base_scopes = fork_local_scopes.get(&child_pid);
+                let mut base_updates: Vec<(&str, &Value)> = Vec::new();
+                for (k, parent_val) in frame {
+                    let parent_scope = Self::lookup_fork_local_scope(
+                        parent_base_scopes,
+                        block_scope_saves,
+                        g,
+                        k,
+                    );
+                    let other_scope = Self::lookup_fork_local_scope(
+                        other_base_scopes,
+                        &other.block_scope_saves,
+                        g,
+                        k,
+                    );
+                    if parent_scope == other_scope
+                        && !Self::block_declares(&other.block_scope_saves, g, k)
+                        && let Some(slot) = other.local_stack.get_mut(i).and_then(|f| f.get_mut(k))
+                        && slot != parent_val
+                    {
+                        *slot = parent_val.clone();
+                        base_updates.push((k.as_str(), parent_val));
+                    }
+                }
+                if !base_updates.is_empty()
+                    && let Some(base) = fork_baselines.get_mut(&child_pid)
+                {
+                    let frames = Arc::make_mut(base);
+                    if let Some(bf) = frames.get_mut(i) {
+                        for (k, v) in base_updates {
+                            if let Some(b) = bf.get_mut(k) {
+                                *b = v.clone();
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

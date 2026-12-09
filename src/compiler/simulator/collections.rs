@@ -4958,6 +4958,7 @@ impl Simulator {
     }
 
     pub(super) fn restore_loop_vars(&mut self, saved: &[LoopVarSnapshot]) {
+        self.sync_parent_frames_to_fork_children();
         for (n, _cur, _had_frame, prior_td, was_trusted, prior_ps, _, _) in saved {
             self.meta_note(n);
             match prior_td {

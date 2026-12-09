@@ -2104,6 +2104,19 @@ impl Simulator {
         })
     }
 
+    /// Does a block directly declare any `automatic` variables?
+    pub(super) fn stmts_declare_automatic_vars(stmts: &[Statement]) -> bool {
+        stmts.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl {
+                    lifetime: Some(crate::ast::types::Lifetime::Automatic),
+                    ..
+                }
+            )
+        })
+    }
+
     /// The statements a blocking loop or branch body splices into the process
     /// stream: an unnamed `begin…end` body's own statements, unless it
     /// declares variables. Named bodies retain their scope and disable
@@ -2301,6 +2314,7 @@ impl Simulator {
         {
             return;
         }
+        self.sync_parent_frames_to_fork_children();
         if let Some((depth, len)) = sv.static_mark {
             if self.static_local_syncs.len() == depth {
                 let added = self
@@ -2464,7 +2478,10 @@ impl Simulator {
         let StatementKind::SeqBlock { stmts, .. } = &body.kind else {
             return None;
         };
-        if self.local_stack.is_empty() || !Self::stmts_declare_vars(stmts) {
+        if self.local_stack.is_empty()
+            || !Self::stmts_declare_vars(stmts)
+            || self.statement_needs_task_frame(body)
+        {
             return None;
         }
         for s in stmts {

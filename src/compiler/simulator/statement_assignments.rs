@@ -373,22 +373,47 @@ impl Simulator {
     pub(super) fn exec_fork_block_decls<'a>(
         &mut self,
         stmts: &'a [Statement],
-    ) -> (Vec<&'a Statement>, usize) {
+    ) -> (Vec<&'a Statement>, usize, bool) {
         let saved_auto_len = self.auto_loop_vars.len();
+        let fork_has_scope = if !self.local_stack.is_empty() && Self::stmts_declare_vars(stmts) {
+            if let Some(sv) = self.block_scope_enter(stmts) {
+                self.block_scope_saves.push(sv);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let mut processes = Vec::with_capacity(stmts.len());
         for s in stmts {
-            if let StatementKind::VarDecl { declarators, .. }
-            | StatementKind::ParamDecl { declarators, .. } = &s.kind
-            {
-                self.exec_statement(s);
-                for d in declarators {
-                    self.auto_loop_vars.push(d.name.name.clone());
+            match &s.kind {
+                StatementKind::VarDecl {
+                    lifetime,
+                    declarators,
+                    ..
+                } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty()
+                        && !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
                 }
-            } else {
-                processes.push(s);
+                StatementKind::ParamDecl { declarators, .. } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty() {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
+                }
+                _ => processes.push(s),
             }
         }
-        (processes, saved_auto_len)
+        (processes, saved_auto_len, fork_has_scope)
     }
 
     /// Collapse a canonical full-dimension packed fill into one write.

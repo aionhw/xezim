@@ -646,17 +646,11 @@ impl Simulator {
                     }
                 }
             }
-            // §6.21/§9.3.2: an explicitly `automatic` block
-            // local is a fresh variable per block entry, and a
-            // fork child must capture ITS entry's value. With
-            // no call frame it lives in the shared signal map,
-            // so record it for `inherit_fork_child_context` to
-            // copy by value at spawn time — exactly like a
-            // for-init loop variable. The enclosing SeqBlock
-            // pops it on scope exit.
-            if matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
-                self.auto_loop_vars.push(d.name.name.clone());
-            }
+            // Fork-block `automatic` declarations in frameless blocks are
+            // registered directly by `exec_fork_block_decls`. `SeqBlock`
+            // `automatic` locals live in a `local_stack` loop frame so
+            // enclosing automatics stay shared with fork children.
+            let _ = lifetime;
         }
         // §6.8/§25.9/§7.3.2: a virtual-interface or tagged-union
         // local's initializer is the assignment `name = init` — the
