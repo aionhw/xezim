@@ -466,15 +466,17 @@ impl<'a> BytecodeCompiler<'a> {
         let count = (hi1 - lo1 + 1) * ncols;
         let mut iv = self.compile_expr(i_expr, 0)?;
         let mut jv = self.compile_expr(j_expr, 0)?;
+        // Widen to 64 bits, as `array_operand_index` does, so an index past 32
+        // bits stays out of range (§7.4.6) instead of wrapping to an element.
         if lo1 < 0 {
             let s = self.alloc_reg();
-            self.emit(Insn::MoveResize(s, iv, 32));
+            self.emit(Insn::MoveResize(s, iv, 64));
             self.emit(Insn::SetSigned(s));
             iv = s;
         }
         if lo2 < 0 {
             let s = self.alloc_reg();
-            self.emit(Insn::MoveResize(s, jv, 32));
+            self.emit(Insn::MoveResize(s, jv, 64));
             self.emit(Insn::SetSigned(s));
             jv = s;
         }
