@@ -826,6 +826,13 @@ pub struct Simulator {
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
     /// Signals currently under force/release control (LRM §9.3.1).
     forced_signals: HashMap<usize, Value>,
+    /// `XEZIM_DEPOSIT_STICKY`: nets carrying a VPI deposit that outlives the
+    /// design's own driver updates, kept as a pull-strength contribution.
+    #[serde(skip)]
+    sticky_net_deposits: HashMap<usize, Value>,
+    /// `XEZIM_DEPOSIT_STICKY_DEBUG`: report each sticky deposit and merge.
+    #[serde(skip)]
+    sticky_dbg: bool,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]

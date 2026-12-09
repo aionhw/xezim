@@ -547,6 +547,29 @@ fn cell_two_state(sim: &Simulator, id: usize) -> bool {
     }
 }
 
+/// `XEZIM_DEPOSIT_STICKY=1`: a VPI deposit on a net outlives the design's
+/// later driver updates.
+///
+/// §38.34 says a deposit lasts only until some driver of the net changes
+/// value. That is the standard behaviour and stays the default, but a
+/// testbench that models a board pin by depositing on a top-level `inout`
+/// (`dut.pad = 0`) is relying on the older, more forgiving reading that some
+/// simulators implement: the deposited value survives while the design drives
+/// other bits of the same vector. With this flag a deposit on an `inout` port
+/// is recorded in `Simulator::sticky_net_deposits` and re-merged as a
+/// pull-strength contribution after every write to that signal, so driver bits
+/// of `0`/`1` still win but bits the design leaves tri-stated keep the
+/// deposited level. A second deposit replaces the entry and `vpi_release`
+/// clears it.
+pub(super) fn sticky_net_deposits() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var("XEZIM_DEPOSIT_STICKY")
+            .ok()
+            .is_some_and(|v| !v.is_empty() && v != "0")
+    })
+}
+
 /// A VPI deposit (`vpi_put_value` with vpiNoDelay): the value lands and the
 /// signal's readers are woken, exactly as `vpi_put_value` does it.
 fn deposit(sim: &mut Simulator, id: usize, value: Value) {

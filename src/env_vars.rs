@@ -301,6 +301,14 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Debug: trace named-array signal-table binding",
     ),
     (
+        "XEZIM_DEPOSIT_STICKY",
+        "VPI: a deposit on an inout port outlives later driver updates, as a pull-strength contribution on the bits the design leaves tri-stated (1 enables; default is §38.34 deposit semantics)",
+    ),
+    (
+        "XEZIM_DEPOSIT_STICKY_DEBUG",
+        "Debug: report each sticky deposit and each merge",
+    ),
+    (
         "XEZIM_DEP_STATS",
         "Settle: print comb dependency-graph statistics",
     ),

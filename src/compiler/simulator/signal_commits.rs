@@ -1174,11 +1174,44 @@ impl Simulator {
         self.after_signal_write_inner(id, true, changed)
     }
 
+    /// `XEZIM_DEPOSIT_STICKY` (§38.34): re-fill the `z` bits a driver put on a
+    /// pad with the deposited level, so the pad holds what the testbench drove
+    /// on the bits the design leaves tri-stated. Strong 0/1 driver bits always
+    /// win. Runs on the stored value because every commit path — whole-vector
+    /// `write_sig!`, gate lanes, fused bit writes, inline-bits — ends here,
+    /// and one `is_empty` branch is all the default build pays.
+    #[inline(always)]
+    fn apply_sticky_deposit_to_signal(&mut self, id: usize) {
+        if self.sticky_net_deposits.is_empty() {
+            return;
+        }
+        let Some(dep) = self.sticky_net_deposits.get(&id) else {
+            return;
+        };
+        let current = &self.signal_table[id];
+        if dep.is_real || current.is_real {
+            return;
+        }
+        let dep = dep.clone();
+        let current = current.clone();
+        let merged = current.wire_resolve_pull(&dep);
+        if merged != current {
+            if self.sticky_dbg {
+                eprintln!(
+                    "[sticky-merge] id={} driver={} deposit={} -> {} t={}",
+                    id, current, dep, merged, self.time
+                );
+            }
+            self.signal_table[id] = merged;
+        }
+    }
+
     #[inline(always)]
     fn after_signal_write_inner(&mut self, id: usize, premirrored: bool, changed: u64) {
         if id >= self.signal_table.len() {
             return;
         }
+        self.apply_sticky_deposit_to_signal(id);
         if self.fast_quiet_obs && self.active_force_exprs.is_empty() && !self.dump_dirty_active {
             // During clean settle, check quiet bits and the compact waiter list.
             if (unsafe { *self.quiet_bits.get_unchecked(id >> 6) } >> (id & 63)) & 1 != 0 {
