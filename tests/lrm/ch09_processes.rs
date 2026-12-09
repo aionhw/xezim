@@ -15,6 +15,33 @@ fn c9_6_2_disable_block_from_fork() {
     );
 }
 
+// §9.6.2: `disable <function_name>` is illegal (a function cannot be disabled)
+#[test]
+fn c9_6_2_disable_function() {
+    let err = match xezim::simulate(include_str!("sv/9.6.2_disable_function.sv"), 1000) {
+        Ok(_) => panic!("disable of a function must be rejected at compile time"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("cannot target a function"),
+        "disable-of-function error message; got: {err}"
+    );
+}
+
+// §9.6.2: `disable <variable_name>` is illegal (a variable is not a task or
+// named block)
+#[test]
+fn c9_6_2_disable_variable() {
+    let err = match xezim::simulate(include_str!("sv/9.6.2_disable_variable.sv"), 1000) {
+        Ok(_) => panic!("disable of a variable must be rejected at compile time"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("cannot target a data object"),
+        "disable-of-variable error message; got: {err}"
+    );
+}
+
 // §9.2.1, §9.2.2.2, §9.2.2.3, §9.2.3, §9.3.1, §9.3.2, ...: always variants, fork/join variants, wait fork, disable fork, process class
 #[test]
 fn c9_processes() {

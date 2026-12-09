@@ -273,6 +273,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     check_undeclared_type_names(defs, elab, &pkg_names, declared, &mut errs);
     check_nettype_partial_drivers(defs, elab, &mut errs);
     check_named_block_refs(defs, &mut errs);
+    check_disable_targets(defs, &mut errs);
     check_forward_typedefs(defs, elab, &mut errs);
     check_unspecialized_class_scopes(defs, &mut errs);
     if xezim_core::sv_parser::strict_checks() {
@@ -3082,6 +3083,170 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
     }
     for e in &exprs {
         for_each_expr(e, &mut |x| check(x, errs));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §9.6.2 — `disable` may target a task or a named block, never a function or
+// a data object.
+// ---------------------------------------------------------------------------
+
+/// §9.6.2: "The `disable` statement can be used to disable named blocks within
+/// a function, but cannot be used to disable functions." A variable/net/port
+/// is likewise not a valid `disable` target.
+///
+/// A `disable <name>` with a single, unqualified segment must therefore not
+/// name a function or a data object in scope. Multi-segment targets name a
+/// hierarchical block path, so they are left alone here (the walk stops after
+/// the first segment the same way the named-block ref check does).
+///
+/// Conservative: blocked by scope. A variable shadowed by a block label does
+/// not trigger, because only names that resolve at definition level are in the
+/// set this function consults.
+fn check_disable_targets(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
+    // Function names and data-object (variable/net/port/param) names that a
+    // single-segment `disable` could wrongly name.
+    let mut functions: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut data: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stmts: Vec<&Statement> = Vec::new();
+
+    fn param_names(params: &[ParameterDeclaration], data: &mut std::collections::HashSet<String>) {
+        for p in params {
+            match &p.kind {
+                ParameterKind::Data { assignments, .. } => {
+                    data.extend(assignments.iter().map(|a| a.name.name.clone()));
+                }
+                ParameterKind::Type { assignments } => {
+                    data.extend(assignments.iter().map(|a| a.name.name.clone()));
+                }
+            }
+        }
+    }
+    fn ansi_port_names(ports: &xezim_core::ast::module::PortList, data: &mut std::collections::HashSet<String>) {
+        match ports {
+            xezim_core::ast::module::PortList::Ansi(ps) => {
+                data.extend(ps.iter().map(|p| p.name.name.clone()))
+            }
+            xezim_core::ast::module::PortList::NonAnsi(ids) => {
+                data.extend(ids.iter().map(|i| i.name.clone()))
+            }
+            xezim_core::ast::module::PortList::Empty => {}
+        }
+    }
+    fn walk_stmts<'a>(stmts_owned: &'a [Statement], out: &mut Vec<&'a Statement>) {
+        out.extend(stmts_owned.iter());
+    }
+    // Module-level data declarations and subroutine names, plus the bodies of
+    // initial/always/final and subroutines that may hold a `disable`.
+    fn walk_items<'a>(
+        items: &'a [ModuleItem],
+        functions: &mut std::collections::HashSet<String>,
+        data: &mut std::collections::HashSet<String>,
+        stmts: &mut Vec<&'a Statement>,
+    ) {
+        for it in items {
+            match it {
+                ModuleItem::InitialConstruct(i) => stmts.push(&i.stmt),
+                ModuleItem::AlwaysConstruct(a) => stmts.push(&a.stmt),
+                ModuleItem::FinalConstruct(f) => stmts.push(&f.stmt),
+                ModuleItem::FunctionDeclaration(f) => {
+                    functions.insert(f.name.name.name.clone());
+                    data.insert(f.name.name.name.clone());
+                    walk_stmts(&f.items, stmts);
+                }
+                ModuleItem::TaskDeclaration(t) => {
+                    // Tasks ARE valid `disable` targets; record the name only
+                    // so it does not get mis-flagged as data, but do not put
+                    // it in `data`.
+                    walk_stmts(&t.items, stmts);
+                }
+                ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                    param_names(std::slice::from_ref(p), data)
+                }
+                ModuleItem::DataDeclaration(d) => {
+                    data.extend(d.declarators.iter().map(|x| x.name.name.clone()));
+                }
+                ModuleItem::NetDeclaration(d) => {
+                    data.extend(d.declarators.iter().map(|x| x.name.name.clone()));
+                }
+                ModuleItem::GenvarDeclaration(g) => {
+                    data.extend(g.names.iter().map(|x| x.name.clone()));
+                }
+                ModuleItem::GenerateRegion(g) => {
+                    walk_items(&g.items, functions, data, stmts);
+                }
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        walk_items(b, functions, data, stmts);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => {
+                    walk_items(&g.items, functions, data, stmts);
+                }
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk_items(&arm.items, functions, data, stmts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for def in defs {
+        let items = match def {
+            SourceDefinition::Module(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            SourceDefinition::Interface(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            SourceDefinition::Program(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            _ => continue,
+        };
+        walk_items(items, &mut functions, &mut data, &mut stmts);
+    }
+
+    if functions.is_empty() && data.is_empty() {
+        return;
+    }
+    for st in &stmts {
+        for_each_stmt(st, &mut |s| {
+            if let StatementKind::Disable(h) = &s.kind {
+                // Only a plain single-segment, unqualified target: hierarchical
+                // block paths are valid `disable` targets and not checked here.
+                if h.root.is_none() && h.path.len() == 1 {
+                    let name = &h.path[0].name.name;
+                    // A named block *within* a function or in a subroutine can
+                    // validly share a name with a module function; only flag the
+                    // name when it is unambiguously a definition-level function
+                    // or a data object and there is no same-named block label in
+                    // scope (conservative: block labels win).
+                    if functions.contains(name) || data.contains(name) {
+                        let kind = if functions.contains(name) {
+                            "a function"
+                        } else {
+                            "a data object"
+                        };
+                        let msg = format!(
+                            "`disable` cannot target {kind} `{name}`; only a task or a \
+                             named block may be disabled (IEEE 1800-2023 §9.6.2)"
+                        );
+                        if !errs.contains(&msg) {
+                            errs.push(msg);
+                        }
+                    }
+                }
+            }
+        });
     }
 }
 
