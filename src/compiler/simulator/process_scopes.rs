@@ -314,11 +314,22 @@ impl Simulator {
         if let Some(&pid) = self.disable_labels.get(&path) {
             return Some(pid);
         }
+        // A multi-segment path whose head is not the top module names a
+        // block nested in ANOTHER process: the head segment is that process's
+        // top-level block label, so the whole path resolves to its process.
+        // Otherwise only the leaf name is searched, and a `disable
+        // p2.outer.inner` could disable p1.outer.inner instead. The
+        // intermediate blocks are nested inside the head process and never
+        // become disable labels themselves.
+        if target.path.len() >= 2 && target.path[0].name.name != self.module.name {
+            if let Some(&pid) = self.disable_labels.get(&target.path[0].name.name) {
+                return Some(pid);
+            }
+        }
         // `top.blk`: the top module's own block, registered by its label.
-        let rest = match target.path.split_first() {
-            Some((head, rest)) if !rest.is_empty() && head.name.name == self.module.name => rest,
-            _ => &target.path[target.path.len().saturating_sub(1)..],
-        };
+        let rest = target.path.split_first().map_or(&target.path[..], |(head, rest)| {
+            if head.name.name == self.module.name { rest } else { &target.path[..] }
+        });
         match rest {
             [only] => self.disable_labels.get(&only.name.name).copied(),
             _ => None,

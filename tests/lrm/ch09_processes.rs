@@ -30,6 +30,20 @@ fn c9_6_2_disable_block_terminates_sync_fork_child() {
     );
 }
 
+// §9.6.2: a multi-segment hierarchical `disable p2.outer.inner;` must target
+// the `inner` block of p2's process, not the same-named block in sibling p1.
+#[test]
+fn c9_6_2_disable_hier_path() {
+    check(
+        "9.6.2_disable_hier_path",
+        include_str!("sv/9.6.2_disable_hier_path.sv"),
+        "dhier",
+        Order::Exact,
+        &["T|9.6.2e|p1_done=1 p2_done=0"],
+        &[],
+    );
+}
+
 // §9.6.2: `disable <function_name>` is illegal (a function cannot be disabled)
 #[test]
 fn c9_6_2_disable_function() {
