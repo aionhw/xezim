@@ -24,7 +24,7 @@ const FAST: &str = "module t; reg clk=0; reg [7:0] cnt=0; always #1 clk=~clk; \
 const LONG: &str = "module t; reg clk=0; reg [31:0] cnt=0; always #5 clk=~clk; \
     always @(posedge clk) cnt<=cnt+1; initial begin #2000000000 $finish; end endmodule\n";
 
-fn xezim() -> PathBuf {
+pub fn xezim() -> PathBuf {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut tried = vec![];
     if let Some(p) = std::env::var_os("XEZIM_BIN") {
@@ -121,6 +121,13 @@ pub fn units_dump() -> String {
         p
     })
     .clone()
+}
+
+/// A design that runs for a very long time, for tests that start the simulation themselves.
+pub fn long_design() -> String {
+    let sv = fixture_dir("restart").join("d.sv");
+    std::fs::write(&sv, LONG).unwrap();
+    sv.to_string_lossy().into_owned()
 }
 
 /// A running simulation that is killed when this goes out of scope, on every exit path

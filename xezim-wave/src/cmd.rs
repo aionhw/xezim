@@ -69,6 +69,8 @@ pub enum Cmd {
     CursorSelect(String), // a cursor, or "none"
     Snap(bool),
     Messages(Vec<String>),
+    Restart,
+    Screenshot(String),
     Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
     Set(String, String),   // ("", "") lists the variables
     Alias(String, String), // ("", "") lists the aliases
@@ -299,7 +301,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                     value: (*value).clone(),
                     backward,
                 }),
-                _ => Err("search [-prev] <signal> <value>".into()),
+                _ => Err("search [-prev] <signal> <value|rising|falling|change>".into()),
             }
         }
         ("wave", Some("bookmark")) => Ok(Cmd::Bookmark(w[2..].to_vec())),
@@ -406,6 +408,10 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("wave", Some("marker")) => Ok(Cmd::Marker(a(2, "time")?)),
         ("run", _) => Ok(Cmd::Run(a(1, "time or -all")?)),
         ("now", _) => Ok(Cmd::Now),
+        ("restart", _) => Ok(Cmd::Restart),
+        ("wave", Some("screenshot")) => Ok(Cmd::Screenshot(
+            w.get(2).cloned().unwrap_or_else(|| "xezim-wave.png".into()),
+        )),
         ("examine", _) => Ok(Cmd::Examine(a(1, "signal pattern")?)),
         ("do" | "source", _) => Ok(Cmd::Do(a(1, "file")?)),
         ("echo", _) => Ok(Cmd::Echo(w[1..].join(" "))),
@@ -423,7 +429,12 @@ wave group <pattern> <name>               wave ungroup <pattern>      wave clear
 wave height <pattern> <pixels>            wave analog <pattern> on|off   (a bus as a stepped line)
 search [-prev] <signal> <value>           move the cursor to the next/previous time the signal
                                           equals the value (0x40, b0101, d64; the signal's radix
-                                          with no prefix). `n` / Shift+N repeat it
+                                          with no prefix). `n` / Shift+N repeat it. A word instead
+                                          of a value: rising, falling or change (Ctrl+F: this prompt)
+restart                                   start the simulation again and keep the window
+                                          (only for a design run by xezim-wave)
+wave screenshot [file.png]                save the window as a PNG
+add wave <signal>[7:4]                    a bit slice as its own row (also [3])
 write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
 radix <name> <pattern>                    hex bin dec signed octal ascii, or a defined one
@@ -483,8 +494,8 @@ pub struct Completion {
 }
 
 const COMMANDS: &[&str] = &[
-    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "radix", "run",
-    "search", "set", "source", "wave", "write",
+    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "radix",
+    "restart", "run", "search", "set", "source", "wave", "write",
 ];
 const WAVE_SUBS: &[&str] = &[
     "analog",
@@ -506,6 +517,7 @@ const WAVE_SUBS: &[&str] = &[
     "range",
     "rename",
     "scale",
+    "screenshot",
     "snap",
     "timeunit",
     "treevalues",

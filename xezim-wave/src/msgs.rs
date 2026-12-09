@@ -31,6 +31,7 @@ pub struct Raw {
     pub sev: Sev,
     pub scope: String,
     pub text: String,
+    pub loc: String, // `file:line` of the code that printed it, when the log says (UVM)
 }
 
 /// A message with its time in dump ticks.
@@ -40,6 +41,7 @@ pub struct Message {
     pub sev: Sev,
     pub scope: String,
     pub text: String,
+    pub loc: String,
 }
 
 /// Remove ANSI colour codes (`ESC [ ... m`), which a runner may add.
@@ -83,6 +85,7 @@ impl Parser {
                     sev,
                     scope,
                     text,
+                    loc: String::new(),
                 });
             }
             // Not the expected second line: fall through and read this line on its own.
@@ -113,12 +116,19 @@ impl Parser {
         let t: u64 = after[..digits].trim().parse().ok()?;
         let body = after[digits + 1..].trim();
         let (scope, text) = body.split_once(' ').unwrap_or((body, ""));
+        // `UVM_ERROR file.sv(49) @ 1305:` the part before ` @ ` is the file and line
+        let loc = rest[..at]
+            .trim()
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once('('))
+            .map_or(String::new(), |(f, l)| format!("{f}:{l}"));
         Some(Raw {
             t,
             uvm: true,
             sev,
             scope: scope.to_string(),
             text: text.trim().to_string(),
+            loc,
         })
     }
 }
@@ -136,6 +146,19 @@ mod tests {
         assert_eq!((m.scope.as_str(), m.text.as_str()), ("t.as1", "a was low"));
         assert_eq!(p.feed("** Warning: careful"), None);
         assert_eq!(p.feed("   Time: 12  Scope: t").unwrap().sev, Sev::Warning);
+    }
+
+    #[test]
+    fn a_uvm_message_keeps_its_file_and_line() {
+        let mut p = Parser::default();
+        let m = p
+            .feed("UVM_ERROR /tb/pkg.sv(112) @ 5: top [SB] bad")
+            .unwrap();
+        assert_eq!(m.loc, "/tb/pkg.sv:112");
+        assert_eq!(
+            p.feed("UVM_INFO @ 0: top [X] no file").map(|m| m.loc),
+            Some(String::new())
+        );
     }
 
     #[test]

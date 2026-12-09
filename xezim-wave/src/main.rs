@@ -6,6 +6,7 @@ mod ctl;
 mod expr;
 mod model;
 mod msgs;
+mod png;
 #[cfg(test)]
 mod testutil;
 mod view;
@@ -128,6 +129,10 @@ struct App {
     needs_fit: bool, // fit to the real window width on the first frame
     touched: bool,   // the user zoomed or panned: follow keeps the zoom instead of refitting
     last_poll: std::time::Instant,
+    launch: Option<Launch>, // how the simulation was started; None for a dump opened as a file
+    focus_console: Option<String>, // Ctrl+F: put this in the console line and focus it
+    shot_file: Option<String>, // `wave screenshot`: where the PNG goes once the frame comes back
+    shot_sent: bool,
 }
 
 impl App {
@@ -209,6 +214,10 @@ impl App {
             needs_fit: true,
             touched: false,
             last_poll: std::time::Instant::now(),
+            launch: None,
+            focus_console: None,
+            shot_file: None,
+            shot_sent: false,
         })
     }
 
@@ -237,6 +246,138 @@ impl App {
                 self.err.clear();
             }
             Err(e) => self.err = e,
+        }
+    }
+
+    /// Start the simulation again, then show the new run in this window: rows, colours,
+    /// groups and virtual signals stay, the new dump replaces the old.
+    fn restart(&mut self) -> Result<(), String> {
+        let l = self
+            .launch
+            .as_ref()
+            .ok_or("restart: this dump was not started by this window")?;
+        let s = spawn_sim(l)?; // a failure leaves the old run as it was
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = std::fs::remove_file(&self.path);
+        (self.child, self.ctl, self.path) = (Some(s.child), s.ctl, s.path);
+        (self.msg_rx, self.log_rx) = (Some(s.msg_rx), Some(s.log_rx));
+        self.msgs.clear();
+        self.msgs_dropped = 0;
+        self.analog_range.clear();
+        self.last_search = None;
+        self.pending_reveal = None;
+        (self.follow, self.touched, self.needs_fit) = (true, false, true);
+        self.reload();
+        self.log.push("restarted".into());
+        Ok(())
+    }
+
+    /// `/t/cnt[7:4]` or `cnt[3]`: one slice of one signal, as a virtual signal. `None` when
+    /// the pattern has no slice.
+    fn slice_row(&mut self, pat: &str) -> Result<Option<usize>, String> {
+        if !self.matching(pat).is_empty() {
+            return Ok(None); // a signal whose own name ends in a bracket (an expanded bit)
+        }
+        let Some((base, sl)) = pat.strip_suffix(']').and_then(|p| p.rsplit_once('[')) else {
+            return Ok(None);
+        };
+        let nums: Vec<&str> = sl.split(':').collect();
+        if nums.len() > 2
+            || nums
+                .iter()
+                .any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Ok(None);
+        }
+        let i = self.resolve_signal(base)?;
+        let (w, leaf, path) = {
+            let g = &self.wave.signals[i];
+            (g.width as usize, g.name.clone(), g.path.clone())
+        };
+        let hi: usize = nums[0].parse().map_err(|_| format!("bad slice [{sl}]"))?;
+        let lo: usize = nums
+            .get(1)
+            .map_or(Ok(hi), |n| n.parse())
+            .map_err(|_| format!("bad slice [{sl}]"))?;
+        if hi < lo || hi >= w {
+            return Err(format!(
+                "{leaf}[{sl}]: {leaf} has bits {}..0",
+                w.saturating_sub(1)
+            ));
+        }
+        // The leaf name, unless another signal has it too: then the parent scope as well.
+        let shared = self
+            .wave
+            .real_signals()
+            .iter()
+            .filter(|g| g.name == leaf)
+            .count()
+            > 1;
+        let name = match (
+            shared,
+            path.rsplit_once('.')
+                .and_then(|(p, _)| p.rsplit('.').next()),
+        ) {
+            (true, Some(parent)) => format!("{parent}.{leaf}[{sl}]"),
+            _ => format!("{leaf}[{sl}]"),
+        };
+        let src = format!("/{}", path.replace('.', "/"));
+        self.build_virtual(&name, &format!("{src}[{sl}]")).map(Some)
+    }
+
+    /// A signal's value at time `t`, as shown in its own radix; None before its first value.
+    fn value_text_at(&self, idx: usize, t: u64) -> Option<String> {
+        let c = self.wave.cached(idx)?;
+        let k = c.partition_point(|c| c.0 <= t).checked_sub(1)?;
+        Some(self.view.format(self.radix_of(idx), &c[k].1))
+    }
+
+    /// Paths for the clipboard, one per line, as `/top/sub/sig`.
+    fn copy_names(&self, idxs: &[usize]) -> String {
+        let v: Vec<String> = idxs
+            .iter()
+            .map(|&t| format!("/{}", self.wave.signals[t].path.replace('.', "/")))
+            .collect();
+        v.join("\n")
+    }
+
+    /// `name = value` lines for the clipboard, at the active cursor (the end without one).
+    fn copy_values(&self, idxs: &[usize]) -> String {
+        let at = self.active_time().unwrap_or(self.wave.end);
+        let v: Vec<String> = idxs
+            .iter()
+            .map(|&t| {
+                let val = self.value_text_at(t, at).unwrap_or_else(|| "-".into());
+                format!("{} = {val}", self.wave.signals[t].name)
+            })
+            .collect();
+        v.join("\n")
+    }
+
+    /// Open `file:line` in the editor named by $VISUAL or $EDITOR (see `editor_command`).
+    fn open_source(&mut self, loc: &str) {
+        let (file, line) = loc.rsplit_once(':').unwrap_or((loc, "1"));
+        let ed = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_default();
+        let argv = editor_command(&ed, file, line);
+        let res = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match res {
+            // not waited for: the editor outlives this click (shortcut: it stays a zombie
+            // until the window closes, one per click)
+            Ok(_) => self.log.push(format!("opened {loc}: {}", argv.join(" "))),
+            Err(e) => self.log.push(format!(
+                "error: cannot run {}: {e} (set $VISUAL, e.g. `code -g {{file}}:{{line}}`)",
+                argv[0]
+            )),
         }
     }
 
@@ -312,6 +453,13 @@ impl App {
 
     /// Live update: when the dump file grew, pull in the new changes.
     fn poll(&mut self) {
+        if self.wave.file_shrunk() {
+            // A new run wrote over the file (a script re-ran the simulation): start over on it.
+            self.reload();
+            self.msgs.clear();
+            self.needs_fit = true;
+            return;
+        }
         if self.wave.file_changed() {
             match self.wave.refresh() {
                 Ok(()) => {
@@ -765,7 +913,10 @@ impl App {
                     format,
                     height,
                 } => {
-                    let m = self.matching(&pat);
+                    let m = match self.slice_row(&pat)? {
+                        Some(i) => vec![i],
+                        None => self.matching(&pat),
+                    };
                     if m.is_empty() {
                         return Err(format!("no signal matches '{pat}'"));
                     }
@@ -856,6 +1007,17 @@ impl App {
                         ));
                     }
                     let idx = m[0];
+                    let edge = match value.as_str() {
+                        "rising" => Some(Some(true)),
+                        "falling" => Some(Some(false)),
+                        "change" => Some(None),
+                        _ => None,
+                    };
+                    if let Some(edge) = edge {
+                        self.selected = Some(idx);
+                        self.step_change(!backward, edge);
+                        return Ok(());
+                    }
                     let width = self.wave.signals[idx].width as usize;
                     if width == 0 {
                         return Err("search: not for real-valued signals".into());
@@ -1128,6 +1290,11 @@ impl App {
                         ticks.map_or(" to the end".into(), |_| format!(" {t}"))
                     ));
                 }
+                Cmd::Restart => self.restart()?,
+                Cmd::Screenshot(f) => {
+                    self.shot_file = Some(f);
+                    self.shot_sent = false;
+                }
                 Cmd::Now => match &self.ctl {
                     Some(c) => {
                         let t = c.state.time();
@@ -1367,6 +1534,15 @@ impl App {
         }
         if redo_z || redo_y {
             self.redo_edit();
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            self.focus_console = Some("search ".into());
+        }
+        // Ctrl+R: run the simulation again (only for one this window started)
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R))
+            && self.launch.is_some()
+        {
+            self.queue.push_back("restart".into());
         }
         let (stab, tab) = ui.input_mut(|i| {
             let stab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
@@ -2005,6 +2181,27 @@ impl App {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) {
+        if self.shot_file.is_some() {
+            if !self.shot_sent {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                self.shot_sent = true;
+            }
+            let img = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let (Some(img), Some(f)) = (img, self.shot_file.take()) {
+                let [w, h] = img.size;
+                let rgba: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
+                match std::fs::write(&f, png::encode(w, h, &rgba)) {
+                    Ok(()) => self.log.push(format!("saved {f} ({w}x{h})")),
+                    Err(e) => self.log.push(format!("error: {f}: {e}")),
+                }
+            }
+        }
         if let Some(f) = self.pending_scale.take() {
             ui.ctx().set_zoom_factor(f);
         }
@@ -2047,6 +2244,7 @@ impl App {
                     sev: r.sev,
                     scope: r.scope,
                     text: r.text,
+                    loc: r.loc,
                 },
             );
         }
@@ -2182,6 +2380,23 @@ impl App {
                     self.queue.push_back("wave clear".into());
                     self.queue.push_back("do wave.do".into());
                 }
+                if self.launch.is_some()
+                    && ui
+                        .button("Restart")
+                        .on_hover_text(
+                            "run the simulation again; the window keeps its rows (Ctrl+R)",
+                        )
+                        .clicked()
+                {
+                    self.queue.push_back("restart".into());
+                }
+                if ui
+                    .button("PNG")
+                    .on_hover_text("save the window as xezim-wave.png in the current folder")
+                    .clicked()
+                {
+                    self.queue.push_back("wave screenshot".into());
+                }
                 ui.label(format!(
                     "{}  [{} .. {}]",
                     self.path,
@@ -2209,12 +2424,27 @@ impl App {
                     .show_separator_line(false)
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
+                        let input_id = egui::Id::new("console-input");
+                        let want_focus = self.focus_console.take();
+                        if let Some(t) = &want_focus {
+                            self.input = t.clone();
+                        }
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.input)
+                                .id(input_id)
                                 .desired_width(f32::INFINITY)
                                 .hint_text("xezim> type help")
                                 .font(egui::TextStyle::Monospace),
                         );
+                        if want_focus.is_some() {
+                            r.request_focus();
+                            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                                let n = egui::text::CCursor::new(self.input.chars().count());
+                                st.cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::one(n)));
+                                st.store(ui.ctx(), input_id);
+                            }
+                        }
                         if r.has_focus() {
                             // Tab completes a command or a signal path. The field must claim Tab, or
                             // egui uses it to move focus.
@@ -2301,6 +2531,7 @@ impl App {
         });
         if self.show_msgs {
             let mut jump = None;
+            let mut open_src = None;
             egui::Panel::bottom("messages")
                 .resizable(true)
                 .default_size(140.0)
@@ -2331,7 +2562,14 @@ impl App {
                                     m.text
                                 );
                                 let label = egui::RichText::new(text).monospace().size(12.0).color(sev_color(m.sev));
-                                if ui.selectable_label(false, label).clicked() {
+                                let mut resp = ui.selectable_label(false, label);
+                                if !m.loc.is_empty() {
+                                    resp = resp.on_hover_text(format!("double-click: open {}", m.loc));
+                                    if resp.double_clicked() {
+                                        open_src = Some(m.loc.clone());
+                                    }
+                                }
+                                if resp.clicked() {
                                     jump = Some(m.t);
                                 }
                             }
@@ -2341,6 +2579,9 @@ impl App {
                 if self.move_active(t) {
                     self.reveal(t);
                 }
+            }
+            if let Some(l) = open_src {
+                self.open_source(&l);
             }
         }
         egui::Panel::left("scopes")
@@ -3201,6 +3442,14 @@ impl App {
                             ui.close();
                         }
                         ui.checkbox(&mut self.view.counts, "transition counts");
+                        if ui.button("Copy name").clicked() {
+                            ui.ctx().copy_text(self.copy_names(&targets));
+                            ui.close();
+                        }
+                        if ui.button("Copy value at cursor").clicked() {
+                            ui.ctx().copy_text(self.copy_values(&targets));
+                            ui.close();
+                        }
                         if ui.button("Insert divider above").clicked() {
                             self.view.rows.insert(row, Row::Div(String::new()));
                             self.clear_selection();
@@ -3523,6 +3772,50 @@ impl App {
                     );
                 }
             }
+            // The value under the pointer, with no cursor needed.
+            let busy = self.drag_cursor.is_some()
+                || self.range_start.is_some()
+                || self.drag_row.is_some()
+                || self.drag_block.is_some()
+                || self.resizing_names;
+            if let Some(m) = resp.hover_pos().filter(|m| m.x > wave_rect.left() && !busy) {
+                if let Some(Line::Row(i)) = line_at(m.y) {
+                    if let Row::Sig(s) = self.view.rows[i] {
+                        let t = (self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px).max(0.0)
+                            as u64;
+                        let name = self
+                            .view
+                            .alias
+                            .get(&s)
+                            .unwrap_or(&self.wave.signals[s].name);
+                        let text = format!(
+                            "{name} = {}   @ {}",
+                            self.value_text_at(s, t).unwrap_or_else(|| "-".into()),
+                            self.wave.time_label(t)
+                        );
+                        let g =
+                            painter.layout_no_wrap(text, FontId::monospace(12.0), Color32::WHITE);
+                        let size = g.size() + Vec2::splat(8.0);
+                        let x = (m.x + 14.0)
+                            .min(area.right() - size.x)
+                            .max(wave_rect.left());
+                        let y = (m.y + 16.0).min(area.bottom() - size.y).max(area.top());
+                        let r = Rect::from_min_size(Pos2::new(x, y), size);
+                        painter.rect_filled(
+                            r,
+                            3.0,
+                            Color32::from_rgba_unmultiplied(20, 20, 24, 235),
+                        );
+                        painter.rect_stroke(
+                            r,
+                            3.0,
+                            Stroke::new(1.0, Color32::from_gray(90)),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.galley(r.min + Vec2::splat(4.0), g, Color32::WHITE);
+                    }
+                }
+            }
         });
     }
 }
@@ -3629,6 +3922,14 @@ fn unit_exp(u: &str) -> Result<i8, String> {
 }
 
 fn locate_xezim() -> std::path::PathBuf {
+    #[cfg(test)]
+    return testutil::xezim(); // the tests run under target/.../deps, not beside xezim
+    #[cfg(not(test))]
+    locate_xezim_beside()
+}
+
+#[cfg(not(test))]
+fn locate_xezim_beside() -> std::path::PathBuf {
     let sibling = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("xezim")));
@@ -3636,6 +3937,123 @@ fn locate_xezim() -> std::path::PathBuf {
         Some(p) if p.exists() => p,
         _ => "xezim".into(),
     }
+}
+
+/// The command that opens `file` at `line`: the editor's own `{file}` / `{line}` where it
+/// has them (`code -g {file}:{line}`), else `+line file` (vim, nano, gedit), and the
+/// desktop's opener when no editor is set.
+fn editor_command(editor: &str, file: &str, line: &str) -> Vec<String> {
+    let mut w: Vec<String> = editor.split_whitespace().map(String::from).collect();
+    if w.is_empty() {
+        return vec!["xdg-open".into(), file.into()];
+    }
+    if w.iter()
+        .any(|a| a.contains("{file}") || a.contains("{line}"))
+    {
+        return w
+            .into_iter()
+            .map(|a| a.replace("{file}", file).replace("{line}", line))
+            .collect();
+    }
+    w.extend([format!("+{line}"), file.into()]);
+    w
+}
+
+/// How the simulation behind this window was started, to start it again (`restart`).
+struct Launch {
+    args: Vec<String>, // the design and xezim's own arguments
+    interactive: bool, // with run control (-i)
+}
+
+struct Spawned {
+    child: std::process::Child,
+    ctl: Option<ctl::Ctl>,
+    msg_rx: std::sync::mpsc::Receiver<msgs::Raw>,
+    log_rx: std::sync::mpsc::Receiver<String>,
+    path: String, // the dump it writes
+}
+
+/// Start xezim on the design, writing a fresh dump, and wait until the dump is readable.
+fn spawn_sim(l: &Launch) -> Result<Spawned, String> {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // A new name per start, so a restart never reads the old run's file.
+    let tag = format!(
+        "{}-{}",
+        std::process::id(),
+        RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let out = std::env::temp_dir().join(format!("xezim-wave-{tag}.fst"));
+    let sock = std::env::temp_dir().join(format!("xezim-wave-{tag}.sock"));
+    let mut cmd = std::process::Command::new(locate_xezim());
+    // Short flush interval so the dump grows while the simulation runs.
+    cmd.env("XEZIM_FST_FLUSH_SECS", "0.25")
+        .arg("--fst")
+        .arg(&out);
+    if l.interactive {
+        cmd.arg("--control").arg(&sock);
+    }
+    let mut child = cmd
+        .args(&l.args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run xezim: {e}"))?;
+    // Pass the simulation's output on as before, and read it for messages.
+    let (tx, msg_rx) = std::sync::mpsc::channel::<msgs::Raw>();
+    let (ltx, log_rx) = std::sync::mpsc::channel::<String>();
+    if let Some(o) = child.stdout.take() {
+        forward_log(o, false, tx.clone(), ltx.clone());
+    }
+    if let Some(e) = child.stderr.take() {
+        forward_log(e, true, tx, ltx);
+    }
+    let fail = |child: &mut std::process::Child, e: String| {
+        let _ = child.kill(); // do not leave the simulation behind
+        let _ = child.wait();
+        e
+    };
+    let mut ctl = None;
+    if l.interactive {
+        // the simulation waits for us before time 0
+        let t = std::time::Instant::now();
+        ctl = loop {
+            match ctl::Ctl::connect(&sock.to_string_lossy()) {
+                Ok(c) => break Some(c),
+                Err(e) => {
+                    if let Ok(Some(st)) = child.try_wait() {
+                        return Err(format!(
+                            "xezim exited with {st} before accepting the control connection"
+                        ));
+                    }
+                    if t.elapsed().as_secs() > 120 {
+                        return Err(fail(
+                            &mut child,
+                            format!("cannot connect to the simulation: {e}"),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        };
+    }
+    // The header lands as soon as the dump opens; wait for a readable file.
+    let t = std::time::Instant::now();
+    while Wave::open(&out.to_string_lossy()).is_err() {
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("xezim exited with {st} before writing a dump"));
+        }
+        if t.elapsed().as_secs() > 60 {
+            return Err(fail(&mut child, "timed out waiting for the dump".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Ok(Spawned {
+        child,
+        ctl,
+        msg_rx,
+        log_rx,
+        path: out.to_string_lossy().into_owned(),
+    })
 }
 
 fn main() -> Result<(), String> {
@@ -3664,78 +4082,28 @@ fn main() -> Result<(), String> {
     let Some(first) = args.first() else {
         return Err("usage: xezim-wave [--script f.do] dump.fst | xezim-wave [-i] [--script f.do] design.sv [xezim args...]".into());
     };
-    let mut child = None;
-    let mut ctl = None;
-    let mut msg_rx = None;
-    let mut log_rx = None;
-    let path = if first.ends_with(".fst") {
-        first.clone()
-    } else {
-        let out = std::env::temp_dir().join(format!("xezim-wave-{}.fst", std::process::id()));
-        // Short flush interval so the dump grows while the simulation runs.
-        let sock = std::env::temp_dir().join(format!("xezim-wave-{}.sock", std::process::id()));
-        let mut cmd = std::process::Command::new(locate_xezim());
-        cmd.env("XEZIM_FST_FLUSH_SECS", "0.25")
-            .arg("--fst")
-            .arg(&out);
-        if interactive {
-            cmd.arg("--control").arg(&sock);
+    let launch = (!first.ends_with(".fst")).then(|| Launch {
+        args: args.clone(),
+        interactive,
+    });
+    let (path, child, ctl, msg_rx, log_rx) = match &launch {
+        None => (first.clone(), None, None, None, None),
+        Some(l) => {
+            let s = spawn_sim(l)?;
+            (s.path, Some(s.child), s.ctl, Some(s.msg_rx), Some(s.log_rx))
         }
-        let mut ch = cmd
-            .args(&args)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run xezim: {e}"))?;
-        // Pass the simulation's output on as before, and read it for messages.
-        let (tx, rx) = std::sync::mpsc::channel::<msgs::Raw>();
-        let (ltx, lrx) = std::sync::mpsc::channel::<String>();
-        msg_rx = Some(rx);
-        log_rx = Some(lrx);
-        if let Some(o) = ch.stdout.take() {
-            forward_log(o, false, tx.clone(), ltx.clone());
-        }
-        if let Some(e) = ch.stderr.take() {
-            forward_log(e, true, tx, ltx);
-        }
-        child = Some(ch);
-        if interactive {
-            // the simulation waits for us before time 0
-            let t = std::time::Instant::now();
-            ctl = loop {
-                match ctl::Ctl::connect(&sock.to_string_lossy()) {
-                    Ok(c) => break Some(c),
-                    Err(e) => {
-                        if let Ok(Some(st)) = child.as_mut().unwrap().try_wait() {
-                            return Err(format!(
-                                "xezim exited with {st} before accepting the control connection"
-                            ));
-                        }
-                        if t.elapsed().as_secs() > 120 {
-                            return Err(format!("cannot connect to the simulation: {e}"));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                }
-            };
-        }
-        // The header lands as soon as the dump opens; wait for a readable file.
-        let t = std::time::Instant::now();
-        while Wave::open(&out.to_string_lossy()).is_err() {
-            if let Ok(Some(st)) = child.as_mut().unwrap().try_wait() {
-                return Err(format!("xezim exited with {st} before writing a dump"));
-            }
-            if t.elapsed().as_secs() > 60 {
-                return Err("timed out waiting for the dump".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        out.to_string_lossy().into_owned()
     };
     let mut app = App::new(path, child)?;
     app.startup_do = startup_do;
+    app.launch = launch;
     if !fresh {
         app.restore_layout();
+        // No saved layout and no --script: a wave.do in the working directory is the layout.
+        let saved = app.layout.as_ref().is_some_and(|p| p.exists());
+        let local = std::path::Path::new("wave.do");
+        if app.startup_do.is_none() && !saved && local.exists() {
+            app.startup_do = Some(local.display().to_string());
+        }
     }
     app.load_history();
     app.ctl = ctl;
@@ -4192,6 +4560,7 @@ mod ui_tests {
             sev,
             scope: "s".into(),
             text: format!("m{t}"),
+            loc: String::new(),
         };
         tx.send(raw(60, false, msgs::Sev::Error)).unwrap();
         tx.send(raw(20, true, msgs::Sev::Warning)).unwrap(); // out of order: kept sorted
@@ -5213,6 +5582,7 @@ mod ui_tests {
                 sev: msgs::Sev::Error,
                 scope: "s".into(),
                 text: format!("m{t}"),
+                loc: String::new(),
             })
             .unwrap();
         }
@@ -5258,6 +5628,7 @@ mod ui_tests {
                 sev: msgs::Sev::Error,
                 scope: "s".into(),
                 text: format!("m{t}"),
+                loc: String::new(),
             })
             .unwrap();
         }
@@ -5433,5 +5804,239 @@ mod ui_tests {
         // "80ns" appears in the name column, as a ruler tick, and (if Cursor 2 is on screen)
         // as its box in the table. With the view unclamped (90..400) the box is missing: 2.
         assert_eq!(text.matches("80ns").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn a_bit_slice_is_a_row_of_its_own() {
+        let (ctx, mut app) = cursors_app();
+        for l in [
+            "wave clear",
+            "add wave /t/cnt[2:1]",
+            "add wave /t/cnt[2:1]",
+            "add wave -color red /t/cnt[0]",
+        ] {
+            app.exec(l);
+        }
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        assert_eq!(app.view.rows.len(), 2, "the same slice twice is one row");
+        let sl = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.path == "virtual.cnt[2:1]")
+            .unwrap();
+        assert_eq!(app.wave.signals[sl].width, 2);
+        // cnt reaches 4 (100) at 35ns: bits 2:1 are 10
+        let ch = app.wave.changes(sl).unwrap().clone();
+        assert!(ch.iter().any(|c| c.0 == 35 && c.1 == b"10"), "{ch:?}");
+        assert!(
+            app.view.color.contains_key(
+                &app.wave
+                    .signals
+                    .iter()
+                    .position(|s| s.path == "virtual.cnt[0]")
+                    .unwrap()
+            )
+        );
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let n = app.log.len();
+        app.exec("add wave /t/cnt[9]");
+        app.exec("add wave /t/cnt[1:2]");
+        assert_eq!(app.log.len(), n + 2);
+        assert!(
+            app.log[n..].iter().all(|l| l.starts_with("error")),
+            "{:?}",
+            &app.log[n..]
+        );
+    }
+
+    #[test]
+    fn search_can_look_for_an_edge() {
+        let mut app = with_dump();
+        app.exec("search /t/clk rising");
+        let c = app.cursor.expect("the cursor moved");
+        let ch = app.wave.changes(app.selected.unwrap()).unwrap().clone();
+        assert!(
+            ch.iter().any(|x| x.0 == c && x.1 == b"1"),
+            "a rising edge at {c}: {ch:?}"
+        );
+        app.exec("search /t/clk falling");
+        let f = app.cursor.unwrap();
+        assert!(f > c && ch.iter().any(|x| x.0 == f && x.1 == b"0"), "{f}");
+        app.exec("search -prev /t/clk change");
+        assert!(app.cursor.unwrap() < f);
+    }
+
+    #[test]
+    fn the_value_under_the_pointer_is_shown() {
+        let (ctx, mut app) = cursors_app();
+        for l in ["wave clear", "add wave /t/cnt"] {
+            app.exec(l);
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let over = Pos2::new(app.wave_left + 200.0, 62.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(over)]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(text.contains("cnt = ") && text.contains("   @ "), "{text}");
+        let names = Pos2::new(app.wave_left - 40.0, 62.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(names)]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            !text.contains("   @ "),
+            "no readout over the name column: {text}"
+        );
+    }
+
+    #[test]
+    fn copied_text_has_the_path_and_the_value_at_the_cursor() {
+        let (_ctx, mut app) = cursors_app();
+        app.exec("wave clear");
+        app.exec("add wave /t/cnt");
+        app.exec("wave cursor 35ns");
+        let i = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.path == "t.cnt")
+            .unwrap();
+        assert_eq!(app.copy_names(&[i]), "/t/cnt");
+        let want = format!("cnt = {}", app.value_text_at(i, 35).unwrap());
+        assert_eq!(app.copy_values(&[i]), want);
+        assert_ne!(app.value_text_at(i, 35), app.value_text_at(i, 5));
+    }
+
+    #[test]
+    fn ctrl_f_focuses_the_console_with_a_search() {
+        let (ctx, mut app) = cursors_app();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, key_event(Key::F, Modifiers::COMMAND));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.input, "search ");
+        assert!(ctx.text_edit_focused());
+    }
+
+    #[test]
+    fn a_screenshot_is_written_as_a_png() {
+        let (ctx, mut app) = cursors_app();
+        let f = std::path::Path::new(&crate::testutil::dump()).with_file_name("shot.png");
+        let _ = std::fs::remove_file(&f);
+        app.exec(&format!("wave screenshot {}", f.display()));
+        assert!(app.shot_file.is_some());
+        let image = std::sync::Arc::new(egui::ColorImage::filled([4, 3], Color32::RED));
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::Screenshot {
+                viewport_id: egui::ViewportId::ROOT,
+                user_data: Default::default(),
+                image,
+            }],
+        );
+        let b = std::fs::read(&f).expect("the png was written");
+        assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(app.shot_file.is_none());
+        assert!(
+            app.log.iter().any(|l| l.starts_with("saved ")),
+            "{:?}",
+            app.log
+        );
+    }
+
+    #[test]
+    fn the_editor_command_gets_the_file_and_line() {
+        assert_eq!(editor_command("", "a.sv", "7"), ["xdg-open", "a.sv"]);
+        assert_eq!(editor_command("vim", "a.sv", "7"), ["vim", "+7", "a.sv"]);
+        assert_eq!(
+            editor_command("code -g {file}:{line}", "a.sv", "7"),
+            ["code", "-g", "a.sv:7"]
+        );
+    }
+
+    /// Ctrl+R and the `restart` command start the simulation again and keep the rows.
+    #[test]
+    fn restart_runs_the_simulation_again_and_keeps_the_window() {
+        let l = Launch {
+            args: vec![crate::testutil::long_design()],
+            interactive: false,
+        };
+        let s = spawn_sim(&l).unwrap();
+        let first = s.path.clone();
+        let mut app = App::new(s.path, Some(s.child)).unwrap();
+        app.launch = Some(l);
+        app.exec("wave clear");
+        app.exec("add wave -color red /t/cnt");
+        app.exec("restart");
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        assert!(app.log.iter().any(|l| l == "restarted"));
+        assert_ne!(app.path, first);
+        assert!(
+            !std::path::Path::new(&first).exists(),
+            "the old dump is removed"
+        );
+        assert!(app.running(), "a new simulation is running");
+        assert_eq!(app.view.rows.len(), 1);
+        let i = app.selected.or(app.view.sigs().first().copied()).unwrap();
+        assert!(app.view.color.contains_key(&i), "the colour survived");
+        // Ctrl+R in the window queues it
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, key_event(Key::R, Modifiers::COMMAND));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(
+            app.log.iter().filter(|l| *l == "restarted").count(),
+            2,
+            "Ctrl+R restarted it"
+        );
+    }
+
+    #[test]
+    fn a_dump_that_is_not_ours_cannot_be_restarted() {
+        let mut app = with_dump();
+        app.exec("restart");
+        assert!(
+            app.log.last().unwrap().starts_with("error: restart"),
+            "{:?}",
+            app.log
+        );
+    }
+
+    /// A script that runs the simulation again overwrites the file: the window starts over on it.
+    #[test]
+    fn a_dump_written_over_by_a_new_run_is_reloaded() {
+        let (a, b) = (crate::testutil::dump(), crate::testutil::units_dump());
+        let (big, small) =
+            if std::fs::metadata(&a).unwrap().len() >= std::fs::metadata(&b).unwrap().len() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+        let copy = std::path::Path::new(&big).with_file_name("overwritten.fst");
+        std::fs::copy(&big, &copy).unwrap();
+        let mut app = App::new(copy.to_string_lossy().into_owned(), None).unwrap();
+        let old_end = app.wave.end;
+        std::fs::copy(&small, &copy).unwrap();
+        assert!(app.wave.file_shrunk());
+        app.poll();
+        assert!(!app.wave.file_shrunk());
+        assert_eq!(app.wave.end, Wave::open(&small).unwrap().end);
+        let _ = old_end;
     }
 }

@@ -238,6 +238,13 @@ impl Wave {
         std::fs::metadata(&self.path).map_or(false, |m| m.len() != self.file_len)
     }
 
+    /// True when the file is smaller than when it was read: a new run wrote over it.
+    /// (shortcut: a new file that is already as long is not noticed; compare the header's
+    /// date too if that ever happens.)
+    pub fn file_shrunk(&self) -> bool {
+        std::fs::metadata(&self.path).is_ok_and(|m| m.len() < self.file_len)
+    }
+
     /// Live update: pick up new end time and the new changes of every loaded
     /// signal, re-reading only from each signal's last known time. The
     /// hierarchy is fixed once the dump starts, so it is not re-read.
