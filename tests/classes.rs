@@ -358,6 +358,8 @@ mod compiled_method_tiering;
 mod compiled_method_writeback_actual_once;
 #[path = "classes/constraint_algebra_inherit.rs"]
 mod constraint_algebra_inherit;
+#[path = "classes/constraint_unique_slice_row.rs"]
+mod constraint_unique_slice_row;
 #[path = "classes/constraint_array_sum.rs"]
 mod constraint_array_sum;
 #[path = "classes/constraint_arrays_ordering.rs"]
