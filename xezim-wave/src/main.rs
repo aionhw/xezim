@@ -344,6 +344,7 @@ impl App {
         self.last_search = None;
         self.pending_reveal = None;
         (self.follow, self.touched, self.needs_fit) = (false, false, true);
+        self.virts.clear(); // the old design's; its layout brings back the new one's
         self.reload();
         self.restore_layout(); // this design's own window, if it has one
         push_recent(&mut self.recent, path);
@@ -415,8 +416,10 @@ impl App {
             Some(Row::Div(l)) => l.clone(),
             None => return,
         };
+        let target = self.view.rows[row].clone();
         self.rename = Some(RenameEdit {
             row,
+            target,
             text,
             fresh: true,
         });
@@ -2152,6 +2155,9 @@ impl App {
 
     /// Start from the layout remembered for this design, if there is one.
     fn restore_layout(&mut self) {
+        if !self.persist {
+            return; // a test window leaves the user's saved layouts alone
+        }
         self.layout = self.layout_path();
         self.queue_layout();
     }
@@ -4277,8 +4283,8 @@ impl App {
                 let k = lines
                     .iter()
                     .position(|l| matches!(l, Line::Row(i) if *i == e.row));
-                let mut keep = k.is_some();
-                if let Some(k) = k {
+                let mut keep = k.is_some() && self.view.rows.get(e.row) == Some(&e.target);
+                if let (Some(k), true) = (k, keep) {
                     let (y, h) = (wave_rect.top() + tops[k], heights[k]);
                     let rect = Rect::from_min_max(
                         Pos2::new(area.left() + 4.0, y + 2.0),
@@ -4408,12 +4414,16 @@ impl App {
                             (self.wave.signals[s].width > 1, self.bits_at(s, t))
                         {
                             use model::format_value as fv;
-                            text += &format!(
-                                "\nhex {}   bin {}   dec {}",
-                                fv(b, Radix::Hex),
-                                fv(b, Radix::Bin),
-                                fv(b, Radix::Dec)
-                            );
+                            // bin and dec only while they fit: a 256-bit bus in binary is wider
+                            // than the window
+                            let w = self.wave.signals[s].width;
+                            text += &format!("\nhex {}", fv(b, Radix::Hex));
+                            if w <= 32 {
+                                text += &format!("   bin {}", fv(b, Radix::Bin));
+                            }
+                            if w <= 64 {
+                                text += &format!("   dec {}", fv(b, Radix::Dec));
+                            }
                         }
                         let g =
                             painter.layout_no_wrap(text, FontId::monospace(12.0), Color32::WHITE);
@@ -4654,6 +4664,7 @@ fn window_title(name: &str, live: bool, end: &str) -> String {
 /// What a double-click or F2 on a name is editing.
 struct RenameEdit {
     row: usize,
+    target: Row, // what was there when the box opened: a change under it cancels the edit
     text: String,
     fresh: bool,
 }
@@ -4822,6 +4833,7 @@ fn main() -> Result<(), String> {
         }
     };
     let mut app = App::new(path, child)?;
+    app.persist = true;
     app.startup_do = startup_do;
     app.launch = launch;
     if !fresh {
@@ -4829,7 +4841,6 @@ fn main() -> Result<(), String> {
         // No saved layout and no --script: a wave.do in the working directory is the layout.
         app.load_local_do(std::path::Path::new("wave.do"));
     }
-    app.persist = true;
     app.load_history();
     app.load_recent();
     if let Some(t) = App::config_dir().and_then(|d| std::fs::read_to_string(d.join("sizes")).ok()) {
@@ -7437,5 +7448,99 @@ mod ui_tests {
         app.exec("wave clear");
         app.exec("add wave -r -group mine /tb/u1");
         assert!(app.view.group.values().all(|g| g == "mine"));
+    }
+
+    #[test]
+    fn the_hover_box_leaves_out_radixes_that_do_not_fit() {
+        let mut app = App::new(crate::testutil::wide_dump(), None).unwrap();
+        for l in ["wave clear", "add wave /t/w", "add wave /t/n"] {
+            app.exec(l);
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let over = |app: &App, row: f32| Pos2::new(app.wave_left + 200.0, 62.0 + row);
+        let p = over(&app, 0.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(p)]);
+        let wide = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            wide.contains("hex ") && !wide.contains("bin ") && !wide.contains("dec "),
+            "{wide}"
+        );
+        let p = over(&app, 24.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(p)]);
+        let narrow = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            narrow.contains("bin ") && narrow.contains("dec "),
+            "{narrow}"
+        );
+    }
+
+    #[test]
+    fn opening_another_design_drops_the_old_virtual_signals() {
+        let mut app = with_dump();
+        app.exec("wave virtual big {/t/cnt > 3}");
+        assert_eq!(app.virts.len(), 1);
+        app.exec(&format!("open {{{}}}", crate::testutil::units_dump()));
+        assert!(app.virts.is_empty());
+        assert!(!app.export_do(false).contains("defvirtual"));
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+    }
+
+    #[test]
+    fn a_window_that_is_not_persisting_never_picks_a_layout_path() {
+        let mut app = with_dump();
+        app.restore_layout();
+        assert!(app.layout.is_none());
+        app.exec(&format!("open {{{}}}", crate::testutil::units_dump()));
+        assert!(app.layout.is_none());
+    }
+
+    #[test]
+    fn a_remembered_size_is_the_size_you_get_back() {
+        let mut app = with_dump(); // fresh: a panel that already has a size ignores the default
+        let ctx = egui::Context::default();
+        app.sizes.console = 200.0;
+        app.sizes.scopes = 300.0;
+        for _ in 0..40 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            (app.sizes.console - 200.0).abs() < 1.0,
+            "console {}",
+            app.sizes.console
+        );
+        assert!(
+            (app.sizes.scopes - 300.0).abs() < 1.0,
+            "scopes {}",
+            app.sizes.scopes
+        );
+    }
+
+    #[test]
+    fn a_rename_box_closes_when_its_row_moves() {
+        let (ctx, mut app) = two_signal_app();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.select_row(1);
+        frame(&ctx, &mut app, key_event(Key::F2, Modifiers::NONE));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.rename.is_some());
+        app.view.rows.remove(0); // row 1 is now a different row (or gone)
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            app.rename.is_none(),
+            "it must not rename whatever is there now"
+        );
     }
 }

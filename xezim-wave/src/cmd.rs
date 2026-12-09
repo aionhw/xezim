@@ -491,10 +491,17 @@ a bare name matches that signal in any scope.";
 /// Case-insensitive wildcard match for a filter box: `*` is any text, `?` one character.
 /// With no wildcard the pattern is a substring test.
 pub fn wild(pat: &str, text: &str) -> bool {
-    let (p, t) = (pat.to_lowercase(), text.to_lowercase());
-    if !p.contains(['*', '?']) {
-        return t.contains(&p);
+    if !pat.contains(['*', '?']) {
+        // No allocation: a filter box runs this over every line of a long log, every frame.
+        // (shortcut: only ASCII letters fold case; accented capitals do not.)
+        let p = pat.as_bytes();
+        return p.is_empty()
+            || text
+                .as_bytes()
+                .windows(p.len())
+                .any(|w| w.eq_ignore_ascii_case(p));
     }
+    let (p, t) = (pat.to_lowercase(), text.to_lowercase());
     fn go(p: &[char], t: &[char]) -> bool {
         match p.split_first() {
             None => t.is_empty(),

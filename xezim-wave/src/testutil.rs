@@ -105,6 +105,16 @@ pub fn dump() -> String {
     D.get_or_init(|| make("counter", COUNTER)).clone()
 }
 
+/// A 128-bit and a 4-bit signal, for the hover box.
+const WIDE: &str = "module t; reg [127:0] w = 0; reg [3:0] n = 0; initial begin #5 w = 128'hdeadbeef; \
+    n = 4'h9; #5 $finish; end endmodule\n";
+
+/// The wide-bus dump, made once per test run.
+pub fn wide_dump() -> String {
+    static D: OnceLock<String> = OnceLock::new();
+    D.get_or_init(|| make("wide", WIDE)).clone()
+}
+
 /// The unknown-value dump, made once per test run.
 pub fn unknown_dump() -> String {
     static D: OnceLock<String> = OnceLock::new();
