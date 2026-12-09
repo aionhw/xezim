@@ -235,11 +235,37 @@ impl View {
         crate::model::format_value(bits, r)
     }
 
-    /// Equal apart from what is only on screen (which groups are folded).
+    /// Equal apart from what is only on screen (which groups are folded). No copy is
+    /// made: this runs every frame. Both sides are destructured, so a new field that is
+    /// not compared here is a compile error rather than a missed undo step.
     pub fn same_edit(&self, o: &View) -> bool {
-        let mut a = self.clone();
-        a.collapsed = o.collapsed.clone();
-        a == *o
+        let View {
+            rows,
+            radix,
+            color,
+            alias,
+            group,
+            collapsed: _,
+            defs,
+            name_mode,
+            event,
+            range,
+            counts,
+            analog,
+            height,
+        } = self;
+        *rows == o.rows
+            && *radix == o.radix
+            && *color == o.color
+            && *alias == o.alias
+            && *group == o.group
+            && *defs == o.defs
+            && *name_mode == o.name_mode
+            && *event == o.event
+            && *range == o.range
+            && *counts == o.counts
+            && *analog == o.analog
+            && *height == o.height
     }
 
     pub fn height_of(&self, idx: usize) -> u32 {
@@ -499,6 +525,45 @@ mod tests {
         assert_eq!(NameMode::parse("3"), Some(NameMode::Levels(3)));
         assert_eq!(NameMode::parse("0"), None);
         assert_eq!(NameMode::parse("full"), Some(NameMode::Full));
+    }
+
+    /// Every part of the window except which groups are folded counts as an edit.
+    #[test]
+    fn every_setting_but_folding_is_an_edit() {
+        let base = view(&[0, 1]);
+        let edits: Vec<(&str, Box<dyn Fn(&mut View)>)> = vec![
+            ("rows", Box::new(|v| v.rows.push(Row::Div("d".into())))),
+            ("radix", Box::new(|v| drop(v.radix.insert(0, Radix::Bin)))),
+            ("color", Box::new(|v| drop(v.color.insert(0, [1, 2, 3])))),
+            ("alias", Box::new(|v| drop(v.alias.insert(0, "x".into())))),
+            ("group", Box::new(|v| drop(v.group.insert(0, "g".into())))),
+            (
+                "defs",
+                Box::new(|v| {
+                    v.defs.push(RadixDef {
+                        name: "n".into(),
+                        map: vec![],
+                    })
+                }),
+            ),
+            ("name_mode", Box::new(|v| v.name_mode = NameMode::Full)),
+            ("event", Box::new(|v| drop(v.event.insert(0)))),
+            ("range", Box::new(|v| drop(v.range.insert(0, (0.0, 1.0))))),
+            ("counts", Box::new(|v| v.counts = true)),
+            ("analog", Box::new(|v| drop(v.analog.insert(0)))),
+            ("height", Box::new(|v| drop(v.height.insert(0, 48)))),
+        ];
+        for (name, edit) in edits {
+            let mut v = base.clone();
+            edit(&mut v);
+            assert!(
+                !base.same_edit(&v),
+                "a change to {name} must count as an edit"
+            );
+        }
+        let mut folded = base.clone();
+        folded.collapsed.insert("g".into());
+        assert!(base.same_edit(&folded), "folding a group is not an edit");
     }
 
     #[test]

@@ -469,8 +469,6 @@ pub fn wild(pat: &str, text: &str) -> bool {
             Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
         }
     }
-    // A pattern like `cn*` should find `cnt`, not only whole-name matches, so it is
-    // checked against the start of the name; leading `*` for the middle.
     go(
         &p.chars().collect::<Vec<_>>(),
         &t.chars().collect::<Vec<_>>(),
@@ -484,17 +482,19 @@ pub struct Completion {
     pub options: Vec<String>, // all the candidates, when there is more than one
 }
 
-const COMMANDS: [&str; 20] = [
+const COMMANDS: &[&str] = &[
     "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "radix", "run",
-    "search", "set", "source", "wave", "write", "unalias", "restart", "step", "quit",
+    "search", "set", "source", "wave", "write",
 ];
-const WAVE_SUBS: [&str; 24] = [
+const WAVE_SUBS: &[&str] = &[
     "analog",
     "bookmark",
     "clear",
     "color",
     "counts",
     "cursor",
+    "defvirtual",
+    "delta",
     "divider",
     "expand",
     "format",
@@ -508,11 +508,11 @@ const WAVE_SUBS: [&str; 24] = [
     "scale",
     "snap",
     "timeunit",
+    "treevalues",
     "ungroup",
     "unvirtual",
     "virtual",
     "zoom",
-    "color",
 ];
 
 /// Complete the last word of `input`: a command, a `wave` subcommand, or a signal path
@@ -903,6 +903,53 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect()
+    }
+
+    /// Everything completion offers is a command the parser knows (it once offered
+    /// `restart`, `step` and others that do not exist).
+    #[test]
+    fn completion_offers_only_real_commands() {
+        let unknown = |line: &str| {
+            parse(line)
+                .err()
+                .is_some_and(|e| e.starts_with("unknown command"))
+        };
+        for c in COMMANDS {
+            // some commands only exist with a second word
+            let line = match *c {
+                "add" | "delete" | "write" => format!("{c} wave x"),
+                "radix" => "radix hex x".to_string(),
+                "wave" => "wave clear".to_string(),
+                c => c.to_string(),
+            };
+            assert!(
+                !unknown(&line),
+                "completion offers '{c}', which the parser does not know"
+            );
+        }
+        for sub in WAVE_SUBS {
+            assert!(
+                !unknown(&format!("wave {sub}")),
+                "completion offers 'wave {sub}', which the parser does not know"
+            );
+        }
+        assert!(
+            COMMANDS.windows(2).all(|w| w[0] < w[1]),
+            "kept sorted, without repeats"
+        );
+        assert!(WAVE_SUBS.windows(2).all(|w| w[0] < w[1]));
+        // and what the parser knows for `wave` is offered
+        for sub in [
+            "virtual",
+            "defvirtual",
+            "delta",
+            "treevalues",
+            "bookmark",
+            "zoom",
+            "cursor",
+        ] {
+            assert!(WAVE_SUBS.contains(&sub), "completion lacks 'wave {sub}'");
+        }
     }
 
     #[test]

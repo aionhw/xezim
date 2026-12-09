@@ -14,6 +14,7 @@ use view::{Line, PALETTE, Row, View};
 
 const ROW_H: f32 = 24.0;
 const RULER_H: f32 = 22.0;
+const MAX_MSGS: usize = 100_000; // log messages kept for the timeline and the Messages pane
 const CURSOR_COLORS: [Color32; 4] = [
     Color32::from_rgb(240, 150, 60),
     Color32::from_rgb(220, 100, 220),
@@ -43,6 +44,8 @@ struct Bookmark {
 struct Virt {
     name: String,
     expr: String,
+    sources: Vec<usize>, // the signals it is computed from
+    fp: usize,           // their change count when it was last computed
 }
 
 /// A cursor's time being typed in the table.
@@ -210,7 +213,7 @@ impl App {
                 let sel = self.selected.map(|i| old_paths[i].clone());
                 self.has_units = w.has_units();
                 self.wave = w;
-                self.recompute_virtuals(); // the new dump gets the virtual signals again, in order
+                self.recompute_virtuals(true); // the new dump gets the virtual signals again, in order
                 let find = |n: &str| self.wave.signals.iter().position(|s| s.path == n);
                 let remapped = {
                     let mut v = std::mem::take(&mut self.view);
@@ -305,7 +308,9 @@ impl App {
             match self.wave.refresh() {
                 Ok(()) => {
                     self.err.clear();
-                    self.recompute_virtuals(); // shortcut: recomputed whole; fine until a very long run
+                    // Only those whose sources grew, and each is recomputed whole (shortcut:
+                    // incremental from the last time would be the next step for very long runs).
+                    self.recompute_virtuals(false);
                 }
                 Err(e) => self.err = e, // a half-written moment: retried on the next poll
             }
@@ -1219,51 +1224,73 @@ impl App {
             .collect();
         let width = expr::width(&e, &|n| widths.get(n).copied())?;
         self.wave.ensure(&idxs)?;
-        // The sources' changes, then one result per moment any of them changes.
-        let series: Vec<Vec<(u64, Vec<u8>)>> = idxs
-            .iter()
-            .map(|&i| self.wave.changes(i).map(|c| c.clone()))
-            .collect::<Result<_, _>>()?;
-        let mut times: Vec<u64> = series.iter().flat_map(|s| s.iter().map(|c| c.0)).collect();
-        times.sort_unstable();
-        times.dedup();
-        let mut out: model::Changes = vec![];
-        for t in times {
-            let values: Vec<Vec<u8>> = series
+        // One result per moment any source changes. The sources' change lists are only
+        // borrowed (they can be millions of entries long).
+        let out = {
+            let series: Vec<&model::Changes> = idxs
                 .iter()
-                .zip(&idxs)
-                .map(
-                    |(s, &i)| match s.partition_point(|c| c.0 <= t).checked_sub(1) {
-                        Some(k) => s[k].1.clone(),
-                        None => vec![b'x'; self.wave.signals[i].width as usize],
-                    },
-                )
-                .collect();
-            let env = |n: &str| names.iter().position(|x| x == n).map(|k| values[k].clone());
-            let v = expr::eval(&e, &env)?;
-            if out.last().is_none_or(|l| l.1 != v) {
-                out.push((t, v));
+                .map(|&i| {
+                    self.wave
+                        .cached(i)
+                        .ok_or(format!("signal {i} is not loaded"))
+                })
+                .collect::<Result<_, _>>()?;
+            let mut times: Vec<u64> = series.iter().flat_map(|s| s.iter().map(|c| c.0)).collect();
+            times.sort_unstable();
+            times.dedup();
+            let mut out: model::Changes = vec![];
+            for t in times {
+                let env = |n: &str| {
+                    let k = names.iter().position(|x| x == n)?;
+                    Some(
+                        match series[k].partition_point(|c| c.0 <= t).checked_sub(1) {
+                            Some(j) => series[k][j].1.clone(),
+                            None => vec![b'x'; self.wave.signals[idxs[k]].width as usize],
+                        },
+                    )
+                };
+                let v = expr::eval(&e, &env)?;
+                if out.last().is_none_or(|l| l.1 != v) {
+                    out.push((t, v));
+                }
             }
-        }
+            out
+        };
+        let fp = self.sources_len(&idxs);
         let idx = self.wave.add_virtual(name, width as u32, out);
         match self.virts.iter_mut().find(|v| v.name == name) {
-            Some(v) => v.expr = text.to_string(),
+            Some(v) => {
+                v.expr = text.to_string();
+                (v.sources, v.fp) = (idxs, fp);
+            }
             None => self.virts.push(Virt {
                 name: name.to_string(),
                 expr: text.to_string(),
+                sources: idxs,
+                fp,
             }),
         }
         Ok(idx)
     }
 
-    /// After the dump grew or was re-read: compute every virtual signal again.
-    fn recompute_virtuals(&mut self) {
-        for (name, text) in self
+    /// How many changes the given signals have loaded, together: it grows when a source
+    /// got new data, which is when a virtual signal built from them is out of date.
+    fn sources_len(&self, idxs: &[usize]) -> usize {
+        idxs.iter()
+            .map(|&i| self.wave.cached(i).map_or(0, |c| c.len()))
+            .sum()
+    }
+
+    /// After the dump grew (`force` false: only the virtual signals whose sources got
+    /// new changes) or was re-read (`force` true: all of them, their signal numbers changed).
+    fn recompute_virtuals(&mut self, force: bool) {
+        let todo: Vec<(String, String)> = self
             .virts
             .iter()
+            .filter(|v| force || self.sources_len(&v.sources) != v.fp)
             .map(|v| (v.name.clone(), v.expr.clone()))
-            .collect::<Vec<_>>()
-        {
+            .collect();
+        for (name, text) in todo {
             if let Err(e) = self.build_virtual(&name, &text) {
                 self.log.push(format!("error: virtual signal {name}: {e}"));
             }
@@ -1963,6 +1990,10 @@ impl App {
                 .round() as u64,
                 _ => r.t,
             };
+            if self.msgs.len() >= MAX_MSGS {
+                // Keep the newest: drop the oldest tenth in one go (not one per message).
+                self.msgs.drain(..MAX_MSGS / 10);
+            }
             let k = self.msgs.partition_point(|m| m.t <= t);
             self.msgs.insert(
                 k,
@@ -2233,18 +2264,27 @@ impl App {
                         }
                         ui.weak("click a message to put the cursor there · m / Shift+M: next / previous");
                     });
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        for i in self.visible_msgs() {
-                            let m = &self.msgs[i];
-                            let text = format!("{}  {}  {}  {}", self.wave.time_label(m.t), m.sev.word(), m.scope, m.text);
-                            if ui
-                                .selectable_label(false, egui::RichText::new(text).monospace().size(12.0).color(sev_color(m.sev)))
-                                .clicked()
-                            {
-                                jump = Some(m.t);
+                    // Only the rows on screen are laid out: a regression can print
+                    // hundreds of thousands of messages.
+                    let shown = self.visible_msgs();
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 16.0, shown.len(), |ui, rows| {
+                            for &i in &shown[rows] {
+                                let m = &self.msgs[i];
+                                let text = format!(
+                                    "{}  {}  {}  {}",
+                                    self.wave.time_label(m.t),
+                                    m.sev.word(),
+                                    m.scope,
+                                    m.text
+                                );
+                                let label = egui::RichText::new(text).monospace().size(12.0).color(sev_color(m.sev));
+                                if ui.selectable_label(false, label).clicked() {
+                                    jump = Some(m.t);
+                                }
                             }
-                        }
-                    });
+                        });
                 });
             if let Some(t) = jump {
                 if self.move_active(t) {
@@ -3265,7 +3305,12 @@ impl App {
                                 Color32::from_rgba_unmultiplied(80, 120, 200, 70),
                             );
                         }
-                        match self.view.rows[i].clone() {
+                        // The right-click menu may have removed rows since `lines` was built
+                        // this frame; a stale index is skipped and redrawn next frame.
+                        let Some(row) = self.view.rows.get(i).cloned() else {
+                            continue;
+                        };
+                        match row {
                             Row::Div(label) => {
                                 let cy = y + ROW_H / 2.0;
                                 painter.line_segment(
@@ -5011,5 +5056,213 @@ mod ui_tests {
             frame(&ctx, &mut app, vec![]);
         }
         assert!(!shape_text(&frame_out(&ctx, &mut app)).contains("Design unit"));
+    }
+
+    /// Right-click the name in the names column whose text starts with `name`, then click
+    /// the menu item `item`. Panics when either is not on screen.
+    fn menu_click(ctx: &egui::Context, app: &mut App, name: &str, item: &str) {
+        for _ in 0..30 {
+            frame(ctx, app, vec![]); // let the panels settle
+        }
+        let out = frame_out(ctx, app);
+        let left = app.wave_left;
+        let y = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t)
+                    if t.galley.text().starts_with(name) && t.pos.x > 260.0 && t.pos.x < left =>
+                {
+                    Some(t.pos.y + 6.0)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no name starting with '{name}' on screen: {}",
+                    shape_text(&out)
+                )
+            });
+        let pos = Pos2::new(left - 60.0, y);
+        let btn = |p: Pos2, b: egui::PointerButton, pressed| Event::PointerButton {
+            pos: p,
+            button: b,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, app, vec![Event::PointerMoved(pos)]);
+        frame(
+            ctx,
+            app,
+            vec![btn(pos, egui::PointerButton::Secondary, true)],
+        );
+        frame(
+            ctx,
+            app,
+            vec![btn(pos, egui::PointerButton::Secondary, false)],
+        );
+        for _ in 0..4 {
+            frame(ctx, app, vec![]);
+        }
+        let out = frame_out(ctx, app);
+        let at = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == item => {
+                    Some(t.pos + Vec2::new(10.0, 6.0))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the menu has no '{item}': {}", shape_text(&out)));
+        frame(ctx, app, vec![Event::PointerMoved(at)]);
+        frame(ctx, app, vec![btn(at, egui::PointerButton::Primary, true)]);
+        frame(ctx, app, vec![btn(at, egui::PointerButton::Primary, false)]);
+        for _ in 0..3 {
+            frame(ctx, app, vec![]);
+        }
+    }
+
+    fn two_signal_app() -> Option<(egui::Context, App)> {
+        let mut app = with_dump()?;
+        for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
+            app.exec(l);
+        }
+        Some((egui::Context::default(), app))
+    }
+
+    /// Removing the LAST row from the menu used to index a row that was already gone
+    /// (the draw loop worked from a list built before the menu ran) and panic.
+    #[test]
+    fn removing_the_last_row_from_the_menu_does_not_crash() {
+        let Some((ctx, mut app)) = two_signal_app() else {
+            return;
+        };
+        menu_click(&ctx, &mut app, "cnt", "Remove from window");
+        assert_eq!(app.view.rows, vec![Row::Sig(0)], "cnt is gone, clk stays");
+        menu_click(&ctx, &mut app, "clk", "Remove from window");
+        assert!(app.view.rows.is_empty());
+    }
+
+    #[test]
+    fn the_divider_and_group_menus_work_and_do_not_crash() {
+        let Some((ctx, mut app)) = two_signal_app() else {
+            return;
+        };
+        // A divider as the last row, removed from its menu.
+        app.exec("add wave -divider {sections}");
+        assert_eq!(app.view.rows.len(), 3);
+        menu_click(&ctx, &mut app, "sections", "Remove divider");
+        assert_eq!(app.view.rows.len(), 2, "{:?}", app.view.rows);
+        // Insert a divider above a signal.
+        menu_click(&ctx, &mut app, "cnt", "Insert divider above");
+        assert!(
+            matches!(app.view.rows[1], Row::Div(_)) && app.view.rows.len() == 3,
+            "{:?}",
+            app.view.rows
+        );
+        // A group that is the whole tail of the window, removed from its header.
+        app.exec("wave clear");
+        app.exec("add wave /t/clk");
+        app.exec("add wave -group Bus /t/cnt");
+        menu_click(&ctx, &mut app, "Bus", "Remove group from window");
+        assert_eq!(app.view.rows, vec![Row::Sig(0)], "{:?}", app.view.rows);
+        // And ungroup / rename keep the signals.
+        app.exec("add wave -group Bus /t/cnt");
+        menu_click(&ctx, &mut app, "Bus", "Ungroup");
+        assert_eq!(app.view.rows.len(), 2);
+        assert!(app.view.group.is_empty());
+    }
+
+    #[test]
+    fn the_signal_menu_expands_bits_and_toggles_counts() {
+        let Some((ctx, mut app)) = two_signal_app() else {
+            return;
+        };
+        menu_click(&ctx, &mut app, "cnt", "Expand bits");
+        assert_eq!(
+            app.view.rows.len(),
+            2 + 8,
+            "eight bit rows beside clk and cnt: {:?}",
+            app.view.rows
+        );
+        assert!(app.wave.signals.iter().any(|s| s.path == "virtual.cnt[0]"));
+        assert!(!app.view.counts);
+        menu_click(&ctx, &mut app, "clk", "transition counts");
+        assert!(app.view.counts);
+    }
+
+    /// A noisy run keeps only the newest messages, and the pane draws only what is on screen.
+    #[test]
+    fn many_messages_are_capped_and_the_pane_stays_cheap() {
+        let Some(mut app) = with_dump() else { return };
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.msg_rx = Some(rx);
+        let n = MAX_MSGS + MAX_MSGS / 2;
+        for t in 0..n as u64 {
+            tx.send(msgs::Raw {
+                t,
+                uvm: false,
+                sev: msgs::Sev::Error,
+                scope: "s".into(),
+                text: format!("m{t}"),
+            })
+            .unwrap();
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.msgs.len() <= MAX_MSGS, "{} kept", app.msgs.len());
+        assert_eq!(
+            app.msgs.last().map(|m| m.t),
+            Some(n as u64 - 1),
+            "the newest are kept"
+        );
+        assert!(
+            app.msgs.windows(2).all(|w| w[0].t <= w[1].t),
+            "still in time order"
+        );
+        app.show_msgs = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        let rows = text.matches("ERROR").count();
+        assert!(
+            rows > 0 && rows < 200,
+            "only the visible rows are drawn, not {rows}"
+        );
+    }
+
+    /// A virtual signal is rebuilt only when one of its sources got new data.
+    #[test]
+    fn virtual_signals_are_recomputed_only_when_their_sources_grow() {
+        let Some((_ctx, mut app)) = two_signal_app() else {
+            return;
+        };
+        app.exec("wave virtual big {/t/cnt > 3}");
+        let v = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.path == "virtual.big")
+            .unwrap();
+        let ptr = |app: &App| app.wave.cached(v).unwrap().as_ptr();
+        let before = ptr(&app);
+        app.recompute_virtuals(false);
+        assert_eq!(ptr(&app), before, "nothing grew: nothing recomputed");
+        app.virts[0].fp += 1; // as if a source had grown since it was computed
+        app.recompute_virtuals(false);
+        assert_ne!(ptr(&app), before, "a source grew: recomputed");
+        let again = ptr(&app);
+        app.recompute_virtuals(false);
+        assert_eq!(ptr(&app), again, "and not again");
+        app.recompute_virtuals(true);
+        assert_ne!(
+            ptr(&app),
+            again,
+            "a forced rebuild (after a reload) always happens"
+        );
     }
 }
