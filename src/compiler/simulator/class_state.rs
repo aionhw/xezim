@@ -1588,10 +1588,15 @@ impl ClassInstance {
 
     /// Drop the per-object `extra` entries satisfying `pred` (used to reset
     /// discarded dynamic-of-assoc element rows on shrink).
-    pub(super) fn extra_retain(&mut self, pred: impl Fn(&str) -> bool) {
-        if let Some(c) = self.collections.as_deref_mut() {
-            c.extra.retain(|k, _| !pred(k));
-        }
+    /// Drop the per-object collections whose relative names match `pred`;
+    /// returns how many were dropped.
+    pub(super) fn extra_retain(&mut self, pred: impl Fn(&str) -> bool) -> usize {
+        let Some(c) = self.collections.as_deref_mut() else {
+            return 0;
+        };
+        let before = c.extra.len();
+        c.extra.retain(|k, _| !pred(k));
+        before - c.extra.len()
     }
 
     #[inline]
