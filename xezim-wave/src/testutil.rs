@@ -3,7 +3,7 @@
 //! `$XEZIM_BIN`, `../target/release/xezim`, `../target/debug/xezim`, then on `PATH`.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 /// A clocked 8-bit counter `t.cnt` and `t.clk`: `cnt` changes at 5, 15, 25, ... ns.
 pub const COUNTER: &str = "module t; reg clk=0; reg [7:0] cnt=0; always #5 clk=~clk; \
@@ -51,10 +51,33 @@ fn xezim() -> PathBuf {
     );
 }
 
-fn make(tag: &str, src: &str) -> String {
-    let dir = std::env::temp_dir().join(format!("xezim_wave_test_{}_{tag}", std::process::id()));
+/// Where the fixtures go: under the crate's own `target/` (removed by `cargo clean`, and not
+/// in `/tmp`, which can be a small RAM disk). Folders left by earlier runs are removed.
+fn fixture_dir(tag: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-fixtures");
+    static PRUNE: Once = Once::new();
+    PRUNE.call_once(|| {
+        let hour = std::time::Duration::from_secs(3600);
+        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > hour);
+            if old {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    });
+    let dir = root.join(format!("{}_{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make(tag: &str, src: &str) -> String {
+    let dir = fixture_dir(tag);
     let (sv, fst) = (dir.join("d.sv"), dir.join("d.fst"));
     std::fs::write(&sv, src).unwrap();
     let out = Command::new(xezim())
@@ -100,15 +123,24 @@ pub fn units_dump() -> String {
     .clone()
 }
 
+/// A running simulation that is killed when this goes out of scope, on every exit path
+/// (a failed assertion included), so a red test never leaves a simulator running.
+pub struct Sim(Child);
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A dump that is still being written: the simulation runs (and flushes often) until the
 /// returned child is killed.
-pub fn live_dump() -> (Child, String) {
-    let dir = std::env::temp_dir().join(format!("xezim_wave_test_{}_live", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+pub fn live_dump() -> (Sim, String) {
+    let dir = fixture_dir("live");
     let (sv, fst) = (dir.join("d.sv"), dir.join("d.fst"));
     std::fs::write(&sv, LONG).unwrap();
-    let child = Command::new(xezim())
+    let sim = Sim(Command::new(xezim())
         .current_dir(&dir)
         .env("XEZIM_FST_FLUSH_SECS", "0.25")
         .args(["--no-cache", "--fst"])
@@ -117,7 +149,7 @@ pub fn live_dump() -> (Child, String) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .expect("cannot run xezim");
+        .expect("cannot run xezim"));
     // Wait for a readable file (the header is written when the dump opens).
     let t = std::time::Instant::now();
     while crate::model::Wave::open(&fst.to_string_lossy()).is_err() {
@@ -127,5 +159,5 @@ pub fn live_dump() -> (Child, String) {
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    (child, fst.to_string_lossy().into_owned())
+    (sim, fst.to_string_lossy().into_owned())
 }

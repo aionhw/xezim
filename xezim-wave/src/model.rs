@@ -874,7 +874,7 @@ mod fst_tests {
     /// A dump that is still being written by a running simulation.
     #[test]
     fn refresh_follows_growing_dump() {
-        let (mut sim, p) = crate::testutil::live_dump();
+        let (_sim, p) = crate::testutil::live_dump(); // killed when this test ends, pass or fail
         let mut w = Wave::open(&p).unwrap();
         let i = w.signals.iter().position(|s| s.name == "cnt").unwrap();
         let n0 = w.changes(i).unwrap().len();
@@ -890,8 +890,6 @@ mod fst_tests {
         // Same result as a fresh full read.
         let full = Wave::open(&p).unwrap().changes(i).unwrap().len();
         assert!(full >= ch.len());
-        let _ = sim.kill();
-        let _ = sim.wait();
     }
 
     #[test]

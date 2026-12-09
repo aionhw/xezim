@@ -45,6 +45,21 @@ jobs:
           key: ${{ runner.os }}-cargoreg-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}
           restore-keys: ${{ runner.os }}-cargoreg-
 
+      # As in test.yml: Cargo.lock is gitignored and xezim-core tracks a moving main, so the
+      # build caches are keyed on the manifests AND the core commit, and never restored
+      # from a looser key (a tree built against another core must not be reused).
+      - name: Resolve xezim-core HEAD
+        run: |
+          echo "CORE_SHA=$(git ls-remote https://github.com/aionhw/xezim-core.git refs/heads/main | cut -f1)" >> "$GITHUB_ENV"
+
+      - name: Cache build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            target
+            xezim-wave/target
+          key: ${{ runner.os }}-wave-target-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}-${{ env.CORE_SHA }}
+
       # A debug build is enough: the fixtures are a few lines of SystemVerilog.
       - name: Build xezim
         run: cargo build

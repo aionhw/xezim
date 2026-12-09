@@ -85,6 +85,7 @@ struct App {
     unit_x: f32,     // right edge of the tree's Design unit column, as of the last frame
     has_units: bool, // the dump names design units, so the tree shows that column
     tree_values: bool, // show each tree signal's value at the cursor
+    pending_reveal: Option<u64>, // a time asked to be shown that the dump has not reached yet
     zoom_hist: Vec<(f64, f64)>, // earlier views (t0, per_px), for zoom last / next
     zoom_fwd: Vec<(f64, f64)>,
     bookmarks: Vec<Bookmark>,
@@ -166,6 +167,7 @@ impl App {
             unit_x: 0.0,
             has_units,
             tree_values: true,
+            pending_reveal: None,
             zoom_hist: vec![],
             zoom_fwd: vec![],
             bookmarks: vec![],
@@ -314,6 +316,7 @@ impl App {
             match self.wave.refresh() {
                 Ok(()) => {
                     self.err.clear();
+                    self.retry_reveal();
                     // Only those whose sources grew, and each is recomputed whole (shortcut:
                     // incremental from the last time would be the next step for very long runs).
                     self.recompute_virtuals(false);
@@ -544,9 +547,19 @@ impl App {
     }
 
     fn reveal(&mut self, t: u64) {
+        // The view cannot go past the end of the dump, so a time the dump has not reached
+        // yet (the log runs ahead of the flushed dump) is shown once it has.
+        self.pending_reveal = (t > self.wave.end).then_some(t);
         let (lo, hi) = (self.t0, self.t0 + self.view_w as f64 * self.per_px);
         if (t as f64) < lo || (t as f64) > hi {
             self.t0 = t as f64 - self.view_w as f64 * self.per_px / 2.0;
+        }
+    }
+
+    /// After the dump grew: show a time that was out of reach before.
+    fn retry_reveal(&mut self) {
+        if let Some(t) = self.pending_reveal.filter(|&t| t <= self.wave.end) {
+            self.reveal(t);
         }
     }
 
@@ -1323,6 +1336,7 @@ impl App {
     /// Zoom by `factor` (>1 zooms in), keeping time `t` at the same screen position.
     fn zoom_at(&mut self, t: f64, factor: f64) {
         self.touched = true;
+        self.pending_reveal = None;
         let frac = (t - self.t0) / self.per_px;
         self.per_px = (self.per_px / factor).clamp(1e-6, 1e15);
         self.t0 = t - frac * self.per_px;
@@ -2059,6 +2073,7 @@ impl App {
             }
         }
         self.pump();
+        self.clamp_view(); // commands may have moved the view: every panel draws the same one
         let live = self.running();
         if self.last_poll.elapsed().as_millis() >= 300 {
             self.last_poll = std::time::Instant::now();
@@ -2825,6 +2840,7 @@ impl App {
             };
             if pan != 0.0 || scroll.x != 0.0 || zoom != 1.0 {
                 self.touched = true;
+                self.pending_reveal = None; // the user took the view elsewhere
             }
             self.t0 -= (pan + scroll.x) as f64 * self.per_px;
             self.clamp_view(); // never scroll before the first time or zoom out past the dump
@@ -5377,5 +5393,45 @@ mod ui_tests {
             app.t0,
             width(&app)
         );
+    }
+
+    /// A time the dump has not reached yet (the log runs ahead of the flushed dump) cannot
+    /// be shown at once; it is shown after the dump grows, unless the user moves the view.
+    #[test]
+    fn a_time_past_the_dump_is_shown_once_the_dump_reaches_it() {
+        let (ctx, mut app) = cursors_app();
+        assert_eq!(app.wave.end, 100);
+        app.cursor = Some(150);
+        app.reveal(150);
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.pending_reveal, Some(150), "past the end: remembered");
+        app.wave.end = 400; // the dump grew
+        app.retry_reveal();
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.pending_reveal, None);
+        let (lo, hi) = (app.t0, app.t0 + app.view_w as f64 * app.per_px);
+        assert!(lo <= 150.0 && 150.0 <= hi, "150 is on screen: {lo} .. {hi}");
+        // Still out of reach after growing: kept for later. Moving the view drops it.
+        app.reveal(900);
+        app.wave.end = 500;
+        app.retry_reveal();
+        assert_eq!(app.pending_reveal, Some(900));
+        app.zoom_at(10.0, 2.0);
+        assert_eq!(app.pending_reveal, None, "the user moved the view");
+    }
+
+    /// A command run at the top of a frame is clamped before ANY panel draws, so the cursor
+    /// table (drawn before the waveform) agrees with it in the same frame.
+    #[test]
+    fn a_command_that_leaves_the_range_is_clamped_before_the_table_draws() {
+        let (ctx, mut app) = cursors_app(); // dump 0..100 ns, Cursor 1 at 20, Cursor 2 at 80
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.queue.push_back("wave zoom range 90ns 400ns".into());
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        // "80ns" appears in the name column, as a ruler tick, and (if Cursor 2 is on screen)
+        // as its box in the table. With the view unclamped (90..400) the box is missing: 2.
+        assert_eq!(text.matches("80ns").count(), 3, "{text}");
     }
 }
