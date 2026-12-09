@@ -1213,6 +1213,92 @@ impl Simulator {
         }
     }
 
+    /// Resolve a dotted static class-property read name (`"Cls.prop"`,
+    /// `"pkg.Cls.prop"`, `"Derived.prop"`, `"c_t.prop"`, `"Cls.s.field"`)
+    /// to `(static_key, width, is_signed)` using `static_prop_key_spec`.
+    pub(super) fn resolve_static_read_proxy_key(
+        &self,
+        r: &str,
+        scopes: &[Option<&str>],
+    ) -> Option<(String, u32, bool)> {
+        if self.module.classes.is_empty() || !r.contains('.') {
+            return None;
+        }
+        let mut base = r;
+        loop {
+            let Some((cls_part, prop)) = base.rsplit_once('.') else {
+                break;
+            };
+            let mut key: Option<String> = None;
+            if self.module.classes.contains_key(cls_part) {
+                key = self.static_prop_key(cls_part, prop);
+            } else if let Some((p, c)) = cls_part.split_once('.') {
+                let pkg_cls = format!("{p}::{c}");
+                if self.module.classes.contains_key(&pkg_cls) {
+                    key = self.static_prop_key(&pkg_cls, prop);
+                }
+            }
+            if key.is_none() {
+                for sc in scopes.iter().flatten() {
+                    let q = format!("{sc}.{cls_part}");
+                    if self.module.classes.contains_key(&q) {
+                        key = self.static_prop_key(&q, prop);
+                        if key.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if key.is_none()
+                && let Some((spec_base, sig)) = self.scope_prefix_spec(cls_part)
+            {
+                let spec = (spec_base.clone(), sig);
+                key = self.static_prop_key_spec(&spec_base, prop, Some(&spec));
+            }
+            if let Some(k) = key {
+                let (w, s) = self.static_cell_width(&k, prop).unwrap_or((32, false));
+                return Some((k, w.max(1), s));
+            }
+            base = cls_part;
+        }
+        None
+    }
+
+    pub(super) fn ensure_static_proxy_id(
+        &mut self,
+        key: &str,
+        width: u32,
+        is_signed: bool,
+    ) -> (usize, bool) {
+        let proxy = format!("{}{}", STATIC_PROXY_PREFIX, key);
+        if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+            return (id, false);
+        }
+        let id = self.signal_table.len();
+        let arc_name: Arc<str> = Arc::from(proxy.as_str());
+        self.signal_name_to_id.insert(arc_name.clone(), id);
+        self.id_to_name.push(arc_name);
+        let init_val = self
+            .class_statics
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| Value::new(width));
+        self.signal_has_xz
+            .push(u8::from(init_val.raw_bits().1 != 0));
+        self.signal_table.push(init_val);
+        self.signal_widths.push(width);
+        self.signal_signed.push(is_signed);
+        self.signal_real.push(false);
+        self.signal_two_state.push(false);
+        self.signal_is_string.push(false);
+        self.signal_gate_driven.push(false);
+        self.dirty_signals.push(false);
+        if !self.sdf_delays.is_empty() {
+            self.sdf_delays.push(0);
+        }
+        (id, true)
+    }
+
     pub(super) fn build_comb_entries(&mut self) {
         // Entry indices are about to change — drop stale two-state bodies.
         self.ts_comb.clear();
@@ -1221,6 +1307,7 @@ impl Simulator {
             return;
         }
         let mut entries = Vec::new();
+        let mut dynamic_static_proxy_added = false;
 
         // Continuous assigns: drain by-value so that the per-CA AST
         // (lhs + rhs Expression trees) is freed as each entry is processed
@@ -2675,6 +2762,17 @@ impl Simulator {
                         );
                     }
                 }
+                if !found
+                    && let Some((skey, w, s)) = self
+                        .resolve_static_read_proxy_key(r.as_str(), &[scope_hint.as_deref(), write_scope.as_deref()])
+                {
+                    let (id, added) = self.ensure_static_proxy_id(&skey, w, s);
+                    dynamic_static_proxy_added |= added;
+                    if !rids.contains(&id) {
+                        rids.push(id);
+                    }
+                    found = true;
+                }
                 // #1126: a called function's loop variable or block local
                 // (`i` of `foreach (s[i])`) is frame state, not an operand
                 // (§10.3.2, §13.4).
@@ -2797,6 +2895,7 @@ impl Simulator {
                 entries.len()
             );
         }
+        let mut pending_static_proxies: Vec<(usize, String, u32, bool)> = Vec::new();
         for ab in &self.module.always_blocks {
             if matches!(
                 ab.kind,
@@ -2990,6 +3089,22 @@ impl Simulator {
                             }
                         }
                     }
+                    if rids.len() == before && r.contains('.') {
+                        let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
+                        if let Some((skey, w, s)) = self.resolve_static_read_proxy_key(
+                            r.as_str(),
+                            &[scope_hint.as_deref(), own],
+                        ) {
+                            let proxy = format!("{}{}", STATIC_PROXY_PREFIX, skey);
+                            if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+                                if !rids.contains(&id) {
+                                    rids.push(id);
+                                }
+                            } else {
+                                pending_static_proxies.push((entries.len(), skey, w, s));
+                            }
+                        }
+                    }
                     // A MEMBER read ("req.vld") has no signal of its own —
                     // depend on the BASE signal, mirroring the cont-assign
                     // path. Without this, a block whose ONLY reads of a
@@ -3180,6 +3295,14 @@ impl Simulator {
                     // change, and now so do we.
                     defer_at_time0: !is_always_comb,
                 });
+            }
+        }
+        for (eidx, skey, w, s) in pending_static_proxies {
+            let (id, added) = self.ensure_static_proxy_id(&skey, w, s);
+            dynamic_static_proxy_added |= added;
+            let rids = &mut entries[eidx].cold.read_signal_ids;
+            if !rids.contains(&id) {
+                rids.push(id);
             }
         }
 
@@ -6441,7 +6564,9 @@ impl Simulator {
         self.comb_writer_index = None;
         self.comb_entries = entries;
         self.rebuild_packed_seg_deps();
-        self.write_prepared_comb_cache();
+        if !dynamic_static_proxy_added {
+            self.write_prepared_comb_cache();
+        }
         // Drop AST storage for items we've consumed into comb_entries.
         // continuous_assigns live on in CombItem::ContAssign (fallback) or
         // as DirectCopy / FusedGate / CompiledContAssign; the source Vec in

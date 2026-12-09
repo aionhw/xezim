@@ -659,6 +659,11 @@ pub(super) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
 /// the clockvar itself is registered under. Unreachable from SV source.
 pub(super) const CB_OPERAND_PREFIX: &str = "__xz_cbop.";
 
+/// Hidden per-class-static proxy signals so combinational and event readers
+/// of `Class::static_prop` (or static methods reading statics) re-trigger on
+/// writes to that static cell.
+pub(super) const STATIC_PROXY_PREFIX: &str = "__xz_static.";
+
 /// IEEE 1800-2023 §14.4: `#1step` in the clocking skew maps. An input with no
 /// declared skew samples with 1step too (§14.3 default), so the default-input
 /// map holds only explicit non-1step skews.

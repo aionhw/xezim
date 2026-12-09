@@ -947,6 +947,7 @@ impl Simulator {
                 v
             };
             for key in cells {
+                self.sync_static_proxy_init(&key, &v);
                 self.class_statics.insert(key, v.clone());
             }
         }

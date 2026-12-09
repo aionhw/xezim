@@ -252,10 +252,50 @@ impl Simulator {
         Expression::new(kind, e.span)
     }
 
+    fn static_proxy_store(&mut self, key: &str, val: &Value, notify: bool) {
+        let proxy = format!("{}{}", STATIC_PROXY_PREFIX, key);
+        if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+            let w = self.signal_widths[id];
+            let nv = if val.is_real
+                || val.width == w
+                || self.signal_is_string.get(id).copied().unwrap_or(false)
+            {
+                val.clone()
+            } else {
+                val.resize(w)
+            };
+            if self.signal_table[id] != nv {
+                write_sig!(self, id, nv);
+            }
+            if notify {
+                self.mark_dirty_id(id);
+                self.note_edge_write(id);
+                self.table_modified = true;
+            }
+        }
+    }
+
+    /// Sync a static property's proxy signal during startup / lazy init without
+    /// firing change notifications.
+    pub(super) fn sync_static_proxy_init(&mut self, key: &str, val: &Value) {
+        self.static_proxy_store(key, val, false);
+    }
+
+    /// Propagate a runtime write of static property `key` to its proxy signal.
+    pub(super) fn notify_static_proxy_write(&mut self, key: &str, val: &Value) {
+        self.static_proxy_store(key, val, true);
+    }
+
     pub(super) fn class_static_set(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
+            if !self.class_statics.contains_key(&key) {
+                let _ = self.class_static_get(start_class, prop);
+            }
             let val = self.fit_static_cell(&key, prop, val);
-            self.class_statics.insert(key, val);
+            let prev = self.class_statics.insert(key.clone(), val.clone());
+            if prev.as_ref() != Some(&val) {
+                self.notify_static_proxy_write(&key, &val);
+            }
             true
         } else {
             false

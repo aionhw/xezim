@@ -1964,6 +1964,7 @@ impl Simulator {
             };
             self.this_stack.pop();
             self.class_context_stack.pop();
+            self.sync_static_proxy_init(&spec_key, &v);
             self.class_statics.insert(spec_key.clone(), v);
         }
         self.current_spec = Some((base.to_string(), sig.to_string()));
@@ -4799,6 +4800,7 @@ impl Simulator {
                 }
                 _ => self.fit_static_cell(&key, prop, init),
             };
+            self.sync_static_proxy_init(&key, &init);
             self.class_statics.insert(key.clone(), init);
         }
         self.class_statics.get(&key).cloned()

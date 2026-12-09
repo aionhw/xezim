@@ -3511,6 +3511,44 @@ impl Simulator {
                 signal_real_vec.push(false);
             }
         }
+        // Register hidden proxy signals for non-parameterized class static
+        // properties so `always_comb` / `always @*` / continuous assignments
+        // reading them (directly or through a static function) re-fire on writes.
+        {
+            let mut class_keys: Vec<&String> = module.classes.keys().collect();
+            class_keys.sort();
+            for cn in class_keys {
+                let cd = &module.classes[cn];
+                if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                    continue;
+                }
+                let mut props: Vec<&String> = cd.static_properties.iter().collect();
+                props.sort();
+                for prop in props {
+                    if cd.static_collections.iter().any(|(n, ..)| n == prop)
+                        || cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
+                    {
+                        continue;
+                    }
+                    let proxy = format!("{}{}::{}", STATIC_PROXY_PREFIX, cn, prop);
+                    if signal_name_to_id.contains_key(proxy.as_str()) {
+                        continue;
+                    }
+                    let sig_meta = cd.properties.get(prop);
+                    let width = sig_meta.map(|s| s.width.max(1)).unwrap_or(32);
+                    let is_signed = sig_meta.is_some_and(|s| s.is_signed);
+                    let is_real = sig_meta.is_some_and(|s| s.is_real);
+                    let id = signal_table.len();
+                    let arc_name: Arc<str> = Arc::from(proxy.as_str());
+                    signal_name_to_id.insert(arc_name.clone(), id);
+                    id_to_name.push(arc_name);
+                    signal_table.push(Value::new(width));
+                    signal_widths_vec.push(width);
+                    signal_signed_vec.push(is_signed);
+                    signal_real_vec.push(is_real);
+                }
+            }
+        }
         // §10.11 alias unification: repoint each aliased name at the
         // canonical net's slot — ONE storage, N names. Width agreement was
         // checked at elaboration. This runs BEFORE the identity port-net

@@ -34,6 +34,12 @@ thread_local! {
     /// Set by `star_sens_from_body` when the `@*` sensitivity it inferred
     /// keeps a variable the body itself writes (`take_star_kept_own_write`).
     static STAR_KEPT_OWN_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Enclosing class while collecting reads of a static class method body,
+    /// so bare static properties and nested bare static calls resolve in that
+    /// class hierarchy.
+    static CURRENT_SENS_CLASS: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Cycle guard for recursive static class method body collection.
+    static ACTIVE_CLASS_METHODS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::default());
 }
 
 /// The names a function body declares below its top-level statement list:
@@ -854,6 +860,204 @@ impl Simulator {
         let mut v = Value::from_u64((r as u64) & 0xFFFF_FFFF, 32);
         v.is_signed = true;
         v
+    }
+
+    /// Walk `start_class`'s `extends` / `enclosing` chain to find the class
+    /// that declares static property `prop` (stopped if an instance property
+    /// shadows it, matching `static_prop_key_inner`).
+    fn declaring_static_prop_class<'a>(
+        module: &'a ElaboratedModule,
+        start_class: &'a str,
+        prop: &str,
+    ) -> Option<&'a str> {
+        let mut cur = Some(start_class);
+        let mut seen: HashSet<&str> = HashSet::default();
+        while let Some(cn) = cur {
+            if !seen.insert(cn) {
+                break;
+            }
+            let cd = module.classes.get(cn)?;
+            if cd.static_properties.contains(prop) {
+                return Some(cn);
+            }
+            if cd.properties.contains_key(prop) {
+                return None;
+            }
+            cur = cd.extends.as_deref().or(cd.enclosing.as_deref());
+        }
+        None
+    }
+
+    /// Walk `start_class`'s `extends` / `enclosing` chain to find a function
+    /// method `method_name`.
+    fn resolve_class_method<'a>(
+        module: &'a ElaboratedModule,
+        start_class: &'a str,
+        method_name: &str,
+    ) -> Option<(&'a str, &'a crate::ast::decl::FunctionDeclaration)> {
+        let mut cur = Some(start_class);
+        let mut seen: HashSet<&str> = HashSet::default();
+        while let Some(cn) = cur {
+            if !seen.insert(cn) {
+                break;
+            }
+            let cd = module.classes.get(cn)?;
+            if let Some(m) = cd.methods.get(method_name) {
+                if let crate::ast::decl::ClassMethodKind::Function(fdecl) = &m.kind {
+                    return Some((cn, fdecl));
+                }
+                return None;
+            }
+            cur = cd.extends.as_deref().or(cd.enclosing.as_deref());
+        }
+        None
+    }
+
+    fn resolve_class_name_or_typedef<'a>(
+        module: &'a ElaboratedModule,
+        name: &'a str,
+    ) -> Option<&'a str> {
+        if module.classes.contains_key(name) {
+            return Some(name);
+        }
+        if let Some(crate::ast::types::DataType::TypeReference { name: tr, .. }) =
+            module.typedef_types.get(name)
+        {
+            let target = tr.name.name.as_str();
+            if module.classes.contains_key(target) {
+                return Some(target);
+            }
+        }
+        None
+    }
+
+    /// Resolve a call expression `func` that invokes a class static function
+    /// (`Cls::fn()`, `pkg::Cls::fn()`, `typedef_t::fn()`, or bare `fn()`
+    /// inside another static class method).
+    fn resolve_call_class_method(
+        func: &Expression,
+        module: &ElaboratedModule,
+    ) -> Option<(String, String)> {
+        let ExprKind::Ident(hier) = &func.kind else {
+            return None;
+        };
+        if !hier.path.iter().all(|s| s.selects.is_empty()) {
+            return None;
+        }
+        match hier.path.as_slice() {
+            [cls_seg, fn_seg] => {
+                let cls = Self::resolve_class_name_or_typedef(module, &cls_seg.name.name)?;
+                let (owner, _) = Self::resolve_class_method(module, cls, &fn_seg.name.name)?;
+                Some((owner.to_string(), fn_seg.name.name.clone()))
+            }
+            [pkg_seg, cls_seg, fn_seg] => {
+                let pkg_cls = format!("{}::{}", pkg_seg.name.name, cls_seg.name.name);
+                if module.classes.contains_key(&pkg_cls) {
+                    let (owner, _) =
+                        Self::resolve_class_method(module, &pkg_cls, &fn_seg.name.name)?;
+                    return Some((owner.to_string(), fn_seg.name.name.clone()));
+                }
+                None
+            }
+            [fn_seg] => {
+                let fn_name = fn_seg.name.name.as_str();
+                if module.functions.contains_key(fn_name) {
+                    return None;
+                }
+                let cur_cls = CURRENT_SENS_CLASS.with(|c| c.borrow().clone())?;
+                let (owner, _) = Self::resolve_class_method(module, &cur_cls, fn_name)?;
+                Some((owner.to_string(), fn_seg.name.name.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Collect reads of external variables and class static properties inside a
+    /// class static function body, qualifying bare static property reads with
+    /// their declaring class name (`"<OwnerCls>.<prop>"`).
+    fn collect_static_method_reads(
+        cls_name: &str,
+        method_name: &str,
+        module: &ElaboratedModule,
+        reads: &mut HashSet<String>,
+    ) {
+        let Some((owner_cls, fdecl)) = Self::resolve_class_method(module, cls_name, method_name)
+        else {
+            return;
+        };
+        let key = (owner_cls.to_string(), method_name.to_string());
+        let entered = ACTIVE_CLASS_METHODS.with(|a| a.borrow_mut().insert(key.clone()));
+        if !entered {
+            return;
+        }
+        let prev_cls = CURRENT_SENS_CLASS.with(|c| c.replace(Some(owner_cls.to_string())));
+        let mut scratch_writes: HashSet<String> = HashSet::default();
+        let mut body_reads: HashSet<String> = HashSet::default();
+        let mut frame: HashSet<&str> = fdecl.ports.iter().map(|p| p.name.name.as_str()).collect();
+        frame.insert(fdecl.name.name.name.as_str());
+        let mut keep: HashSet<String> = HashSet::default();
+        Self::collect_fn_local_names(&fdecl.items, module, &mut frame, &mut keep);
+        for item in &fdecl.items {
+            Self::collect_stmt_reads(item, module, &mut body_reads, &mut scratch_writes);
+        }
+        CURRENT_SENS_CLASS.with(|c| *c.borrow_mut() = prev_cls);
+        ACTIVE_CLASS_METHODS.with(|a| a.borrow_mut().remove(&key));
+        body_reads.retain(|r| !frame.contains(r.as_str()) || keep.contains(r));
+        body_reads.retain(|r| !scratch_writes.contains(r) || frame.contains(r.as_str()));
+        for r in body_reads {
+            if !r.contains('.')
+                && !r.contains("::")
+                && let Some(prop_owner) = Self::declaring_static_prop_class(module, owner_cls, &r)
+            {
+                reads.insert(format!("{}.{}", prop_owner, r));
+            } else {
+                reads.insert(r);
+            }
+        }
+    }
+
+    /// Look up the proxy signal ID for a static class property read name
+    /// (`"Cls.prop"`, `"pkg.Cls.prop"`, `"Derived.prop"`, `"c_t.prop"`,
+    /// `"Cls.s.field"`) if already registered in `signal_name_to_id`.
+    pub(super) fn lookup_static_read_proxy(
+        &self,
+        r: &str,
+        hint: Option<&str>,
+    ) -> Option<(usize, String)> {
+        if self.module.classes.is_empty() || !r.contains('.') {
+            return None;
+        }
+        let mut base = r;
+        loop {
+            let Some((cls_part, prop)) = base.rsplit_once('.') else {
+                break;
+            };
+            let mut key: Option<String> = None;
+            if self.module.classes.contains_key(cls_part) {
+                key = self.static_prop_key(cls_part, prop);
+            } else if let Some((p, c)) = cls_part.split_once('.') {
+                let pkg_cls = format!("{p}::{c}");
+                if self.module.classes.contains_key(&pkg_cls) {
+                    key = self.static_prop_key(&pkg_cls, prop);
+                }
+            }
+            if key.is_none()
+                && let Some(sc) = hint
+            {
+                let q = format!("{sc}.{cls_part}");
+                if self.module.classes.contains_key(&q) {
+                    key = self.static_prop_key(&q, prop);
+                }
+            }
+            if let Some(k) = key {
+                let proxy = format!("{}{}", STATIC_PROXY_PREFIX, k);
+                if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+                    return Some((id, proxy));
+                }
+            }
+            base = cls_part;
+        }
+        None
     }
 
     /// The reads of the function `name` a call reaches (`collect_function_reads`).
@@ -1836,7 +2040,11 @@ impl Simulator {
                 // operand (§10.3.2, §13.4.1); as a read it resolves to no
                 // signal, and a continuous assignment with an unresolved
                 // read is evaluated at every settle.
-                if resolved_task.is_none() && !Self::names_user_function(func, module) {
+                let static_method = Self::resolve_call_class_method(func, module);
+                if resolved_task.is_none()
+                    && static_method.is_none()
+                    && !Self::names_user_function(func, module)
+                {
                     Self::collect_expr_reads(func, module, reads);
                 }
                 for (idx, a) in args.iter().enumerate() {
@@ -1869,55 +2077,28 @@ impl Simulator {
                 // only always_comb/always_latch descend into the body. The
                 // caller signals which mode applies via SKIP_FN_BODY_READS.
                 if !SKIP_FN_BODY_READS.with(|c| c.get()) {
-                    if let Some(key) = Self::scoped_function_key(func, module) {
+                    if let Some((cls_nm, fn_nm)) = static_method {
+                        // §9.2.2.2.1: static class method calls `Cls::fn()`
+                        // contribute reads of module/design variables and
+                        // static class properties inside their body (#1716).
+                        Self::collect_static_method_reads(&cls_nm, &fn_nm, module, reads);
+                    } else if let Some(key) = Self::scoped_function_key(func, module) {
                         // §26.3: the body of `p::f` is registered as `p::f`.
                         Self::collect_callee_reads(&key, module, reads);
-                    } else if let ExprKind::Ident(hier) = &func.kind {
-                        if hier.path.len() == 2
-                            && hier.path.iter().all(|s| s.selects.is_empty())
-                            && let Some(cls) = module.classes.get(&hier.path[0].name.name)
-                            && let Some(method) = cls.methods.get(&hier.path[1].name.name)
-                            && let crate::ast::decl::ClassMethodKind::Function(fdecl) = &method.kind
-                        {
-                            // §9.2.2.2.1: static class method calls `Cls::fn()`
-                            // contribute reads of module/design variables inside
-                            // their body just like normal function calls (#1716).
-                            let mut scratch_writes: HashSet<String> = HashSet::default();
-                            let mut body_reads: HashSet<String> = HashSet::default();
-                            let mut frame: HashSet<&str> = fdecl
-                                .ports
-                                .iter()
-                                .map(|p| p.name.name.as_str())
-                                .collect();
-                            frame.insert(fdecl.name.name.name.as_str());
-                            let mut keep: HashSet<String> = HashSet::default();
-                            Self::collect_fn_local_names(&fdecl.items, module, &mut frame, &mut keep);
-                            for item in &fdecl.items {
-                                Self::collect_stmt_reads(
-                                    item,
-                                    module,
-                                    &mut body_reads,
-                                    &mut scratch_writes,
-                                );
-                            }
-                            body_reads.retain(|r| !frame.contains(r.as_str()) || keep.contains(r));
-                            body_reads.retain(|r| {
-                                !scratch_writes.contains(r) || frame.contains(r.as_str())
-                            });
-                            reads.extend(body_reads);
-                        } else if let Some(seg) = hier.path.last() {
-                            // Prefer the fully-scoped registration: an inlined
-                            // instance's call site resolves to `<inst>.<name>`, and
-                            // only under THAT key do the body's bare reads get the
-                            // instance prefix (see `collect_function_reads`). The
-                            // bare key may also exist (from the module definition)
-                            // and would collect unprefixed, unresolvable reads.
-                            let full = Self::resolve_hier_name_static(hier, module);
-                            if full != seg.name.name && module.functions.contains_key(&full) {
-                                Self::collect_callee_reads(&full, module, reads);
-                            } else {
-                                Self::collect_callee_reads(&seg.name.name, module, reads);
-                            }
+                    } else if let ExprKind::Ident(hier) = &func.kind
+                        && let Some(seg) = hier.path.last()
+                    {
+                        // Prefer the fully-scoped registration: an inlined
+                        // instance's call site resolves to `<inst>.<name>`, and
+                        // only under THAT key do the body's bare reads get the
+                        // instance prefix (see `collect_function_reads`). The
+                        // bare key may also exist (from the module definition)
+                        // and would collect unprefixed, unresolvable reads.
+                        let full = Self::resolve_hier_name_static(hier, module);
+                        if full != seg.name.name && module.functions.contains_key(&full) {
+                            Self::collect_callee_reads(&full, module, reads);
+                        } else {
+                            Self::collect_callee_reads(&seg.name.name, module, reads);
                         }
                     }
                 }
@@ -3228,7 +3409,19 @@ impl Simulator {
                         iff: None,
                         value_of: None,
                     });
+                    matched = true;
                 }
+            }
+            if !matched
+                && let Some((_, proxy)) = self.lookup_static_read_proxy(r, hint.as_deref())
+                && seen.insert(proxy.clone())
+            {
+                out.push(Sensitivity {
+                    signal_name: proxy,
+                    edge: EdgeKind::AnyEdge,
+                    iff: None,
+                    value_of: None,
+                });
             }
         }
         out
