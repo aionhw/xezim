@@ -74,6 +74,7 @@ struct App {
     undo: Vec<View>,
     redo: Vec<View>,
     last_snap: View, // the view as of the last frame, to see whether an edit happened
+    delta_freq: bool, // the difference row shows frequencies instead of times
     tree_values: bool, // show each tree signal's value at the cursor
     zoom_hist: Vec<(f64, f64)>, // earlier views (t0, per_px), for zoom last / next
     zoom_fwd: Vec<(f64, f64)>,
@@ -150,6 +151,7 @@ impl App {
             undo: vec![],
             redo: vec![],
             extra: vec![],
+            delta_freq: false,
             tree_values: true,
             zoom_hist: vec![],
             zoom_fwd: vec![],
@@ -580,6 +582,7 @@ impl App {
                 }
                 Cmd::WaveCounts(on) => self.view.counts = on,
                 Cmd::WaveTreeValues(on) => self.tree_values = on,
+                Cmd::WaveDelta(freq) => self.delta_freq = freq,
                 Cmd::WaveRange { pat, min, max } => {
                     let m = self.matching(&pat);
                     if m.is_empty() {
@@ -1554,6 +1557,9 @@ impl App {
         for k in &self.locked {
             out += &format!("wave cursor lock {{{k}}}\n");
         }
+        if self.delta_freq {
+            out += "wave delta freq\n";
+        }
         out
     }
 
@@ -2257,6 +2263,7 @@ impl App {
         {
             let mut remove = None;
             let (mut pick_cursor, mut toggle_lock) = (None::<String>, None::<String>);
+            let mut toggle_delta = false;
             let (mut start_edit, mut commit, mut edit_done) =
                 (None::<String>, None::<(String, String)>, false);
             let mut edit = self.edit_time.take(); // used inside the panel; put back below
@@ -2273,6 +2280,17 @@ impl App {
                     Color32::LIGHT_GRAY,
                     None,
                 )];
+                // With two cursors or more: a row that measures the gaps between them.
+                let mut times: Vec<u64> = self
+                    .cursor_keys()
+                    .iter()
+                    .filter_map(|k| self.cursor_time(k))
+                    .collect();
+                times.sort_unstable();
+                times.dedup();
+                if times.len() >= 2 {
+                    rows.push(("Difference".into(), None, Color32::LIGHT_GRAY, None));
+                }
                 rows.push(("Cursor 1".into(), self.cursor, Color32::YELLOW, None));
                 if self.marker.is_some() {
                     rows.push((
@@ -2301,7 +2319,7 @@ impl App {
                 );
                 for (i, (label, t, col, rm)) in rows.iter().enumerate() {
                     let y = r.top() + i as f32 * ROW;
-                    let is_cursor = label != "Now";
+                    let is_cursor = label != "Now" && label != "Difference";
                     let locked = self.locked.contains(label);
                     if i % 2 == 1 {
                         p.rect_filled(
@@ -2349,6 +2367,49 @@ impl App {
                             locked,
                             if locked { *col } else { Color32::from_gray(90) },
                         );
+                    }
+                    if label == "Difference" {
+                        // A line from each cursor to the next, with the gap in the middle:
+                        // the time, or (click to switch) the frequency of that period.
+                        let row =
+                            Rect::from_min_max(Pos2::new(left, y), Pos2::new(r.right(), y + ROW));
+                        let resp = ui
+                            .interact(row, ui.id().with("delta-row"), Sense::click())
+                            .on_hover_text("click: time or frequency");
+                        if resp.clicked() {
+                            toggle_delta = true;
+                        }
+                        let (line, ink) =
+                            (Stroke::new(1.0, Color32::from_gray(190)), Color32::WHITE);
+                        for w in times.windows(2) {
+                            let (x1, x2) =
+                                (self.x_of(w[0] as f64, left), self.x_of(w[1] as f64, left));
+                            if x2 < left || x1 > r.right() {
+                                continue;
+                            }
+                            let (a, b) = (x1.max(left), x2.min(r.right()));
+                            p.line_segment([Pos2::new(a, cy), Pos2::new(b, cy)], line);
+                            for x in [x1, x2]
+                                .into_iter()
+                                .filter(|x| *x >= left && *x <= r.right())
+                            {
+                                p.line_segment(
+                                    [Pos2::new(x, cy - 5.0), Pos2::new(x, cy + 5.0)],
+                                    line,
+                                );
+                            }
+                            let d = w[1] - w[0];
+                            let text = if self.delta_freq {
+                                model::freq_label(d, self.wave.timescale_exp).unwrap_or_default()
+                            } else {
+                                self.wave.time_label(d)
+                            };
+                            let g = p.layout_no_wrap(text, FontId::monospace(11.0), ink);
+                            let c = Pos2::new((a + b) / 2.0, cy);
+                            let bx = Rect::from_center_size(c, g.size() + Vec2::new(8.0, 2.0));
+                            p.rect_filled(bx, 2.0, Color32::from_gray(25));
+                            p.galley(bx.min + Vec2::new(4.0, 1.0), g, ink);
+                        }
                     }
                     p.text(
                         Pos2::new(r.left() + name_w * 0.55, cy),
@@ -2425,13 +2486,6 @@ impl App {
                         let x = self.x_of(t as f64, left);
                         if x >= left && x <= r.right() {
                             let mut text = self.wave.time_label(t);
-                            if let (Some(c), true) = (self.cursor, label != "Cursor 1") {
-                                let d = t.abs_diff(c);
-                                text += &format!("  Δ {}", self.wave.time_label(d));
-                                if let Some(f) = model::freq_label(d, self.wave.timescale_exp) {
-                                    text += &format!("  {f}");
-                                }
-                            }
                             if locked {
                                 text += "  locked";
                             }
@@ -2487,6 +2541,9 @@ impl App {
                 if self.active.as_deref() == Some(name.as_str()) {
                     self.active = None;
                 }
+            }
+            if toggle_delta {
+                self.delta_freq = !self.delta_freq;
             }
             if let Some(k) = pick_cursor {
                 self.active = if self.active.as_deref() == Some(k.as_str()) {
@@ -4670,12 +4727,20 @@ mod ui_tests {
         let Some((ctx, mut app)) = cursors_app() else {
             return;
         };
-        let out = frame_out(&ctx, &mut app);
+        // The Difference row measures the gap between Cursor 1 (20ns) and Cursor 2 (80ns).
+        let text = shape_text(&frame_out(&ctx, &mut app));
         assert!(
-            shape_text(&out).contains("MHz"),
-            "Δ 60ns is 16.667MHz: {}",
-            shape_text(&out)
+            text.contains("Difference") && text.contains("60ns"),
+            "the gap as a time: {text}"
         );
+        assert!(!text.contains("MHz"), "{text}");
+        app.exec("wave delta freq");
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(text.contains("16.667MHz"), "or as a frequency: {text}");
+        assert!(app.export_do(true).contains("wave delta freq"));
+        app.exec("wave delta bogus");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        app.exec("wave delta time");
         let x_of = |app: &App, t: f64| app.wave_left + ((t - app.t0) / app.per_px) as f32;
         let (x0, x1) = (x_of(&app, 80.0), x_of(&app, 60.0));
         let at = |x: f32| Pos2::new(x, 62.0);
@@ -4780,5 +4845,45 @@ mod ui_tests {
         frame(&ctx, &mut app, key_event(Key::Tab, Modifiers::NONE));
         frame(&ctx, &mut app, vec![]);
         assert_eq!(app.input, "add wave /t/clk", "{:?}", app.input);
+    }
+
+    #[test]
+    fn the_difference_row_has_a_span_per_gap_and_a_click_switches_it() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        app.exec("wave cursor add 50ns"); // cursors at 20, 50, 80
+        for _ in 0..40 {
+            frame(&ctx, &mut app, vec![]); // the table animates open; let it settle
+        }
+        let out = frame_out(&ctx, &mut app);
+        let text = shape_text(&out);
+        assert_eq!(text.matches("30ns").count(), 2, "two gaps of 30ns: {text}");
+        // Click the row: find where its name was drawn.
+        let y = out
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Difference" => Some(t.pos.y + 6.0),
+                _ => None,
+            })
+            .expect("a Difference row");
+        let pos = Pos2::new(app.wave_left + 40.0, y);
+        let btn = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, &mut app, vec![btn(true)]);
+        frame(&ctx, &mut app, vec![btn(false)]);
+        assert!(app.delta_freq, "the click switched to frequencies");
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert_eq!(text.matches("33.333MHz").count(), 2, "{text}");
+        // With a single cursor there is nothing to measure.
+        app.exec("wave cursor delete all");
+        app.marker = None;
+        assert!(!shape_text(&frame_out(&ctx, &mut app)).contains("Difference"));
     }
 }

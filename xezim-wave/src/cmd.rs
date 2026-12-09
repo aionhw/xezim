@@ -93,6 +93,7 @@ pub enum Cmd {
     },
     WaveCounts(bool),
     WaveTreeValues(bool),
+    WaveDelta(bool), // false: the difference between cursors as a time, true: as a frequency
     Zoom(Zoom),
     Cursor(String),
     Marker(String),
@@ -348,6 +349,11 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             pat: a(2, "signal pattern")?,
             format: a(3, "literal, analog-step or event")?,
         }),
+        ("wave", Some("delta")) => Ok(Cmd::WaveDelta(match a(2, "time or freq")?.as_str() {
+            "time" => false,
+            "freq" | "frequency" => true,
+            o => return Err(format!("wave delta: expected time or freq, not '{o}'")),
+        })),
         ("wave", Some("treevalues")) => {
             Ok(Cmd::WaveTreeValues(match a(2, "on or off")?.as_str() {
                 "on" => true,
@@ -430,6 +436,7 @@ wave virtual <name> <expr>                a computed wave: {sum - a}, {cnt > 5},
 wave unvirtual <name>                     wave expand <bus>: a row per bit
 wave range <pattern> <min> <max>|auto     the analog scale             wave counts on|off: transitions in view
 wave treevalues on|off                    values at the cursor in the signal tree
+wave delta time|freq                      the Difference row between cursors (click it to switch)
 wave format <pattern> literal|analog-step|event
 set <name> <value>   alias <name> <command...>   $name in later lines; {braces} keep text as is
 wave names leaf|full|<n>                  the name column: leaf, full path, or the last n scopes
