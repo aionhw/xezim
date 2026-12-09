@@ -932,6 +932,9 @@ mod tests {
     fn filter_wildcards() {
         assert!(wild("cnt", "my_cnt_reg"), "no wildcard: substring");
         assert!(wild("CNT", "my_cnt_reg"), "case-insensitive");
+        assert!(!wild("abcd", "ab"), "a pattern longer than the text");
+        assert!(wild("é", "café"), "a multibyte letter is matched as bytes");
+        assert!(wild("", "x"), "the empty pattern matches");
         assert!(wild("my*reg", "my_cnt_reg"));
         assert!(wild("c?t", "cnt"));
         assert!(!wild("c?t", "count"));

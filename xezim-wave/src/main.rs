@@ -139,7 +139,10 @@ struct App {
     rel_axis: bool,     // the ruler counts from Cursor 1
     rename: Option<RenameEdit>,
     sizes: Sizes,
-    persist: bool, // a real window: write the config files (tests do not)
+    persist: bool,   // a real window: write the config files (tests do not)
+    no_layout: bool, // --no-layout: no saved layout is read or written this session
+    log_gen: u64,    // bumped when lines leave the transcript's front, to rebuild its filter list
+    log_cache: std::cell::RefCell<LogCache>,
     last_title: String,
     recent: Vec<String>, // dumps opened lately, newest first
 }
@@ -234,6 +237,9 @@ impl App {
             rename: None,
             sizes: Sizes::default(),
             persist: false,
+            no_layout: false,
+            log_gen: 0,
+            log_cache: Default::default(),
             last_title: String::new(),
             recent: vec![],
         })
@@ -549,11 +555,24 @@ impl App {
     /// The transcript lines to show: all, or those matching the filter box.
     fn log_lines(&self) -> Option<Vec<usize>> {
         let f = self.log_filter.trim();
-        (!f.is_empty()).then(|| {
-            (0..self.log.len())
-                .filter(|&i| cmd::wild(f, &self.log[i]))
-                .collect()
-        })
+        if f.is_empty() {
+            return None;
+        }
+        let mut c = self.log_cache.borrow_mut();
+        if c.filter != f || c.version != self.log_gen || c.scanned > self.log.len() {
+            *c = LogCache {
+                filter: f.to_string(),
+                version: self.log_gen,
+                ..Default::default()
+            };
+        }
+        for i in c.scanned..self.log.len() {
+            if cmd::wild(f, &self.log[i]) {
+                c.idx.push(i);
+            }
+        }
+        c.scanned = self.log.len();
+        Some(c.idx.clone())
     }
 
     /// The name of a virtual signal made from `idx` (a slice or a bit): the leaf name, or the
@@ -2155,8 +2174,8 @@ impl App {
 
     /// Start from the layout remembered for this design, if there is one.
     fn restore_layout(&mut self) {
-        if !self.persist {
-            return; // a test window leaves the user's saved layouts alone
+        if !self.persist || self.no_layout {
+            return; // a test window, or --no-layout: the saved layouts are left alone
         }
         self.layout = self.layout_path();
         self.queue_layout();
@@ -2689,6 +2708,7 @@ impl App {
             self.log.extend(rx.try_iter());
             if self.log.len() > 60_000 {
                 self.log.drain(..20_000); // a long UVM run: keep the recent end
+                self.log_gen += 1;
             }
         }
         // Messages from the simulation's log, kept in time order.
@@ -3024,6 +3044,7 @@ impl App {
                             }
                             if ui.small_button("clear").clicked() {
                                 self.log.clear();
+                                self.log_gen += 1;
                             }
                         });
                         let only = self.log_lines();
@@ -4661,6 +4682,16 @@ fn window_title(name: &str, live: bool, end: &str) -> String {
     )
 }
 
+/// The transcript lines that matched the filter so far (lines are only ever added at the end,
+/// so the next frame scans just the new ones).
+#[derive(Default)]
+struct LogCache {
+    filter: String,
+    version: u64,
+    scanned: usize,
+    idx: Vec<usize>,
+}
+
 /// What a double-click or F2 on a name is editing.
 struct RenameEdit {
     row: usize,
@@ -4834,6 +4865,7 @@ fn main() -> Result<(), String> {
     };
     let mut app = App::new(path, child)?;
     app.persist = true;
+    app.no_layout = fresh;
     app.startup_do = startup_do;
     app.launch = launch;
     if !fresh {
@@ -7542,5 +7574,43 @@ mod ui_tests {
             app.rename.is_none(),
             "it must not rename whatever is there now"
         );
+    }
+
+    #[test]
+    fn the_transcript_filter_list_follows_new_and_removed_lines() {
+        let mut app = with_dump();
+        app.log = vec!["a1".into(), "b".into(), "a2".into()];
+        app.log_filter = "a".into();
+        assert_eq!(app.log_lines(), Some(vec![0, 2]));
+        app.log.push("a3".into());
+        app.log.push("zzz".into());
+        assert_eq!(
+            app.log_lines(),
+            Some(vec![0, 2, 3]),
+            "only the new lines were scanned"
+        );
+        app.log.drain(..1);
+        app.log_gen += 1;
+        assert_eq!(
+            app.log_lines(),
+            Some(vec![1, 2]),
+            "lines removed at the front: rebuilt"
+        );
+        app.log_filter = "zz".into();
+        assert_eq!(app.log_lines(), Some(vec![3]));
+        app.log.clear();
+        assert_eq!(
+            app.log_lines(),
+            Some(vec![]),
+            "a shorter log than the cache saw: rebuilt"
+        );
+    }
+
+    #[test]
+    fn no_layout_keeps_saved_layouts_out_of_a_later_open() {
+        let mut app = with_dump();
+        (app.persist, app.no_layout) = (true, true);
+        app.restore_layout();
+        assert!(app.layout.is_none());
     }
 }
