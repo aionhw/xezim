@@ -601,6 +601,12 @@ impl Simulator {
                         }
                     }
                 }
+                // §19.7: `g.cp.option.weight` — an option of a coverpoint or cross.
+                if hier.path.len() >= 4 && Self::cg_option_ident_field(hier).is_some() {
+                    if let Some(v) = self.cg_item_option_read(hier) {
+                        return v;
+                    }
+                }
                 // §26.3: a PACKAGE-scoped reference (`P::s.x` = [P, s, x])
                 // reads exactly like the bare `s.x` — the prefix carries no
                 // hierarchy at runtime, but every shape-keyed branch below
