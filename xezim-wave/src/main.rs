@@ -2106,85 +2106,98 @@ impl App {
             .resizable(true)
             .default_size(170.0)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .max_height(ui.available_height() - 26.0)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 14.0, self.log.len(), |ui, rows| {
-                        for l in &self.log[rows] {
-                            let mut t = egui::RichText::new(l).monospace().size(12.0);
-                            if let Some(c) = transcript_color(l) {
-                                t = t.color(c);
+                // The input line sits at the bottom and the log fills what is above it, so the
+                // panel keeps whatever size it is dragged to (egui sizes a panel from its content).
+                egui::Panel::bottom("console_input")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.input)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("xezim> type help")
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        if r.has_focus() {
+                            // Tab completes a command or a signal path. The field must claim Tab, or
+                            // egui uses it to move focus.
+                            ui.memory_mut(|m| {
+                                m.set_focus_lock_filter(
+                                    r.id,
+                                    egui::EventFilter {
+                                        tab: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            });
+                            if ui
+                                .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                            {
+                                let paths: Vec<String> =
+                                    self.wave.signals.iter().map(|s| s.path.clone()).collect();
+                                let c = cmd::complete(&self.input, &paths);
+                                if c.options.len() > 1 {
+                                    let shown: Vec<&str> =
+                                        c.options.iter().take(40).map(String::as_str).collect();
+                                    self.log.push(shown.join("  "));
+                                }
+                                self.input = c.input;
+                                // the caret goes to the end of what was completed
+                                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                                    let n = self.input.chars().count();
+                                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                        egui::text::CCursor::new(n),
+                                    )));
+                                    st.store(ui.ctx(), r.id);
+                                }
                             }
-                            ui.label(t);
+                            // Up / Down walk the history
+                            let (up, down) = ui.input(|i| {
+                                (
+                                    i.key_pressed(egui::Key::ArrowUp),
+                                    i.key_pressed(egui::Key::ArrowDown),
+                                )
+                            });
+                            if (up || down) && !self.history.is_empty() {
+                                let n = self.history.len();
+                                let p = match (self.hist_pos, up) {
+                                    (None, true) => n - 1,
+                                    (Some(p), true) => p.saturating_sub(1),
+                                    (Some(p), false) => (p + 1).min(n),
+                                    (None, false) => n,
+                                };
+                                self.hist_pos = Some(p);
+                                self.input = self.history.get(p).cloned().unwrap_or_default();
+                            }
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let line = std::mem::take(&mut self.input);
+                            self.hist_pos = None;
+                            if !line.trim().is_empty() {
+                                self.log.push(format!("xezim> {line}"));
+                                self.history.push(line.clone());
+                                self.queue.push_back(line);
+                            }
+                            r.request_focus();
                         }
                     });
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("xezim> type help")
-                        .font(egui::TextStyle::Monospace),
-                );
-                if r.has_focus() {
-                    // Tab completes a command or a signal path. The field must claim Tab, or
-                    // egui uses it to move focus.
-                    ui.memory_mut(|m| {
-                        m.set_focus_lock_filter(
-                            r.id,
-                            egui::EventFilter {
-                                tab: true,
-                                ..Default::default()
-                            },
-                        )
+                // The log fills whatever the input line leaves, so the panel keeps its dragged size.
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .stick_to_bottom(true)
+                            .auto_shrink([false, false])
+                            .show_rows(ui, 14.0, self.log.len(), |ui, rows| {
+                                for l in &self.log[rows] {
+                                    let mut t = egui::RichText::new(l).monospace().size(12.0);
+                                    if let Some(c) = transcript_color(l) {
+                                        t = t.color(c);
+                                    }
+                                    ui.label(t);
+                                }
+                            });
                     });
-                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
-                        let paths: Vec<String> =
-                            self.wave.signals.iter().map(|s| s.path.clone()).collect();
-                        let c = cmd::complete(&self.input, &paths);
-                        if c.options.len() > 1 {
-                            let shown: Vec<&str> =
-                                c.options.iter().take(40).map(String::as_str).collect();
-                            self.log.push(shown.join("  "));
-                        }
-                        self.input = c.input;
-                        // the caret goes to the end of what was completed
-                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-                            let n = self.input.chars().count();
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                                egui::text::CCursor::new(n),
-                            )));
-                            st.store(ui.ctx(), r.id);
-                        }
-                    }
-                    // Up / Down walk the history
-                    let (up, down) = ui.input(|i| {
-                        (
-                            i.key_pressed(egui::Key::ArrowUp),
-                            i.key_pressed(egui::Key::ArrowDown),
-                        )
-                    });
-                    if (up || down) && !self.history.is_empty() {
-                        let n = self.history.len();
-                        let p = match (self.hist_pos, up) {
-                            (None, true) => n - 1,
-                            (Some(p), true) => p.saturating_sub(1),
-                            (Some(p), false) => (p + 1).min(n),
-                            (None, false) => n,
-                        };
-                        self.hist_pos = Some(p);
-                        self.input = self.history.get(p).cloned().unwrap_or_default();
-                    }
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    let line = std::mem::take(&mut self.input);
-                    self.hist_pos = None;
-                    if !line.trim().is_empty() {
-                        self.log.push(format!("xezim> {line}"));
-                        self.history.push(line.clone());
-                        self.queue.push_back(line);
-                    }
-                    r.request_focus();
-                }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
             ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; in the table under the waveform: click a name to pick a cursor, the padlock to lock it, the time to type one · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, event, expand bits, names, group · drag a cursor line · drag a signal from the tree · Alt+Left/Right: previous/next zoom · console: Tab completes, help lists commands");
@@ -4885,5 +4898,55 @@ mod ui_tests {
         app.exec("wave cursor delete all");
         app.marker = None;
         assert!(!shape_text(&frame_out(&ctx, &mut app)).contains("Difference"));
+    }
+
+    fn panel_height(ctx: &egui::Context, id: &str) -> Option<f32> {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new(id))
+            .map(|s| s.outer_rect.height())
+    }
+
+    /// The transcript can be resized by dragging its top edge, and stays that size.
+    #[test]
+    fn the_transcript_keeps_the_size_it_was_dragged_to() {
+        let Some(mut app) = with_dump() else { return };
+        for k in 0..60 {
+            app.log.push(format!("line {k}"));
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..40 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let h0 = panel_height(&ctx, "console").expect("the console panel has a saved size");
+        let top = 700.0 - h0;
+        let at = |y: f32| Pos2::new(500.0, y);
+        let btn = |y: f32, pressed| Event::PointerButton {
+            pos: at(y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(top))]);
+        frame(&ctx, &mut app, vec![btn(top, true)]);
+        for k in 1..=5 {
+            frame(
+                &ctx,
+                &mut app,
+                vec![Event::PointerMoved(at(top - 20.0 * k as f32))],
+            );
+        }
+        frame(&ctx, &mut app, vec![btn(top - 100.0, false)]);
+        let dragged = panel_height(&ctx, "console").unwrap();
+        for _ in 0..40 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let later = panel_height(&ctx, "console").unwrap();
+        assert!(
+            dragged > h0 + 50.0,
+            "dragging the edge grew it: {h0} -> {dragged}"
+        );
+        assert!(
+            (later - dragged).abs() < 2.0,
+            "and it stayed: {dragged} -> {later}"
+        );
     }
 }
