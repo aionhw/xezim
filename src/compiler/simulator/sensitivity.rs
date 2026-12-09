@@ -1602,7 +1602,15 @@ impl Simulator {
         let qualified = scopes.iter().flatten().map(|s| format!("{s}.{r}"));
         let bare =
             std::iter::once(r.to_string()).chain(r.strip_prefix(top_prefix).map(str::to_string));
-        for cand in qualified.chain(bare) {
+        // Try the bare/absolute name FIRST, then scope-qualified candidates.
+        // The read name `r` reaching here is already final (relative reads
+        // were rewritten to their instance prefix, e.g. `u.source`), so a
+        // bare match is authoritative — a top-level `source` must not be
+        // hijacked by a spurious scope hint that happens to name a same-
+        // named array in a child instance (`u.source`). Scope-qualified
+        // candidates only apply when the bare name does NOT resolve (a
+        // genuinely relative member reference).
+        for cand in bare.chain(qualified) {
             if self.has_dynamic_array(&cand)
                 || self.has_queue_var(&cand)
                 || self.has_assoc_entry(&cand)
