@@ -533,6 +533,16 @@ impl App {
         }
     }
 
+    /// Keep the view inside the recorded time range: no scrolling before the first time or
+    /// past the last, and no zooming out beyond the whole dump.
+    fn clamp_view(&mut self) {
+        let (start, end) = (self.wave.start as f64, self.wave.end as f64);
+        let view = (self.view_w as f64).max(1.0);
+        self.per_px = self.per_px.min((end - start).max(1.0) / view);
+        let shown = view * self.per_px; // the time the window covers
+        self.t0 = self.t0.min(end - shown).max(start);
+    }
+
     fn reveal(&mut self, t: u64) {
         let (lo, hi) = (self.t0, self.t0 + self.view_w as f64 * self.per_px);
         if (t as f64) < lo || (t as f64) > hi {
@@ -1944,6 +1954,7 @@ impl eframe::App for App {
 impl App {
     fn show(&mut self, ui: &mut egui::Ui) {
         self.show_inner(ui);
+        self.clamp_view(); // commands, keys and drops may have moved the view
         self.track_edits();
     }
 
@@ -2816,6 +2827,7 @@ impl App {
                 self.touched = true;
             }
             self.t0 -= (pan + scroll.x) as f64 * self.per_px;
+            self.clamp_view(); // never scroll before the first time or zoom out past the dump
             // The line under the pointer (clamped), as a drop target for a dragged row.
             let drop_line = ui.ctx().pointer_latest_pos().map(|m| {
                 line_index_at(m.y).unwrap_or(if m.y < wave_rect.top() {
@@ -4203,7 +4215,7 @@ mod ui_tests {
     /// colour the user chose), never a differently coloured mark.
     #[test]
     fn a_dense_signal_keeps_its_colour_when_zoomed_out() {
-        let mut app = with_dump();
+        let mut app = App::new(crate::testutil::dense_dump(), None).unwrap();
         for l in [
             "wave clear",
             "add wave /t/clk",
@@ -4215,8 +4227,7 @@ mod ui_tests {
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
         }
-        app.t0 = 0.0;
-        app.per_px = 50.0; // the clock changes every 5 ticks: far denser than a pixel
+        // The whole run is in view: 20000 ticks over a few hundred pixels.
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
             ..Default::default()
@@ -5297,5 +5308,74 @@ mod ui_tests {
         assert_eq!(errors(&app), 1, "not repeated on later updates");
         app.recompute_virtuals(true); // a reload tries again
         assert_eq!(errors(&app), 2);
+    }
+
+    /// The view stays inside the dump: nothing to scroll to before 0 ns or after the end,
+    /// and no zooming out past the whole run.
+    #[test]
+    fn the_view_cannot_leave_the_recorded_time_range() {
+        let (ctx, mut app) = cursors_app();
+        let (start, end) = (app.wave.start as f64, app.wave.end as f64);
+        let width = |a: &App| a.view_w as f64 * a.per_px;
+        // scrolled past the start
+        app.t0 = -500.0;
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.t0, start, "no view before 0 ns");
+        // scrolled past the end
+        app.t0 = end + 500.0;
+        frame(&ctx, &mut app, vec![]);
+        assert!(
+            app.t0 + width(&app) <= end + 1e-6,
+            "the right edge stays inside the dump"
+        );
+        // zoomed out beyond the whole run
+        app.per_px *= 50.0;
+        frame(&ctx, &mut app, vec![]);
+        assert!(
+            width(&app) <= end - start + 1e-6,
+            "no zooming out past the whole run"
+        );
+        assert_eq!(app.t0, start);
+        // through the keyboard: many zoom-outs
+        for _ in 0..12 {
+            frame(&ctx, &mut app, key_event(Key::Minus, Modifiers::NONE));
+        }
+        assert!(width(&app) <= end - start + 1e-6 && app.t0 >= start);
+        // A drag that pulls the waveform to the right (the view to the left of the start).
+        app.exec("wave zoom range 10ns 40ns");
+        frame(&ctx, &mut app, vec![]);
+        let y = 62.0;
+        let at = |x: f32| Pos2::new(x, y);
+        let btn = |x: f32, pressed| Event::PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let x0 = app.wave_left + 100.0;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(x0))]);
+        frame(&ctx, &mut app, vec![btn(x0, true)]);
+        for k in 1..=10 {
+            frame(
+                &ctx,
+                &mut app,
+                vec![Event::PointerMoved(at(x0 + 60.0 * k as f32))],
+            );
+        }
+        frame(&ctx, &mut app, vec![btn(x0 + 600.0, false)]);
+        assert!(
+            app.t0 >= start,
+            "dragging right past the start stops at it: {}",
+            app.t0
+        );
+        // Commands cannot move it out either.
+        app.exec("wave zoom range 90ns 400ns");
+        frame(&ctx, &mut app, vec![]);
+        assert!(
+            app.t0 + width(&app) <= end + 1e-6,
+            "{} + {}",
+            app.t0,
+            width(&app)
+        );
     }
 }

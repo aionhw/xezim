@@ -15,6 +15,11 @@ pub const HIERARCHY: &str = "module leaf(input logic clk); logic [1:0] q = 0; \
     module tb; logic clk = 0; always #5 clk = ~clk; leaf u1(.clk(clk)); leaf u2(.clk(clk)); \
     initial #40 $finish; endmodule\n";
 
+/// A clock that toggles every tick for 20000 ticks: far denser than a pixel once the whole
+/// run is in view.
+const FAST: &str = "module t; reg clk=0; reg [7:0] cnt=0; always #1 clk=~clk; \
+    always @(posedge clk) cnt<=cnt+1; initial #20000 $finish; endmodule\n";
+
 /// A counter that runs for a very long time, so its dump keeps growing.
 const LONG: &str = "module t; reg clk=0; reg [31:0] cnt=0; always #5 clk=~clk; \
     always @(posedge clk) cnt<=cnt+1; initial begin #2000000000 $finish; end endmodule\n";
@@ -71,6 +76,12 @@ fn make(tag: &str, src: &str) -> String {
 pub fn dump() -> String {
     static D: OnceLock<String> = OnceLock::new();
     D.get_or_init(|| make("counter", COUNTER)).clone()
+}
+
+/// The fast-clock dump, made once per test run.
+pub fn dense_dump() -> String {
+    static D: OnceLock<String> = OnceLock::new();
+    D.get_or_init(|| make("dense", FAST)).clone()
 }
 
 /// The `tb` / `leaf` dump, made once per test run.
