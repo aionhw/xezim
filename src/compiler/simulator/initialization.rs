@@ -4934,6 +4934,8 @@ impl Simulator {
             real_signals,
             multi_dim_array_names,
             forced_signals: HashMap::default(),
+            sticky_net_deposits: HashMap::default(),
+            sticky_dbg: std::env::var_os("XEZIM_DEPOSIT_STICKY_DEBUG").is_some(),
             comb_writer_counts: HashMap::default(),
             net_driver_exprs: HashMap::default(),
             interactive_scope: None,
