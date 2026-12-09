@@ -767,6 +767,26 @@ mod tests {
     }
 
     #[test]
+    fn a_dump_without_design_units_is_detected() {
+        let mut w = bare_wave(-9);
+        assert!(!w.has_units());
+        w.root.children.push(Scope {
+            name: "top".into(),
+            ..Default::default()
+        });
+        assert!(
+            !w.has_units(),
+            "scopes with an empty design unit do not count"
+        );
+        w.root.children[0].children.push(Scope {
+            name: "u".into(),
+            unit: "leaf".into(),
+            ..Default::default()
+        });
+        assert!(w.has_units(), "one named unit anywhere is enough");
+    }
+
+    #[test]
     fn frequency_of_a_period() {
         assert_eq!(freq_label(10, -9).as_deref(), Some("100MHz")); // 10 ns
         assert_eq!(freq_label(1000, -9).as_deref(), Some("1MHz"));
@@ -829,12 +849,9 @@ mod tests {
 #[cfg(test)]
 mod fst_tests {
     use super::*;
-    /// Set XEZIM_WAVE_TEST_FST to a dump with a clocked 8-bit `cnt` to run this.
     #[test]
     fn reads_real_dump() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let mut w = Wave::open(&p).unwrap();
         let i = w
             .signals
@@ -854,12 +871,10 @@ mod fst_tests {
         assert!(ch.last().unwrap().1.len() >= 8);
     }
 
-    /// Point XEZIM_WAVE_TEST_LIVE_FST at a dump that is still being written.
+    /// A dump that is still being written by a running simulation.
     #[test]
     fn refresh_follows_growing_dump() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_LIVE_FST") else {
-            return;
-        };
+        let (mut sim, p) = crate::testutil::live_dump();
         let mut w = Wave::open(&p).unwrap();
         let i = w.signals.iter().position(|s| s.name == "cnt").unwrap();
         let n0 = w.changes(i).unwrap().len();
@@ -875,14 +890,13 @@ mod fst_tests {
         // Same result as a fresh full read.
         let full = Wave::open(&p).unwrap().changes(i).unwrap().len();
         assert!(full >= ch.len());
+        let _ = sim.kill();
+        let _ = sim.wait();
     }
 
-    /// Set XEZIM_WAVE_TEST_UNITS_FST to a dump of `tb` with two instances `u1`, `u2` of `leaf`.
     #[test]
     fn scopes_carry_their_design_unit() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_UNITS_FST") else {
-            return;
-        };
+        let p = crate::testutil::units_dump();
         let w = Wave::open(&p).unwrap();
         assert!(w.has_units());
         let tb = &w.root.children[0];

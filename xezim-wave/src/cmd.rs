@@ -606,7 +606,7 @@ pub fn expand(
     let line = line.trim_start();
     let first_end = line.find(char::is_whitespace).unwrap_or(line.len());
     let (first, rest) = line.split_at(first_end);
-    let skip = matches!(first, "alias" | "unalias" | "set");
+    let skip = matches!(first, "alias" | "set");
     let mut out = match aliases.get(first) {
         Some(a) if !skip => format!("{a}{rest}"),
         _ => line.to_string(),

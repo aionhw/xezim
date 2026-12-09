@@ -6,6 +6,8 @@ mod ctl;
 mod expr;
 mod model;
 mod msgs;
+#[cfg(test)]
+mod testutil;
 mod view;
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
@@ -15,6 +17,7 @@ use view::{Line, PALETTE, Row, View};
 const ROW_H: f32 = 24.0;
 const RULER_H: f32 = 22.0;
 const MAX_MSGS: usize = 100_000; // log messages kept for the timeline and the Messages pane
+const KEEP_MSGS: usize = 20_000; // of those, the first ones, which are never dropped
 const CURSOR_COLORS: [Color32; 4] = [
     Color32::from_rgb(240, 150, 60),
     Color32::from_rgb(220, 100, 220),
@@ -44,8 +47,9 @@ struct Bookmark {
 struct Virt {
     name: String,
     expr: String,
+    failed: bool, // the last attempt failed: not retried until a reload, so no log spam
     sources: Vec<usize>, // the signals it is computed from
-    fp: usize,           // their change count when it was last computed
+    fp: usize,    // their change count when it was last computed
 }
 
 /// A cursor's time being typed in the table.
@@ -96,6 +100,7 @@ struct App {
     snap: bool,                  // clicks snap to the nearest transition of the selected signal
     name_w: f32,                 // width of the name column (drag its edge)
     resizing_names: bool,
+    msgs_dropped: usize, // messages dropped from the middle to stay under MAX_MSGS
     msgs: Vec<msgs::Message>, // from the simulation's log, oldest first
     msg_rx: Option<std::sync::mpsc::Receiver<msgs::Raw>>,
     log_rx: Option<std::sync::mpsc::Receiver<String>>, // the simulation's output, for the transcript
@@ -176,6 +181,7 @@ impl App {
             name_w: 200.0,
             resizing_names: false,
             msgs: vec![],
+            msgs_dropped: 0,
             msg_rx: None,
             log_rx: None,
             wave_left: 0.0,
@@ -976,7 +982,10 @@ impl App {
                 {
                     [] | ["show"] => self.show_msgs = true,
                     ["hide"] => self.show_msgs = false,
-                    ["clear"] => self.msgs.clear(),
+                    ["clear"] => {
+                        self.msgs.clear();
+                        self.msgs_dropped = 0;
+                    }
                     ["next"] => self.jump_message(true),
                     ["prev"] => self.jump_message(false),
                     ["list"] => {
@@ -1261,11 +1270,12 @@ impl App {
         match self.virts.iter_mut().find(|v| v.name == name) {
             Some(v) => {
                 v.expr = text.to_string();
-                (v.sources, v.fp) = (idxs, fp);
+                (v.sources, v.fp, v.failed) = (idxs, fp, false);
             }
             None => self.virts.push(Virt {
                 name: name.to_string(),
                 expr: text.to_string(),
+                failed: false,
                 sources: idxs,
                 fp,
             }),
@@ -1287,12 +1297,15 @@ impl App {
         let todo: Vec<(String, String)> = self
             .virts
             .iter()
-            .filter(|v| force || self.sources_len(&v.sources) != v.fp)
+            .filter(|v| force || (!v.failed && self.sources_len(&v.sources) != v.fp))
             .map(|v| (v.name.clone(), v.expr.clone()))
             .collect();
         for (name, text) in todo {
             if let Err(e) = self.build_virtual(&name, &text) {
                 self.log.push(format!("error: virtual signal {name}: {e}"));
+                if let Some(v) = self.virts.iter_mut().find(|v| v.name == name) {
+                    v.failed = true;
+                }
             }
         }
     }
@@ -1991,8 +2004,15 @@ impl App {
                 _ => r.t,
             };
             if self.msgs.len() >= MAX_MSGS {
-                // Keep the newest: drop the oldest tenth in one go (not one per message).
-                self.msgs.drain(..MAX_MSGS / 10);
+                // Keep the first KEEP_MSGS (the first failure is the one that matters) and the
+                // newest; drop a tenth from between them in one go, not one per message.
+                self.msgs.drain(KEEP_MSGS..KEEP_MSGS + MAX_MSGS / 10);
+                if self.msgs_dropped == 0 {
+                    self.log.push(format!(
+                        "messages: over {MAX_MSGS} in the log; the first {KEEP_MSGS} and the newest are kept"
+                    ));
+                }
+                self.msgs_dropped += MAX_MSGS / 10;
             }
             let k = self.msgs.partition_point(|m| m.t <= t);
             self.msgs.insert(
@@ -2081,7 +2101,11 @@ impl App {
                         .iter()
                         .filter(|m| m.sev == msgs::Sev::Warning)
                         .count();
-                    let label = format!("Messages ({e}E {w}W)");
+                    let label = if self.msgs_dropped > 0 {
+                        format!("Messages ({e}E {w}W, {} not kept)", self.msgs_dropped)
+                    } else {
+                        format!("Messages ({e}E {w}W)")
+                    };
                     let col = if e > 0 {
                         Color32::from_rgb(235, 90, 90)
                     } else if w > 0 {
@@ -2261,6 +2285,7 @@ impl App {
                         }
                         if ui.small_button("clear").clicked() {
                             self.msgs.clear();
+                            self.msgs_dropped = 0;
                         }
                         ui.weak("click a message to put the cursor there · m / Shift+M: next / previous");
                     });
@@ -3741,12 +3766,10 @@ mod ui_tests {
 
     /// Tab / Shift+Tab step through the selected signal's changes, press after press.
     /// (egui reads Tab as "move focus"; the first version stopped after one press.)
-    /// Set XEZIM_WAVE_TEST_FST to a dump with `cnt` (changes at 0, 5, 15, 25, ...).
+    /// The counter dump: `cnt` changes at 0, 5, 15, 25, ...
     #[test]
     fn tab_and_shift_tab_step_through_changes() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let mut app = App::new(p, None).unwrap();
         let cnt = app
             .wave
@@ -3782,9 +3805,7 @@ mod ui_tests {
     /// wrapped one letter per line).
     #[test]
     fn radix_menu_is_not_squeezed() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let mut app = App::new(p, None).unwrap();
         let ctx = egui::Context::default();
         for _ in 0..3 {
@@ -3824,9 +3845,7 @@ mod ui_tests {
     /// rows, dividers, colours, names, groups and radix.
     #[test]
     fn wave_do_export_import_round_trip() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let mut a = App::new(p.clone(), None).unwrap();
         for l in [
             "wave clear",
@@ -3856,13 +3875,13 @@ mod ui_tests {
         assert_eq!(a.view.rows.len(), 3);
     }
 
-    fn with_dump() -> Option<App> {
-        App::new(std::env::var("XEZIM_WAVE_TEST_FST").ok()?, None).ok()
+    fn with_dump() -> App {
+        App::new(crate::testutil::dump(), None).unwrap()
     }
 
     #[test]
     fn search_finds_values_forward_and_back() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         app.exec("search /t/cnt 3"); // hex 3: counts 1, 2, 3 at 5, 15, 25 ns
         assert_eq!(app.cursor, Some(25), "{:?}", app.log);
         app.exec("search /t/cnt d3");
@@ -3889,7 +3908,7 @@ mod ui_tests {
 
     #[test]
     fn analog_and_height_draw_and_survive_a_round_trip() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         for l in [
             "wave clear",
             "add wave -format analog-step -height 96 /t/cnt",
@@ -3921,9 +3940,7 @@ mod ui_tests {
 
     #[test]
     fn the_layout_comes_back_in_a_new_session() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let file =
             std::env::temp_dir().join(format!("xezim_wave_layout_{}.do", std::process::id()));
         let _ = std::fs::remove_file(&file);
@@ -3957,7 +3974,7 @@ mod ui_tests {
 
     #[test]
     fn dragging_on_the_ruler_zooms_to_the_range() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let ctx = egui::Context::default();
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
@@ -4000,7 +4017,7 @@ mod ui_tests {
 
     #[test]
     fn several_rows_are_selected_and_changed_together() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
             app.exec(l);
         }
@@ -4028,7 +4045,7 @@ mod ui_tests {
 
     #[test]
     fn undo_and_redo_step_through_edits() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let ctx = egui::Context::default();
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
@@ -4060,7 +4077,7 @@ mod ui_tests {
 
     #[test]
     fn names_snap_and_cursors() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         app.exec("wave names full");
         assert_eq!(app.view.name_mode, view::NameMode::Full);
         assert!(app.export_do(false).contains("wave names full"));
@@ -4104,7 +4121,7 @@ mod ui_tests {
 
     #[test]
     fn a_defined_radix_names_values() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         app.exec("radix define st 0 IDLE 3 BUSY");
         app.exec("radix st /t/cnt");
         app.exec("wave cursor 25ns"); // cnt is 3 here
@@ -4138,7 +4155,7 @@ mod ui_tests {
 
     #[test]
     fn messages_become_markers_and_can_be_jumped_to() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let (tx, rx) = std::sync::mpsc::channel();
         app.msg_rx = Some(rx);
         let raw = |t, uvm, sev| msgs::Raw {
@@ -4186,7 +4203,7 @@ mod ui_tests {
     /// colour the user chose), never a differently coloured mark.
     #[test]
     fn a_dense_signal_keeps_its_colour_when_zoomed_out() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         for l in [
             "wave clear",
             "add wave /t/clk",
@@ -4225,7 +4242,7 @@ mod ui_tests {
 
     #[test]
     fn the_a_key_adds_a_cursor_and_the_stack_draws() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let ctx = egui::Context::default();
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
@@ -4261,7 +4278,7 @@ mod ui_tests {
 
     #[test]
     fn the_simulations_output_lands_in_the_transcript() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let (tx, rx) = std::sync::mpsc::channel();
         app.log_rx = Some(rx);
         for l in ["UVM_ERROR x.sv(1) @ 5: top [ID] boom", "plain line"] {
@@ -4301,8 +4318,8 @@ mod ui_tests {
         frame(ctx, app, vec![]);
     }
 
-    fn cursors_app() -> Option<(egui::Context, App)> {
-        let mut app = with_dump()?;
+    fn cursors_app() -> (egui::Context, App) {
+        let mut app = with_dump();
         app.snap = false; // exact times
         let ctx = egui::Context::default();
         for _ in 0..3 {
@@ -4310,14 +4327,12 @@ mod ui_tests {
         }
         app.cursor = Some(20);
         app.exec("wave cursor add 80ns"); // Cursor 2
-        Some((ctx, app))
+        (ctx, app)
     }
 
     #[test]
     fn a_click_moves_the_closest_cursor() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         click_wave_at(&ctx, &mut app, 75.0);
         assert_eq!(
             app.extra[0].1.abs_diff(75) <= 1,
@@ -4336,9 +4351,7 @@ mod ui_tests {
 
     #[test]
     fn a_locked_cursor_stays_and_the_next_one_moves() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         app.exec("wave cursor lock 2");
         click_wave_at(&ctx, &mut app, 75.0);
         assert_eq!(app.extra[0].1, 80, "locked: not moved");
@@ -4381,9 +4394,7 @@ mod ui_tests {
 
     #[test]
     fn a_selected_cursor_takes_the_clicks() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         app.exec("wave cursor select 1");
         click_wave_at(&ctx, &mut app, 85.0); // right on Cursor 2, but Cursor 1 is chosen
         assert!(app.cursor.unwrap().abs_diff(85) <= 1, "{:?}", app.cursor);
@@ -4413,7 +4424,7 @@ mod ui_tests {
 
     #[test]
     fn typed_cursor_times_use_the_unit_shown() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         assert_eq!(app.parse_cursor_time("45"), Ok(45)); // a bare number: ns, as shown
         assert_eq!(app.parse_cursor_time(" 1.5 "), Ok(2)); // rounds to a whole tick
         assert_eq!(app.parse_cursor_time("2us"), Ok(2000));
@@ -4434,9 +4445,7 @@ mod ui_tests {
     /// Click a cursor's time, type a number, press Enter: the cursor jumps there.
     #[test]
     fn typing_a_time_into_the_table_moves_the_cursor() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         app.edit_time = Some(EditTime {
             key: "Cursor 2".into(),
             text: "80".into(),
@@ -4507,9 +4516,7 @@ mod ui_tests {
 
     #[test]
     fn zoom_history_and_bookmarks() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         let start = (app.t0, app.per_px);
         app.exec("wave zoom range 10ns 50ns");
         let zoomed = (app.t0, app.per_px);
@@ -4550,9 +4557,7 @@ mod ui_tests {
 
     #[test]
     fn time_unit_grid_scale_and_counts() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         assert_eq!(app.wave.time_label(35), "35ns");
         app.exec("wave timeunit ps");
         assert_eq!(app.wave.time_label(35), "35000ps");
@@ -4595,9 +4600,7 @@ mod ui_tests {
 
     #[test]
     fn virtual_signals_are_computed_from_other_signals() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         for l in [
             "wave clear",
             "add wave /t/cnt",
@@ -4670,9 +4673,7 @@ mod ui_tests {
 
     #[test]
     fn a_bus_expands_into_its_bits() {
-        let Some((_ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (_ctx, mut app) = cursors_app();
         app.exec("wave clear");
         app.exec("wave expand /t/cnt");
         assert!(
@@ -4717,9 +4718,7 @@ mod ui_tests {
 
     #[test]
     fn event_range_and_format_commands() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         for l in [
             "wave clear",
             "add wave /t/cnt",
@@ -4764,9 +4763,7 @@ mod ui_tests {
 
     #[test]
     fn variables_and_aliases_in_the_console() {
-        let Some((_ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (_ctx, mut app) = cursors_app();
         for l in [
             "wave clear",
             "set sig /t/cnt",
@@ -4796,9 +4793,7 @@ mod ui_tests {
 
     #[test]
     fn a_dropped_signal_goes_where_it_was_dropped() {
-        let Some((_ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (_ctx, mut app) = cursors_app();
         for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
             app.exec(l);
         }
@@ -4819,9 +4814,7 @@ mod ui_tests {
 
     #[test]
     fn dragging_a_cursor_line_moves_it_and_the_table_shows_the_frequency() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         // The Difference row measures the gap between Cursor 1 (20ns) and Cursor 2 (80ns).
         let text = shape_text(&frame_out(&ctx, &mut app));
         assert!(
@@ -4875,9 +4868,7 @@ mod ui_tests {
 
     #[test]
     fn a_layout_with_virtual_signals_comes_back() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
+        let p = crate::testutil::dump();
         let file = std::env::temp_dir().join(format!("xezim_wave_virt_{}.do", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let mut a = App::new(p.clone(), None).unwrap();
@@ -4919,7 +4910,7 @@ mod ui_tests {
     /// Tab in the console completes a command, then a signal path.
     #[test]
     fn tab_completes_in_the_console() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let ctx = egui::Context::default();
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
@@ -4944,9 +4935,7 @@ mod ui_tests {
 
     #[test]
     fn the_difference_row_has_a_span_per_gap_and_a_click_switches_it() {
-        let Some((ctx, mut app)) = cursors_app() else {
-            return;
-        };
+        let (ctx, mut app) = cursors_app();
         app.exec("wave cursor add 50ns"); // cursors at 20, 50, 80
         for _ in 0..40 {
             frame(&ctx, &mut app, vec![]); // the table animates open; let it settle
@@ -4990,7 +4979,7 @@ mod ui_tests {
     /// The transcript can be resized by dragging its top edge, and stays that size.
     #[test]
     fn the_transcript_keeps_the_size_it_was_dragged_to() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         for k in 0..60 {
             app.log.push(format!("line {k}"));
         }
@@ -5034,9 +5023,7 @@ mod ui_tests {
 
     #[test]
     fn the_tree_shows_a_design_unit_column() {
-        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_UNITS_FST") else {
-            return;
-        };
+        let p = crate::testutil::units_dump();
         let mut app = App::new(p, None).unwrap();
         let ctx = egui::Context::default();
         for _ in 0..3 {
@@ -5047,15 +5034,14 @@ mod ui_tests {
             assert!(text.contains(want), "the tree shows {want}: {text}");
         }
         assert_eq!(text.matches("leaf").count(), 2, "one per instance");
-        // A dump without design units (an older xezim) has no such column.
-        let Ok(old) = std::env::var("XEZIM_WAVE_TEST_FST") else {
-            return;
-        };
-        let mut app = App::new(old, None).unwrap();
-        for _ in 0..3 {
-            frame(&ctx, &mut app, vec![]);
-        }
-        assert!(!shape_text(&frame_out(&ctx, &mut app)).contains("Design unit"));
+        // A dump that names no design units (made by an older xezim) has no such column.
+        // (Wave::has_units is what decides; it is checked on a bare Wave in model.rs.)
+        app.has_units = false;
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            !text.contains("Design unit") && !text.contains("Instance"),
+            "{text}"
+        );
     }
 
     /// Right-click the name in the names column whose text starts with `name`, then click
@@ -5123,21 +5109,19 @@ mod ui_tests {
         }
     }
 
-    fn two_signal_app() -> Option<(egui::Context, App)> {
-        let mut app = with_dump()?;
+    fn two_signal_app() -> (egui::Context, App) {
+        let mut app = with_dump();
         for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
             app.exec(l);
         }
-        Some((egui::Context::default(), app))
+        (egui::Context::default(), app)
     }
 
     /// Removing the LAST row from the menu used to index a row that was already gone
     /// (the draw loop worked from a list built before the menu ran) and panic.
     #[test]
     fn removing_the_last_row_from_the_menu_does_not_crash() {
-        let Some((ctx, mut app)) = two_signal_app() else {
-            return;
-        };
+        let (ctx, mut app) = two_signal_app();
         menu_click(&ctx, &mut app, "cnt", "Remove from window");
         assert_eq!(app.view.rows, vec![Row::Sig(0)], "cnt is gone, clk stays");
         menu_click(&ctx, &mut app, "clk", "Remove from window");
@@ -5146,9 +5130,7 @@ mod ui_tests {
 
     #[test]
     fn the_divider_and_group_menus_work_and_do_not_crash() {
-        let Some((ctx, mut app)) = two_signal_app() else {
-            return;
-        };
+        let (ctx, mut app) = two_signal_app();
         // A divider as the last row, removed from its menu.
         app.exec("add wave -divider {sections}");
         assert_eq!(app.view.rows.len(), 3);
@@ -5176,9 +5158,7 @@ mod ui_tests {
 
     #[test]
     fn the_signal_menu_expands_bits_and_toggles_counts() {
-        let Some((ctx, mut app)) = two_signal_app() else {
-            return;
-        };
+        let (ctx, mut app) = two_signal_app();
         menu_click(&ctx, &mut app, "cnt", "Expand bits");
         assert_eq!(
             app.view.rows.len(),
@@ -5195,7 +5175,7 @@ mod ui_tests {
     /// A noisy run keeps only the newest messages, and the pane draws only what is on screen.
     #[test]
     fn many_messages_are_capped_and_the_pane_stays_cheap() {
-        let Some(mut app) = with_dump() else { return };
+        let mut app = with_dump();
         let (tx, rx) = std::sync::mpsc::channel();
         app.msg_rx = Some(rx);
         let n = MAX_MSGS + MAX_MSGS / 2;
@@ -5223,6 +5203,38 @@ mod ui_tests {
             app.msgs.windows(2).all(|w| w[0].t <= w[1].t),
             "still in time order"
         );
+        // The FIRST messages are kept (the first failure is the one that matters), the
+        // dropping is announced once, and the toolbar says how many were not kept.
+        assert_eq!(app.msgs[0].t, 0, "the very first message is kept");
+        assert_eq!(
+            app.msgs[KEEP_MSGS - 1].t,
+            KEEP_MSGS as u64 - 1,
+            "and the first {KEEP_MSGS}"
+        );
+        assert!(app.msgs_dropped > 0);
+        assert_eq!(
+            app.log
+                .iter()
+                .filter(|l| l.starts_with("messages: over"))
+                .count(),
+            1,
+            "{:?}",
+            app.log
+        );
+        assert!(shape_text(&frame_out(&ctx, &mut app)).contains("not kept"));
+        app.exec("messages clear");
+        assert!(app.msgs.is_empty() && app.msgs_dropped == 0);
+        for t in 0..10u64 {
+            tx.send(msgs::Raw {
+                t,
+                uvm: false,
+                sev: msgs::Sev::Error,
+                scope: "s".into(),
+                text: format!("m{t}"),
+            })
+            .unwrap();
+        }
+        frame(&ctx, &mut app, vec![]);
         app.show_msgs = true;
         for _ in 0..3 {
             frame(&ctx, &mut app, vec![]);
@@ -5238,9 +5250,7 @@ mod ui_tests {
     /// A virtual signal is rebuilt only when one of its sources got new data.
     #[test]
     fn virtual_signals_are_recomputed_only_when_their_sources_grow() {
-        let Some((_ctx, mut app)) = two_signal_app() else {
-            return;
-        };
+        let (_ctx, mut app) = two_signal_app();
         app.exec("wave virtual big {/t/cnt > 3}");
         let v = app
             .wave
@@ -5264,5 +5274,28 @@ mod ui_tests {
             again,
             "a forced rebuild (after a reload) always happens"
         );
+    }
+
+    /// A virtual signal whose sources are gone reports it once, not on every update.
+    #[test]
+    fn a_failing_virtual_signal_reports_once_until_a_reload() {
+        let (_ctx, mut app) = two_signal_app();
+        app.exec("wave virtual big {/t/cnt > 3}");
+        app.virts[0].expr = "/t/nosuch + 1".into(); // as if its source vanished
+        let errors = |app: &App| {
+            app.log
+                .iter()
+                .filter(|l| l.starts_with("error") && l.contains("virtual signal big"))
+                .count()
+        };
+        app.virts[0].fp += 1; // a source "grew"
+        app.recompute_virtuals(false);
+        assert_eq!(errors(&app), 1);
+        app.virts[0].fp += 1;
+        app.recompute_virtuals(false);
+        app.recompute_virtuals(false);
+        assert_eq!(errors(&app), 1, "not repeated on later updates");
+        app.recompute_virtuals(true); // a reload tries again
+        assert_eq!(errors(&app), 2);
     }
 }

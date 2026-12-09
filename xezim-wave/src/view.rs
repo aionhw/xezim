@@ -533,10 +533,30 @@ mod tests {
         let base = view(&[0, 1]);
         let edits: Vec<(&str, Box<dyn Fn(&mut View)>)> = vec![
             ("rows", Box::new(|v| v.rows.push(Row::Div("d".into())))),
-            ("radix", Box::new(|v| drop(v.radix.insert(0, Radix::Bin)))),
-            ("color", Box::new(|v| drop(v.color.insert(0, [1, 2, 3])))),
-            ("alias", Box::new(|v| drop(v.alias.insert(0, "x".into())))),
-            ("group", Box::new(|v| drop(v.group.insert(0, "g".into())))),
+            (
+                "radix",
+                Box::new(|v| {
+                    v.radix.insert(0, Radix::Bin);
+                }),
+            ),
+            (
+                "color",
+                Box::new(|v| {
+                    v.color.insert(0, [1, 2, 3]);
+                }),
+            ),
+            (
+                "alias",
+                Box::new(|v| {
+                    v.alias.insert(0, "x".into());
+                }),
+            ),
+            (
+                "group",
+                Box::new(|v| {
+                    v.group.insert(0, "g".into());
+                }),
+            ),
             (
                 "defs",
                 Box::new(|v| {
@@ -547,11 +567,31 @@ mod tests {
                 }),
             ),
             ("name_mode", Box::new(|v| v.name_mode = NameMode::Full)),
-            ("event", Box::new(|v| drop(v.event.insert(0)))),
-            ("range", Box::new(|v| drop(v.range.insert(0, (0.0, 1.0))))),
+            (
+                "event",
+                Box::new(|v| {
+                    v.event.insert(0);
+                }),
+            ),
+            (
+                "range",
+                Box::new(|v| {
+                    v.range.insert(0, (0.0, 1.0));
+                }),
+            ),
             ("counts", Box::new(|v| v.counts = true)),
-            ("analog", Box::new(|v| drop(v.analog.insert(0)))),
-            ("height", Box::new(|v| drop(v.height.insert(0, 48)))),
+            (
+                "analog",
+                Box::new(|v| {
+                    v.analog.insert(0);
+                }),
+            ),
+            (
+                "height",
+                Box::new(|v| {
+                    v.height.insert(0, 48);
+                }),
+            ),
         ];
         for (name, edit) in edits {
             let mut v = base.clone();

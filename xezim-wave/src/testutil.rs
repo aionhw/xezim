@@ -1,0 +1,120 @@
+//! Test fixtures: small dumps made by running the real `xezim`, so the window tests run
+//! the same everywhere and never skip silently. Needs a built `xezim`: it is looked for in
+//! `$XEZIM_BIN`, `../target/release/xezim`, `../target/debug/xezim`, then on `PATH`.
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+
+/// A clocked 8-bit counter `t.cnt` and `t.clk`: `cnt` changes at 5, 15, 25, ... ns.
+pub const COUNTER: &str = "module t; reg clk=0; reg [7:0] cnt=0; always #5 clk=~clk; \
+    always @(posedge clk) cnt<=cnt+1; initial begin #100 $finish; end endmodule\n";
+
+/// `tb` with two instances `u1`, `u2` of `leaf`.
+pub const HIERARCHY: &str = "module leaf(input logic clk); logic [1:0] q = 0; \
+    always @(posedge clk) q <= q + 1; endmodule\n\
+    module tb; logic clk = 0; always #5 clk = ~clk; leaf u1(.clk(clk)); leaf u2(.clk(clk)); \
+    initial #40 $finish; endmodule\n";
+
+/// A counter that runs for a very long time, so its dump keeps growing.
+const LONG: &str = "module t; reg clk=0; reg [31:0] cnt=0; always #5 clk=~clk; \
+    always @(posedge clk) cnt<=cnt+1; initial begin #2000000000 $finish; end endmodule\n";
+
+fn xezim() -> PathBuf {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut tried = vec![];
+    if let Some(p) = std::env::var_os("XEZIM_BIN") {
+        tried.push(PathBuf::from(p));
+    }
+    tried.push(here.join("../target/release/xezim"));
+    tried.push(here.join("../target/debug/xezim"));
+    if let Some(p) = tried.iter().find(|p| p.is_file()) {
+        return p.clone();
+    }
+    // On PATH?
+    if Command::new("xezim")
+        .arg("-V")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+    {
+        return "xezim".into();
+    }
+    panic!(
+        "these tests run the real simulator to make their dumps, and no xezim was found.\n\
+         Build it (`cargo build --release` in the repository root) or set XEZIM_BIN. Looked in {tried:?} and on PATH."
+    );
+}
+
+fn make(tag: &str, src: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("xezim_wave_test_{}_{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sv, fst) = (dir.join("d.sv"), dir.join("d.fst"));
+    std::fs::write(&sv, src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&dir)
+        .args(["--no-cache", "--fst"])
+        .arg(&fst)
+        .arg(&sv)
+        .output()
+        .expect("cannot run xezim");
+    assert!(
+        out.status.success(),
+        "xezim failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fst.to_string_lossy().into_owned()
+}
+
+/// The counter dump (`t.cnt`, `t.clk`), made once per test run.
+pub fn dump() -> String {
+    static D: OnceLock<String> = OnceLock::new();
+    D.get_or_init(|| make("counter", COUNTER)).clone()
+}
+
+/// The `tb` / `leaf` dump, made once per test run.
+pub fn units_dump() -> String {
+    static D: OnceLock<String> = OnceLock::new();
+    D.get_or_init(|| {
+        let p = make("hier", HIERARCHY);
+        assert!(
+            crate::model::Wave::open(&p).unwrap().has_units(),
+            "the xezim used here ({}) writes no design units: rebuild it from this branch \
+             (`cargo build --release` in the repository root) or set XEZIM_BIN",
+            xezim().display()
+        );
+        p
+    })
+    .clone()
+}
+
+/// A dump that is still being written: the simulation runs (and flushes often) until the
+/// returned child is killed.
+pub fn live_dump() -> (Child, String) {
+    let dir = std::env::temp_dir().join(format!("xezim_wave_test_{}_live", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (sv, fst) = (dir.join("d.sv"), dir.join("d.fst"));
+    std::fs::write(&sv, LONG).unwrap();
+    let child = Command::new(xezim())
+        .current_dir(&dir)
+        .env("XEZIM_FST_FLUSH_SECS", "0.25")
+        .args(["--no-cache", "--fst"])
+        .arg(&fst)
+        .arg(&sv)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("cannot run xezim");
+    // Wait for a readable file (the header is written when the dump opens).
+    let t = std::time::Instant::now();
+    while crate::model::Wave::open(&fst.to_string_lossy()).is_err() {
+        assert!(
+            t.elapsed().as_secs() < 30,
+            "the live dump never became readable"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    (child, fst.to_string_lossy().into_owned())
+}
