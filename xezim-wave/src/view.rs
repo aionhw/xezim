@@ -134,8 +134,11 @@ pub struct View {
     pub collapsed: HashSet<String>,
     pub defs: Vec<RadixDef>,
     pub name_mode: NameMode,
-    pub analog: HashSet<usize>, // a bus drawn as a stepped line instead of boxes
-    pub height: HashMap<usize, u32>, // row height in pixels; absent = ROW_PX
+    pub event: HashSet<usize>,             // drawn as a tick at each change
+    pub range: HashMap<usize, (f64, f64)>, // a fixed analog scale instead of min..max of the data
+    pub counts: bool,                      // show how many changes are in view next to each name
+    pub analog: HashSet<usize>,            // a bus drawn as a stepped line instead of boxes
+    pub height: HashMap<usize, u32>,       // row height in pixels; absent = ROW_PX
 }
 
 /// The default row height, and the range a signal's height is kept in.
@@ -379,6 +382,9 @@ impl View {
             }
             out += "\n";
         }
+        if self.counts {
+            out += "wave counts on\n";
+        }
         if self.name_mode != NameMode::Leaf {
             out += &format!("wave names {}\n", self.name_mode.word());
         }
@@ -398,6 +404,8 @@ impl View {
                     }
                     if self.analog.contains(i) {
                         out += " -format analog-step";
+                    } else if self.event.contains(i) {
+                        out += " -format event";
                     }
                     if let Some(h) = self.height.get(i) {
                         out += &format!(" -height {h}");
@@ -406,6 +414,10 @@ impl View {
                         out += &format!(" -group {{{g}}}");
                     }
                     out += &format!(" /{}\n", path_of(*i).replace('.', "/"));
+                    if let Some((lo, hi)) = self.range.get(i) {
+                        out +=
+                            &format!("wave range /{} {lo} {hi}\n", path_of(*i).replace('.', "/"));
+                    }
                 }
             }
         }
@@ -438,6 +450,8 @@ impl View {
         self.group = carry(&self.group, &mv);
         self.height = carry(&self.height, &mv);
         self.analog = self.analog.iter().filter_map(|&i| mv(i)).collect();
+        self.event = self.event.iter().filter_map(|&i| mv(i)).collect();
+        self.range = carry(&self.range, &mv);
     }
 }
 
@@ -577,6 +591,29 @@ mod tests {
         v.set_group(3, Some("k".into()));
         v.remove_group("k");
         assert!(!v.has(3) && v.has(4));
+    }
+
+    #[test]
+    fn formats_ranges_and_counts_are_exported_and_remapped() {
+        let mut v = view(&[0, 1]);
+        v.event.insert(0);
+        v.range.insert(1, (0.0, 255.0));
+        v.analog.insert(1);
+        v.counts = true;
+        let text = v.export(&|i| format!("t.s{i}"));
+        assert!(
+            text.contains("-format event")
+                && text.contains("wave range /t/s1 0 255")
+                && text.contains("wave counts on"),
+            "{text}"
+        );
+        let names = ["a", "b"];
+        v.remap(&|i| names[i].to_string(), &|n| {
+            if n == "b" { Some(0) } else { None }
+        });
+        assert!(
+            v.event.is_empty() && v.range.get(&0) == Some(&(0.0, 255.0)) && v.analog.contains(&0)
+        );
     }
 
     #[test]

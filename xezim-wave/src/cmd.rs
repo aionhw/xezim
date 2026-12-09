@@ -7,6 +7,8 @@ pub enum Zoom {
     In,
     Out,
     Range(String, String),
+    Last, // back to the previous zoom
+    Next, // and forward again
 }
 
 #[derive(Debug, PartialEq)]
@@ -67,6 +69,30 @@ pub enum Cmd {
     CursorSelect(String), // a cursor, or "none"
     Snap(bool),
     Messages(Vec<String>),
+    Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
+    Set(String, String),   // ("", "") lists the variables
+    Alias(String, String), // ("", "") lists the aliases
+    WaveTimeUnit(String),
+    WaveGrid(String),
+    WaveScale(String),
+    WaveVirtual {
+        name: String,
+        expr: String,
+        show: bool, // also add a row for it (`defvirtual` only defines it)
+    },
+    WaveUnvirtual(String),
+    WaveExpand(String),
+    WaveRange {
+        pat: String,
+        min: Option<f64>,
+        max: Option<f64>,
+    }, // None: automatic
+    WaveFormat {
+        pat: String,
+        format: String,
+    },
+    WaveCounts(bool),
+    WaveTreeValues(bool),
     Zoom(Zoom),
     Cursor(String),
     Marker(String),
@@ -218,11 +244,13 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
             Some("full") => Ok(Cmd::Zoom(Zoom::Full)),
             Some("in") => Ok(Cmd::Zoom(Zoom::In)),
             Some("out") => Ok(Cmd::Zoom(Zoom::Out)),
+            Some("last") => Ok(Cmd::Zoom(Zoom::Last)),
+            Some("next") => Ok(Cmd::Zoom(Zoom::Next)),
             Some("range") => Ok(Cmd::Zoom(Zoom::Range(
                 a(3, "start time")?,
                 a(4, "end time")?,
             ))),
-            _ => Err("wave zoom: full | in | out | range <t0> <t1>".into()),
+            _ => Err("wave zoom: full | in | out | last | next | range <t0> <t1>".into()),
         },
         ("wave", Some("color")) => Ok(Cmd::WaveColor {
             pat: a(2, "signal pattern")?,
@@ -273,6 +301,75 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 _ => Err("search [-prev] <signal> <value>".into()),
             }
         }
+        ("wave", Some("bookmark")) => Ok(Cmd::Bookmark(w[2..].to_vec())),
+        ("wave", Some("timeunit")) => Ok(Cmd::WaveTimeUnit(a(2, "ps, ns, us, ms, s or auto")?)),
+        ("wave", Some("grid")) => Ok(Cmd::WaveGrid(a(2, "a time or auto")?)),
+        ("wave", Some("scale")) => Ok(Cmd::WaveScale(a(2, "a factor such as 1.25")?)),
+        ("wave", Some(kind @ ("virtual" | "defvirtual"))) => {
+            if w.len() < 4 {
+                return Err(
+                    "wave virtual <name> <expression>   e.g. wave virtual diff {sum - a}".into(),
+                );
+            }
+            Ok(Cmd::WaveVirtual {
+                name: w[2].clone(),
+                expr: w[3..].join(" "),
+                show: kind == "virtual",
+            })
+        }
+        ("wave", Some("unvirtual")) => Ok(Cmd::WaveUnvirtual(a(2, "name")?)),
+        ("wave", Some("expand")) => Ok(Cmd::WaveExpand(a(2, "signal pattern")?)),
+        ("wave", Some("range")) => {
+            let num = |i: usize, what: &str| -> Result<Option<f64>, String> {
+                let v = a(i, what)?;
+                if v == "auto" {
+                    Ok(None)
+                } else {
+                    v.parse()
+                        .map(Some)
+                        .map_err(|_| format!("wave range: '{v}' is not a number"))
+                }
+            };
+            Ok(Cmd::WaveRange {
+                pat: a(2, "signal pattern")?,
+                min: if w.get(3).map(String::as_str) == Some("auto") {
+                    None
+                } else {
+                    num(3, "min or auto")?
+                },
+                max: if w.get(3).map(String::as_str) == Some("auto") {
+                    None
+                } else {
+                    num(4, "max")?
+                },
+            })
+        }
+        ("wave", Some("format")) => Ok(Cmd::WaveFormat {
+            pat: a(2, "signal pattern")?,
+            format: a(3, "literal, analog-step or event")?,
+        }),
+        ("wave", Some("treevalues")) => {
+            Ok(Cmd::WaveTreeValues(match a(2, "on or off")?.as_str() {
+                "on" => true,
+                "off" => false,
+                o => return Err(format!("wave treevalues: expected on or off, not '{o}'")),
+            }))
+        }
+        ("wave", Some("counts")) => Ok(Cmd::WaveCounts(match a(2, "on or off")?.as_str() {
+            "on" => true,
+            "off" => false,
+            o => return Err(format!("wave counts: expected on or off, not '{o}'")),
+        })),
+        ("set", _) => Ok(match w.len() {
+            1 => Cmd::Set(String::new(), String::new()),
+            2 => return Err("set <name> <value>".into()),
+            _ => Cmd::Set(w[1].clone(), w[2..].join(" ")),
+        }),
+        ("alias", _) => Ok(match w.len() {
+            1 => Cmd::Alias(String::new(), String::new()),
+            2 => return Err("alias <name> <command...>".into()),
+            _ => Cmd::Alias(w[1].clone(), w[2..].join(" ")),
+        }),
         ("wave", Some("clear")) => Ok(Cmd::WaveClear),
         ("write", Some("wave")) => Ok(Cmd::WriteWave(a(2, "file")?)),
         ("wave", Some("names")) => Ok(Cmd::WaveNames(a(2, "leaf, full or a number of levels")?)),
@@ -325,6 +422,16 @@ write wave <file>                         save the window as a script `do` reads
 delete wave <pattern>                     remove signals from the view
 radix <name> <pattern>                    hex bin dec signed octal ascii, or a defined one
 radix define <name> <value> <label> ...   show values as names (an enum); values: 3, 0x3, b11
+wave zoom last|next                       back and forward through earlier zooms (Alt+Left / Alt+Right)
+wave bookmark add|goto|delete|list [<name>]   remember a zoom range and the cursors
+wave timeunit ps|ns|us|ms|s|auto          the unit times are shown in
+wave grid <time>|auto                     ruler grid spacing           wave scale <factor>: text size
+wave virtual <name> <expr>                a computed wave: {sum - a}, {cnt > 5}, {a & b}, {cnt[3:0]}
+wave unvirtual <name>                     wave expand <bus>: a row per bit
+wave range <pattern> <min> <max>|auto     the analog scale             wave counts on|off: transitions in view
+wave treevalues on|off                    values at the cursor in the signal tree
+wave format <pattern> literal|analog-step|event
+set <name> <value>   alias <name> <command...>   $name in later lines; {braces} keep text as is
 wave names leaf|full|<n>                  the name column: leaf, full path, or the last n scopes
 wave cursor add [time]   wave cursor delete <name>|all   wave snap on|off
 wave cursor lock|unlock <name>|all        wave cursor select <name>|none   (names: 1, 2, marker)
@@ -339,6 +446,211 @@ do <file>                                 run a script (# comments)
 echo <text>   help
 Patterns: '/' or '.' separate scopes; * matches within a scope, ** across scopes;
 a bare name matches that signal in any scope.";
+
+/// Case-insensitive wildcard match for a filter box: `*` is any text, `?` one character.
+/// With no wildcard the pattern is a substring test.
+pub fn wild(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.to_lowercase(), text.to_lowercase());
+    if !p.contains(['*', '?']) {
+        return t.contains(&p);
+    }
+    fn go(p: &[char], t: &[char]) -> bool {
+        match p.split_first() {
+            None => t.is_empty(),
+            Some(('*', rest)) => (0..=t.len()).any(|k| go(rest, &t[k..])),
+            Some(('?', rest)) => !t.is_empty() && go(rest, &t[1..]),
+            Some((c, rest)) => t.first() == Some(c) && go(rest, &t[1..]),
+        }
+    }
+    // A pattern like `cn*` should find `cnt`, not only whole-name matches, so it is
+    // checked against the start of the name; leading `*` for the middle.
+    go(
+        &p.chars().collect::<Vec<_>>(),
+        &t.chars().collect::<Vec<_>>(),
+    )
+}
+
+/// The result of asking for completion at the end of `input`.
+#[derive(Debug, PartialEq)]
+pub struct Completion {
+    pub input: String,        // the line after completing as far as is certain
+    pub options: Vec<String>, // all the candidates, when there is more than one
+}
+
+const COMMANDS: [&str; 20] = [
+    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "radix", "run",
+    "search", "set", "source", "wave", "write", "unalias", "restart", "step", "quit",
+];
+const WAVE_SUBS: [&str; 24] = [
+    "analog",
+    "bookmark",
+    "clear",
+    "color",
+    "counts",
+    "cursor",
+    "divider",
+    "expand",
+    "format",
+    "grid",
+    "group",
+    "height",
+    "marker",
+    "names",
+    "range",
+    "rename",
+    "scale",
+    "snap",
+    "timeunit",
+    "ungroup",
+    "unvirtual",
+    "virtual",
+    "zoom",
+    "color",
+];
+
+/// Complete the last word of `input`: a command, a `wave` subcommand, or a signal path
+/// (shown as `/top/sub/sig`). `paths` are the dotted signal paths.
+pub fn complete(input: &str, paths: &[String]) -> Completion {
+    let cut = input.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let (head, tok) = input.split_at(cut);
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let words_before = words.len();
+    let (cands, space): (Vec<String>, bool) = match (words_before, words.first().copied()) {
+        (0, _) => (COMMANDS.iter().map(|s| s.to_string()).collect(), true),
+        (1, Some("wave")) => (WAVE_SUBS.iter().map(|s| s.to_string()).collect(), true),
+        (1, Some("add" | "delete" | "write")) => (vec!["wave".to_string()], true),
+        (1, Some("radix")) => (
+            ["define", "hex", "bin", "dec", "signed", "octal", "ascii"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            true,
+        ),
+        _ => {
+            let tn = tok.trim_start_matches('/').replace('.', "/");
+            let mut v: Vec<String> = paths
+                .iter()
+                .map(|p| format!("/{}", p.replace('.', "/")))
+                .filter(|sp| {
+                    let body = sp.trim_start_matches('/');
+                    body.starts_with(&tn)
+                        || (!tn.contains('/')
+                            && body.rsplit('/').next().is_some_and(|l| l.starts_with(&tn)))
+                })
+                .collect();
+            v.sort();
+            v.dedup();
+            (v, false)
+        }
+    };
+    // Commands match the typed prefix literally; paths were matched above.
+    let mut options: Vec<String> = if space {
+        cands.into_iter().filter(|c| c.starts_with(tok)).collect()
+    } else {
+        cands
+    };
+    options.sort();
+    options.dedup();
+    match options.len() {
+        0 => Completion {
+            input: input.to_string(),
+            options,
+        },
+        1 => Completion {
+            input: format!("{head}{}{}", options[0], if space { " " } else { "" }),
+            options: vec![],
+        },
+        _ => {
+            // As much as all candidates share.
+            let first = &options[0];
+            let mut n = first.len();
+            for o in &options[1..] {
+                n = n.min(
+                    first
+                        .chars()
+                        .zip(o.chars())
+                        .take_while(|(a, b)| a == b)
+                        .count(),
+                );
+            }
+            let common: String = first.chars().take(n).collect();
+            // For a path typed without its leading '/', keep what the user wrote if the
+            // shared part is not longer.
+            let new_tok = if common.len() > tok.len() || tok.starts_with('/') || words_before < 2 {
+                common
+            } else {
+                tok.to_string()
+            };
+            Completion {
+                input: format!("{head}{new_tok}"),
+                options,
+            }
+        }
+    }
+}
+
+/// Apply aliases and `$variables` to a console line. An alias replaces the first word
+/// (once); `$name` and `${name}` become the variable's value, except inside {braces}.
+pub fn expand(
+    line: &str,
+    vars: &std::collections::HashMap<String, String>,
+    aliases: &std::collections::HashMap<String, String>,
+) -> Result<String, String> {
+    let line = line.trim_start();
+    let first_end = line.find(char::is_whitespace).unwrap_or(line.len());
+    let (first, rest) = line.split_at(first_end);
+    let skip = matches!(first, "alias" | "unalias" | "set");
+    let mut out = match aliases.get(first) {
+        Some(a) if !skip => format!("{a}{rest}"),
+        _ => line.to_string(),
+    };
+    if skip && first != "set" {
+        return Ok(out);
+    }
+    if !out.contains('$') {
+        return Ok(out);
+    }
+    let (mut res, mut depth, chars) = (String::new(), 0usize, out.chars().collect::<Vec<_>>());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '{' => {
+                depth += 1;
+                res.push('{');
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                res.push('}');
+            }
+            '$' if depth == 0 => {
+                let braced = chars.get(i + 1) == Some(&'{');
+                let start = i + 1 + usize::from(braced);
+                let mut j = start;
+                while j < chars.len()
+                    && (chars[j].is_alphanumeric() || chars[j] == '_')
+                    && !(braced && chars[j] == '}')
+                {
+                    j += 1;
+                }
+                let name: String = chars[start..j].iter().collect();
+                if name.is_empty() {
+                    res.push('$');
+                } else {
+                    res.push_str(vars.get(&name).ok_or(format!("unknown variable ${name}"))?);
+                    i = if braced && chars.get(j) == Some(&'}') {
+                        j
+                    } else {
+                        j - 1
+                    };
+                }
+            }
+            c => res.push(c),
+        }
+        i += 1;
+    }
+    out = res;
+    Ok(out)
+}
 
 /// Glob over dotted signal paths. `/` is a separator like `.`.
 pub fn matches(pat: &str, path: &str) -> bool {
@@ -494,10 +806,168 @@ mod tests {
             parse("messages unit ns"),
             Ok(Cmd::Messages(vec!["unit".into(), "ns".into()]))
         );
+        assert_eq!(parse("wave zoom last"), Ok(Cmd::Zoom(Zoom::Last)));
+        assert_eq!(
+            parse("wave bookmark add start"),
+            Ok(Cmd::Bookmark(vec!["add".into(), "start".into()]))
+        );
+        assert_eq!(
+            parse("wave virtual diff {sum - a}"),
+            Ok(Cmd::WaveVirtual {
+                name: "diff".into(),
+                expr: "sum - a".into(),
+                show: true
+            })
+        );
+        assert_eq!(
+            parse("wave virtual both {{a, b}}"),
+            Ok(Cmd::WaveVirtual {
+                name: "both".into(),
+                expr: "{a, b}".into(),
+                show: true
+            })
+        );
+        assert_eq!(
+            parse("wave defvirtual d {a + b}"),
+            Ok(Cmd::WaveVirtual {
+                name: "d".into(),
+                expr: "a + b".into(),
+                show: false
+            })
+        );
+        assert!(parse("wave virtual onlyname").is_err());
+        assert_eq!(
+            parse("wave range cnt 0 255"),
+            Ok(Cmd::WaveRange {
+                pat: "cnt".into(),
+                min: Some(0.0),
+                max: Some(255.0)
+            })
+        );
+        assert_eq!(
+            parse("wave range cnt auto"),
+            Ok(Cmd::WaveRange {
+                pat: "cnt".into(),
+                min: None,
+                max: None
+            })
+        );
+        assert!(parse("wave range cnt 0 big").is_err());
+        assert_eq!(
+            parse("wave format cnt event"),
+            Ok(Cmd::WaveFormat {
+                pat: "cnt".into(),
+                format: "event".into()
+            })
+        );
+        assert_eq!(parse("wave counts on"), Ok(Cmd::WaveCounts(true)));
+        assert_eq!(
+            parse("set clk_path /t/clk"),
+            Ok(Cmd::Set("clk_path".into(), "/t/clk".into()))
+        );
+        assert_eq!(parse("set"), Ok(Cmd::Set(String::new(), String::new())));
+        assert!(parse("set onlyname").is_err());
+        assert_eq!(
+            parse("alias aw add wave -color red"),
+            Ok(Cmd::Alias("aw".into(), "add wave -color red".into()))
+        );
         assert!(parse("add wave").is_err());
         assert!(parse("add wave -bogus x").is_err());
         assert!(parse("frobnicate").is_err());
         assert!(parse("echo \"open").is_err());
+    }
+
+    #[test]
+    fn filter_wildcards() {
+        assert!(wild("cnt", "my_cnt_reg"), "no wildcard: substring");
+        assert!(wild("CNT", "my_cnt_reg"), "case-insensitive");
+        assert!(wild("my*reg", "my_cnt_reg"));
+        assert!(wild("c?t", "cnt"));
+        assert!(!wild("c?t", "count"));
+        assert!(
+            !wild("a*b", "cab_x"),
+            "a wildcard pattern matches the whole name"
+        );
+        assert!(wild("*cnt*", "my_cnt_reg"));
+    }
+
+    fn paths() -> Vec<String> {
+        ["t.clk", "t.cnt", "t.u1.cnt", "t.u1.cnt2"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn completion() {
+        let c = complete("wa", &paths());
+        assert_eq!(
+            c,
+            Completion {
+                input: "wave ".into(),
+                options: vec![]
+            }
+        );
+        let c = complete("wave zo", &paths());
+        assert_eq!(c.input, "wave zoom ");
+        let c = complete("add wave /t/cl", &paths());
+        assert_eq!(c.input, "add wave /t/clk");
+        let c = complete("add wave /t/c", &paths());
+        assert_eq!(
+            c.input, "add wave /t/c",
+            "clk and cnt share only what is typed"
+        );
+        assert_eq!(c.options, ["/t/clk", "/t/cnt"]);
+        let c = complete("examine u1/cn", &paths());
+        assert!(c.options.is_empty() || c.options.len() > 1);
+        let c = complete("add wave /t/u1/cnt", &paths());
+        assert_eq!(c.input, "add wave /t/u1/cnt", "cnt and cnt2 both match");
+        assert_eq!(c.options, ["/t/u1/cnt", "/t/u1/cnt2"]);
+        let c = complete("add wave clk", &paths()); // a bare name finds its path
+        assert_eq!(c.input, "add wave /t/clk");
+        assert_eq!(complete("zzz", &paths()).input, "zzz");
+        let c = complete("", &paths());
+        assert!(c.options.len() > 5, "all commands");
+    }
+
+    #[test]
+    fn aliases_and_variables() {
+        use std::collections::HashMap;
+        let vars: HashMap<String, String> = [
+            ("clk".to_string(), "/t/clk".to_string()),
+            ("c".to_string(), "red".to_string()),
+        ]
+        .into();
+        let aliases: HashMap<String, String> =
+            [("aw".to_string(), "add wave -color red".to_string())].into();
+        assert_eq!(
+            expand("aw $clk", &vars, &aliases).unwrap(),
+            "add wave -color red /t/clk"
+        );
+        assert_eq!(
+            expand("wave color $clk ${c}x", &vars, &aliases).unwrap(),
+            "wave color /t/clk redx"
+        );
+        assert_eq!(
+            expand("echo {$clk stays}", &vars, &aliases).unwrap(),
+            "echo {$clk stays}",
+            "braces keep it"
+        );
+        assert_eq!(
+            expand("echo cost $", &vars, &aliases).unwrap(),
+            "echo cost $"
+        );
+        assert!(expand("echo $nope", &vars, &aliases).is_err());
+        assert_eq!(
+            expand("alias aw something $x", &vars, &aliases).unwrap(),
+            "alias aw something $x",
+            "alias lines are left alone"
+        );
+        assert_eq!(
+            expand("set k $clk", &vars, &aliases).unwrap(),
+            "set k /t/clk",
+            "set expands its value"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //!   xezim-wave design.sv [args...]   run `xezim --fst <tmp> design.sv args...`, then open it
 mod cmd;
 mod ctl;
+mod expr;
 mod model;
 mod msgs;
 mod view;
@@ -19,6 +20,30 @@ const CURSOR_COLORS: [Color32; 4] = [
     Color32::from_rgb(120, 220, 120),
     Color32::from_rgb(130, 170, 255),
 ];
+
+/// What the scope tree reports back each frame.
+#[derive(Default)]
+struct TreeOut {
+    add: Vec<(usize, Option<String>)>, // signals clicked (and the group for a scope double-click)
+    visible: Vec<usize>,               // signals on screen, whose values are wanted
+}
+
+/// The payload while a signal is dragged from the tree to the waveform window.
+struct TreeDrag(usize);
+
+/// A remembered view: where it starts, how zoomed it is, and the cursor.
+struct Bookmark {
+    name: String,
+    t0: f64,
+    per_px: f64,
+    cursor: Option<u64>,
+}
+
+/// A virtual signal: a name and the expression it is computed from.
+struct Virt {
+    name: String,
+    expr: String,
+}
 
 /// A cursor's time being typed in the table.
 struct EditTime {
@@ -49,12 +74,21 @@ struct App {
     undo: Vec<View>,
     redo: Vec<View>,
     last_snap: View, // the view as of the last frame, to see whether an edit happened
+    tree_values: bool, // show each tree signal's value at the cursor
+    zoom_hist: Vec<(f64, f64)>, // earlier views (t0, per_px), for zoom last / next
+    zoom_fwd: Vec<(f64, f64)>,
+    bookmarks: Vec<Bookmark>,
+    grid: Option<u64>, // ruler grid spacing in ticks; None: chosen from the zoom
+    pending_scale: Option<f32>,
+    vars: std::collections::HashMap<String, String>,
+    aliases: std::collections::HashMap<String, String>,
+    virts: Vec<Virt>,
     edit_time: Option<EditTime>, // a cursor's time being typed into the table
     locked: std::collections::BTreeSet<String>, // cursors that clicks and searches do not move
-    active: Option<String>, // the cursor chosen in the table: clicks, Tab and search move it
-    extra: Vec<(String, u64)>, // named cursors C1, C2, ... beside the cursor and the marker
-    snap: bool,      // clicks snap to the nearest transition of the selected signal
-    name_w: f32,     // width of the name column (drag its edge)
+    active: Option<String>,      // the cursor chosen in the table: clicks, Tab and search move it
+    extra: Vec<(String, u64)>,   // named cursors C1, C2, ... beside the cursor and the marker
+    snap: bool,                  // clicks snap to the nearest transition of the selected signal
+    name_w: f32,                 // width of the name column (drag its edge)
     resizing_names: bool,
     msgs: Vec<msgs::Message>, // from the simulation's log, oldest first
     msg_rx: Option<std::sync::mpsc::Receiver<msgs::Raw>>,
@@ -67,6 +101,7 @@ struct App {
     range_start: Option<f64>, // time where a drag on the ruler began: zoom to the range
     menu_header: bool,   // the menu is for a group header, not a row
     layout: Option<std::path::PathBuf>, // where this design's window layout is remembered
+    drag_cursor: Option<String>, // a cursor line being dragged with the mouse
     drag_row: Option<usize>, // row being dragged to reorder
     selected: Option<usize>, // signal index; Tab / Shift+Tab step through its changes
     sel_row: Option<usize>, // the selected row (a signal or a divider), an index into view.rows
@@ -115,6 +150,15 @@ impl App {
             undo: vec![],
             redo: vec![],
             extra: vec![],
+            tree_values: true,
+            zoom_hist: vec![],
+            zoom_fwd: vec![],
+            bookmarks: vec![],
+            grid: None,
+            pending_scale: None,
+            vars: Default::default(),
+            aliases: Default::default(),
+            virts: vec![],
             edit_time: None,
             locked: Default::default(),
             active: None,
@@ -132,6 +176,7 @@ impl App {
             range_start: None,
             menu_header: false,
             layout: None,
+            drag_cursor: None,
             drag_row: None,
             selected: None,
             sel_row: None,
@@ -151,17 +196,25 @@ impl App {
 
     fn reload(&mut self) {
         match Wave::open(&self.path) {
-            Ok(w) => {
-                let old = &self.wave;
-                let sel = self.selected.map(|i| old.signals[i].path.clone());
-                let find = |n: &str| w.signals.iter().position(|s| s.path == n);
-                self.view.remap(&|i| old.signals[i].path.clone(), &find);
+            Ok(mut w) => {
+                w.unit_exp = self.wave.unit_exp;
+                let old_paths: Vec<String> =
+                    self.wave.signals.iter().map(|s| s.path.clone()).collect();
+                let sel = self.selected.map(|i| old_paths[i].clone());
+                self.wave = w;
+                self.recompute_virtuals(); // the new dump gets the virtual signals again, in order
+                let find = |n: &str| self.wave.signals.iter().position(|s| s.path == n);
+                let remapped = {
+                    let mut v = std::mem::take(&mut self.view);
+                    v.remap(&|i| old_paths[i].clone(), &find);
+                    v
+                };
                 self.selected = sel.as_deref().and_then(find);
+                self.view = remapped;
                 self.sel_row = self
                     .selected
                     .and_then(|s| self.view.rows.iter().position(|r| *r == Row::Sig(s)));
                 self.menu_row = None;
-                self.wave = w;
                 self.err.clear();
             }
             Err(e) => self.err = e,
@@ -242,7 +295,10 @@ impl App {
     fn poll(&mut self) {
         if self.wave.file_changed() {
             match self.wave.refresh() {
-                Ok(()) => self.err.clear(),
+                Ok(()) => {
+                    self.err.clear();
+                    self.recompute_virtuals(); // shortcut: recomputed whole; fine until a very long run
+                }
                 Err(e) => self.err = e, // a half-written moment: retried on the next poll
             }
             if self.follow {
@@ -285,25 +341,14 @@ impl App {
     }
 
     /// Scroll so that time `t` is on screen (centred when it is not).
-    /// The unit times are shown in, as the exponent n of 10^n seconds.
-    fn display_unit_exp(&self) -> i8 {
-        match self.wave.timescale_exp {
-            e if e >= 0 => 0,
-            -3..=-1 => -3,
-            -6..=-4 => -6,
-            -9..=-7 => -9,
-            -12..=-10 => -12,
-            _ => -15,
-        }
-    }
-
     /// A time typed by the user: `5ns`, `1.5us`, or a bare number in the unit the times
     /// are shown in.
     fn parse_cursor_time(&self, s: &str) -> Result<u64, String> {
         let s = s.trim();
         if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.') {
             let n: f64 = s.parse().map_err(|_| format!("bad time '{s}'"))?;
-            let scale = 10f64.powi(self.display_unit_exp() as i32 - self.wave.timescale_exp as i32);
+            let scale =
+                10f64.powi(self.wave.display_unit_exp() as i32 - self.wave.timescale_exp as i32);
             return Ok((n * scale).round() as u64);
         }
         cmd::parse_time(s, self.wave.timescale_exp)
@@ -357,6 +402,23 @@ impl App {
             },
         }
         true
+    }
+
+    /// The unlocked cursor whose line is within 6 pixels of screen x `x`.
+    fn cursor_near(&self, x: f32, wave_left: f32) -> Option<String> {
+        if x <= wave_left {
+            return None;
+        }
+        self.cursor_keys()
+            .into_iter()
+            .filter(|k| !self.locked.contains(k))
+            .filter_map(|k| {
+                let t = self.cursor_time(&k)?;
+                let d = (self.x_of(t as f64, wave_left) - x).abs();
+                (d <= 6.0).then_some((k, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
     }
 
     /// The cursor a click at `t` should move: the closest one that is not locked.
@@ -468,7 +530,11 @@ impl App {
     /// Run one console line; results go to the log.
     fn exec(&mut self, line: &str) {
         use cmd::{Cmd, Zoom};
-        let c = match cmd::parse(line) {
+        let line = match cmd::expand(line, &self.vars, &self.aliases) {
+            Ok(l) => l,
+            Err(e) => return self.log.push(format!("error: {e}")),
+        };
+        let c = match cmd::parse(&line) {
             Ok(c) => c,
             Err(e) => return self.log.push(format!("error: {e}")),
         };
@@ -477,6 +543,174 @@ impl App {
         let res: Result<(), String> = (|| {
             match c {
                 Cmd::Nop => {}
+                Cmd::Set(name, value) => {
+                    if name.is_empty() {
+                        let mut v: Vec<String> = self.vars.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                        v.sort();
+                        self.log.extend(v);
+                    } else {
+                        self.vars.insert(name, value);
+                    }
+                }
+                Cmd::Alias(name, text) => {
+                    if name.is_empty() {
+                        let mut v: Vec<String> = self.aliases.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+                        v.sort();
+                        self.log.extend(v);
+                    } else {
+                        self.aliases.insert(name, text);
+                    }
+                }
+                Cmd::WaveTimeUnit(u) => {
+                    self.wave.unit_exp = if u == "auto" {
+                        None
+                    } else {
+                        Some(unit_exp(&u).map_err(|_| format!("wave timeunit: '{u}' is not fs, ps, ns, us, ms, s or auto"))?)
+                    };
+                }
+                Cmd::WaveGrid(g) => {
+                    self.grid = if g == "auto" { None } else { Some(time(&g)?.max(1)) };
+                }
+                Cmd::WaveScale(f) => {
+                    let f: f32 = f.parse().map_err(|_| format!("wave scale: '{f}' is not a number"))?;
+                    if !(0.5..=3.0).contains(&f) {
+                        return Err("wave scale: between 0.5 and 3".into());
+                    }
+                    self.pending_scale = Some(f);
+                }
+                Cmd::WaveCounts(on) => self.view.counts = on,
+                Cmd::WaveTreeValues(on) => self.tree_values = on,
+                Cmd::WaveRange { pat, min, max } => {
+                    let m = self.matching(&pat);
+                    if m.is_empty() {
+                        return Err(format!("no signal matches '{pat}'"));
+                    }
+                    match (min, max) {
+                        (Some(lo), Some(hi)) if lo < hi => {
+                            for i in m {
+                                self.view.range.insert(i, (lo, hi));
+                            }
+                        }
+                        (Some(_), Some(_)) => return Err("wave range: min must be below max".into()),
+                        _ => {
+                            for i in m {
+                                self.view.range.remove(&i);
+                            }
+                        }
+                    }
+                }
+                Cmd::WaveFormat { pat, format } => {
+                    let m = self.matching(&pat);
+                    if m.is_empty() {
+                        return Err(format!("no signal matches '{pat}'"));
+                    }
+                    for i in m {
+                        match format.as_str() {
+                            "literal" => {
+                                self.view.analog.remove(&i);
+                                self.view.event.remove(&i);
+                            }
+                            "analog-step" | "analog" => {
+                                self.view.event.remove(&i);
+                                self.view.analog.insert(i);
+                                if self.view.height_of(i) == view::ROW_PX {
+                                    self.view.set_height(i, 72);
+                                }
+                            }
+                            "event" => {
+                                self.view.analog.remove(&i);
+                                self.view.event.insert(i);
+                            }
+                            f => return Err(format!("wave format: '{f}' is not literal, analog-step or event")),
+                        }
+                    }
+                }
+                Cmd::WaveVirtual { name, expr, show } => {
+                    let idx = self.build_virtual(&name, &expr)?;
+                    if show {
+                        self.add(idx);
+                    }
+                    self.log.push(format!("virtual signal {name}: {} bits", self.wave.signals[idx].width));
+                }
+                Cmd::WaveUnvirtual(name) => {
+                    let Some(k) = self.virts.iter().position(|v| v.name == name) else {
+                        return Err(format!("no virtual signal '{name}'"));
+                    };
+                    self.virts.remove(k);
+                    if let Some(i) = self.wave.signals.iter().position(|s| s.path == format!("virtual.{name}")) {
+                        self.view.rows.retain(|r| *r != Row::Sig(i));
+                        self.wave.remove_virtual(i);
+                    }
+                    self.clear_selection();
+                }
+                Cmd::WaveExpand(pat) => {
+                    let m = self.matching(&pat);
+                    if m.is_empty() {
+                        return Err(format!("no signal matches '{pat}'"));
+                    }
+                    for i in m {
+                        let (w, path, name) = {
+                            let sg = &self.wave.signals[i];
+                            (sg.width as usize, sg.path.clone(), sg.name.clone())
+                        };
+                        if !(2..=64).contains(&w) {
+                            return Err(format!("{name} has {w} bits: expand needs a bus of 2 to 64 bits"));
+                        }
+                        let src = format!("/{}", path.replace('.', "/"));
+                        for bit in (0..w).rev() {
+                            let idx = self.build_virtual(&format!("{name}[{bit}]"), &format!("{src}[{bit}]"))?;
+                            self.add(idx);
+                            self.view.set_group(idx, Some(name.clone()));
+                        }
+                    }
+                }
+                Cmd::Bookmark(args) => match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    ["add", n] => {
+                        self.bookmarks.retain(|b| b.name != *n);
+                        self.bookmarks.push(Bookmark { name: n.to_string(), t0: self.t0, per_px: self.per_px, cursor: self.cursor });
+                    }
+                    ["set", n, a, b] | ["set", n, a, b, _] => {
+                        let (a, b) = (time(a)?, time(b)?);
+                        if b <= a {
+                            return Err("bookmark: the end must be after the start".into());
+                        }
+                        let cursor = match args.get(4) {
+                            Some(c) => Some(time(c)?),
+                            None => None,
+                        };
+                        self.bookmarks.retain(|x| x.name != *n);
+                        self.bookmarks.push(Bookmark {
+                            name: n.to_string(),
+                            t0: a as f64,
+                            per_px: (b - a) as f64 / self.view_w.max(100.0) as f64,
+                            cursor,
+                        });
+                    }
+                    ["goto", n] => {
+                        let Some(b) = self.bookmarks.iter().find(|b| b.name == *n) else {
+                            return Err(format!("no bookmark '{n}'"));
+                        };
+                        let (t0, per_px, cursor) = (b.t0, b.per_px, b.cursor);
+                        self.push_zoom();
+                        (self.t0, self.per_px, self.touched) = (t0, per_px, true);
+                        if cursor.is_some() {
+                            self.cursor = cursor;
+                        }
+                    }
+                    ["delete", n] => self.bookmarks.retain(|b| b.name != *n),
+                    ["list"] => {
+                        let lines: Vec<String> = self
+                            .bookmarks
+                            .iter()
+                            .map(|b| {
+                                let end = (b.t0 + self.view_w as f64 * b.per_px) as u64;
+                                format!("{}: {} .. {}", b.name, self.wave.time_label(b.t0 as u64), self.wave.time_label(end))
+                            })
+                            .collect();
+                        self.log.extend(lines);
+                    }
+                    _ => return Err("wave bookmark add <name> | set <name> <start> <end> [cursor] | goto <name> | delete <name> | list".into()),
+                },
                 Cmd::Help => self.log.extend(cmd::HELP.lines().map(String::from)),
                 Cmd::Echo(t) => self.log.push(t),
                 Cmd::AddWave {
@@ -522,8 +756,13 @@ impl App {
                             Some("analog-step" | "analog") => {
                                 self.view.analog.insert(i);
                             }
+                            Some("event") => {
+                                self.view.analog.remove(&i);
+                                self.view.event.insert(i);
+                            }
                             Some("literal") => {
                                 self.view.analog.remove(&i);
+                                self.view.event.remove(&i);
                             }
                             Some(f) => {
                                 return Err(format!("add wave -format: unknown format '{f}'"));
@@ -757,8 +996,14 @@ impl App {
                             .into(),
                     ),
                 },
-                Cmd::Zoom(Zoom::Full) => self.needs_fit = true,
+                Cmd::Zoom(Zoom::Last) => self.zoom_back(),
+                Cmd::Zoom(Zoom::Next) => self.zoom_forward(),
+                Cmd::Zoom(Zoom::Full) => {
+                    self.push_zoom();
+                    self.needs_fit = true;
+                }
                 Cmd::Zoom(z @ (Zoom::In | Zoom::Out)) => {
+                    self.push_zoom();
                     let at = self
                         .cursor
                         .map_or(self.t0 + self.view_w as f64 * self.per_px / 2.0, |c| {
@@ -771,6 +1016,7 @@ impl App {
                     if b <= a {
                         return Err("zoom range: end must be after start".into());
                     }
+                    self.push_zoom();
                     self.touched = true;
                     self.t0 = a as f64;
                     self.per_px = (b - a) as f64 / self.view_w.max(100.0) as f64;
@@ -896,6 +1142,125 @@ impl App {
         }
     }
 
+    /// Remember the current view before a deliberate zoom, for `zoom last`.
+    fn push_zoom(&mut self) {
+        let v = (self.t0, self.per_px);
+        if self.zoom_hist.last() != Some(&v) {
+            self.zoom_hist.push(v);
+            if self.zoom_hist.len() > 100 {
+                self.zoom_hist.remove(0);
+            }
+        }
+        self.zoom_fwd.clear();
+    }
+
+    fn zoom_back(&mut self) {
+        if let Some((t0, per_px)) = self.zoom_hist.pop() {
+            self.zoom_fwd.push((self.t0, self.per_px));
+            (self.t0, self.per_px) = (t0, per_px);
+            self.touched = true;
+        }
+    }
+
+    fn zoom_forward(&mut self) {
+        if let Some((t0, per_px)) = self.zoom_fwd.pop() {
+            self.zoom_hist.push((self.t0, self.per_px));
+            (self.t0, self.per_px) = (t0, per_px);
+            self.touched = true;
+        }
+    }
+
+    /// The one signal a name in an expression or command means: an exact path, or a
+    /// pattern that matches only one.
+    fn resolve_signal(&self, name: &str) -> Result<usize, String> {
+        let m = self.matching(name);
+        let norm = |s: &str| s.replace('/', ".").trim_start_matches('.').to_string();
+        let exact: Vec<usize> = m
+            .iter()
+            .copied()
+            .filter(|&i| self.wave.signals[i].path == norm(name))
+            .collect();
+        match (exact.as_slice(), m.as_slice()) {
+            ([i], _) | (_, [i]) => Ok(*i),
+            (_, []) => Err(format!("no signal matches '{name}'")),
+            (_, many) => Err(format!(
+                "'{name}' is ambiguous: {}",
+                many.iter()
+                    .take(4)
+                    .map(|&i| self.wave.signals[i].path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+
+    /// Compute a virtual signal from its expression and add it (or replace the one with
+    /// that name). Returns its signal index.
+    fn build_virtual(&mut self, name: &str, text: &str) -> Result<usize, String> {
+        let e = expr::parse(text)?;
+        let names = expr::signals(&e);
+        let mut idxs = vec![];
+        for n in &names {
+            idxs.push(self.resolve_signal(n)?);
+        }
+        let widths: std::collections::HashMap<&str, usize> = names
+            .iter()
+            .map(|n| n.as_str())
+            .zip(idxs.iter().map(|&i| self.wave.signals[i].width as usize))
+            .collect();
+        let width = expr::width(&e, &|n| widths.get(n).copied())?;
+        self.wave.ensure(&idxs)?;
+        // The sources' changes, then one result per moment any of them changes.
+        let series: Vec<Vec<(u64, Vec<u8>)>> = idxs
+            .iter()
+            .map(|&i| self.wave.changes(i).map(|c| c.clone()))
+            .collect::<Result<_, _>>()?;
+        let mut times: Vec<u64> = series.iter().flat_map(|s| s.iter().map(|c| c.0)).collect();
+        times.sort_unstable();
+        times.dedup();
+        let mut out: model::Changes = vec![];
+        for t in times {
+            let values: Vec<Vec<u8>> = series
+                .iter()
+                .zip(&idxs)
+                .map(
+                    |(s, &i)| match s.partition_point(|c| c.0 <= t).checked_sub(1) {
+                        Some(k) => s[k].1.clone(),
+                        None => vec![b'x'; self.wave.signals[i].width as usize],
+                    },
+                )
+                .collect();
+            let env = |n: &str| names.iter().position(|x| x == n).map(|k| values[k].clone());
+            let v = expr::eval(&e, &env)?;
+            if out.last().is_none_or(|l| l.1 != v) {
+                out.push((t, v));
+            }
+        }
+        let idx = self.wave.add_virtual(name, width as u32, out);
+        match self.virts.iter_mut().find(|v| v.name == name) {
+            Some(v) => v.expr = text.to_string(),
+            None => self.virts.push(Virt {
+                name: name.to_string(),
+                expr: text.to_string(),
+            }),
+        }
+        Ok(idx)
+    }
+
+    /// After the dump grew or was re-read: compute every virtual signal again.
+    fn recompute_virtuals(&mut self) {
+        for (name, text) in self
+            .virts
+            .iter()
+            .map(|v| (v.name.clone(), v.expr.clone()))
+            .collect::<Vec<_>>()
+        {
+            if let Err(e) = self.build_virtual(&name, &text) {
+                self.log.push(format!("error: virtual signal {name}: {e}"));
+            }
+        }
+    }
+
     /// Zoom by `factor` (>1 zooms in), keeping time `t` at the same screen position.
     fn zoom_at(&mut self, t: f64, factor: f64) {
         self.touched = true;
@@ -1003,15 +1368,31 @@ impl App {
             self.step_change(!shift, Some(false));
         }
         if fit {
+            self.push_zoom();
             self.needs_fit = true;
         }
         let centre = self.t0 + self.view_w as f64 * self.per_px / 2.0;
         let at = self.cursor.map_or(centre, |c| c as f64);
         if plus || (z && !shift) {
+            self.push_zoom();
             self.zoom_at(at, 2.0);
         }
         if minus || (z && shift) {
+            self.push_zoom();
             self.zoom_at(at, 0.5);
+        }
+        // Alt+Left / Alt+Right: back and forward through earlier zooms.
+        let (back, fwd) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::ALT, Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::ALT, Key::ArrowRight),
+            )
+        });
+        if back {
+            self.zoom_back();
+        }
+        if fwd {
+            self.zoom_forward();
         }
         if home || end {
             self.touched = true;
@@ -1044,6 +1425,35 @@ impl App {
     }
 
     /// The window as a script: the rows, then the zoom and cursors.
+    fn config_dir() -> Option<std::path::PathBuf> {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config")))
+            .map(|d| d.join("xezim-wave"))
+    }
+
+    /// Commands typed in earlier sessions, for the Up key.
+    fn load_history(&mut self) {
+        if let Some(t) =
+            Self::config_dir().and_then(|d| std::fs::read_to_string(d.join("history")).ok())
+        {
+            self.history = t
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect();
+        }
+    }
+
+    fn save_history(&self) {
+        let Some(d) = Self::config_dir().filter(|_| !self.history.is_empty()) else {
+            return;
+        };
+        let keep = self.history.len().saturating_sub(500);
+        let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join("history"), self.history[keep..].join("\n") + "\n");
+    }
+
     /// Where this design's window layout is remembered: one file per design (named from
     /// a hash of its signal paths, so the same design in a new dump finds it again).
     fn layout_path(&self) -> Option<std::path::PathBuf> {
@@ -1053,7 +1463,7 @@ impl App {
                 std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config"))
             })?;
         let mut h: u64 = 0xcbf29ce484222325; // FNV-1a
-        for s in &self.wave.signals {
+        for s in self.wave.real_signals() {
             for b in s.path.bytes().chain(std::iter::once(b'\n')) {
                 h = (h ^ b as u64).wrapping_mul(0x100000001b3);
             }
@@ -1094,9 +1504,32 @@ impl App {
     /// The window as a script: the rows, then (`with_view`) the zoom and cursors.
     fn export_do(&self, with_view: bool) -> String {
         let mut out = String::from("# xezim-wave: load with `do <file>` or --script <file>\n");
+        // Virtual signals first: the rows below refer to them.
+        for v in &self.virts {
+            out += &format!("wave defvirtual {{{}}} {{{}}}\n", v.name, v.expr);
+        }
         out += &self.view.export(&|i| self.wave.signals[i].path.clone());
+        if let Some(u) = self.wave.unit_exp {
+            out += &format!("wave timeunit {}\n", model::unit_name(u));
+        }
+        if let Some(g) = self.grid {
+            out += &format!("wave grid {}\n", self.wave.time_label(g));
+        }
         if !with_view {
             return out;
+        }
+        for b in &self.bookmarks {
+            let end = (b.t0 + self.view_w as f64 * b.per_px).max(b.t0 + 1.0) as u64;
+            out += &format!(
+                "wave bookmark set {{{}}} {} {}",
+                b.name,
+                self.wave.time_label(b.t0.max(0.0) as u64),
+                self.wave.time_label(end)
+            );
+            if let Some(c) = b.cursor {
+                out += &format!(" {}", self.wave.time_label(c));
+            }
+            out += "\n";
         }
         let (a, b) = (
             self.t0.max(0.0) as u64,
@@ -1124,48 +1557,97 @@ impl App {
         out
     }
 
-    fn tree(
-        &mut self,
-        ui: &mut egui::Ui,
-        scope: &Scope,
-        depth: usize,
-        to_add: &mut Vec<(usize, Option<String>)>,
-    ) {
-        let f = self.filter.to_lowercase();
-        let body = |app: &mut App, ui: &mut egui::Ui, to_add: &mut Vec<(usize, Option<String>)>| {
+    fn tree(&mut self, ui: &mut egui::Ui, scope: &Scope, depth: usize, out: &mut TreeOut) {
+        let f = self.filter.clone();
+        let body = |app: &mut App, ui: &mut egui::Ui, out: &mut TreeOut| {
             for c in &scope.children {
-                app.tree(ui, c, depth + 1, to_add);
+                app.tree(ui, c, depth + 1, out);
             }
             for &i in &scope.signals {
                 let s = &app.wave.signals[i];
-                if !f.is_empty() && !s.name.to_lowercase().contains(&f) {
+                if !f.is_empty() && !cmd::wild(&f, &s.name) {
                     continue;
                 }
-                let label = if s.width > 1 {
+                // Only what is on screen gets its value looked up.
+                if ui.is_rect_visible(Rect::from_min_size(
+                    ui.next_widget_position(),
+                    Vec2::new(10.0, 18.0),
+                )) {
+                    out.visible.push(i);
+                }
+                let font = ui.style().text_styles[&egui::TextStyle::Button].clone();
+                let fmt = |color| egui::text::TextFormat {
+                    font_id: font.clone(),
+                    color,
+                    ..Default::default()
+                };
+                let mut job = egui::text::LayoutJob::default();
+                let (tag, tc) = match s.dir {
+                    model::Dir::Input => ("in ", Color32::from_rgb(110, 190, 230)),
+                    model::Dir::Output => ("out ", Color32::from_rgb(230, 160, 90)),
+                    model::Dir::InOut => ("io ", Color32::from_rgb(190, 140, 230)),
+                    model::Dir::None => ("", Color32::GRAY),
+                };
+                job.append(tag, 0.0, fmt(tc));
+                let name = if s.width > 1 {
                     format!("{} [{}]", s.name, s.width)
                 } else {
                     s.name.clone()
                 };
-                if ui.selectable_label(app.view.has(i), label).clicked() {
-                    to_add.push((i, None));
+                job.append(&name, 0.0, fmt(ui.visuals().text_color()));
+                if let (true, Some(t)) = (app.tree_values, app.active_time()) {
+                    if let Some(ch) = app.wave.cached(i) {
+                        if let Some(k) = ch.partition_point(|c| c.0 <= t).checked_sub(1) {
+                            job.append(
+                                &format!("  = {}", app.view.format(app.radix_of(i), &ch[k].1)),
+                                0.0,
+                                fmt(Color32::GRAY),
+                            );
+                        }
+                    }
+                }
+                let r = ui
+                    .selectable_label(app.view.has(i), job)
+                    .on_hover_text(format!(
+                        "{} {}  [{} bits]\nclick to add, drag to place",
+                        s.kind, s.path, s.width
+                    ))
+                    .interact(Sense::click_and_drag());
+                if r.clicked() {
+                    out.add.push((i, None));
+                }
+                if r.drag_started() {
+                    egui::DragAndDrop::set_payload(ui.ctx(), TreeDrag(i));
                 }
             }
         };
         if depth == 0 {
-            body(self, ui, to_add);
+            body(self, ui, out);
         } else {
             let r = egui::CollapsingHeader::new(&scope.name)
                 .default_open(depth < 2)
-                .show(ui, |ui| body(self, ui, to_add));
+                .show(ui, |ui| body(self, ui, out));
             if r.header_response.double_clicked() {
                 // add all of this scope's own signals, as a group named after the scope
                 for &i in &scope.signals {
-                    if f.is_empty() || self.wave.signals[i].name.to_lowercase().contains(&f) {
-                        to_add.push((i, Some(scope.name.clone())));
+                    if f.is_empty() || cmd::wild(&f, &self.wave.signals[i].name) {
+                        out.add.push((i, Some(scope.name.clone())));
                     }
                 }
             }
         }
+    }
+
+    /// A signal dropped from the tree before row `before`; one already shown is moved.
+    fn drop_signal(&mut self, idx: usize, before: usize) {
+        let n = self.view.rows.len();
+        if let Some(from) = self.view.rows.iter().position(|r| *r == Row::Sig(idx)) {
+            let to = if before > from { before - 1 } else { before };
+            self.view.move_row(from, to.min(n.saturating_sub(1)));
+        } else {
+            self.view.rows.insert(before.min(n), Row::Sig(idx));
+        }
+        self.clear_selection();
     }
 
     fn x_of(&self, t: f64, left: f32) -> f32 {
@@ -1203,6 +1685,21 @@ impl App {
             .map_or(Color32::from_rgb(90, 220, 110), |c| {
                 Color32::from_rgb(c[0], c[1], c[2])
             });
+        if self.view.event.contains(&idx) {
+            // Event style: a tick at every change, whatever the value.
+            let stroke = Stroke::new(1.2, green);
+            let mut last_x = f32::MIN;
+            let mut i = first;
+            while i < ch.len() && (ch[i].0 as f64) < t_hi {
+                let x = left + ((ch[i].0 as f64 - t0) / per_px) as f32;
+                if x >= left && x - last_x >= 1.0 {
+                    p.line_segment([Pos2::new(x, top), Pos2::new(x, bot)], stroke);
+                    last_x = x;
+                }
+                i += 1;
+            }
+            return;
+        }
         if width > 1 && self.view.analog.contains(&idx) {
             // A bus as a stepped line, scaled between its smallest and largest value.
             let e = self
@@ -1221,10 +1718,10 @@ impl App {
                     (ch.len(), lo, hi)
                 };
             }
-            let (lo, hi) = (e.1, e.2);
+            let (lo, hi) = self.view.range.get(&idx).copied().unwrap_or((e.1, e.2));
             let ypos = |n: f64| {
                 if hi > lo {
-                    bot - ((n - lo) / (hi - lo)) as f32 * (bot - top)
+                    (bot - ((n - lo) / (hi - lo)) as f32 * (bot - top)).clamp(top, bot)
                 } else {
                     mid
                 }
@@ -1421,6 +1918,9 @@ impl App {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) {
+        if let Some(f) = self.pending_scale.take() {
+            ui.ctx().set_zoom_factor(f);
+        }
         // The simulation's own output goes into the transcript, with our command output.
         if let Some(rx) = &self.log_rx {
             self.log.extend(rx.try_iter());
@@ -1491,7 +1991,30 @@ impl App {
                     self.reload();
                 }
                 if ui.button("Fit").clicked() {
+                    self.push_zoom();
                     self.needs_fit = true;
+                }
+                if ui
+                    .add_enabled(!self.zoom_hist.is_empty(), egui::Button::new("Back"))
+                    .on_hover_text("the previous zoom (Alt+Left)")
+                    .clicked()
+                {
+                    self.zoom_back();
+                }
+                if !self.bookmarks.is_empty() {
+                    let mut goto = None;
+                    egui::ComboBox::from_id_salt("bookmarks")
+                        .selected_text("Bookmarks")
+                        .show_ui(ui, |ui| {
+                            for b in &self.bookmarks {
+                                if ui.selectable_label(false, &b.name).clicked() {
+                                    goto = Some(b.name.clone());
+                                }
+                            }
+                        });
+                    if let Some(n) = goto {
+                        self.queue.push_back(format!("wave bookmark goto {{{n}}}"));
+                    }
                 }
                 ui.checkbox(&mut self.follow, "Follow");
                 if self.msg_rx.is_some() || !self.msgs.is_empty() {
@@ -1597,6 +2120,36 @@ impl App {
                         .font(egui::TextStyle::Monospace),
                 );
                 if r.has_focus() {
+                    // Tab completes a command or a signal path. The field must claim Tab, or
+                    // egui uses it to move focus.
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            r.id,
+                            egui::EventFilter {
+                                tab: true,
+                                ..Default::default()
+                            },
+                        )
+                    });
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                        let paths: Vec<String> =
+                            self.wave.signals.iter().map(|s| s.path.clone()).collect();
+                        let c = cmd::complete(&self.input, &paths);
+                        if c.options.len() > 1 {
+                            let shown: Vec<&str> =
+                                c.options.iter().take(40).map(String::as_str).collect();
+                            self.log.push(shown.join("  "));
+                        }
+                        self.input = c.input;
+                        // the caret goes to the end of what was completed
+                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), r.id) {
+                            let n = self.input.chars().count();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(n),
+                            )));
+                            st.store(ui.ctx(), r.id);
+                        }
+                    }
                     // Up / Down walk the history
                     let (up, down) = ui.input(|i| {
                         (
@@ -1628,7 +2181,7 @@ impl App {
                 }
             });
         egui::Panel::bottom("help").show(ui, |ui| {
-            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; in the table under the waveform: click a name to pick a cursor, the padlock to lock it, the time to type one · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, names, group");
+            ui.weak("click: cursor (snaps to the selected signal) · Alt: no snap · shift+click: marker · ctrl+click or a: another cursor · click moves the closest unlocked cursor; in the table under the waveform: click a name to pick a cursor, the padlock to lock it, the time to type one · click/ctrl/shift names: select rows · Ctrl+Z / Ctrl+Y: undo / redo · Tab / Shift+Tab: next/prev change · r d: edges · n: search · m: next message · f: fit · + - z: zoom · Del: remove · drag names or headers: reorder · drag ruler: zoom range · drag the name column's edge: resize · right-click: radix, color, height, event, expand bits, names, group · drag a cursor line · drag a signal from the tree · Alt+Left/Right: previous/next zoom · console: Tab completes, help lists commands");
         });
         if self.show_msgs {
             let mut jump = None;
@@ -1667,17 +2220,33 @@ impl App {
         egui::Panel::left("scopes")
             .default_size(240.0)
             .show(ui, |ui| {
-                ui.text_edit_singleline(&mut self.filter);
-                let mut to_add = vec![];
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("find: cnt, c*t, ?lk")
+                        .desired_width(f32::INFINITY),
+                );
+                let mut out = TreeOut::default();
                 egui::ScrollArea::both().show(ui, |ui| {
                     let root = std::mem::take(&mut self.wave.root);
-                    self.tree(ui, &root, 0, &mut to_add);
+                    self.tree(ui, &root, 0, &mut out);
                     self.wave.root = root;
                 });
-                for (i, group) in to_add {
+                for (i, group) in out.add {
                     self.add(i);
                     if group.is_some() {
                         self.view.set_group(i, group);
+                    }
+                }
+                // Values at the cursor: load what is on screen, in one pass, a few at a time.
+                if self.tree_values && self.active_time().is_some() {
+                    let batch: Vec<usize> = out
+                        .visible
+                        .into_iter()
+                        .filter(|&i| self.wave.cached(i).is_none())
+                        .take(48)
+                        .collect();
+                    if !batch.is_empty() {
+                        let _ = self.wave.ensure(&batch);
                     }
                 }
             });
@@ -1857,7 +2426,11 @@ impl App {
                         if x >= left && x <= r.right() {
                             let mut text = self.wave.time_label(t);
                             if let (Some(c), true) = (self.cursor, label != "Cursor 1") {
-                                text += &format!("  Δ {}", self.wave.time_label(t.abs_diff(c)));
+                                let d = t.abs_diff(c);
+                                text += &format!("  Δ {}", self.wave.time_label(d));
+                                if let Some(f) = model::freq_label(d, self.wave.timescale_exp) {
+                                    text += &format!("  {f}");
+                                }
                             }
                             if locked {
                                 text += "  locked";
@@ -1886,8 +2459,8 @@ impl App {
             if let Some(k) = start_edit {
                 let text = self.cursor_time(&k).map_or(String::new(), |t| {
                     // the number alone, in the unit the times are shown in
-                    let unit =
-                        10f64.powi(self.wave.timescale_exp as i32 - self.display_unit_exp() as i32);
+                    let unit = 10f64
+                        .powi(self.wave.timescale_exp as i32 - self.wave.display_unit_exp() as i32);
                     format!("{}", (t as f64 * unit * 1e6).round() / 1e6)
                 });
                 self.edit_time = Some(EditTime {
@@ -1992,9 +2565,20 @@ impl App {
                 // On a row's name: reorder it. On a group header: move the group. On the
                 // ruler: zoom to the range. Elsewhere: pan.
                 (self.drag_row, self.drag_block, self.range_start) = (None, None, None);
+                self.drag_cursor = None;
                 self.resizing_names = false;
-                if let Some(m) = resp.interact_pointer_pos() {
-                    if (m.x - wave_rect.left()).abs() < 6.0 {
+                // Where the button went down: the pointer has already moved on by the time
+                // egui calls it a drag.
+                let origin = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or(resp.interact_pointer_pos());
+                if let Some(m) = origin {
+                    if m.x > wave_rect.left() && m.y >= wave_rect.top() {
+                        // Grab a cursor line (not a locked one) within a few pixels.
+                        self.drag_cursor = self.cursor_near(m.x, wave_rect.left());
+                    }
+                    if self.drag_cursor.is_some() {
+                    } else if (m.x - wave_rect.left()).abs() < 6.0 {
                         self.resizing_names = true; // the edge of the name column
                     } else if m.x < wave_rect.left() {
                         match line_at(m.y) {
@@ -2009,6 +2593,26 @@ impl App {
                             Some(self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px);
                     }
                 }
+            }
+            if let Some(k) = self.drag_cursor.clone() {
+                if let Some(m) = ui.ctx().pointer_latest_pos() {
+                    let t = self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px;
+                    let alt = ui.input(|i| i.modifiers.alt);
+                    let t = if self.snap && !alt {
+                        self.snap_time(t)
+                    } else {
+                        t.max(0.0).round() as u64
+                    };
+                    self.set_cursor_time(&k, t);
+                }
+                if resp.drag_stopped() {
+                    self.drag_cursor = None;
+                }
+            }
+            if resp.hover_pos().is_some_and(|m| {
+                m.y >= wave_rect.top() && self.cursor_near(m.x, wave_rect.left()).is_some()
+            }) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal); // a cursor line can be dragged
             }
             if self.resizing_names {
                 if let Some(m) = ui.ctx().pointer_latest_pos() {
@@ -2030,6 +2634,7 @@ impl App {
                 && self.drag_block.is_none()
                 && self.range_start.is_none()
                 && !self.resizing_names
+                && self.drag_cursor.is_none()
             {
                 resp.drag_delta().x
             } else {
@@ -2072,6 +2677,7 @@ impl App {
                 } else if let (Some(a), Some(m)) = (self.range_start.take(), pos) {
                     let b = self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px;
                     if (b - a).abs() / self.per_px > 4.0 {
+                        self.push_zoom();
                         let (lo, hi) = (a.min(b), a.max(b));
                         self.t0 = lo;
                         self.per_px = (hi - lo) / self.view_w.max(100.0) as f64;
@@ -2134,6 +2740,47 @@ impl App {
                                 Some(k) => self.log.push(format!("{k} is locked")),
                                 None => self.log.push("all cursors are locked".into()),
                             }
+                        }
+                    }
+                }
+            }
+
+            // A signal dragged here from the tree: show where it will go, and drop it.
+            if egui::DragAndDrop::has_payload_of_type::<TreeDrag>(ui.ctx()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(m) = ui.ctx().pointer_latest_pos().filter(|m| area.contains(*m)) {
+                    let below_all = m.y >= wave_rect.top() + total;
+                    let before = match line_index_at(m.y).map(|k| lines[k]) {
+                        Some(Line::Row(i)) => {
+                            let k = line_index_at(m.y).unwrap();
+                            if m.y - (wave_rect.top() + tops[k]) > heights[k] / 2.0 {
+                                i + 1
+                            } else {
+                                i
+                            }
+                        }
+                        Some(Line::Header(i)) => i,
+                        None => self.view.rows.len(),
+                    };
+                    let y = wave_rect.top()
+                        + if below_all {
+                            total
+                        } else {
+                            line_index_at(m.y).map_or(total, |k| {
+                                if m.y - (wave_rect.top() + tops[k]) > heights[k] / 2.0 {
+                                    tops[k] + heights[k]
+                                } else {
+                                    tops[k]
+                                }
+                            })
+                        };
+                    painter.line_segment(
+                        [Pos2::new(area.left(), y), Pos2::new(wave_rect.left(), y)],
+                        Stroke::new(2.0, Color32::from_rgb(90, 200, 120)),
+                    );
+                    if ui.ctx().input(|i| i.pointer.any_released()) {
+                        if let Some(d) = egui::DragAndDrop::take_payload::<TreeDrag>(ui.ctx()) {
+                            self.drop_signal(d.0, before);
                         }
                     }
                 }
@@ -2271,6 +2918,19 @@ impl App {
                                     }
                                 }
                             }
+                            {
+                                let mut ev = self.view.event.contains(&sel);
+                                if ui.checkbox(&mut ev, "event").changed() {
+                                    for &t in &targets {
+                                        if ev {
+                                            self.view.event.insert(t);
+                                            self.view.analog.remove(&t);
+                                        } else {
+                                            self.view.event.remove(&t);
+                                        }
+                                    }
+                                }
+                            }
                             if self.wave.signals[sel].width > 1 {
                                 let mut on = self.view.analog.contains(&sel);
                                 if ui.checkbox(&mut on, "analog").changed() {
@@ -2279,6 +2939,7 @@ impl App {
                                     {
                                         if on {
                                             self.view.analog.insert(t);
+                                            self.view.event.remove(&t);
                                             if self.view.height_of(t) == view::ROW_PX {
                                                 self.view.set_height(t, 72); // a line needs some height
                                             }
@@ -2331,6 +2992,15 @@ impl App {
                                 }
                             }
                         });
+                        if (2..=64).contains(&(self.wave.signals[sel].width as usize))
+                            && targets.len() == 1
+                            && ui.button("Expand bits").clicked()
+                        {
+                            let p = self.wave.signals[sel].path.replace('.', "/");
+                            self.queue.push_back(format!("wave expand {{/{p}}}"));
+                            ui.close();
+                        }
+                        ui.checkbox(&mut self.view.counts, "transition counts");
                         if ui.button("Insert divider above").clicked() {
                             self.view.rows.insert(row, Row::Div(String::new()));
                             self.clear_selection();
@@ -2363,11 +3033,17 @@ impl App {
             // Ruler: ~100px between ticks, rounded to 1/2/5 x 10^n.
             let raw = self.per_px * 100.0;
             let mag = 10f64.powf(raw.log10().floor());
-            let step = [1.0, 2.0, 5.0, 10.0]
+            let auto = [1.0, 2.0, 5.0, 10.0]
                 .iter()
                 .map(|m| m * mag)
                 .find(|s| *s >= raw)
                 .unwrap_or(raw);
+            // A fixed grid, unless it would be packed tighter than 6 pixels.
+            let step = self
+                .grid
+                .map(|g| g as f64)
+                .filter(|g| g / self.per_px >= 6.0)
+                .unwrap_or(auto);
             let mut t = (self.t0 / step).floor() * step;
             while self.x_of(t, wave_rect.left()) < area.right() {
                 let x = self.x_of(t, wave_rect.left());
@@ -2524,10 +3200,20 @@ impl App {
                                     let k = ch.partition_point(|x| x.0 <= c).checked_sub(1)?;
                                     Some(self.view.format(radix, &ch[k].1))
                                 });
-                                let label = match cur_val {
+                                let mut label = match cur_val {
                                     Some(v) => format!("{name} = {v}"),
                                     None => name,
                                 };
+                                if self.view.counts {
+                                    // how many changes are in the part of the time axis on screen
+                                    let (t_lo, t_hi) =
+                                        (self.t0, self.t0 + self.view_w as f64 * self.per_px);
+                                    if let Ok(ch) = self.wave.changes(idx) {
+                                        let n = ch.partition_point(|c| (c.0 as f64) <= t_hi)
+                                            - ch.partition_point(|c| (c.0 as f64) < t_lo);
+                                        label += &format!("  ({n})");
+                                    }
+                                }
                                 let indent = if self.view.group.contains_key(&idx) {
                                     14.0
                                 } else {
@@ -2846,6 +3532,7 @@ fn main() -> Result<(), String> {
     if !fresh {
         app.restore_layout();
     }
+    app.load_history();
     app.ctl = ctl;
     app.msg_rx = msg_rx;
     app.log_rx = log_rx;
@@ -2860,6 +3547,7 @@ fn main() -> Result<(), String> {
 impl Drop for App {
     fn drop(&mut self) {
         self.save_layout();
+        self.save_history();
         if let Some(c) = &mut self.child {
             let _ = c.kill(); // closing the window ends the simulation it started
             let _ = c.wait();
@@ -3583,7 +4271,7 @@ mod ui_tests {
         assert_eq!(app.parse_cursor_time("5000"), Ok(5000));
         assert_eq!(app.parse_cursor_time("5ns"), Ok(5000));
         app.wave.timescale_exp = -10; // 100 ps ticks, shown in ps
-        assert_eq!(app.display_unit_exp(), -12);
+        assert_eq!(app.wave.display_unit_exp(), -12);
         assert_eq!(
             app.parse_cursor_time("500"),
             Ok(5),
@@ -3644,5 +4332,453 @@ mod ui_tests {
         frame(&ctx, &mut app, vec![]);
         assert_eq!(app.extra[0].1, 45);
         assert!(app.edit_time.is_none());
+    }
+
+    fn shape_text(out: &egui::FullOutput) -> String {
+        out.shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    fn frame_out(ctx: &egui::Context, app: &mut App) -> egui::FullOutput {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| app.show(ui))
+    }
+
+    #[test]
+    fn zoom_history_and_bookmarks() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        let start = (app.t0, app.per_px);
+        app.exec("wave zoom range 10ns 50ns");
+        let zoomed = (app.t0, app.per_px);
+        assert_ne!(start, zoomed);
+        app.exec("wave zoom last");
+        assert_eq!((app.t0, app.per_px), start, "back to before");
+        app.exec("wave zoom next");
+        assert_eq!((app.t0, app.per_px), zoomed, "and forward again");
+        // Alt+Left goes back too.
+        frame(&ctx, &mut app, key_event(Key::ArrowLeft, Modifiers::ALT));
+        assert_eq!((app.t0, app.per_px), start);
+        // Bookmarks keep a view and the cursor.
+        app.exec("wave zoom range 20ns 40ns");
+        app.cursor = Some(33);
+        app.exec("wave bookmark add here");
+        let saved = (app.t0, app.per_px);
+        app.exec("wave zoom range 60ns 90ns");
+        app.cursor = Some(70);
+        app.exec("wave bookmark goto here");
+        assert_eq!((app.t0, app.per_px), saved);
+        assert_eq!(app.cursor, Some(33));
+        app.exec("wave bookmark list");
+        assert!(
+            app.log.last().unwrap().starts_with("here: 20ns"),
+            "{:?}",
+            app.log.last()
+        );
+        let text = app.export_do(true);
+        assert!(text.contains("wave bookmark set {here} 20ns"), "{text}");
+        app.exec("wave bookmark delete here");
+        assert!(app.bookmarks.is_empty());
+        app.exec("wave bookmark goto here");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        // Setting one from a script gives the same view.
+        app.exec("wave bookmark set s2 5ns 25ns 12ns");
+        assert_eq!(app.bookmarks[0].cursor, Some(12));
+    }
+
+    #[test]
+    fn time_unit_grid_scale_and_counts() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        assert_eq!(app.wave.time_label(35), "35ns");
+        app.exec("wave timeunit ps");
+        assert_eq!(app.wave.time_label(35), "35000ps");
+        assert_eq!(
+            app.parse_cursor_time("35000"),
+            Ok(35),
+            "a bare number follows the unit shown: 35000 ps is 35 ticks"
+        );
+        assert!(app.export_do(false).contains("wave timeunit ps"));
+        app.exec("wave timeunit us");
+        assert_eq!(app.wave.time_label(35), "0.035us");
+        app.exec("wave timeunit auto");
+        assert_eq!(app.wave.time_label(35), "35ns");
+        app.exec("wave timeunit parsec");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        app.exec("wave grid 10ns");
+        assert_eq!(app.grid, Some(10));
+        assert!(app.export_do(false).contains("wave grid 10ns"));
+        frame(&ctx, &mut app, vec![]); // draws with a fixed grid
+        app.exec("wave grid auto");
+        assert_eq!(app.grid, None);
+        app.exec("wave scale 1.5");
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]); // egui applies a new zoom factor on the next pass
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        app.exec("wave scale 9");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        // Transition counts show next to the names.
+        app.exec("wave clear");
+        app.exec("add wave /t/clk");
+        app.exec("wave counts on");
+        let out = frame_out(&ctx, &mut app);
+        let text = shape_text(&out);
+        assert!(
+            text.contains("clk = 0  ("),
+            "a count after the name: {text}"
+        );
+        assert!(app.export_do(false).contains("wave counts on"));
+    }
+
+    #[test]
+    fn virtual_signals_are_computed_from_other_signals() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        for l in [
+            "wave clear",
+            "add wave /t/cnt",
+            "wave virtual big {/t/cnt > 3}",
+            "wave virtual twice {/t/cnt + /t/cnt}",
+            "wave virtual low {/t/cnt[1:0]}",
+        ] {
+            app.exec(l);
+        }
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        let idx = |n: &str| {
+            app.wave
+                .signals
+                .iter()
+                .position(|s| s.path == format!("virtual.{n}"))
+                .unwrap()
+        };
+        let (big, twice, low) = (idx("big"), idx("twice"), idx("low"));
+        assert_eq!(
+            (
+                app.wave.signals[big].width,
+                app.wave.signals[twice].width,
+                app.wave.signals[low].width
+            ),
+            (1, 8, 2)
+        );
+        let ch = app.wave.changes(big).unwrap().clone();
+        assert_eq!(ch.first().map(|c| c.1.clone()), Some(b"0".to_vec()));
+        assert_eq!(
+            ch.iter().find(|c| c.1 == b"1").map(|c| c.0),
+            Some(35),
+            "cnt reaches 4 at 35ns: {ch:?}"
+        );
+        let tw = app.wave.changes(twice).unwrap().clone();
+        assert!(
+            tw.iter().any(|c| c.0 == 25 && c.1 == b"00000110"),
+            "cnt=3 at 25ns doubles to 6: {tw:?}"
+        );
+        assert_eq!(app.view.rows.len(), 4, "each virtual signal got a row");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]); // draws them like any signal
+        }
+        assert!(app.err.is_empty(), "{}", app.err);
+        let text = app.export_do(false);
+        assert!(
+            text.contains("wave defvirtual {big} {/t/cnt > 3}")
+                && text.contains("add wave -noupdate /virtual/big"),
+            "{text}"
+        );
+        // A bad expression is an error and adds nothing.
+        let n = app.view.rows.len();
+        app.exec("wave virtual bad {/t/nosuch + 1}");
+        app.exec("wave virtual bad2 {/t/cnt +}");
+        assert!(app.log.iter().filter(|l| l.starts_with("error")).count() >= 2);
+        assert_eq!(app.view.rows.len(), n);
+        // Reloading the dump keeps them, with their rows.
+        let before = app.view.rows.len();
+        app.reload();
+        assert_eq!(app.view.rows.len(), before, "{:?}", app.log);
+        assert!(app.wave.signals.iter().any(|s| s.path == "virtual.big"));
+        // And a loaded layout rebuilds them.
+        app.exec("wave unvirtual big");
+        assert!(app.virts.iter().all(|v| v.name != "big"));
+        assert_eq!(app.view.rows.len(), before - 1);
+    }
+
+    #[test]
+    fn a_bus_expands_into_its_bits() {
+        let Some((_ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        app.exec("wave clear");
+        app.exec("wave expand /t/cnt");
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        assert_eq!(app.view.rows.len(), 8);
+        let names: Vec<String> = app
+            .view
+            .rows
+            .iter()
+            .filter_map(|r| {
+                if let Row::Sig(i) = r {
+                    Some(app.wave.signals[*i].name.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(names.first().map(String::as_str), Some("cnt[7]"));
+        assert_eq!(names.last().map(String::as_str), Some("cnt[0]"));
+        let b0 = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt[0]")
+            .unwrap();
+        let ch = app.wave.changes(b0).unwrap();
+        assert!(
+            ch.iter().any(|c| c.0 == 5 && c.1 == b"1"),
+            "bit 0 is 1 when cnt = 1 at 5ns: {ch:?}"
+        );
+        let g = app.view.group.get(&b0).cloned();
+        assert_eq!(g.as_deref(), Some("cnt"), "grouped under the bus name");
+        app.exec("wave expand /t/clk");
+        assert!(
+            app.log.last().unwrap().starts_with("error"),
+            "one bit is not a bus"
+        );
+    }
+
+    #[test]
+    fn event_range_and_format_commands() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        for l in [
+            "wave clear",
+            "add wave /t/cnt",
+            "add wave /t/clk",
+            "wave format /t/clk event",
+            "wave format /t/cnt analog-step",
+            "wave range /t/cnt 0 255",
+        ] {
+            app.exec(l);
+        }
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        let clk = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "clk")
+            .unwrap();
+        assert!(app.view.event.contains(&clk) && app.view.analog.contains(&cnt));
+        assert_eq!(app.view.range.get(&cnt), Some(&(0.0, 255.0)));
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]); // draws the event ticks and the fixed analog scale
+        }
+        assert!(app.err.is_empty());
+        let text = app.export_do(false);
+        assert!(
+            text.contains("-format event") && text.contains("wave range /t/cnt 0 255"),
+            "{text}"
+        );
+        app.exec("wave format /t/clk literal");
+        app.exec("wave range /t/cnt auto");
+        assert!(app.view.event.is_empty() && app.view.range.is_empty());
+        app.exec("wave range /t/cnt 5 1");
+        assert!(app.log.last().unwrap().starts_with("error"));
+        app.exec("wave format /t/cnt wiggly");
+        assert!(app.log.last().unwrap().starts_with("error"));
+    }
+
+    #[test]
+    fn variables_and_aliases_in_the_console() {
+        let Some((_ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        for l in [
+            "wave clear",
+            "set sig /t/cnt",
+            "alias red add wave -color red",
+            "red $sig",
+        ] {
+            app.exec(l);
+        }
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        let cnt = app
+            .wave
+            .signals
+            .iter()
+            .position(|s| s.name == "cnt")
+            .unwrap();
+        assert_eq!(app.view.rows, vec![Row::Sig(cnt)]);
+        assert_eq!(app.view.color.get(&cnt), Some(&[235, 90, 90]));
+        app.exec("set");
+        assert!(app.log.iter().any(|l| l == "sig = /t/cnt"));
+        app.exec("echo $nope");
+        assert!(app.log.last().unwrap().contains("unknown variable"));
+    }
+
+    #[test]
+    fn a_dropped_signal_goes_where_it_was_dropped() {
+        let Some((_ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        for l in ["wave clear", "add wave /t/clk", "add wave /t/cnt"] {
+            app.exec(l);
+        }
+        let (clk, cnt) = (0usize, 1usize);
+        assert_eq!(app.view.rows, vec![Row::Sig(clk), Row::Sig(cnt)]);
+        app.view.rows.remove(1); // cnt is not shown now
+        app.drop_signal(cnt, 0);
+        assert_eq!(
+            app.view.rows,
+            vec![Row::Sig(cnt), Row::Sig(clk)],
+            "inserted before row 0"
+        );
+        app.drop_signal(cnt, 2); // already shown: moved after the last row
+        assert_eq!(app.view.rows, vec![Row::Sig(clk), Row::Sig(cnt)]);
+        app.drop_signal(clk, 99);
+        assert_eq!(app.view.rows.len(), 2);
+    }
+
+    #[test]
+    fn dragging_a_cursor_line_moves_it_and_the_table_shows_the_frequency() {
+        let Some((ctx, mut app)) = cursors_app() else {
+            return;
+        };
+        let out = frame_out(&ctx, &mut app);
+        assert!(
+            shape_text(&out).contains("MHz"),
+            "Δ 60ns is 16.667MHz: {}",
+            shape_text(&out)
+        );
+        let x_of = |app: &App, t: f64| app.wave_left + ((t - app.t0) / app.per_px) as f32;
+        let (x0, x1) = (x_of(&app, 80.0), x_of(&app, 60.0));
+        let at = |x: f32| Pos2::new(x, 62.0);
+        let btn = |x: f32, pressed| Event::PointerButton {
+            pos: at(x),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        app.snap = false;
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(x0))]);
+        frame(&ctx, &mut app, vec![btn(x0, true)]);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(at((x0 + x1) / 2.0))],
+        );
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(x1))]);
+        frame(&ctx, &mut app, vec![btn(x1, false)]);
+        frame(&ctx, &mut app, vec![]);
+        assert!(
+            app.extra[0].1.abs_diff(60) <= 1,
+            "Cursor 2 followed the mouse: {:?}",
+            app.extra
+        );
+        assert_eq!(app.cursor, Some(20));
+        assert!(app.drag_cursor.is_none());
+        // A locked cursor cannot be dragged.
+        app.exec("wave cursor lock 2");
+        let (y0, y1) = (x_of(&app, app.extra[0].1 as f64), x_of(&app, 30.0));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(y0))]);
+        frame(&ctx, &mut app, vec![btn(y0, true)]);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(y1))]);
+        frame(&ctx, &mut app, vec![btn(y1, false)]);
+        assert!(app.extra[0].1.abs_diff(60) <= 1, "{:?}", app.extra);
+    }
+
+    #[test]
+    fn a_layout_with_virtual_signals_comes_back() {
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_FST") else {
+            return;
+        };
+        let file = std::env::temp_dir().join(format!("xezim_wave_virt_{}.do", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut a = App::new(p.clone(), None).unwrap();
+        for l in [
+            "wave clear",
+            "add wave -color orange /t/clk",
+            "wave virtual hi {/t/cnt >= 4}",
+            "wave expand /t/cnt",
+            "wave format /t/clk event",
+        ] {
+            a.exec(l);
+        }
+        assert!(a.log.iter().all(|l| !l.starts_with("error")), "{:?}", a.log);
+        a.layout = Some(file.clone());
+        a.save_layout();
+        let mut b = App::new(p, None).unwrap();
+        b.layout = Some(file.clone());
+        b.queue_layout();
+        b.pump();
+        assert!(b.log.iter().all(|l| !l.starts_with("error")), "{:?}", b.log);
+        let paths = |app: &App| -> Vec<String> {
+            app.view
+                .rows
+                .iter()
+                .filter_map(|r| {
+                    if let Row::Sig(i) = r {
+                        Some(app.wave.signals[*i].path.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(paths(&a), paths(&b));
+        assert!(paths(&b).iter().any(|p| p == "virtual.hi") && paths(&b).len() == 10);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    /// Tab in the console completes a command, then a signal path.
+    #[test]
+    fn tab_completes_in_the_console() {
+        let Some(mut app) = with_dump() else { return };
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        // Click the console's input line (the bottom of the window), then type and press Tab.
+        let pos = Pos2::new(500.0, 688.0);
+        let btn = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, &mut app, vec![btn(true)]);
+        frame(&ctx, &mut app, vec![btn(false)]);
+        frame(&ctx, &mut app, vec![Event::Text("add wave /t/cl".into())]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, key_event(Key::Tab, Modifiers::NONE));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.input, "add wave /t/clk", "{:?}", app.input);
     }
 }

@@ -4,11 +4,44 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 
+/// Which way a port points (`Implicit` and the rest show nothing).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Dir {
+    #[default]
+    None,
+    Input,
+    Output,
+    InOut,
+}
+
 pub struct Signal {
     pub name: String,
     pub path: String,
     pub width: u32,
     pub handle: usize,
+    pub dir: Dir,
+    pub kind: &'static str, // reg, wire, logic, int, real, ...
+}
+
+/// Handles of virtual signals start here, far above any real handle.
+pub const VIRT_BASE: usize = 1 << 40;
+
+fn kind_name(t: fst_reader::FstVarType) -> &'static str {
+    use fst_reader::FstVarType as T;
+    match t {
+        T::Reg => "reg",
+        T::Wire | T::Tri | T::Wand | T::Wor | T::TriReg => "wire",
+        T::Logic => "logic",
+        T::Bit => "bit",
+        T::Integer | T::Int | T::ShortInt | T::LongInt | T::Byte => "int",
+        T::Real | T::RealTime | T::ShortReal | T::RealParameter => "real",
+        T::Parameter => "param",
+        T::Event => "event",
+        T::Enum => "enum",
+        T::Time => "time",
+        T::Port => "port",
+        _ => "",
+    }
 }
 
 #[derive(Default)]
@@ -29,6 +62,8 @@ pub struct Wave {
     pub start: u64,
     pub end: u64,
     pub timescale_exp: i8,
+    pub unit_exp: Option<i8>, // the unit times are shown in; None: chosen from the timescale
+    real_count: usize,        // signals before the virtual ones
     path: String,
     file_len: u64,
     loaded_to: u64, // end time the loaded signals are complete to; a refresh reads from here
@@ -89,6 +124,8 @@ impl Wave {
                 name,
                 length,
                 handle,
+                direction,
+                tpe,
                 ..
             } => {
                 // xezim writes vectors as `name [7:0]`; the width is shown separately.
@@ -101,6 +138,13 @@ impl Wave {
                     path,
                     width: length,
                     handle: handle.get_index(),
+                    dir: match direction {
+                        fst_reader::FstVarDirection::Input => Dir::Input,
+                        fst_reader::FstVarDirection::Output => Dir::Output,
+                        fst_reader::FstVarDirection::InOut => Dir::InOut,
+                        _ => Dir::None,
+                    },
+                    kind: kind_name(tpe),
                 });
                 stack.last_mut().unwrap().signals.push(signals.len() - 1);
             }
@@ -111,17 +155,25 @@ impl Wave {
             let s = stack.pop().unwrap();
             stack.last_mut().unwrap().children.push(s);
         }
+        let real_count = signals.len();
         Ok(Wave {
             signals,
             root: stack.pop().unwrap(),
             start: h.start_time,
             end: h.end_time,
             timescale_exp: h.timescale_exponent,
+            unit_exp: None,
+            real_count,
             path: path.to_string(),
             file_len: std::fs::metadata(path).map_or(0, |m| m.len()),
             loaded_to: h.end_time,
             cache: HashMap::new(),
         })
+    }
+
+    /// A signal's changes if they are already loaded (never reads the file).
+    pub fn cached(&self, idx: usize) -> Option<&Changes> {
+        self.cache.get(&self.signals[idx].handle)
     }
 
     /// Load the changes of every signal in `idxs` that is not loaded yet, in one
@@ -187,6 +239,7 @@ impl Wave {
         let handles: Vec<_> = self
             .cache
             .keys()
+            .filter(|&&h| h < VIRT_BASE) // virtual signals are computed, not read
             .map(|&h| fst_reader::FstSignalHandle::from_index(h))
             .collect();
         if !handles.is_empty() {
@@ -213,16 +266,114 @@ impl Wave {
         Ok(())
     }
 
+    /// The unit times are shown in, as the exponent n of 10^n seconds.
+    pub fn display_unit_exp(&self) -> i8 {
+        self.unit_exp.unwrap_or(match self.timescale_exp {
+            e if e >= 0 => 0,
+            -3..=-1 => -3,
+            -6..=-4 => -6,
+            -9..=-7 => -9,
+            -12..=-10 => -12,
+            _ => -15,
+        })
+    }
+
     pub fn time_label(&self, t: u64) -> String {
-        let (unit, mul) = match self.timescale_exp {
-            e if e >= 0 => ("s", 10u64.pow(e as u32)),
-            -3..=-1 => ("ms", 10u64.pow((3 + self.timescale_exp) as u32)),
-            -6..=-4 => ("us", 10u64.pow((6 + self.timescale_exp) as u32)),
-            -9..=-7 => ("ns", 10u64.pow((9 + self.timescale_exp) as u32)),
-            -12..=-10 => ("ps", 10u64.pow((12 + self.timescale_exp) as u32)),
-            _ => ("fs", 10u64.pow((15 + self.timescale_exp).max(0) as u32)),
+        let unit = self.display_unit_exp();
+        let name = unit_name(unit);
+        let d = self.timescale_exp as i32 - unit as i32;
+        if d >= 0 {
+            // the unit is finer than a tick, or equal: whole numbers
+            return format!("{}{name}", (t as u128) * 10u128.pow(d as u32));
+        }
+        // the unit is coarser than a tick: a decimal, exactly
+        let p = 10u128.pow((-d) as u32);
+        let (q, r) = (t as u128 / p, t as u128 % p);
+        if r == 0 {
+            return format!("{q}{name}");
+        }
+        let frac = format!("{r:0width$}", width = (-d) as usize);
+        format!("{q}.{}{name}", frac.trim_end_matches('0'))
+    }
+
+    /// Add (or replace) a computed signal. It lives beside the real ones, with its changes
+    /// in the cache, so everything that draws or searches a signal works on it.
+    pub fn add_virtual(&mut self, name: &str, width: u32, changes: Changes) -> usize {
+        let path = format!("virtual.{name}");
+        let idx = match self.signals[self.real_count..]
+            .iter()
+            .position(|s| s.path == path)
+        {
+            Some(k) => self.real_count + k,
+            None => {
+                let handle = VIRT_BASE + (self.signals.len() - self.real_count);
+                self.signals.push(Signal {
+                    name: name.to_string(),
+                    path,
+                    width,
+                    handle,
+                    dir: Dir::None,
+                    kind: "virtual",
+                });
+                self.signals.len() - 1
+            }
         };
-        format!("{}{unit}", t.saturating_mul(mul))
+        self.signals[idx].width = width;
+        self.cache.insert(self.signals[idx].handle, changes);
+        idx
+    }
+
+    /// The signals of the dump itself, without the virtual ones.
+    pub fn real_signals(&self) -> &[Signal] {
+        &self.signals[..self.real_count]
+    }
+
+    pub fn is_virtual(&self, idx: usize) -> bool {
+        idx >= self.real_count
+    }
+
+    /// Remove a virtual signal's data. Its slot stays (row indexes must not shift) but it
+    /// is emptied and renamed out of the way.
+    pub fn remove_virtual(&mut self, idx: usize) {
+        if self.is_virtual(idx) {
+            self.cache.insert(self.signals[idx].handle, vec![]);
+            self.signals[idx].path = format!("virtual-removed.{}", self.signals[idx].name);
+            self.signals[idx].name = format!("(removed {})", self.signals[idx].name);
+        }
+    }
+}
+
+/// The frequency of a period of `ticks` ticks of 10^`ts_exp` seconds: `100MHz`, `2.5kHz`.
+pub fn freq_label(ticks: u64, ts_exp: i8) -> Option<String> {
+    if ticks == 0 {
+        return None;
+    }
+    let hz = 1.0 / (ticks as f64 * 10f64.powi(ts_exp as i32));
+    // Round away float noise (a 1 MHz period would otherwise read 999.99999 kHz).
+    let mag = 10f64.powf(hz.log10().floor() - 11.0);
+    let hz = (hz / mag).round() * mag;
+    let (v, unit) = match hz {
+        h if h >= 1e12 => (h / 1e12, "THz"),
+        h if h >= 1e9 => (h / 1e9, "GHz"),
+        h if h >= 1e6 => (h / 1e6, "MHz"),
+        h if h >= 1e3 => (h / 1e3, "kHz"),
+        h => (h, "Hz"),
+    };
+    let t = format!("{v:.3}");
+    Some(format!(
+        "{}{unit}",
+        t.trim_end_matches('0').trim_end_matches('.')
+    ))
+}
+
+pub fn unit_name(exp: i8) -> &'static str {
+    match exp {
+        0 => "s",
+        -3 => "ms",
+        -6 => "us",
+        -9 => "ns",
+        -12 => "ps",
+        _ => "fs",
     }
 }
 
@@ -535,6 +686,8 @@ mod tests {
             start: 0,
             end: 0,
             timescale_exp: -9,
+            unit_exp: None,
+            real_count: 0,
             path: String::new(),
             file_len: 0,
             loaded_to: 0,
@@ -579,6 +732,72 @@ mod tests {
         assert_eq!(format_value(b"00000001", Radix::Ascii), ".");
         assert_eq!(parse_value("377", Radix::Octal, 8).unwrap(), b"11111111");
         assert_eq!(parse_value("-0", Radix::Signed, 8).is_err(), true);
+    }
+
+    fn bare_wave(ts: i8) -> Wave {
+        Wave {
+            signals: vec![],
+            root: Scope::default(),
+            start: 0,
+            end: 0,
+            timescale_exp: ts,
+            unit_exp: None,
+            real_count: 0,
+            path: String::new(),
+            file_len: 0,
+            loaded_to: 0,
+            cache: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn frequency_of_a_period() {
+        assert_eq!(freq_label(10, -9).as_deref(), Some("100MHz")); // 10 ns
+        assert_eq!(freq_label(1000, -9).as_deref(), Some("1MHz"));
+        assert_eq!(freq_label(4, -12).as_deref(), Some("250GHz")); // 4 ps
+        assert_eq!(freq_label(3, -9).as_deref(), Some("333.333MHz"));
+        assert_eq!(freq_label(2_000_000, -9).as_deref(), Some("500Hz"));
+        assert_eq!(freq_label(0, -9), None);
+    }
+
+    #[test]
+    fn time_labels_in_any_unit() {
+        let mut w = bare_wave(-12); // ps ticks
+        assert_eq!(w.time_label(5000), "5000ps");
+        w.unit_exp = Some(-9);
+        assert_eq!(w.time_label(5000), "5ns");
+        assert_eq!(w.time_label(1500), "1.5ns");
+        assert_eq!(w.time_label(1), "0.001ns");
+        w.unit_exp = Some(-6);
+        assert_eq!(w.time_label(2_500_000), "2.5us");
+        w.unit_exp = Some(-15);
+        assert_eq!(w.time_label(3), "3000fs");
+        let ns = bare_wave(-9);
+        assert_eq!(ns.time_label(35), "35ns");
+        assert_eq!(
+            bare_wave(-7).time_label(5),
+            "500ns",
+            "a 100 ns tick shown in ns"
+        );
+        assert_eq!(bare_wave(0).display_unit_exp(), 0);
+    }
+
+    #[test]
+    fn virtual_signals_live_beside_the_real_ones() {
+        let mut w = bare_wave(-9);
+        let ch: Changes = vec![(0, b"0".to_vec()), (5, b"1".to_vec())];
+        let i = w.add_virtual("both", 1, ch.clone());
+        assert!(w.is_virtual(i) && w.signals[i].path == "virtual.both");
+        assert_eq!(w.changes(i).unwrap(), &ch);
+        let j = w.add_virtual("both", 4, vec![(0, b"0000".to_vec())]); // same name: replaced
+        assert_eq!(i, j);
+        assert_eq!(w.signals[i].width, 4);
+        assert_eq!(w.changes(i).unwrap().len(), 1);
+        let k = w.add_virtual("other", 1, ch);
+        assert_ne!(i, k);
+        assert_ne!(w.signals[i].handle, w.signals[k].handle);
+        w.remove_virtual(i);
+        assert!(w.changes(i).unwrap().is_empty());
     }
 
     #[test]
