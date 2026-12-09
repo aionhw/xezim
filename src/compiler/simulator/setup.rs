@@ -1789,22 +1789,50 @@ impl Simulator {
     }
 
     fn leading_event(stmt: &Statement) -> Option<&EventControl> {
+        // §9.2.2.4: block-item declarations (`int x;` / `localparam` / typedef)
+        // before the leading event control do not disqualify it — the event
+        // control is found past the declarations.
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         match &stmt.kind {
             StatementKind::TimingControl {
                 control: TimingControl::Event(event),
                 ..
             } => Some(event),
-            StatementKind::SeqBlock { stmts, .. } => stmts.first().and_then(Self::leading_event),
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().find(|s| !is_block_decl(s)).and_then(Self::leading_event)
+            }
             _ => None,
         }
     }
 
     fn early_event_head<'a>(&self, mut stmt: &'a Statement) -> Option<&'a EventControl> {
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         loop {
             match &stmt.kind {
                 StatementKind::SeqBlock { stmts, .. } => {
-                    let (first, rest) = stmts.split_first()?;
-                    if rest.iter().any(|s| self.stmt_needs_process_context(s, 0)) {
+                    let first = match stmts.iter().find(|s| !is_block_decl(s)) {
+                        Some(f) => f,
+                        None => return None,
+                    };
+                    let rest_non_decl = stmts
+                        .iter()
+                        .skip_while(|s| is_block_decl(s))
+                        .nth(1);
+                    if rest_non_decl.is_some_and(|s| self.stmt_needs_process_context(s, 0)) {
                         return None;
                     }
                     stmt = first;

@@ -2950,7 +2950,20 @@ impl Simulator {
                 None
             }
             StatementKind::SeqBlock { stmts, name } => {
-                if let Some(first) = stmts.first() {
+                // §9.2.2.4: block-item declarations (`int x;` / `localparam` /
+                // typedef) before the leading event control do not disqualify
+                // it — find the event past the leading declarations.
+                let decl_or_typedef = |s: &Statement| {
+                    matches!(
+                        s.kind,
+                        StatementKind::VarDecl { .. }
+                            | StatementKind::ParamDecl { .. }
+                            | StatementKind::Typedef(_)
+                    )
+                };
+                let first_idx = stmts.iter().position(|s| !decl_or_typedef(s));
+                if let Some(fi) = first_idx {
+                    let first = &stmts[fi];
                     if let StatementKind::TimingControl {
                         control,
                         stmt: body,
@@ -2965,8 +2978,10 @@ impl Simulator {
                                         StatementKind::SeqBlock {
                                             name: name.clone(),
                                             stmts: {
-                                                let mut v = vec![*body.clone()];
-                                                v.extend_from_slice(&stmts[1..]);
+                                                let mut v = Vec::with_capacity(stmts.len());
+                                                v.extend_from_slice(&stmts[..fi]);
+                                                v.push(*body.clone());
+                                                v.extend_from_slice(&stmts[fi + 1..]);
                                                 v.into()
                                             },
                                         },
@@ -2976,8 +2991,12 @@ impl Simulator {
                                 } else {
                                     self.event_to_sens(event)
                                 };
-                            let mut new_stmts = vec![*body.clone()];
-                            new_stmts.extend_from_slice(&stmts[1..]);
+                            let mut new_stmts = Vec::with_capacity(stmts.len());
+                            // Preserve the block-item declarations that precede
+                            // the event control (they are part of the block).
+                            new_stmts.extend_from_slice(&stmts[..fi]);
+                            new_stmts.push(*body.clone());
+                            new_stmts.extend_from_slice(&stmts[fi + 1..]);
                             return Some((
                                 sens,
                                 Statement::new(
