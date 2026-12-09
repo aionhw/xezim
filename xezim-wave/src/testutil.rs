@@ -15,6 +15,10 @@ pub const HIERARCHY: &str = "module leaf(input logic clk); logic [1:0] q = 0; \
     module tb; logic clk = 0; always #5 clk = ~clk; leaf u1(.clk(clk)); leaf u2(.clk(clk)); \
     initial #40 $finish; endmodule\n";
 
+/// A 4-bit signal that goes unknown at 5 and high-impedance at 15.
+const UNKNOWN: &str = "module t; reg [3:0] a = 0; initial begin #5 a = 4'bxx01; #5 a = 4'b0011; \
+    #5 a = 4'bzzzz; #5 $finish; end endmodule\n";
+
 /// A clock that toggles every tick for 20000 ticks: far denser than a pixel once the whole
 /// run is in view.
 const FAST: &str = "module t; reg clk=0; reg [7:0] cnt=0; always #1 clk=~clk; \
@@ -99,6 +103,12 @@ fn make(tag: &str, src: &str) -> String {
 pub fn dump() -> String {
     static D: OnceLock<String> = OnceLock::new();
     D.get_or_init(|| make("counter", COUNTER)).clone()
+}
+
+/// The unknown-value dump, made once per test run.
+pub fn unknown_dump() -> String {
+    static D: OnceLock<String> = OnceLock::new();
+    D.get_or_init(|| make("unknown", UNKNOWN)).clone()
 }
 
 /// The fast-clock dump, made once per test run.

@@ -134,6 +134,8 @@ struct App {
     shot_file: Option<String>, // `wave screenshot`: where the PNG goes once the frame comes back
     shot_sent: bool,
     restarting: Option<std::sync::mpsc::Receiver<Result<Spawned, String>>>, // a new simulation being started
+    log_filter: String,  // the transcript's filter box
+    recent: Vec<String>, // dumps opened lately, newest first
 }
 
 impl App {
@@ -220,6 +222,8 @@ impl App {
             shot_file: None,
             shot_sent: false,
             restarting: None,
+            log_filter: String::new(),
+            recent: vec![],
         })
     }
 
@@ -309,6 +313,96 @@ impl App {
         (self.follow, self.touched, self.needs_fit) = (true, false, true);
         self.reload();
         self.log.push("restarted".into());
+    }
+
+    /// Show another dump in this window. A simulation this window started is stopped.
+    fn open_dump(&mut self, path: &str) -> Result<(), String> {
+        Wave::open(path)?; // unreadable: nothing changes
+        self.save_layout(); // the design being left keeps its window
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+            remove_dump(&self.path);
+        }
+        (self.launch, self.ctl, self.msg_rx, self.log_rx) = (None, None, None, None);
+        self.restarting = None;
+        self.path = path.to_string();
+        (self.msgs, self.msgs_dropped) = (vec![], 0);
+        self.analog_range.clear();
+        self.last_search = None;
+        self.pending_reveal = None;
+        (self.follow, self.touched, self.needs_fit) = (false, false, true);
+        self.reload();
+        self.restore_layout(); // this design's own window, if it has one
+        push_recent(&mut self.recent, path);
+        self.save_recent();
+        self.log.push(format!("opened {path}"));
+        Ok(())
+    }
+
+    /// Up / Down: select the row above or below, skipping rows folded away in a group.
+    fn move_selection(&mut self, down: bool) {
+        let shown: Vec<usize> = self
+            .view
+            .lines()
+            .into_iter()
+            .filter_map(|l| match l {
+                Line::Row(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        let at = self
+            .sel_row
+            .and_then(|r| shown.iter().position(|&i| i == r));
+        let next = match (at, down) {
+            (None, true) => shown.first(),
+            (None, false) => shown.last(),
+            (Some(k), true) => shown.get(k + 1).or(shown.last()),
+            (Some(k), false) => shown.get(k.wrapping_sub(1)).or(shown.first()),
+        };
+        if let Some(&r) = next {
+            self.select_row(r);
+        }
+    }
+
+    /// Alt+Up / Alt+Down: move the selected row one place.
+    fn move_row_by(&mut self, down: bool) {
+        let Some(r) = self.sel_row else { return };
+        let to = if down { r + 1 } else { r.wrapping_sub(1) };
+        if to < self.view.rows.len() && r < self.view.rows.len() {
+            self.view.move_row(r, to);
+            self.select_row(to);
+        }
+    }
+
+    fn save_recent(&self) {
+        if let Some(d) = Self::config_dir() {
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("recent"), self.recent.join("\n") + "\n");
+        }
+    }
+
+    fn load_recent(&mut self) {
+        if let Some(t) =
+            Self::config_dir().and_then(|d| std::fs::read_to_string(d.join("recent")).ok())
+        {
+            self.recent = t
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .take(RECENT_MAX)
+                .collect();
+        }
+    }
+
+    /// The transcript lines to show: all, or those matching the filter box.
+    fn log_lines(&self) -> Option<Vec<usize>> {
+        let f = self.log_filter.trim();
+        (!f.is_empty()).then(|| {
+            (0..self.log.len())
+                .filter(|&i| cmd::wild(f, &self.log[i]))
+                .collect()
+        })
     }
 
     /// The name of a virtual signal made from `idx` (a slice or a bit): the leaf name, or the
@@ -961,9 +1055,19 @@ impl App {
                     group,
                     format,
                     height,
+                    recursive,
                 } => {
                     let m = match self.slice_row(&pat)? {
                         Some(i) => vec![i],
+                        None if recursive => {
+                            // the scope's own signals and all below it (a signal name matches itself)
+                            let below = format!("{}/**", pat.trim_end_matches(['/', '.']));
+                            let mut m = self.matching(&pat);
+                            m.extend(self.matching(&below));
+                            m.sort_unstable();
+                            m.dedup();
+                            m
+                        }
                         None => self.matching(&pat),
                     };
                     if m.is_empty() {
@@ -1066,6 +1170,23 @@ impl App {
                         self.selected = Some(idx);
                         self.last_search = None; // `n` must not repeat an older value search
                         self.step_change(!backward, edge);
+                        return Ok(());
+                    }
+                    if matches!(value.as_str(), "x" | "unknown") {
+                        // the next (previous) value with an unknown bit
+                        self.selected = Some(idx);
+                        self.last_search = None;
+                        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
+                        let ch = self.wave.changes(idx)?;
+                        let t = if backward {
+                            ch.iter().rev().find(|c| c.0 < here && is_unknown(&c.1)).map(|c| c.0)
+                        } else {
+                            ch.iter().find(|c| c.0 > here && is_unknown(&c.1)).map(|c| c.0)
+                        };
+                        let t = t.ok_or("search: no unknown value that way")?;
+                        if self.move_active(t) {
+                            self.reveal(t);
+                        }
                         return Ok(());
                     }
                     let width = self.wave.signals[idx].width as usize;
@@ -1341,6 +1462,7 @@ impl App {
                     ));
                 }
                 Cmd::Restart => self.restart()?,
+                Cmd::Open(f) => self.open_dump(&f)?,
                 Cmd::Screenshot(f) => {
                     self.shot_file = Some(f);
                     self.shot_sent = false;
@@ -1594,6 +1716,21 @@ impl App {
         {
             self.queue.push_back("restart".into());
         }
+        // Up / Down select the row above / below; Alt+Up / Alt+Down move it. Alt first: a plain
+        // pattern also matches with Alt held.
+        let (aup, adown, up, down) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::ALT, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::ALT, Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+            )
+        });
+        if aup || adown {
+            self.move_row_by(adown);
+        } else if up || down {
+            self.move_selection(down);
+        }
         let (stab, tab) = ui.input_mut(|i| {
             let stab = i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
             (stab, i.consume_key(egui::Modifiers::NONE, Key::Tab))
@@ -1797,7 +1934,11 @@ impl App {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(p, self.export_do(false));
+        let mut text = self.export_do(false);
+        if self.child.is_none() {
+            text += &self.view_lines(false); // a finished dump: the cursors are where you left them
+        }
+        let _ = std::fs::write(p, text);
     }
 
     /// The window as a script: the rows, then (`with_view`) the zoom and cursors.
@@ -1817,6 +1958,14 @@ impl App {
         if !with_view {
             return out;
         }
+        out += &self.view_lines(true);
+        out
+    }
+
+    /// Bookmarks, (with `zoom`) the zoom, cursors, locks: what a layout of a finished dump
+    /// remembers beyond the rows.
+    fn view_lines(&self, zoom: bool) -> String {
+        let mut out = String::new();
         for b in &self.bookmarks {
             let end = (b.t0 + self.view_w as f64 * b.per_px).max(b.t0 + 1.0) as u64;
             out += &format!(
@@ -1830,16 +1979,18 @@ impl App {
             }
             out += "\n";
         }
-        let (a, b) = (
-            self.t0.max(0.0) as u64,
-            (self.t0 + self.view_w as f64 * self.per_px).max(1.0) as u64,
-        );
-        if b > a {
-            out += &format!(
-                "wave zoom range {} {}\n",
-                self.wave.time_label(a),
-                self.wave.time_label(b)
+        if zoom {
+            let (a, b) = (
+                self.t0.max(0.0) as u64,
+                (self.t0 + self.view_w as f64 * self.per_px).max(1.0) as u64,
             );
+            if b > a {
+                out += &format!(
+                    "wave zoom range {} {}\n",
+                    self.wave.time_label(a),
+                    self.wave.time_label(b)
+                );
+            }
         }
         if let Some(c) = self.cursor {
             out += &format!("wave cursor {}\n", self.wave.time_label(c));
@@ -2231,6 +2382,17 @@ impl App {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) {
+        // A .fst file dropped on the window opens it.
+        let dropped = ui.input(|i| {
+            i.raw.dropped_files.iter().find_map(|f| {
+                f.path
+                    .clone()
+                    .filter(|p| p.extension().is_some_and(|e| e == "fst"))
+            })
+        });
+        if let Some(p) = dropped {
+            self.queue.push_back(format!("open {{{}}}", p.display()));
+        }
         self.finish_restart();
         if self.restarting.is_some() {
             ui.ctx()
@@ -2435,6 +2597,16 @@ impl App {
                     self.queue.push_back("wave clear".into());
                     self.queue.push_back("do wave.do".into());
                 }
+                if !self.recent.is_empty() {
+                    ui.menu_button("Recent", |ui| {
+                        for p in self.recent.clone() {
+                            if ui.button(&p).clicked() {
+                                self.queue.push_back(format!("open {{{p}}}"));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 if self.restarting.is_some() {
                     ui.colored_label(Color32::from_rgb(230, 180, 60), "restarting...");
                 } else if self.launch.is_some()
@@ -2569,11 +2741,35 @@ impl App {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.log_filter)
+                                    .hint_text("filter")
+                                    .desired_width(160.0),
+                            );
+                            if ui
+                                .small_button("copy")
+                                .on_hover_text("copy the lines shown")
+                                .clicked()
+                            {
+                                let text: Vec<&str> = match self.log_lines() {
+                                    Some(v) => v.iter().map(|&i| self.log[i].as_str()).collect(),
+                                    None => self.log.iter().map(String::as_str).collect(),
+                                };
+                                ui.ctx().copy_text(text.join("\n"));
+                            }
+                            if ui.small_button("clear").clicked() {
+                                self.log.clear();
+                            }
+                        });
+                        let only = self.log_lines();
+                        let count = only.as_ref().map_or(self.log.len(), Vec::len);
                         egui::ScrollArea::vertical()
                             .stick_to_bottom(true)
                             .auto_shrink([false, false])
-                            .show_rows(ui, 14.0, self.log.len(), |ui, rows| {
-                                for l in &self.log[rows] {
+                            .show_rows(ui, 14.0, count, |ui, rows| {
+                                for k in rows {
+                                    let l = &self.log[only.as_ref().map_or(k, |v| v[k])];
                                     let mut t = egui::RichText::new(l).monospace().size(12.0);
                                     if let Some(c) = transcript_color(l) {
                                         t = t.color(c);
@@ -3057,7 +3253,8 @@ impl App {
                     self.t0 = tm - (m.x - wave_rect.left()) as f64 * self.per_px;
                 }
             }
-            if resp.drag_started() {
+            let middle = ui.input(|i| i.pointer.middle_down());
+            if resp.drag_started() && !middle {
                 // On a row's name: reorder it. On a group header: move the group. On the
                 // ruler: zoom to the range. Elsewhere: pan.
                 (self.drag_row, self.drag_block, self.range_start) = (None, None, None);
@@ -3126,21 +3323,32 @@ impl App {
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            let pan = if self.drag_row.is_none()
-                && self.drag_block.is_none()
-                && self.range_start.is_none()
-                && !self.resizing_names
-                && self.drag_cursor.is_none()
+            let pan = if middle
+                || (self.drag_row.is_none()
+                    && self.drag_block.is_none()
+                    && self.range_start.is_none()
+                    && !self.resizing_names
+                    && self.drag_cursor.is_none())
             {
                 resp.drag_delta().x
             } else {
                 0.0
             };
-            if pan != 0.0 || scroll.x != 0.0 || zoom != 1.0 {
+            if pan != 0.0
+                || scroll.x != 0.0
+                || scroll.y != 0.0 && ui.input(|i| i.modifiers.shift)
+                || zoom != 1.0
+            {
                 self.touched = true;
                 self.pending_reveal = None; // the user took the view elsewhere
             }
-            self.t0 -= (pan + scroll.x) as f64 * self.per_px;
+            // Shift + the wheel pans too
+            let wheel = if ui.input(|i| i.modifiers.shift) && scroll.x == 0.0 {
+                scroll.y
+            } else {
+                scroll.x
+            };
+            self.t0 -= (pan + wheel) as f64 * self.per_px;
             self.clamp_view(); // never scroll before the first time or zoom out past the dump
             // The line under the pointer (clamped), as a drop target for a dragged row.
             let drop_line = ui.ctx().pointer_latest_pos().map(|m| {
@@ -3199,7 +3407,12 @@ impl App {
                             Some(Line::Row(i)) => {
                                 let (ctrl, shift) =
                                     ui.input(|i| (i.modifiers.command, i.modifiers.shift));
-                                if shift {
+                                let step = step_button(m.x, wave_rect.left())
+                                    .filter(|_| matches!(self.view.rows.get(i), Some(Row::Sig(_))));
+                                if let Some(forward) = step {
+                                    self.select_row(i);
+                                    self.step_change(forward, None);
+                                } else if shift {
                                     self.select_range(i);
                                 } else if ctrl {
                                     self.toggle_row(i);
@@ -3788,6 +4001,39 @@ impl App {
                     );
                 }
             }
+            // Previous / next change buttons on the row the pointer is over.
+            if let Some(m) = resp.hover_pos().filter(|m| {
+                m.x < wave_rect.left()
+                    && self.drag_row.is_none()
+                    && self.drag_block.is_none()
+                    && !self.resizing_names
+            }) {
+                if let (Some(k), Some(Line::Row(i))) = (line_index_at(m.y), line_at(m.y)) {
+                    if matches!(self.view.rows.get(i), Some(Row::Sig(_))) {
+                        let (y, h) = (wave_rect.top() + tops[k], heights[k]);
+                        let cy = y + h / 2.0;
+                        let left = wave_rect.left();
+                        let bg = Rect::from_min_max(
+                            Pos2::new(left - 42.0, cy - 9.0),
+                            Pos2::new(left - 6.0, cy + 9.0),
+                        );
+                        painter.rect_filled(bg, 3.0, Color32::from_rgb(40, 44, 56));
+                        for (fwd, cx) in [(false, left - 33.0), (true, left - 15.0)] {
+                            let on = step_button(m.x, left) == Some(fwd);
+                            let d = if fwd { 4.0 } else { -4.0 };
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![
+                                    Pos2::new(cx - d, cy - 5.0),
+                                    Pos2::new(cx - d, cy + 5.0),
+                                    Pos2::new(cx + d, cy),
+                                ],
+                                if on { Color32::WHITE } else { Color32::GRAY },
+                                Stroke::NONE,
+                            ));
+                        }
+                    }
+                }
+            }
             if let (Some(a), Some(m)) = (self.range_start, ui.ctx().pointer_latest_pos()) {
                 let (xa, xb) = (
                     self.x_of(a, wave_rect.left()),
@@ -4016,6 +4262,28 @@ fn editor_command(editor: &str, file: &str, line: &str) -> Vec<String> {
     w
 }
 
+const RECENT_MAX: usize = 8;
+
+/// Put `p` first in the list of recent dumps, once.
+fn push_recent(list: &mut Vec<String>, p: &str) {
+    list.retain(|x| x != p);
+    list.insert(0, p.to_string());
+    list.truncate(RECENT_MAX);
+}
+
+/// The little previous / next change buttons at the right end of a name:
+/// `Some(false)` is previous, `Some(true)` next.
+fn step_button(x: f32, wave_left: f32) -> Option<bool> {
+    let d = wave_left - x;
+    if (24.0..42.0).contains(&d) {
+        Some(false)
+    } else if (6.0..24.0).contains(&d) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// Remove a dump this window made, and the control socket that went with it.
 fn remove_dump(path: &str) {
     let _ = std::fs::remove_file(path);
@@ -4166,6 +4434,11 @@ fn main() -> Result<(), String> {
         app.load_local_do(std::path::Path::new("wave.do"));
     }
     app.load_history();
+    app.load_recent();
+    if app.child.is_none() {
+        push_recent(&mut app.recent, &app.path.clone());
+        app.save_recent();
+    }
     app.ctl = ctl;
     app.msg_rx = msg_rx;
     app.log_rx = log_rx;
@@ -6228,5 +6501,284 @@ mod ui_tests {
         assert!(!app.wave.file_shrunk());
         assert_eq!(app.wave.end, Wave::open(&small).unwrap().end);
         let _ = old_end;
+    }
+
+    #[test]
+    fn add_wave_r_takes_a_scope_and_everything_below() {
+        let mut app = App::new(crate::testutil::units_dump(), None).unwrap();
+        app.exec("wave clear");
+        app.exec("add wave /tb/u1");
+        assert!(
+            app.view.rows.is_empty(),
+            "without -r a scope adds nothing: {:?}",
+            app.log
+        );
+        app.exec("add wave -r /tb/u1");
+        let paths: Vec<_> = app
+            .view
+            .sigs()
+            .iter()
+            .map(|&i| app.wave.signals[i].path.clone())
+            .collect();
+        assert_eq!(paths, ["tb.u1.clk", "tb.u1.q"], "{paths:?}");
+        app.exec("wave clear");
+        app.exec("add wave -r /tb");
+        assert!(
+            app.view.rows.len() == 5,
+            "both instances below tb: {}",
+            app.view.rows.len()
+        );
+        app.exec("wave clear");
+        app.exec("add wave -r /tb/u1/q");
+        assert_eq!(app.view.rows.len(), 1, "a signal name still works with -r");
+    }
+
+    #[test]
+    fn search_x_finds_unknown_values() {
+        let mut app = App::new(crate::testutil::unknown_dump(), None).unwrap();
+        app.exec("search /t/a x");
+        assert_eq!(app.cursor, Some(5), "{:?}", app.log);
+        app.exec("search /t/a x");
+        assert_eq!(app.cursor, Some(15), "z counts too: {:?}", app.log);
+        app.exec("search /t/a x");
+        assert!(
+            app.log
+                .last()
+                .unwrap()
+                .starts_with("error: search: no unknown"),
+            "{:?}",
+            app.log
+        );
+        app.exec("search -prev /t/a x");
+        assert_eq!(app.cursor, Some(5));
+    }
+
+    #[test]
+    fn open_shows_another_dump_and_keeps_the_old_on_a_bad_file() {
+        let mut app = with_dump();
+        let before = app.path.clone();
+        app.exec("open /no/such/file.fst");
+        assert!(
+            app.log.last().unwrap().starts_with("error"),
+            "{:?}",
+            app.log
+        );
+        assert_eq!(app.path, before);
+        let other = crate::testutil::units_dump();
+        app.exec(&format!("open {{{other}}}"));
+        assert_eq!(app.path, other);
+        assert!(app.wave.signals.iter().any(|s| s.path == "tb.u1.q"));
+        assert_eq!(app.recent.first(), Some(&other));
+    }
+
+    #[test]
+    fn recent_files_are_newest_first_without_repeats() {
+        let mut l: Vec<String> = vec![];
+        for p in ["a", "b", "a", "c"] {
+            push_recent(&mut l, p);
+        }
+        assert_eq!(l, ["c", "a", "b"]);
+        for k in 0..20 {
+            push_recent(&mut l, &k.to_string());
+        }
+        assert_eq!(l.len(), RECENT_MAX);
+    }
+
+    #[test]
+    fn a_dropped_fst_file_opens() {
+        let (ctx, mut app) = cursors_app();
+        let other = crate::testutil::units_dump();
+        let raw = RawInput {
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(other.clone().into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| app.show(ui));
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.path, other, "{:?}", app.log);
+    }
+
+    #[test]
+    fn up_and_down_select_rows_and_alt_moves_them() {
+        let (ctx, mut app) = two_signal_app(); // clk, cnt
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, key_event(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(app.sel_row, Some(0), "from nothing, Down takes the first");
+        frame(&ctx, &mut app, key_event(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(app.sel_row, Some(1));
+        frame(&ctx, &mut app, key_event(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(app.sel_row, Some(1), "stays on the last");
+        let (clk, cnt) = (app.view.rows[0].clone(), app.view.rows[1].clone());
+        frame(&ctx, &mut app, key_event(Key::ArrowUp, Modifiers::ALT));
+        assert_eq!(app.view.rows, [cnt, clk], "Alt+Up moved it");
+        assert_eq!(app.sel_row, Some(0), "and the selection went with it");
+        frame(&ctx, &mut app, key_event(Key::ArrowUp, Modifiers::ALT));
+        assert_eq!(app.sel_row, Some(0), "nowhere to go");
+    }
+
+    fn mouse(
+        ctx: &egui::Context,
+        app: &mut App,
+        pos: Pos2,
+        button: egui::PointerButton,
+        drag_to: Option<Pos2>,
+    ) {
+        let b = |p: Pos2, pressed| Event::PointerButton {
+            pos: p,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, app, vec![Event::PointerMoved(pos)]);
+        frame(ctx, app, vec![b(pos, true)]);
+        if let Some(to) = drag_to {
+            for k in 1..=5 {
+                let p = pos + (to - pos) * (k as f32 / 5.0);
+                frame(ctx, app, vec![Event::PointerMoved(p)]);
+            }
+            frame(ctx, app, vec![b(to, false)]);
+        } else {
+            frame(ctx, app, vec![b(pos, false)]);
+        }
+        for _ in 0..2 {
+            frame(ctx, app, vec![]);
+        }
+    }
+
+    #[test]
+    fn the_name_buttons_step_to_the_previous_and_next_change() {
+        let (ctx, mut app) = cursors_app();
+        app.exec("wave clear");
+        app.exec("add wave /t/cnt");
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.exec("wave cursor 40ns");
+        let left = app.wave_left;
+        let y = 62.0;
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::PointerMoved(Pos2::new(left - 100.0, y))],
+        );
+        let drawn = shape_text(&frame_out(&ctx, &mut app));
+        let _ = drawn; // the buttons are shapes, not text: the clicks below are the check
+        mouse(
+            &ctx,
+            &mut app,
+            Pos2::new(left - 15.0, y),
+            egui::PointerButton::Primary,
+            None,
+        );
+        let next = app.cursor.unwrap();
+        assert!(next > 40, "the next button went forward: {next}");
+        mouse(
+            &ctx,
+            &mut app,
+            Pos2::new(left - 33.0, y),
+            egui::PointerButton::Primary,
+            None,
+        );
+        mouse(
+            &ctx,
+            &mut app,
+            Pos2::new(left - 33.0, y),
+            egui::PointerButton::Primary,
+            None,
+        );
+        assert!(
+            app.cursor.unwrap() < 40,
+            "the previous button went back: {:?}",
+            app.cursor
+        );
+        assert_eq!(app.sel_row, Some(0));
+    }
+
+    #[test]
+    fn dragging_with_the_middle_button_pans() {
+        let (ctx, mut app) = cursors_app();
+        app.exec("wave zoom range 20ns 40ns");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let before = app.t0;
+        let from = Pos2::new(app.wave_left + 300.0, 100.0);
+        mouse(
+            &ctx,
+            &mut app,
+            from,
+            egui::PointerButton::Middle,
+            Some(from - Vec2::new(150.0, 0.0)),
+        );
+        assert!(
+            app.t0 > before,
+            "dragged left: the view moves right in time ({before} -> {})",
+            app.t0
+        );
+    }
+
+    #[test]
+    fn the_transcript_filter_keeps_matching_lines() {
+        let (ctx, mut app) = cursors_app();
+        app.log = vec!["alpha one".into(), "beta two".into(), "alpha three".into()];
+        assert_eq!(app.log_lines(), None);
+        app.log_filter = "alpha".into();
+        assert_eq!(app.log_lines(), Some(vec![0, 2]));
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            text.contains("alpha one") && !text.contains("beta two"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_finished_dumps_layout_remembers_its_cursors() {
+        let p = crate::testutil::dump();
+        let file =
+            std::env::temp_dir().join(format!("xezim_wave_cursors_{}.do", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let mut a = App::new(p.clone(), None).unwrap();
+        for l in [
+            "wave clear",
+            "add wave /t/cnt",
+            "wave cursor 35ns",
+            "wave marker 60ns",
+            "wave cursor add 10ns",
+        ] {
+            a.exec(l);
+        }
+        a.layout = Some(file.clone());
+        a.save_layout();
+        let mut b = App::new(p, None).unwrap();
+        b.layout = Some(file.clone());
+        b.queue_layout();
+        b.pump();
+        assert_eq!((b.cursor, b.marker), (Some(35), Some(60)), "{:?}", b.log);
+        assert_eq!(b.extra.len(), 1);
+        // a live simulation's layout keeps no cursors: they belong to that run
+        let mut c = App::new(crate::testutil::dump(), None).unwrap();
+        c.child = Some(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap(),
+        );
+        c.layout = Some(file.clone());
+        c.view = a.view.clone();
+        c.cursor = Some(5);
+        c.save_layout();
+        let text = std::fs::read_to_string(&file).unwrap();
+        c.child.take().map(|mut k| (k.kill(), k.wait()));
+        assert!(!text.contains("wave cursor"), "{text}");
+        let _ = std::fs::remove_file(&file);
     }
 }

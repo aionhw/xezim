@@ -777,6 +777,7 @@ mod tests {
                 group: Some("grp one".into()),
                 format: None,
                 height: None,
+                recursive: false,
             }
         );
         assert_eq!(cmds[1], Cmd::AddDivider("regs".into()));

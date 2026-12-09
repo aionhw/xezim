@@ -21,6 +21,7 @@ pub enum Cmd {
         group: Option<String>,
         format: Option<String>, // analog-step | literal
         height: Option<u32>,
+        recursive: bool, // -r: a scope's signals and everything below
     },
     AddDivider(String),
     WaveHeight {
@@ -70,6 +71,7 @@ pub enum Cmd {
     Snap(bool),
     Messages(Vec<String>),
     Restart,
+    Open(String),
     Screenshot(String),
     Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
     Set(String, String),   // ("", "") lists the variables
@@ -172,7 +174,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("add", Some("wave")) => {
             let (mut radix_o, mut pat, mut i) = (None, None, 2);
             let (mut color, mut label, mut group) = (None, None, None);
-            let (mut format, mut height) = (None, None);
+            let (mut format, mut height, mut recursive) = (None, None, false);
             while i < w.len() {
                 match w[i].as_str() {
                     "-radix" => {
@@ -205,7 +207,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                         i += 1
                     }
                     "-position" | "-max" | "-min" => i += 1, // accepted, ignored: wave.do files carry them
-                    "-noupdate" | "-r" | "-recursive" => {}  // `**` already crosses scopes
+                    "-r" | "-recursive" => recursive = true,
+                    "-noupdate" => {}
                     p if p.starts_with('-') => return Err(format!("add wave: unknown option {p}")),
                     p => pat = Some(p.to_string()),
                 }
@@ -219,6 +222,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 group,
                 format,
                 height,
+                recursive,
             })
         }
         ("delete", Some("wave")) => Ok(Cmd::DeleteWave(a(2, "signal pattern")?)),
@@ -409,6 +413,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("run", _) => Ok(Cmd::Run(a(1, "time or -all")?)),
         ("now", _) => Ok(Cmd::Now),
         ("restart", _) => Ok(Cmd::Restart),
+        ("open", _) => Ok(Cmd::Open(a(1, "a .fst file")?)),
         ("wave", Some("screenshot")) => Ok(Cmd::Screenshot(
             w.get(2).cloned().unwrap_or_else(|| "xezim-wave.png".into()),
         )),
@@ -430,11 +435,14 @@ wave height <pattern> <pixels>            wave analog <pattern> on|off   (a bus 
 search [-prev] <signal> <value>           move the cursor to the next/previous time the signal
                                           equals the value (0x40, b0101, d64; the signal's radix
                                           with no prefix). `n` / Shift+N repeat it. A word instead
-                                          of a value: rising, falling or change (Ctrl+F: this prompt)
+                                          of a value: rising, falling, change or x (a value with an unknown bit)
+                                          (Ctrl+F: this prompt)
 restart                                   start the simulation again and keep the window
                                           (only for a design run by xezim-wave)
 wave screenshot [file.png]                save the window as a PNG
 add wave <signal>[7:4]                    a bit slice as its own row (also [3])
+add wave -r <scope>                       the scope's signals and everything below it
+open <file.fst>                           show another dump (also: drop a file on the window)
 write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
 radix <name> <pattern>                    hex bin dec signed octal ascii, or a defined one
@@ -494,7 +502,7 @@ pub struct Completion {
 }
 
 const COMMANDS: &[&str] = &[
-    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "radix",
+    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "open", "radix",
     "restart", "run", "search", "set", "source", "wave", "write",
 ];
 const WAVE_SUBS: &[&str] = &[
@@ -733,7 +741,8 @@ mod tests {
                 label: None,
                 group: None,
                 format: None,
-                height: None
+                height: None,
+                recursive: false
             })
         );
         assert_eq!(parse("  # comment"), Ok(Cmd::Nop));
