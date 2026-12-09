@@ -75,6 +75,8 @@ struct App {
     redo: Vec<View>,
     last_snap: View, // the view as of the last frame, to see whether an edit happened
     delta_freq: bool, // the difference row shows frequencies instead of times
+    unit_x: f32,     // right edge of the tree's Design unit column, as of the last frame
+    has_units: bool, // the dump names design units, so the tree shows that column
     tree_values: bool, // show each tree signal's value at the cursor
     zoom_hist: Vec<(f64, f64)>, // earlier views (t0, per_px), for zoom last / next
     zoom_fwd: Vec<(f64, f64)>,
@@ -122,6 +124,7 @@ struct App {
 impl App {
     fn new(path: String, child: Option<std::process::Child>) -> Result<App, String> {
         let wave = Wave::open(&path)?;
+        let has_units = wave.has_units();
         let span = (wave.end - wave.start).max(1) as f64;
         let first = wave.initial_signals(32); // start with something to look at
         let view = View {
@@ -152,6 +155,8 @@ impl App {
             redo: vec![],
             extra: vec![],
             delta_freq: false,
+            unit_x: 0.0,
+            has_units,
             tree_values: true,
             zoom_hist: vec![],
             zoom_fwd: vec![],
@@ -203,6 +208,7 @@ impl App {
                 let old_paths: Vec<String> =
                     self.wave.signals.iter().map(|s| s.path.clone()).collect();
                 let sel = self.selected.map(|i| old_paths[i].clone());
+                self.has_units = w.has_units();
                 self.wave = w;
                 self.recompute_virtuals(); // the new dump gets the virtual signals again, in order
                 let find = |n: &str| self.wave.signals.iter().position(|s| s.path == n);
@@ -1633,6 +1639,16 @@ impl App {
             let r = egui::CollapsingHeader::new(&scope.name)
                 .default_open(depth < 2)
                 .show(ui, |ui| body(self, ui, out));
+            if !scope.unit.is_empty() {
+                // The design unit, right-aligned in its own column.
+                ui.painter().text(
+                    Pos2::new(self.unit_x, r.header_response.rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    &scope.unit,
+                    FontId::proportional(12.0),
+                    Color32::GRAY,
+                );
+            }
             if r.header_response.double_clicked() {
                 // add all of this scope's own signals, as a group named after the scope
                 for &i in &scope.signals {
@@ -2237,13 +2253,34 @@ impl App {
             }
         }
         egui::Panel::left("scopes")
-            .default_size(240.0)
+            .default_size(280.0)
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("find: cnt, c*t, ?lk")
                         .desired_width(f32::INFINITY),
                 );
+                self.unit_x = ui.min_rect().left() + ui.available_width() - 10.0;
+                if self.has_units {
+                    // Column headings, like a design hierarchy browser.
+                    let (rect, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                    let p = ui.painter();
+                    p.text(
+                        rect.left_center() + Vec2::new(4.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        "Instance",
+                        FontId::proportional(12.0),
+                        Color32::LIGHT_GRAY,
+                    );
+                    p.text(
+                        Pos2::new(self.unit_x, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        "Design unit",
+                        FontId::proportional(12.0),
+                        Color32::LIGHT_GRAY,
+                    );
+                }
                 let mut out = TreeOut::default();
                 egui::ScrollArea::both().show(ui, |ui| {
                     let root = std::mem::take(&mut self.wave.root);
@@ -4948,5 +4985,31 @@ mod ui_tests {
             (later - dragged).abs() < 2.0,
             "and it stayed: {dragged} -> {later}"
         );
+    }
+
+    #[test]
+    fn the_tree_shows_a_design_unit_column() {
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_UNITS_FST") else {
+            return;
+        };
+        let mut app = App::new(p, None).unwrap();
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        for want in ["Instance", "Design unit", "tb", "u1", "u2", "leaf"] {
+            assert!(text.contains(want), "the tree shows {want}: {text}");
+        }
+        assert_eq!(text.matches("leaf").count(), 2, "one per instance");
+        // A dump without design units (an older xezim) has no such column.
+        let Ok(old) = std::env::var("XEZIM_WAVE_TEST_FST") else {
+            return;
+        };
+        let mut app = App::new(old, None).unwrap();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(!shape_text(&frame_out(&ctx, &mut app)).contains("Design unit"));
     }
 }

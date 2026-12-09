@@ -48,6 +48,7 @@ fn kind_name(t: fst_reader::FstVarType) -> &'static str {
 pub struct Scope {
     pub name: String,
     pub design: bool, // a module, interface, program or generate: hardware, not a task, class or package
+    pub unit: String, // the design unit (module) this is an instance of, when the dump says
     pub children: Vec<Scope>,
     pub signals: Vec<usize>, // indexes into Wave::signals
 }
@@ -70,7 +71,16 @@ pub struct Wave {
     cache: HashMap<usize, Changes>,
 }
 
+fn any_unit(s: &Scope) -> bool {
+    !s.unit.is_empty() || s.children.iter().any(any_unit)
+}
+
 impl Wave {
+    /// Does the dump name the design unit of any scope? (Older xezim dumps do not.)
+    pub fn has_units(&self) -> bool {
+        any_unit(&self.root)
+    }
+
     /// Up to `max` signals worth showing first: those of hardware scopes below the top
     /// (the design under test, interfaces), then the top's own signals. Skips tasks,
     /// classes and packages, so a UVM testbench does not open on its library variables.
@@ -102,8 +112,13 @@ impl Wave {
         let mut signals = Vec::new();
         let mut stack = vec![Scope::default()];
         r.read_hierarchy(|e| match e {
-            FstHierarchyEntry::Scope { name, tpe, .. } => stack.push(Scope {
+            FstHierarchyEntry::Scope {
                 name,
+                tpe,
+                component,
+            } => stack.push(Scope {
+                name,
+                unit: component,
                 design: matches!(
                     tpe,
                     FstScopeType::Module
@@ -662,6 +677,7 @@ mod tests {
     fn initial_signals_prefer_hardware_below_the_top() {
         let sc = |name: &str, design: bool, signals: Vec<usize>, children: Vec<Scope>| Scope {
             name: name.into(),
+            unit: String::new(),
             design,
             signals,
             children,
@@ -859,5 +875,23 @@ mod fst_tests {
         // Same result as a fresh full read.
         let full = Wave::open(&p).unwrap().changes(i).unwrap().len();
         assert!(full >= ch.len());
+    }
+
+    /// Set XEZIM_WAVE_TEST_UNITS_FST to a dump of `tb` with two instances `u1`, `u2` of `leaf`.
+    #[test]
+    fn scopes_carry_their_design_unit() {
+        let Ok(p) = std::env::var("XEZIM_WAVE_TEST_UNITS_FST") else {
+            return;
+        };
+        let w = Wave::open(&p).unwrap();
+        assert!(w.has_units());
+        let tb = &w.root.children[0];
+        assert_eq!((tb.name.as_str(), tb.unit.as_str()), ("tb", "tb"));
+        let units: Vec<(&str, &str)> = tb
+            .children
+            .iter()
+            .map(|c| (c.name.as_str(), c.unit.as_str()))
+            .collect();
+        assert_eq!(units, [("u1", "leaf"), ("u2", "leaf")]);
     }
 }
