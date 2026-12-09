@@ -637,6 +637,12 @@ impl Simulator {
                 }
             }
         }
+        self.finish_if_programs_done();
+    }
+
+    /// §24.3: the run ends by an implicit `$finish` once no thread that
+    /// originated in a program initial procedure is left.
+    fn finish_if_programs_done(&mut self) {
         if self.program_pid_scope.is_empty()
             && !self.program_initials_live.is_empty()
             && self.program_initials_live.values().all(|&n| n == 0)
@@ -644,6 +650,46 @@ impl Simulator {
             self.flush_file_writes();
             self.finished = true;
         }
+    }
+
+    /// §24.7 `$exit`: process `pid` ends its program. Every process of the
+    /// calling program, and their descendants, is terminated; the other
+    /// programs go on, and the run ends by the implicit `$finish` once every
+    /// program has exited. Returns `false` when `pid` is not part of a
+    /// program (a fork child is traced to its program through its parents),
+    /// so the caller falls back to `$finish`.
+    pub(super) fn program_exit(&mut self, pid: usize) -> bool {
+        let mut cur = pid;
+        let mut scope = None;
+        // The parent chain is a tree path; the bound only guards a cycle.
+        for _ in 0..4096 {
+            if let Some(s) = self.program_pid_scope.get(&cur) {
+                scope = Some(s.clone());
+                break;
+            }
+            match self.process_parents.get(&cur) {
+                Some(&parent) => cur = parent,
+                None => break,
+            }
+        }
+        let Some(scope) = scope else {
+            return false;
+        };
+        let members: Vec<usize> = self
+            .program_pid_scope
+            .iter()
+            .filter(|(_, s)| **s == scope)
+            .map(|(&p, _)| p)
+            .collect();
+        for p in members {
+            self.program_pid_scope.remove(&p);
+            self.program_initial_pids.remove(&p);
+            self.program_pids.remove(&p);
+            self.proc_kill(p);
+        }
+        self.program_initials_live.insert(scope, 0);
+        self.finish_if_programs_done();
+        true
     }
 
     pub(super) fn child_finished(&mut self, child_pid: usize) {

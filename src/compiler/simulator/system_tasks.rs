@@ -616,10 +616,12 @@ impl Simulator {
                 self.monitor_arg_prev = None; // force immediate print
                 self.check_monitor();
             }
-            // §20.2 `$exit` waits for all program blocks to finish and then
-            // behaves as `$finish`. xezim models program blocks loosely (their
-            // initial blocks run in the reactive region of the same event
-            // loop), so plain `$finish` semantics are the accurate mapping.
+            // §24.7 `$exit` ends the calling program only: its processes (and
+            // their descendants) terminate, the other programs run on, and
+            // the run ends by the implicit `$finish` once every program has
+            // exited. Outside a program there is nothing to end, so it
+            // behaves as `$finish`.
+            "$exit" if self.program_exit(self.current_pid) => {}
             "$finish" | "$stop" | "$exit" => {
                 // §20.2: xezim has no interactive mode; `$stop` ends the batch
                 // run, reports cbEnterInteractive to VPI, and marks `saw_stop`
