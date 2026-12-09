@@ -1,0 +1,56 @@
+name: xezim-wave
+
+# The waveform viewer is its own crate (xezim-wave/, not part of the simulator build). Its
+# tests run the real simulator to make their dumps, so this builds xezim first. It runs
+# only when the viewer, or the code that writes the dumps it reads, changes.
+on:
+  push:
+    paths:
+      - "xezim-wave/**"
+      - "src/compiler/simulator/waveforms.rs"
+      - "src/compiler/fst_sink.rs"
+      - ".github/workflows/xezim-wave.yml"
+  pull_request:
+    paths:
+      - "xezim-wave/**"
+      - "src/compiler/simulator/waveforms.rs"
+      - "src/compiler/fst_sink.rs"
+      - ".github/workflows/xezim-wave.yml"
+
+env:
+  CC: clang
+  CXX: clang++
+  AR: llvm-ar
+  RANLIB: llvm-ranlib
+  RUST_BACKTRACE: 1
+  CARGO_BUILD_JOBS: 1
+
+jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-llvm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargoreg-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: ${{ runner.os }}-cargoreg-
+
+      # A debug build is enough: the fixtures are a few lines of SystemVerilog.
+      - name: Build xezim
+        run: cargo build
+
+      - name: Viewer tests
+        working-directory: xezim-wave
+        env:
+          XEZIM_BIN: ${{ github.workspace }}/target/debug/xezim
+        run: cargo test
