@@ -866,6 +866,8 @@ mod unsized_decimal_width_1120;
 mod two_state_struct_member_array_init;
 #[path = "types/negative_bound_packed_slice_write_1193.rs"]
 mod negative_bound_packed_slice_write_1193;
+#[path = "types/negative_bound_2d_wide_index_1912.rs"]
+mod negative_bound_2d_wide_index_1912;
 #[path = "types/review_pattern_type_keys_params.rs"]
 mod review_pattern_type_keys_params;
 #[path = "types/local_select_declared_range.rs"]
