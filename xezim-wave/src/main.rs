@@ -133,6 +133,7 @@ struct App {
     focus_console: Option<String>, // Ctrl+F: put this in the console line and focus it
     shot_file: Option<String>, // `wave screenshot`: where the PNG goes once the frame comes back
     shot_sent: bool,
+    restarting: Option<std::sync::mpsc::Receiver<Result<Spawned, String>>>, // a new simulation being started
 }
 
 impl App {
@@ -218,6 +219,7 @@ impl App {
             focus_console: None,
             shot_file: None,
             shot_sent: false,
+            restarting: None,
         })
     }
 
@@ -249,19 +251,54 @@ impl App {
         }
     }
 
-    /// Start the simulation again, then show the new run in this window: rows, colours,
-    /// groups and virtual signals stay, the new dump replaces the old.
+    /// Start the simulation again (in a thread: a big design takes seconds to compile, and
+    /// the window must stay alive); `finish_restart` swaps it in when it is ready.
     fn restart(&mut self) -> Result<(), String> {
         let l = self
             .launch
-            .as_ref()
+            .clone()
             .ok_or("restart: this dump was not started by this window")?;
-        let s = spawn_sim(l)?; // a failure leaves the old run as it was
+        if self.restarting.is_some() {
+            return Err("restart: already starting".into());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = spawn_sim(&l);
+            if let Err(std::sync::mpsc::SendError(Ok(s))) = tx.send(r) {
+                let mut c = s.child; // the window closed meanwhile: do not leave it running
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        });
+        self.restarting = Some(rx);
+        self.log.push("restarting...".into());
+        Ok(())
+    }
+
+    /// Show the new run in this window: rows, colours, groups and virtual signals stay,
+    /// the new dump replaces the old.
+    fn finish_restart(&mut self) {
+        let Some(rx) = &self.restarting else { return };
+        let s = match rx.try_recv() {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                self.restarting = None; // the old run is as it was
+                return self.log.push(format!("error: restart: {e}"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => {
+                self.restarting = None;
+                return self
+                    .log
+                    .push("error: restart: the start-up thread ended".into());
+            }
+        };
+        self.restarting = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let _ = std::fs::remove_file(&self.path);
+        remove_dump(&self.path);
         (self.child, self.ctl, self.path) = (Some(s.child), s.ctl, s.path);
         (self.msg_rx, self.log_rx) = (Some(s.msg_rx), Some(s.log_rx));
         self.msgs.clear();
@@ -272,7 +309,24 @@ impl App {
         (self.follow, self.touched, self.needs_fit) = (true, false, true);
         self.reload();
         self.log.push("restarted".into());
-        Ok(())
+    }
+
+    /// The name of a virtual signal made from `idx` (a slice or a bit): the leaf name, or the
+    /// whole path when another signal has the same leaf, so two never share a name.
+    fn virt_name(&self, idx: usize) -> String {
+        let g = &self.wave.signals[idx];
+        let shared = self
+            .wave
+            .real_signals()
+            .iter()
+            .filter(|o| o.name == g.name)
+            .count()
+            > 1;
+        if shared {
+            g.path.clone()
+        } else {
+            g.name.clone()
+        }
     }
 
     /// `/t/cnt[7:4]` or `cnt[3]`: one slice of one signal, as a virtual signal. `None` when
@@ -308,22 +362,7 @@ impl App {
                 w.saturating_sub(1)
             ));
         }
-        // The leaf name, unless another signal has it too: then the parent scope as well.
-        let shared = self
-            .wave
-            .real_signals()
-            .iter()
-            .filter(|g| g.name == leaf)
-            .count()
-            > 1;
-        let name = match (
-            shared,
-            path.rsplit_once('.')
-                .and_then(|(p, _)| p.rsplit('.').next()),
-        ) {
-            (true, Some(parent)) => format!("{parent}.{leaf}[{sl}]"),
-            _ => format!("{leaf}[{sl}]"),
-        };
+        let name = format!("{}[{sl}]", self.virt_name(i));
         let src = format!("/{}", path.replace('.', "/"));
         self.build_virtual(&name, &format!("{src}[{sl}]")).map(Some)
     }
@@ -333,6 +372,16 @@ impl App {
         let c = self.wave.cached(idx)?;
         let k = c.partition_point(|c| c.0 <= t).checked_sub(1)?;
         Some(self.view.format(self.radix_of(idx), &c[k].1))
+    }
+
+    /// No saved layout and no --script: `local` (a wave.do in the working folder), if it is
+    /// there, replaces the default rows.
+    fn load_local_do(&mut self, local: &std::path::Path) {
+        let saved = self.layout.as_ref().is_some_and(|p| p.exists());
+        if self.startup_do.is_none() && !saved && local.exists() {
+            self.queue.push_back("wave clear".into());
+            self.startup_do = Some(local.display().to_string());
+        }
     }
 
     /// Paths for the clipboard, one per line, as `/top/sub/sig`.
@@ -456,7 +505,6 @@ impl App {
         if self.wave.file_shrunk() {
             // A new run wrote over the file (a script re-ran the simulation): start over on it.
             self.reload();
-            self.msgs.clear();
             self.needs_fit = true;
             return;
         }
@@ -848,8 +896,9 @@ impl App {
                             return Err(format!("{name} has {w} bits: expand needs a bus of 2 to 64 bits"));
                         }
                         let src = format!("/{}", path.replace('.', "/"));
+                        let vname = self.virt_name(i);
                         for bit in (0..w).rev() {
-                            let idx = self.build_virtual(&format!("{name}[{bit}]"), &format!("{src}[{bit}]"))?;
+                            let idx = self.build_virtual(&format!("{vname}[{bit}]"), &format!("{src}[{bit}]"))?;
                             self.add(idx);
                             self.view.set_group(idx, Some(name.clone()));
                         }
@@ -1015,6 +1064,7 @@ impl App {
                     };
                     if let Some(edge) = edge {
                         self.selected = Some(idx);
+                        self.last_search = None; // `n` must not repeat an older value search
                         self.step_change(!backward, edge);
                         return Ok(());
                     }
@@ -2181,6 +2231,11 @@ impl App {
     }
 
     fn show_inner(&mut self, ui: &mut egui::Ui) {
+        self.finish_restart();
+        if self.restarting.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if self.shot_file.is_some() {
             if !self.shot_sent {
                 ui.ctx()
@@ -2380,7 +2435,9 @@ impl App {
                     self.queue.push_back("wave clear".into());
                     self.queue.push_back("do wave.do".into());
                 }
-                if self.launch.is_some()
+                if self.restarting.is_some() {
+                    ui.colored_label(Color32::from_rgb(230, 180, 60), "restarting...");
+                } else if self.launch.is_some()
                     && ui
                         .button("Restart")
                         .on_hover_text(
@@ -3780,7 +3837,7 @@ impl App {
                 || self.resizing_names;
             if let Some(m) = resp.hover_pos().filter(|m| m.x > wave_rect.left() && !busy) {
                 if let Some(Line::Row(i)) = line_at(m.y) {
-                    if let Row::Sig(s) = self.view.rows[i] {
+                    if let Some(&Row::Sig(s)) = self.view.rows.get(i) {
                         let t = (self.t0 + (m.x - wave_rect.left()) as f64 * self.per_px).max(0.0)
                             as u64;
                         let name = self
@@ -3959,7 +4016,14 @@ fn editor_command(editor: &str, file: &str, line: &str) -> Vec<String> {
     w
 }
 
+/// Remove a dump this window made, and the control socket that went with it.
+fn remove_dump(path: &str) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(std::path::Path::new(path).with_extension("sock"));
+}
+
 /// How the simulation behind this window was started, to start it again (`restart`).
+#[derive(Clone)]
 struct Launch {
     args: Vec<String>, // the design and xezim's own arguments
     interactive: bool, // with run control (-i)
@@ -4099,11 +4163,7 @@ fn main() -> Result<(), String> {
     if !fresh {
         app.restore_layout();
         // No saved layout and no --script: a wave.do in the working directory is the layout.
-        let saved = app.layout.as_ref().is_some_and(|p| p.exists());
-        let local = std::path::Path::new("wave.do");
-        if app.startup_do.is_none() && !saved && local.exists() {
-            app.startup_do = Some(local.display().to_string());
-        }
+        app.load_local_do(std::path::Path::new("wave.do"));
     }
     app.load_history();
     app.ctl = ctl;
@@ -4124,7 +4184,7 @@ impl Drop for App {
         if let Some(c) = &mut self.child {
             let _ = c.kill(); // closing the window ends the simulation it started
             let _ = c.wait();
-            let _ = std::fs::remove_file(&self.path); // and its temporary dump
+            remove_dump(&self.path); // and its temporary dump and socket
         }
     }
 }
@@ -5964,6 +6024,133 @@ mod ui_tests {
         );
     }
 
+    /// Frames until a background restart has been swapped in.
+    fn wait_restart(ctx: &egui::Context, app: &mut App) {
+        let t = std::time::Instant::now();
+        while app.restarting.is_some() || !app.queue.is_empty() {
+            assert!(t.elapsed().as_secs() < 60, "the restart never finished");
+            frame(ctx, app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// With run control the new simulation's console must work: the old socket is gone, a
+    /// new one is connected, and `run` advances the new run.
+    #[test]
+    fn an_interactive_restart_gives_a_working_console() {
+        let l = Launch {
+            args: vec![crate::testutil::long_design()],
+            interactive: true,
+        };
+        let s = spawn_sim(&l).unwrap();
+        let first = s.path.clone();
+        std::fs::write(std::path::Path::new(&first).with_extension("sock"), b"").ok(); // a stale file to be removed
+        let mut app = App::new(s.path, Some(s.child)).unwrap();
+        (app.launch, app.ctl) = (Some(l), s.ctl);
+        let ctx = egui::Context::default();
+        app.exec("restart");
+        wait_restart(&ctx, &mut app);
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        assert!(!std::path::Path::new(&first).with_extension("sock").exists());
+        assert!(app.ctl.is_some(), "a new control connection");
+        let t = std::time::Instant::now();
+        while !app.ctl.as_ref().unwrap().state.is_paused() {
+            assert!(t.elapsed().as_secs() < 30, "never paused");
+            frame(&ctx, &mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.exec("run 100");
+        while app.ctl.as_ref().unwrap().state.time() < 100 {
+            assert!(t.elapsed().as_secs() < 30, "run never finished");
+            frame(&ctx, &mut app, vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_failed_restart_keeps_the_old_run() {
+        let mut app = with_dump();
+        app.launch = Some(Launch {
+            args: vec!["/no/such/design.sv".into()],
+            interactive: false,
+        });
+        let before = app.path.clone();
+        app.exec("restart");
+        let ctx = egui::Context::default();
+        wait_restart(&ctx, &mut app);
+        assert!(
+            app.log.iter().any(|l| l.starts_with("error: restart")),
+            "{:?}",
+            app.log
+        );
+        assert_eq!(app.path, before);
+    }
+
+    #[test]
+    fn a_local_wave_do_replaces_the_default_rows() {
+        let mut app = with_dump();
+        assert!(
+            app.view.rows.len() >= 2,
+            "the window starts with default rows"
+        );
+        let f = std::path::Path::new(&crate::testutil::dump()).with_file_name("wave.do");
+        std::fs::write(&f, "add wave /t/cnt\n").unwrap();
+        app.load_local_do(&f);
+        let ctx = egui::Context::default();
+        for _ in 0..6 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.view.rows.len(), 1, "{:?}", app.view.rows);
+        // a script given on the command line wins
+        let mut b = with_dump();
+        b.startup_do = Some("x.do".into());
+        b.load_local_do(&f);
+        assert_eq!(b.startup_do.as_deref(), Some("x.do"));
+    }
+
+    #[test]
+    fn slices_of_same_named_signals_get_different_names() {
+        let mut app = App::new(crate::testutil::units_dump(), None).unwrap();
+        for l in [
+            "wave clear",
+            "add wave /tb/u1/q[1]",
+            "add wave /tb/u2/q[1]",
+            "wave expand /tb/u1/q",
+        ] {
+            app.exec(l);
+        }
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        for p in [
+            "virtual.tb.u1.q[1]",
+            "virtual.tb.u2.q[1]",
+            "virtual.tb.u1.q[0]",
+        ] {
+            assert!(app.wave.signals.iter().any(|s| s.path == p), "{p}");
+        }
+        assert_eq!(
+            app.view.rows.len(),
+            3,
+            "u1.q[1] is the same row from expand"
+        );
+    }
+
+    #[test]
+    fn an_edge_search_clears_the_older_value_search() {
+        let mut app = with_dump();
+        app.exec("search /t/cnt 5");
+        assert!(app.last_search.is_some());
+        app.exec("search /t/clk rising");
+        assert!(app.last_search.is_none());
+    }
+
     /// Ctrl+R and the `restart` command start the simulation again and keep the rows.
     #[test]
     fn restart_runs_the_simulation_again_and_keeps_the_window() {
@@ -5978,6 +6165,9 @@ mod ui_tests {
         app.exec("wave clear");
         app.exec("add wave -color red /t/cnt");
         app.exec("restart");
+        let ctx = egui::Context::default();
+        assert!(app.restarting.is_some(), "it starts in the background");
+        wait_restart(&ctx, &mut app);
         assert!(
             app.log.iter().all(|l| !l.starts_with("error")),
             "{:?}",
@@ -5994,12 +6184,12 @@ mod ui_tests {
         let i = app.selected.or(app.view.sigs().first().copied()).unwrap();
         assert!(app.view.color.contains_key(&i), "the colour survived");
         // Ctrl+R in the window queues it
-        let ctx = egui::Context::default();
         for _ in 0..2 {
             frame(&ctx, &mut app, vec![]);
         }
         frame(&ctx, &mut app, key_event(Key::R, Modifiers::COMMAND));
         frame(&ctx, &mut app, vec![]);
+        wait_restart(&ctx, &mut app);
         assert_eq!(
             app.log.iter().filter(|l| *l == "restarted").count(),
             2,
