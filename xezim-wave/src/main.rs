@@ -134,7 +134,13 @@ struct App {
     shot_file: Option<String>, // `wave screenshot`: where the PNG goes once the frame comes back
     shot_sent: bool,
     restarting: Option<std::sync::mpsc::Receiver<Result<Spawned, String>>>, // a new simulation being started
-    log_filter: String,  // the transcript's filter box
+    log_filter: String, // the transcript's filter box
+    msg_filter: String, // and the messages pane's
+    rel_axis: bool,     // the ruler counts from Cursor 1
+    rename: Option<RenameEdit>,
+    sizes: Sizes,
+    persist: bool, // a real window: write the config files (tests do not)
+    last_title: String,
     recent: Vec<String>, // dumps opened lately, newest first
 }
 
@@ -223,6 +229,12 @@ impl App {
             shot_sent: false,
             restarting: None,
             log_filter: String::new(),
+            msg_filter: String::new(),
+            rel_axis: false,
+            rename: None,
+            sizes: Sizes::default(),
+            persist: false,
+            last_title: String::new(),
             recent: vec![],
         })
     }
@@ -340,6 +352,139 @@ impl App {
         Ok(())
     }
 
+    /// `x`: the next radix (hex, bin, dec, signed) for the selected rows.
+    fn cycle_radix(&mut self) {
+        let rows: Vec<usize> = if self.sel.is_empty() {
+            self.sel_row.into_iter().collect()
+        } else {
+            self.sel.iter().copied().collect()
+        };
+        let sigs: Vec<usize> = rows
+            .iter()
+            .filter_map(|&r| match self.view.rows.get(r) {
+                Some(Row::Sig(s)) => Some(*s),
+                _ => None,
+            })
+            .collect();
+        let Some(&first) = sigs.first() else { return };
+        const ORDER: [Radix; 4] = [Radix::Hex, Radix::Bin, Radix::Dec, Radix::Signed];
+        let cur = self.radix_of(first);
+        let next = ORDER
+            .iter()
+            .position(|&r| r == cur)
+            .map_or(ORDER[0], |k| ORDER[(k + 1) % ORDER.len()]);
+        for s in sigs {
+            self.view.radix.insert(s, next);
+        }
+    }
+
+    /// `c`: zoom to the span between the outermost cursors.
+    fn zoom_cursors(&mut self) {
+        let mut ts: Vec<u64> = self
+            .cursor
+            .into_iter()
+            .chain(self.marker)
+            .chain(self.extra.iter().map(|e| e.1))
+            .collect();
+        ts.sort_unstable();
+        let (Some(&a), Some(&b)) = (ts.first(), ts.last()) else {
+            return self.log.push("zoom cursors: no cursors".into());
+        };
+        if b <= a {
+            return self
+                .log
+                .push("zoom cursors: needs two cursors at different times".into());
+        }
+        self.push_zoom();
+        let span = (b - a) as f64;
+        self.per_px = span * 1.1 / self.view_w.max(1.0) as f64;
+        self.t0 = a as f64 - span * 0.05;
+        self.touched = true;
+        self.pending_reveal = None;
+        self.clamp_view();
+    }
+
+    fn start_rename(&mut self, row: usize) {
+        let text = match self.view.rows.get(row) {
+            Some(Row::Sig(s)) => self
+                .view
+                .alias
+                .get(s)
+                .cloned()
+                .unwrap_or_else(|| self.wave.signals[*s].name.clone()),
+            Some(Row::Div(l)) => l.clone(),
+            None => return,
+        };
+        self.rename = Some(RenameEdit {
+            row,
+            text,
+            fresh: true,
+        });
+    }
+
+    fn apply_rename(&mut self, e: &RenameEdit) {
+        let t = e.text.trim().to_string();
+        match self.view.rows.get(e.row).cloned() {
+            Some(Row::Sig(s)) => {
+                if t.is_empty() || t == self.wave.signals[s].name {
+                    self.view.alias.remove(&s);
+                } else {
+                    self.view.alias.insert(s, t);
+                }
+            }
+            Some(Row::Div(_)) => self.view.rows[e.row] = Row::Div(t),
+            None => {}
+        }
+    }
+
+    /// A ruler time: absolute, or from Cursor 1 (`+20ns`, `-5ns`) with the relative axis on.
+    fn axis_label(&self, t: f64) -> String {
+        let t = t.max(0.0) as u64;
+        match self.cursor.filter(|_| self.rel_axis) {
+            Some(c) if t >= c => format!("+{}", self.wave.time_label(t - c)),
+            Some(c) => format!("-{}", self.wave.time_label(c - t)),
+            None => self.wave.time_label(t),
+        }
+    }
+
+    fn msg_text(&self, i: usize) -> String {
+        let m = &self.msgs[i];
+        format!(
+            "{}  {}  {}  {}",
+            self.wave.time_label(m.t),
+            m.sev.word(),
+            m.scope,
+            m.text
+        )
+    }
+
+    fn save_sizes(&self) {
+        if let Some(d) = Self::config_dir() {
+            let _ = std::fs::create_dir_all(&d);
+            let _ = std::fs::write(d.join("sizes"), self.sizes.to_text());
+        }
+    }
+
+    /// Note the sizes the user dragged things to, for the next session.
+    fn record_sizes(&mut self, ctx: &egui::Context) {
+        let panel = |id: &str| {
+            egui::containers::panel::PanelState::load(ctx, egui::Id::new(id)).map(|s| s.outer_rect)
+        };
+        if let Some(r) = panel("console") {
+            self.sizes.console = r.height();
+        }
+        if let Some(r) = panel("messages").filter(|_| self.show_msgs) {
+            self.sizes.messages = r.height();
+        }
+        if let Some(r) = panel("scopes") {
+            self.sizes.scopes = r.width();
+        }
+        self.sizes.names = self.name_w;
+        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+            self.sizes.win = Some([r.width(), r.height()]);
+        }
+    }
+
     /// Up / Down: select the row above or below, skipping rows folded away in a group.
     fn move_selection(&mut self, down: bool) {
         let shown: Vec<usize> = self
@@ -376,6 +521,9 @@ impl App {
     }
 
     fn save_recent(&self) {
+        if !self.persist {
+            return;
+        }
         if let Some(d) = Self::config_dir() {
             let _ = std::fs::create_dir_all(&d);
             let _ = std::fs::write(d.join("recent"), self.recent.join("\n") + "\n");
@@ -463,9 +611,13 @@ impl App {
 
     /// A signal's value at time `t`, as shown in its own radix; None before its first value.
     fn value_text_at(&self, idx: usize, t: u64) -> Option<String> {
+        Some(self.view.format(self.radix_of(idx), self.bits_at(idx, t)?))
+    }
+
+    fn bits_at(&self, idx: usize, t: u64) -> Option<&Vec<u8>> {
         let c = self.wave.cached(idx)?;
         let k = c.partition_point(|c| c.0 <= t).checked_sub(1)?;
-        Some(self.view.format(self.radix_of(idx), &c[k].1))
+        Some(&c[k].1)
     }
 
     /// No saved layout and no --script: `local` (a wave.do in the working folder), if it is
@@ -795,8 +947,14 @@ impl App {
 
     /// The messages the filters let through, as (time, index), in time order.
     fn visible_msgs(&self) -> Vec<usize> {
+        let f = self.msg_filter.trim();
         (0..self.msgs.len())
             .filter(|&i| self.msg_show[self.msgs[i].sev as usize])
+            .filter(|&i| {
+                f.is_empty()
+                    || cmd::wild(f, &self.msgs[i].text)
+                    || cmd::wild(f, &self.msgs[i].scope)
+            })
             .collect()
     }
 
@@ -1121,6 +1279,16 @@ impl App {
                         }
                         if group.is_some() {
                             self.view.set_group(i, group.clone());
+                        }
+                    }
+                    if recursive && group.is_none() && m.len() > 1 {
+                        // one group per scope, named by it
+                        for &i in &m {
+                            let p = &self.wave.signals[i].path;
+                            if let Some((scope, _)) = p.rsplit_once('.') {
+                                let g = format!("/{}", scope.replace('.', "/"));
+                                self.view.set_group(i, Some(g));
+                            }
                         }
                     }
                     self.log.push(format!("{} signal(s) added", m.len()));
@@ -1463,6 +1631,8 @@ impl App {
                 }
                 Cmd::Restart => self.restart()?,
                 Cmd::Open(f) => self.open_dump(&f)?,
+                Cmd::WaveAxis(rel) => self.rel_axis = rel,
+                Cmd::Zoom(Zoom::Cursors) => self.zoom_cursors(),
                 Cmd::Screenshot(f) => {
                     self.shot_file = Some(f);
                     self.shot_sent = false;
@@ -1761,11 +1931,80 @@ impl App {
                     p(Key::N),
                     p(Key::M),
                     p(Key::A),
+                    p(Key::X),
+                    p(Key::C),
+                    p(Key::F2),
                 ],
                 i.modifiers.shift,
             )
         });
-        let [fit, plus, minus, z, home, end, r, d, del, esc, n, m, a] = pressed;
+        let [
+            fit,
+            plus,
+            minus,
+            z,
+            home,
+            end,
+            r,
+            d,
+            del,
+            esc,
+            n,
+            m,
+            a,
+            x,
+            c,
+            f2,
+        ] = pressed;
+        if x {
+            self.cycle_radix();
+        }
+        if c {
+            self.zoom_cursors();
+        }
+        if f2 {
+            if let Some(r) = self.sel_row {
+                self.start_rename(r);
+            }
+        }
+        // Ctrl+1..9 remember the view and cursors; 1..9 go back to one.
+        const NUMS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        let (hit, mods) = ui.input(|i| {
+            i.events
+                .iter()
+                .find_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => NUMS
+                        .iter()
+                        .position(|k| k == key)
+                        .map(|p| (Some(p), *modifiers)),
+                    _ => None,
+                })
+                .unwrap_or((None, egui::Modifiers::NONE))
+        });
+        let (cmd_down, alt_down) = (mods.command, mods.alt);
+        if let (Some(k), false) = (hit, alt_down) {
+            let n = (k + 1).to_string();
+            if cmd_down {
+                self.queue.push_back(format!("wave bookmark add {n}"));
+            } else if self.bookmarks.iter().any(|b| b.name == n) {
+                self.queue.push_back(format!("wave bookmark goto {n}"));
+            }
+        }
         if a {
             // another cursor: under the pointer when it is over the waveform, else at the
             // cursor, else in the middle of the view.
@@ -1954,6 +2193,9 @@ impl App {
         }
         if let Some(g) = self.grid {
             out += &format!("wave grid {}\n", self.wave.time_label(g));
+        }
+        if self.rel_axis {
+            out += "wave axis relative\n";
         }
         if !with_view {
             return out;
@@ -2347,6 +2589,20 @@ impl App {
         self.show_inner(ui);
         self.clamp_view(); // commands, keys and drops may have moved the view
         self.track_edits();
+        self.record_sizes(ui.ctx());
+        let name = match self.launch.as_ref().and_then(|l| l.args.first()) {
+            Some(d) => d.clone(),
+            None => self.path.clone(),
+        };
+        let file = std::path::Path::new(&name)
+            .file_name()
+            .map_or(name.clone(), |f| f.to_string_lossy().into_owned());
+        let title = window_title(&file, self.running(), &self.wave.time_label(self.wave.end));
+        if title != self.last_title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
     }
 
     /// An edit of the window (anything but folding a group) becomes one undo step.
@@ -2619,6 +2875,8 @@ impl App {
                 {
                     self.queue.push_back("restart".into());
                 }
+                ui.checkbox(&mut self.rel_axis, "Δ axis")
+                    .on_hover_text("the ruler in time from Cursor 1");
                 if ui
                     .button("PNG")
                     .on_hover_text("save the window as xezim-wave.png in the current folder")
@@ -2645,7 +2903,7 @@ impl App {
         });
         egui::Panel::bottom("console")
             .resizable(true)
-            .default_size(170.0)
+            .default_size(self.sizes.console)
             .show(ui, |ui| {
                 // The input line sits at the bottom and the log fills what is above it, so the
                 // panel keeps whatever size it is dragged to (egui sizes a panel from its content).
@@ -2787,7 +3045,7 @@ impl App {
             let mut open_src = None;
             egui::Panel::bottom("messages")
                 .resizable(true)
-                .default_size(140.0)
+                .default_size(self.sizes.messages)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (k, label) in ["info", "warning", "error", "fatal"].into_iter().enumerate() {
@@ -2796,6 +3054,16 @@ impl App {
                         if ui.small_button("clear").clicked() {
                             self.msgs.clear();
                             self.msgs_dropped = 0;
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.msg_filter)
+                                .hint_text("filter")
+                                .desired_width(140.0),
+                        );
+                        if ui.small_button("copy").on_hover_text("copy the messages shown").clicked() {
+                            let text: Vec<String> =
+                                self.visible_msgs().into_iter().map(|i| self.msg_text(i)).collect();
+                            ui.ctx().copy_text(text.join("\n"));
                         }
                         ui.weak("click a message to put the cursor there · m / Shift+M: next / previous");
                     });
@@ -2807,13 +3075,7 @@ impl App {
                         .show_rows(ui, 16.0, shown.len(), |ui, rows| {
                             for &i in &shown[rows] {
                                 let m = &self.msgs[i];
-                                let text = format!(
-                                    "{}  {}  {}  {}",
-                                    self.wave.time_label(m.t),
-                                    m.sev.word(),
-                                    m.scope,
-                                    m.text
-                                );
+                                let text = self.msg_text(i);
                                 let label = egui::RichText::new(text).monospace().size(12.0).color(sev_color(m.sev));
                                 let mut resp = ui.selectable_label(false, label);
                                 if !m.loc.is_empty() {
@@ -2838,7 +3100,7 @@ impl App {
             }
         }
         egui::Panel::left("scopes")
-            .default_size(280.0)
+            .default_size(self.sizes.scopes)
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
@@ -3391,6 +3653,15 @@ impl App {
                     }
                 }
             }
+            if resp.double_clicked() {
+                if let Some(m) = resp.interact_pointer_pos() {
+                    if m.x < wave_rect.left() && step_button(m.x, wave_rect.left()).is_none() {
+                        if let Some(Line::Row(i)) = line_at(m.y) {
+                            self.start_rename(i);
+                        }
+                    }
+                }
+            }
             if resp.clicked() {
                 if let Some(m) = resp.interact_pointer_pos() {
                     let line = line_at(m.y);
@@ -3777,7 +4048,7 @@ impl App {
                     painter.text(
                         Pos2::new(x + 2.0, area.top() + 2.0),
                         Align2::LEFT_TOP,
-                        self.wave.time_label(t.max(0.0) as u64),
+                        self.axis_label(t),
                         FontId::proportional(11.0),
                         Color32::GRAY,
                     );
@@ -4001,6 +4272,42 @@ impl App {
                     );
                 }
             }
+            // The name being renamed (F2 or a double-click), as a text box over it.
+            if let Some(mut e) = self.rename.take() {
+                let k = lines
+                    .iter()
+                    .position(|l| matches!(l, Line::Row(i) if *i == e.row));
+                let mut keep = k.is_some();
+                if let Some(k) = k {
+                    let (y, h) = (wave_rect.top() + tops[k], heights[k]);
+                    let rect = Rect::from_min_max(
+                        Pos2::new(area.left() + 4.0, y + 2.0),
+                        Pos2::new(wave_rect.left() - 6.0, y + h - 2.0),
+                    );
+                    let id = ui.id().with("rename");
+                    let r = ui.put(rect, egui::TextEdit::singleline(&mut e.text).id(id));
+                    if e.fresh {
+                        r.request_focus();
+                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+                            let n = e.text.chars().count();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(n),
+                            )));
+                            st.store(ui.ctx(), id);
+                        }
+                        e.fresh = false;
+                    } else if r.lost_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.apply_rename(&e);
+                        }
+                        keep = false; // Enter applies; Esc or a click elsewhere cancels
+                    }
+                }
+                if keep {
+                    self.rename = Some(e);
+                }
+            }
             // Previous / next change buttons on the row the pointer is over.
             if let Some(m) = resp.hover_pos().filter(|m| {
                 m.x < wave_rect.left()
@@ -4091,11 +4398,23 @@ impl App {
                             .alias
                             .get(&s)
                             .unwrap_or(&self.wave.signals[s].name);
-                        let text = format!(
+                        let mut text = format!(
                             "{name} = {}   @ {}",
                             self.value_text_at(s, t).unwrap_or_else(|| "-".into()),
                             self.wave.time_label(t)
                         );
+                        // a bus: the other radixes too, so there is no switching to read one
+                        if let (true, Some(b)) =
+                            (self.wave.signals[s].width > 1, self.bits_at(s, t))
+                        {
+                            use model::format_value as fv;
+                            text += &format!(
+                                "\nhex {}   bin {}   dec {}",
+                                fv(b, Radix::Hex),
+                                fv(b, Radix::Bin),
+                                fv(b, Radix::Dec)
+                            );
+                        }
                         let g =
                             painter.layout_no_wrap(text, FontId::monospace(12.0), Color32::WHITE);
                         let size = g.size() + Vec2::splat(8.0);
@@ -4260,6 +4579,83 @@ fn editor_command(editor: &str, file: &str, line: &str) -> Vec<String> {
     }
     w.extend([format!("+{line}"), file.into()]);
     w
+}
+
+/// The sizes the window keeps between sessions.
+#[derive(Clone, Debug, PartialEq)]
+struct Sizes {
+    win: Option<[f32; 2]>,
+    console: f32,
+    messages: f32,
+    scopes: f32,
+    names: f32,
+}
+
+impl Default for Sizes {
+    fn default() -> Self {
+        Sizes {
+            win: None,
+            console: 170.0,
+            messages: 140.0,
+            scopes: 280.0,
+            names: 200.0,
+        }
+    }
+}
+
+impl Sizes {
+    fn parse(t: &str) -> Sizes {
+        let mut s = Sizes::default();
+        for l in t.lines() {
+            let mut w = l.split_whitespace();
+            let num = |x: Option<&str>| {
+                x.and_then(|v| v.parse::<f32>().ok())
+                    .filter(|v| v.is_finite())
+            };
+            let (Some(k), Some(a)) = (w.next(), num(w.next())) else {
+                continue;
+            };
+            match k {
+                "console" => s.console = a.clamp(60.0, 1500.0),
+                "messages" => s.messages = a.clamp(60.0, 1500.0),
+                "scopes" => s.scopes = a.clamp(100.0, 1500.0),
+                "names" => s.names = a.clamp(100.0, 1500.0),
+                "win" => {
+                    if let Some(b) = num(w.next()) {
+                        s.win = Some([a.clamp(400.0, 8000.0), b.clamp(300.0, 8000.0)]);
+                    }
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn to_text(&self) -> String {
+        let mut t = format!(
+            "console {}\nmessages {}\nscopes {}\nnames {}\n",
+            self.console, self.messages, self.scopes, self.names
+        );
+        if let Some([w, h]) = self.win {
+            t += &format!("win {w} {h}\n");
+        }
+        t
+    }
+}
+
+/// The window's title: the design, a dot while it runs, and how far the dump goes.
+fn window_title(name: &str, live: bool, end: &str) -> String {
+    format!(
+        "{}{name} [{end}] - xezim-wave",
+        if live { "● " } else { "" }
+    )
+}
+
+/// What a double-click or F2 on a name is editing.
+struct RenameEdit {
+    row: usize,
+    text: String,
+    fresh: bool,
 }
 
 const RECENT_MAX: usize = 8;
@@ -4433,8 +4829,13 @@ fn main() -> Result<(), String> {
         // No saved layout and no --script: a wave.do in the working directory is the layout.
         app.load_local_do(std::path::Path::new("wave.do"));
     }
+    app.persist = true;
     app.load_history();
     app.load_recent();
+    if let Some(t) = App::config_dir().and_then(|d| std::fs::read_to_string(d.join("sizes")).ok()) {
+        app.sizes = Sizes::parse(&t);
+        app.name_w = app.sizes.names;
+    }
     if app.child.is_none() {
         push_recent(&mut app.recent, &app.path.clone());
         app.save_recent();
@@ -4442,18 +4843,21 @@ fn main() -> Result<(), String> {
     app.ctl = ctl;
     app.msg_rx = msg_rx;
     app.log_rx = log_rx;
-    eframe::run_native(
-        "xezim-wave",
-        eframe::NativeOptions::default(),
-        Box::new(|_| Ok(Box::new(app))),
-    )
-    .map_err(|e| e.to_string())
+    let mut options = eframe::NativeOptions::default();
+    if let Some(w) = app.sizes.win {
+        options.viewport = options.viewport.with_inner_size(w);
+    }
+    eframe::run_native("xezim-wave", options, Box::new(|_| Ok(Box::new(app))))
+        .map_err(|e| e.to_string())
 }
 
 impl Drop for App {
     fn drop(&mut self) {
         self.save_layout();
         self.save_history();
+        if self.persist {
+            self.save_sizes();
+        }
         if let Some(c) = &mut self.child {
             let _ = c.kill(); // closing the window ends the simulation it started
             let _ = c.wait();
@@ -6780,5 +7184,258 @@ mod ui_tests {
         c.child.take().map(|mut k| (k.kill(), k.wait()));
         assert!(!text.contains("wave cursor"), "{text}");
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn x_cycles_the_radix_of_the_selected_rows() {
+        let (ctx, mut app) = two_signal_app(); // clk, cnt
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let cnt = app.view.sigs()[1];
+        app.select_row(1);
+        let seen: Vec<Radix> = (0..5)
+            .map(|_| {
+                frame(&ctx, &mut app, key_event(Key::X, Modifiers::NONE));
+                app.radix_of(cnt)
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                Radix::Bin,
+                Radix::Dec,
+                Radix::Signed,
+                Radix::Hex,
+                Radix::Bin
+            ]
+        );
+        // with two rows selected both change
+        app.select_row(0);
+        app.toggle_row(1);
+        frame(&ctx, &mut app, key_event(Key::X, Modifiers::NONE));
+        let clk = app.view.sigs()[0];
+        assert_eq!(app.radix_of(clk), app.radix_of(cnt));
+    }
+
+    #[test]
+    fn the_hover_box_lists_a_bus_in_every_radix() {
+        let (ctx, mut app) = cursors_app();
+        for l in ["wave clear", "add wave /t/cnt", "add wave /t/clk"] {
+            app.exec(l);
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let over = Pos2::new(app.wave_left + 200.0, 62.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(over)]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            text.contains("hex ") && text.contains("bin ") && text.contains("dec "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn f2_renames_the_selected_row_in_place() {
+        let (ctx, mut app) = two_signal_app();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.select_row(1);
+        frame(&ctx, &mut app, key_event(Key::F2, Modifiers::NONE));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.rename.is_some(), "the box is open");
+        frame(&ctx, &mut app, vec![Event::Text("counter".into())]);
+        frame(&ctx, &mut app, key_event(Key::Enter, Modifiers::NONE));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let cnt = app.view.sigs()[1];
+        assert_eq!(
+            app.view.alias.get(&cnt).map(String::as_str),
+            Some("counter")
+        );
+        assert!(app.rename.is_none());
+        // Esc cancels
+        app.select_row(1);
+        frame(&ctx, &mut app, key_event(Key::F2, Modifiers::NONE));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("x".into())]);
+        frame(&ctx, &mut app, key_event(Key::Escape, Modifiers::NONE));
+        for _ in 0..2 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(
+            app.view.alias.get(&cnt).map(String::as_str),
+            Some("counter")
+        );
+    }
+
+    #[test]
+    fn number_keys_save_and_recall_a_view() {
+        let (ctx, mut app) = cursors_app();
+        app.exec("wave zoom range 20ns 40ns");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let saved = (app.t0, app.per_px);
+        frame(&ctx, &mut app, key_event(Key::Num2, Modifiers::NONE));
+        assert!(
+            app.bookmarks.is_empty(),
+            "nothing saved under 2 yet, and no error"
+        );
+        frame(&ctx, &mut app, key_event(Key::Num2, Modifiers::COMMAND));
+        frame(&ctx, &mut app, vec![]);
+        assert!(app.bookmarks.iter().any(|b| b.name == "2"), "{:?}", app.log);
+        app.exec("wave zoom full");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_ne!((app.t0, app.per_px), saved);
+        frame(&ctx, &mut app, key_event(Key::Num2, Modifiers::NONE));
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!((app.t0, app.per_px), saved);
+    }
+
+    #[test]
+    fn c_zooms_to_the_span_between_the_cursors() {
+        let (ctx, mut app) = cursors_app();
+        (app.extra.clear(), app.marker = None);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.exec("wave cursor 30ns");
+        frame(&ctx, &mut app, key_event(Key::C, Modifiers::NONE));
+        assert!(
+            app.log.last().unwrap().contains("two cursors"),
+            "{:?}",
+            app.log
+        );
+        app.exec("wave marker 50ns");
+        let w = app.view_w as f64;
+        frame(&ctx, &mut app, key_event(Key::C, Modifiers::NONE));
+        let (lo, hi) = (app.t0, app.t0 + w * app.per_px);
+        assert!(lo <= 30.0 && hi >= 50.0 && hi - lo < 30.0, "{lo} .. {hi}");
+        app.exec("wave zoom full");
+        app.exec("wave zoom cursors");
+        assert!(app.per_px * w < 30.0, "the command does the same");
+    }
+
+    #[test]
+    fn the_sizes_file_round_trips_and_ignores_rubbish() {
+        let s = Sizes {
+            win: Some([1500.0, 900.0]),
+            console: 222.0,
+            messages: 99.0,
+            scopes: 333.0,
+            names: 250.0,
+        };
+        assert_eq!(Sizes::parse(&s.to_text()), s);
+        let bad =
+            Sizes::parse("console nan\nscopes -5\nwin 1 2\nnonsense\nmessages abc\nnames 1e9");
+        assert_eq!(bad.console, Sizes::default().console);
+        assert_eq!(bad.scopes, 100.0);
+        assert_eq!(bad.win, Some([400.0, 300.0]));
+        assert_eq!(bad.names, 1500.0);
+        // the window records what the panels are
+        let (ctx, mut app) = cursors_app();
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(
+            app.sizes.console > 60.0 && app.sizes.scopes > 100.0,
+            "{:?}",
+            app.sizes
+        );
+        assert_eq!(app.sizes.names, app.name_w);
+    }
+
+    #[test]
+    fn a_test_window_writes_no_config_files() {
+        let mut app = with_dump();
+        app.exec(&format!("open {{{}}}", crate::testutil::units_dump()));
+        // persist is off: save_recent did nothing (the user's real file is not touched)
+        assert!(!app.persist);
+    }
+
+    #[test]
+    fn the_title_shows_the_design_and_that_it_runs() {
+        assert_eq!(
+            window_title("d.sv", true, "40ns"),
+            "● d.sv [40ns] - xezim-wave"
+        );
+        assert_eq!(
+            window_title("d.fst", false, "1us"),
+            "d.fst [1us] - xezim-wave"
+        );
+    }
+
+    #[test]
+    fn the_relative_axis_counts_from_cursor_1() {
+        let (ctx, mut app) = cursors_app();
+        app.exec("wave cursor 40ns");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let absolute = shape_text(&frame_out(&ctx, &mut app));
+        assert!(!absolute.contains("+20ns"), "{absolute}");
+        app.exec("wave axis relative");
+        assert_eq!(app.axis_label(60.0), "+20ns");
+        assert_eq!(app.axis_label(10.0), "-30ns");
+        let rel = shape_text(&frame_out(&ctx, &mut app));
+        assert!(rel.contains("+20ns") && rel.contains("-20ns"), "{rel}");
+        assert!(app.export_do(false).contains("wave axis relative"));
+        app.exec("wave axis absolute");
+        assert_eq!(app.axis_label(60.0), "60ns");
+        assert!(parse_err("wave axis sideways"));
+    }
+
+    fn parse_err(l: &str) -> bool {
+        cmd::parse(l).is_err()
+    }
+
+    #[test]
+    fn the_messages_pane_filters_by_text_and_scope() {
+        let mut app = with_dump();
+        let mk = |t, scope: &str, text: &str| msgs::Message {
+            t,
+            sev: msgs::Sev::Error,
+            scope: scope.into(),
+            text: text.into(),
+            loc: String::new(),
+        };
+        app.msgs = vec![
+            mk(1, "env.sb", "sum mismatch"),
+            mk(2, "env.drv", "late"),
+            mk(3, "env.sb", "fine"),
+        ];
+        assert_eq!(app.visible_msgs(), [0, 1, 2]);
+        app.msg_filter = "mismatch".into();
+        assert_eq!(app.visible_msgs(), [0]);
+        app.msg_filter = "drv".into();
+        assert_eq!(app.visible_msgs(), [1], "the scope counts too");
+        assert!(app.msg_text(1).contains("late") && app.msg_text(1).contains("ERROR"));
+    }
+
+    #[test]
+    fn add_wave_r_makes_a_group_per_scope() {
+        let mut app = App::new(crate::testutil::units_dump(), None).unwrap();
+        app.exec("wave clear");
+        app.exec("add wave -r /tb");
+        let groups: std::collections::BTreeSet<&String> = app.view.group.values().collect();
+        let want = ["/tb", "/tb/u1", "/tb/u2"].map(String::from);
+        assert_eq!(groups, want.iter().collect(), "{groups:?}");
+        app.exec("wave clear");
+        app.view.group.clear(); // (wave clear keeps the old groups)
+        app.exec("add wave -r /tb/u1/q");
+        assert!(app.view.group.is_empty(), "a single signal gets no group");
+        app.exec("wave clear");
+        app.exec("add wave -r -group mine /tb/u1");
+        assert!(app.view.group.values().all(|g| g == "mine"));
     }
 }

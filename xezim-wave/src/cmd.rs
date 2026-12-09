@@ -7,8 +7,9 @@ pub enum Zoom {
     In,
     Out,
     Range(String, String),
-    Last, // back to the previous zoom
-    Next, // and forward again
+    Cursors, // the span between the outermost cursors
+    Last,    // back to the previous zoom
+    Next,    // and forward again
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,6 +73,7 @@ pub enum Cmd {
     Messages(Vec<String>),
     Restart,
     Open(String),
+    WaveAxis(bool), // true: times relative to Cursor 1
     Screenshot(String),
     Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
     Set(String, String),   // ("", "") lists the variables
@@ -249,6 +251,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         }
         ("wave", Some("zoom")) => match w.get(2).map(String::as_str) {
             Some("full") => Ok(Cmd::Zoom(Zoom::Full)),
+            Some("cursors") => Ok(Cmd::Zoom(Zoom::Cursors)),
             Some("in") => Ok(Cmd::Zoom(Zoom::In)),
             Some("out") => Ok(Cmd::Zoom(Zoom::Out)),
             Some("last") => Ok(Cmd::Zoom(Zoom::Last)),
@@ -414,6 +417,17 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("now", _) => Ok(Cmd::Now),
         ("restart", _) => Ok(Cmd::Restart),
         ("open", _) => Ok(Cmd::Open(a(1, "a .fst file")?)),
+        ("wave", Some("axis")) => Ok(Cmd::WaveAxis(
+            match a(2, "relative or absolute")?.as_str() {
+                "relative" | "rel" => true,
+                "absolute" | "abs" => false,
+                o => {
+                    return Err(format!(
+                        "wave axis: expected relative or absolute, not '{o}'"
+                    ));
+                }
+            },
+        )),
         ("wave", Some("screenshot")) => Ok(Cmd::Screenshot(
             w.get(2).cloned().unwrap_or_else(|| "xezim-wave.png".into()),
         )),
@@ -462,7 +476,8 @@ wave names leaf|full|<n>                  the name column: leaf, full path, or t
 wave cursor add [time]   wave cursor delete <name>|all   wave snap on|off
 wave cursor lock|unlock <name>|all        wave cursor select <name>|none   (names: 1, 2, marker)
 messages [show|hide|clear|list|unit <ns|ps|..>]   log messages on the timeline (m / Shift+M: next / prev)
-wave zoom full | in | out | range <t0> <t1>
+wave zoom full | in | out | cursors | range <t0> <t1>   (cursors, key c: between the outer cursors)
+wave axis relative|absolute               the ruler in time from Cursor 1, or absolute
 wave cursor <time>      wave marker <time>      (time: 50ns, 1.5us; ns when no unit)
 examine <pattern>                         value at the cursor (end of dump without one);
                                           the live value while a simulation is paused (-i)
@@ -507,6 +522,7 @@ const COMMANDS: &[&str] = &[
 ];
 const WAVE_SUBS: &[&str] = &[
     "analog",
+    "axis",
     "bookmark",
     "clear",
     "color",
