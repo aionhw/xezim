@@ -2616,15 +2616,32 @@ impl Simulator {
         let mut trace: Vec<(usize, (FstSignalId, u32))> = Vec::new();
         let mut events: Vec<(usize, FstSignalId)> = Vec::new();
         let mut id_to_fst: HashMap<usize, FstSignalId> = HashMap::default();
+        // `rel` is the scope's dotted path below its top module (empty for the top
+        // itself) and `top_def` the top's definition name; `defs` maps an instance path
+        // to the module it instantiates. The scope's design unit (the FST "component")
+        // is that module, so a viewer can show it beside the instance name. A scope that
+        // is not an instance (a generate or begin block, `$unit`) has none.
+        #[allow(clippy::too_many_arguments)]
         fn emit<W: std::io::Write + std::io::Seek>(
             header: &mut FstHeaderWriter<W>,
             name: &str,
             node: &FstNode,
+            top: &str,
+            rel: &str,
+            top_def: &str,
+            defs: &HashMap<String, String>,
             trace: &mut Vec<(usize, (FstSignalId, u32))>,
             events: &mut Vec<(usize, FstSignalId)>,
             id_to_fst: &mut HashMap<usize, FstSignalId>,
         ) {
-            let _ = header.scope(name, "", FstScopeType::Module);
+            let component = if rel.is_empty() {
+                top_def
+            } else {
+                defs.get(rel)
+                    .or_else(|| defs.get(&format!("{top}.{rel}")))
+                    .map_or("", String::as_str)
+            };
+            let _ = header.scope(name, component, FstScopeType::Module);
             for (leaf, width, tbl_id, signal_type, var_type, is_event) in &node.signals {
                 // Aliased nets (same signal_table id) reuse one FST id.
                 let alias = id_to_fst.get(tbl_id).copied();
@@ -2653,10 +2670,24 @@ impl Simulator {
                 }
             }
             for (child_name, child) in &node.children {
-                emit(header, child_name, child, trace, events, id_to_fst);
+                let child_rel = if rel.is_empty() {
+                    child_name.clone()
+                } else {
+                    format!("{rel}.{child_name}")
+                };
+                emit(
+                    header, child_name, child, top, &child_rel, top_def, defs, trace, events,
+                    id_to_fst,
+                );
             }
             let _ = header.up_scope();
         }
+        let defs: HashMap<String, String> = self
+            .module
+            .instances
+            .iter()
+            .map(|i| (i.path.to_string(), i.def_name.to_string()))
+            .collect();
         if self.root_is_multi_top() {
             // One root scope per top, as in the VCD header.
             if !root.signals.is_empty() {
@@ -2668,16 +2699,25 @@ impl Simulator {
                     &mut header,
                     "$unit",
                     &unit,
+                    "",
+                    "",
+                    "",
+                    &defs,
                     &mut trace,
                     &mut events,
                     &mut id_to_fst,
                 );
             }
             for (child_name, child) in &root.children {
+                // A top is its own definition.
                 emit(
                     &mut header,
                     child_name,
                     child,
+                    child_name,
+                    "",
+                    child_name,
+                    &defs,
                     &mut trace,
                     &mut events,
                     &mut id_to_fst,
@@ -2689,6 +2729,10 @@ impl Simulator {
                 &mut header,
                 &top_name,
                 &root,
+                &top_name,
+                "",
+                &top_name,
+                &defs,
                 &mut trace,
                 &mut events,
                 &mut id_to_fst,
