@@ -1714,6 +1714,12 @@ impl Simulator {
                 self.dirty_packed_segs.push(seg);
             }
         }
+        for &(first_id, _, _) in &self.sig_range_deps {
+            if first_id < self.dirty_signals.len() && !self.dirty_signals[first_id] {
+                self.dirty_signals[first_id] = true;
+                self.dirty_list.push(first_id);
+            }
+        }
         self.dirty_any = !self.dirty_list.is_empty()
             || !self.dirty_packed_segs.is_empty()
             || !self.comb_time0_idx.is_empty();

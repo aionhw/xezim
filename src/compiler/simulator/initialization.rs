@@ -5202,6 +5202,7 @@ impl Simulator {
             packed_seg_deps: Vec::new(),
             packed_seg_dirty: Vec::new(),
             dirty_packed_segs: Vec::new(),
+            sig_range_deps: Vec::new(),
             udp_runtime: Vec::new(),
             has_udp: false,
             timing_checks: Vec::new(),

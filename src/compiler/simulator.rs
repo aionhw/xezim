@@ -1730,6 +1730,9 @@ pub struct Simulator {
     /// Per-segment dirty flags & queue for waking `packed_seg_deps` readers.
     packed_seg_dirty: Vec<bool>,
     dirty_packed_segs: Vec<usize>,
+    /// Sorted disjoint `(first_id, end_id, entry_indices)` for large non-packed
+    /// unpacked arrays read as whole or dynamically indexed arrays (#1716).
+    sig_range_deps: Vec<(usize, usize, Vec<u32>)>,
     /// §29 per-instance UDP runtime state, indexed by `CombItem::Udp{idx}`.
     udp_runtime: Vec<UdpRuntime>,
     /// True when the design contains any UDP instance — forces the serial

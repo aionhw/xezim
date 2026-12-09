@@ -1084,6 +1084,7 @@ impl Simulator {
         self.cont_driven = cache.cont_driven;
         self.initialize_continuously_driven_nets();
         self.rebuild_packed_seg_deps();
+        self.rebuild_sig_range_deps();
         self.gate_fall_delay_by_id
             .extend(cache.gate_fall_delay_by_id);
         self.gate_off_delay_by_id.extend(cache.gate_off_delay_by_id);
@@ -1783,6 +1784,8 @@ impl Simulator {
                             cov: None,
                             time0_effects: false,
                             alias_t0_reads: None,
+                            read_packed_segs: Vec::new(),
+                            read_sig_ranges: Vec::new(),
                         }),
                         has_unresolved_reads: false,
                         defer_at_time0: false,
@@ -2460,6 +2463,8 @@ impl Simulator {
                 .iter()
                 .next()
                 .and_then(|w| w.rsplit_once('.').map(|(head, _)| head));
+            let mut read_packed_segs: Vec<usize> = Vec::new();
+            let mut read_sig_ranges: Vec<(usize, usize)> = Vec::new();
             for r in &reads {
                 let mut found = false;
                 // Root-marked read: the name is absolute by construction —
@@ -2515,14 +2520,6 @@ impl Simulator {
                         }
                     }
                 }
-                // #1108, #1110: a dotted whole unpacked-array read
-                // (`u.lane[0].payload`, `top.a`, a generate block's `h.a`)
-                // stands for the array's element signals. The member-strip
-                // fallbacks below resolved it to an enclosing scope's proxy
-                // signal, which no write dirties, so the assignment kept its
-                // first value. An array of the packed arena has no per-cell
-                // ids: the read stays unresolved.
-                let mut packed_array_read = false;
                 // #1284, §10.3.2: an element read of an array stored without
                 // element names (`u.mem[5]`, one of the reads a dynamic index
                 // `u.mem[idx]` stands for) changes at run time, but no
@@ -2542,19 +2539,20 @@ impl Simulator {
                     unresolved_count += 1;
                     continue;
                 }
-                if !found && r.contains('.') {
+                if !found {
                     let scopes = if read_is_rooted {
                         [None, None]
                     } else {
                         [ca_lhs_scope, scope_hint.as_deref()]
                     };
-                    match self.whole_array_read_ids(r, &scopes, &top_prefix) {
-                        Some(Some(ids)) => {
-                            Self::extend_new_ids(&mut rids, ids);
-                            found = true;
-                        }
-                        Some(None) => packed_array_read = true,
-                        None => {}
+                    if let Some(war) = self.resolve_whole_array_read(r, &scopes, &top_prefix) {
+                        Self::record_whole_array_read(
+                            war,
+                            &mut rids,
+                            &mut read_packed_segs,
+                            &mut read_sig_ranges,
+                        );
+                        found = true;
                     }
                 }
                 // Top-prefix strip fallback: `<top>.<rest>` → `<rest>`. Fixes
@@ -2675,91 +2673,21 @@ impl Simulator {
                     }
                 }
                 if !found {
-                    // A whole UNPACKED-ARRAY read (`assign y = '{a[0], a[1]}`
-                    // naming `a`, or a port carrying one) has no signal under
-                    // the BASE name — the array occupies a contiguous id range
-                    // recorded in `array_first_id`. Every lookup above works on
-                    // `signal_name_to_id`, so the base stayed unresolved, which
-                    // pins `has_unresolved_reads` and re-evaluates the entry on
-                    // EVERY settle call for the life of the run. Measured on
-                    // Ibex CoreMark: one such entry (ex_block's
-                    // `alu_imd_val_q` reading `imd_val_q_i`) was interpreted
-                    // 1.53M times for 6.2s — ~17% of all settle time.
-                    //
-                    // A cont-assign's RHS resolves in the SAME scope as its
-                    // LHS, so the LHS's own hierarchical prefix is the most
-                    // reliable qualifier; the inferred `scope_hint` can point
-                    // at a submodule that merely happens to share the port
-                    // name.
-                    let lhs_scope: Option<&str> = writes
-                        .iter()
-                        .next()
-                        .and_then(|w| w.rsplit_once('.').map(|(head, _)| head));
-                    let mut cands: Vec<String> = Vec::with_capacity(4);
-                    if let Some(ls) = lhs_scope {
-                        cands.push(format!("{}.{}", ls, r));
-                    }
-                    if let Some(scope) = &scope_hint {
-                        cands.push(format!("{}.{}", scope, r));
-                    }
-                    cands.push(r.clone());
-                    // #1110: `top.a` names the top module's `a`, keyed bare.
-                    if let Some(bare) = r.strip_prefix(top_prefix.as_str()) {
-                        cands.push(bare.to_string());
-                    }
-                    for cand in &cands {
-                        let Some(&(first_id, lo, hi)) = self.array_first_id.get(cand.as_str())
-                        else {
-                            continue;
-                        };
-                        // A packed-arena array has no per-cell signal ids to
-                        // depend on: leave the read UNRESOLVED so the entry
-                        // re-evaluates on every settle — exactly how a read of
-                        // the same memory through a dynamic index (whose
-                        // per-element names never resolve) is tracked.
-                        if is_packed_id(first_id) {
-                            break;
-                        }
-                        let count = (hi - lo + 1).max(0) as usize;
-                        for k in 0..count {
-                            let id = first_id + k;
-                            if id < self.signal_table.len() && !rids.contains(&id) {
-                                rids.push(id);
-                            }
-                        }
-                        found = true;
-                        break;
-                    }
-                    if !found {
-                        // A TYPE name is not a signal and can never resolve.
-                        // Several cast lowerings leak the cast's type into the
-                        // read set (`ibex_mubi_t'(x)`, `cpu_ctrl_sts_part_t'(x)`
-                        // on Ibex), which pinned `has_unresolved_reads` and
-                        // re-evaluated the entry on every settle call forever.
-                        // Recognising type-ness here covers every AST shape a
-                        // cast can take, rather than special-casing one.
-                        // Reached only after every signal lookup failed, so a
-                        // name that is BOTH a type and a signal already
-                        // resolved as the signal above.
-                        let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
-                        if self.module.typedef_types.contains_key(leaf)
-                            || self.module.typedefs.contains_key(leaf)
-                        {
-                            continue;
-                        }
-                    }
-                    if !found && dump_unresolved {
-                        let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
-                        let near: Vec<&str> = self
-                            .array_first_id
-                            .keys()
-                            .filter(|k| k.rsplit('.').next() == Some(leaf))
-                            .map(|k| k.as_ref())
-                            .take(4)
-                            .collect();
-                        eprintln!(
-                            "[UNRES-ARR] read {r:?} not an array under {cands:?};                              array_first_id keys with leaf {leaf:?}: {near:?}"
-                        );
+                    // A TYPE name is not a signal and can never resolve.
+                    // Several cast lowerings leak the cast's type into the
+                    // read set (`ibex_mubi_t'(x)`, `cpu_ctrl_sts_part_t'(x)`
+                    // on Ibex), which pinned `has_unresolved_reads` and
+                    // re-evaluated the entry on every settle call forever.
+                    // Recognising type-ness here covers every AST shape a
+                    // cast can take, rather than special-casing one.
+                    // Reached only after every signal lookup failed, so a
+                    // name that is BOTH a type and a signal already
+                    // resolved as the signal above.
+                    let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
+                    if self.module.typedef_types.contains_key(leaf)
+                        || self.module.typedefs.contains_key(leaf)
+                    {
+                        continue;
                     }
                 }
                 if !found
@@ -2776,7 +2704,7 @@ impl Simulator {
                 // #1126: a called function's loop variable or block local
                 // (`i` of `foreach (s[i])`) is frame state, not an operand
                 // (§10.3.2, §13.4).
-                if (!found && !frame_local_reads.contains(r)) || packed_array_read {
+                if !found && !frame_local_reads.contains(r) {
                     unresolved_count += 1;
                 }
             }
@@ -2872,6 +2800,8 @@ impl Simulator {
                     cov,
                     time0_effects: ca_time0_effects,
                     alias_t0_reads: None,
+                    read_packed_segs,
+                    read_sig_ranges,
                 }),
                 has_unresolved_reads,
                 defer_at_time0: false,
@@ -3007,8 +2937,8 @@ impl Simulator {
                         }
                     }
                 };
-                // A whole read of an array of the packed arena (see below).
-                let mut packed_array_read = false;
+                let mut read_packed_segs: Vec<usize> = Vec::new();
+                let mut read_sig_ranges: Vec<(usize, usize)> = Vec::new();
                 for r in sens_reads.iter() {
                     if let Some(scope) = &scope_hint {
                         let q = format!("{}.{}", scope, r);
@@ -3040,16 +2970,19 @@ impl Simulator {
                     // signal, which no write dirties, so the block never ran
                     // again. A packed-arena array has no per-cell ids: the
                     // block then re-evaluates at every settle.
-                    if r.contains('.') && !self.signal_name_to_id.contains_key(r.as_str()) {
+                    if !self.signal_name_to_id.contains_key(r.as_str()) {
                         let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
-                        match self.whole_array_read_ids(
+                        if let Some(war) = self.resolve_whole_array_read(
                             r,
                             &[scope_hint.as_deref(), own],
                             &top_prefix,
                         ) {
-                            Some(Some(ids)) => Self::extend_new_ids(&mut rids, ids),
-                            Some(None) => packed_array_read = true,
-                            None => {}
+                            Self::record_whole_array_read(
+                                war,
+                                &mut rids,
+                                &mut read_packed_segs,
+                                &mut read_sig_ranges,
+                            );
                         }
                     }
                     if let Some((id, key)) = self.resolve_read_name_and_key(r.as_str(), &top_prefix)
@@ -3163,6 +3096,19 @@ impl Simulator {
                         }
                     }
                 }
+                if !self.unpacked_struct_sens.is_empty() {
+                    for i in 0..rids.len() {
+                        if let Some(leaves) =
+                            self.unpacked_struct_sens.get(self.name_for_id(rids[i]))
+                        {
+                            for &id in leaves {
+                                if !rids.contains(&id) {
+                                    rids.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
                 if std::env::var("XEZIM_DUMP_COMB_SENS").is_ok() {
                     let names: Vec<&str> = rids.iter().map(|&id| self.name_for_id(id)).collect();
                     eprintln!(
@@ -3182,10 +3128,9 @@ impl Simulator {
                 // re-evaluates on every settle — the way a continuous assign
                 // reading one is tracked (§10.3; `packed_store` keeps such
                 // settles running).
-                let has_unresolved_reads = packed_array_read
-                    || sens_reads
-                        .iter()
-                        .any(|r| self.read_names_unnamed_cell(r, scope_hint.as_deref(), &ab.scope));
+                let has_unresolved_reads = sens_reads
+                    .iter()
+                    .any(|r| self.read_names_unnamed_cell(r, scope_hint.as_deref(), &ab.scope));
                 // Try bytecode-compiling the comb always block. On success
                 // the settle path skips exec_statement entirely and runs
                 // the flat Insn stream via exec_insns.
@@ -3273,6 +3218,8 @@ impl Simulator {
                         time0_effects: ab_time0_effects,
                         alias_t0_reads: (!alias_t0_reads.is_empty())
                             .then(|| Box::new(alias_t0_reads)),
+                        read_packed_segs,
+                        read_sig_ranges,
                     }),
                     has_unresolved_reads,
                     // §9.2.2.1: a level-only `always @(sensitivity)` block
@@ -3428,6 +3375,17 @@ impl Simulator {
                 }
                 lo < writers.len() && writers[lo] == b
             }
+            let has_sig_ranges = entries.iter().any(|e| !e.cold.read_sig_ranges.is_empty());
+            let sorted_writers: Vec<(usize, u32)> = if has_sig_ranges {
+                let mut sw: Vec<(usize, u32)> = writers_by_sig
+                    .iter()
+                    .flat_map(|(&sid, ws)| ws.iter().map(move |&w| (sid, w as u32)))
+                    .collect();
+                sw.sort_unstable();
+                sw
+            } else {
+                Vec::new()
+            };
             let mut indeg = vec![0usize; n];
             // Use a temporary visited matrix row-by-row to avoid double-counting edges.
             let mut seen_pred: Vec<u32> = vec![u32::MAX; n];
@@ -3487,6 +3445,20 @@ impl Simulator {
                             }
                             seen_pred[a] = b as u32;
                             edges.push((a as u32, b as u32));
+                            indeg[b] += 1;
+                        }
+                    }
+                }
+                for &(lo, hi) in &entries[b].cold.read_sig_ranges {
+                    let start = sorted_writers.partition_point(|&(sid, _)| sid < lo);
+                    for &(sid, a_u32) in &sorted_writers[start..] {
+                        if sid >= hi {
+                            break;
+                        }
+                        let a = a_u32 as usize;
+                        if a != b && seen_pred[a] != b as u32 {
+                            seen_pred[a] = b as u32;
+                            edges.push((a_u32, b as u32));
                             indeg[b] += 1;
                         }
                     }
@@ -6401,10 +6373,10 @@ impl Simulator {
                 // `comb_time0_deferred`). always_comb blocks WITH inputs still
                 // settle at time 0 via normal dirty propagation, so excluding
                 // the empty ones here changes nothing for them.
-                if always_comb && e.cold.read_signal_ids.is_empty() {
+                if always_comb && !e.has_read_deps() {
                     return None;
                 }
-                if !e.defer_at_time0 && (e.cold.read_signal_ids.is_empty() || always_comb) {
+                if !e.defer_at_time0 && (!e.has_read_deps() || always_comb) {
                     Some(i)
                 } else {
                     None
@@ -6426,7 +6398,7 @@ impl Simulator {
                         ..
                     }
                 );
-                always_comb && e.cold.read_signal_ids.is_empty()
+                always_comb && !e.has_read_deps()
             })
             .cloned()
             .collect();
@@ -6564,6 +6536,7 @@ impl Simulator {
         self.comb_writer_index = None;
         self.comb_entries = entries;
         self.rebuild_packed_seg_deps();
+        self.rebuild_sig_range_deps();
         if !dynamic_static_proxy_added {
             self.write_prepared_comb_cache();
         }
@@ -7230,9 +7203,37 @@ impl Simulator {
         Some((runs, rids, wids))
     }
 
+    /// Record a resolved whole unpacked-array read without allocating O(N) strings
+    /// or large edge tables (#1716).
+    fn record_whole_array_read(
+        war: WholeArrayRead,
+        rids: &mut Vec<usize>,
+        read_packed_segs: &mut Vec<usize>,
+        read_sig_ranges: &mut Vec<(usize, usize)>,
+    ) {
+        const SMALL_ARRAY_INLINE_LIMIT: usize = 256;
+        match war {
+            WholeArrayRead::PackedSeg(seg) => {
+                if !read_packed_segs.contains(&seg) {
+                    read_packed_segs.push(seg);
+                }
+            }
+            WholeArrayRead::Signals { first_id, count } => {
+                if count <= SMALL_ARRAY_INLINE_LIMIT {
+                    Self::extend_new_ids(rids, (first_id..first_id + count).collect());
+                } else {
+                    let range = (first_id, first_id + count);
+                    if !read_sig_ranges.contains(&range) {
+                        read_sig_ranges.push(range);
+                    }
+                }
+            }
+        }
+    }
+
     /// Build `packed_seg_deps`: for every [`CombItem::BulkArrayCopy`] entry
-    /// reading a [`PackedMem`] source segment, record that entry in
-    /// `packed_seg_deps[seg]` so writes to that packed segment wake it.
+    /// or combinational reader of a [`PackedMem`] source segment, record that
+    /// entry in `packed_seg_deps[seg]` so writes to that packed segment wake it.
     pub(super) fn rebuild_packed_seg_deps(&mut self) {
         let n_segs = self.packed.num_segs();
         self.packed_seg_deps = vec![Vec::new(); n_segs];
@@ -7241,20 +7242,51 @@ impl Simulator {
         if n_segs == 0 {
             return;
         }
+        let mut add_seg = |seg: usize, eidx: u32| {
+            if seg < self.packed_seg_deps.len() {
+                let deps = &mut self.packed_seg_deps[seg];
+                if deps.last() != Some(&eidx) && !deps.contains(&eidx) {
+                    deps.push(eidx);
+                }
+            }
+        };
         for (eidx, entry) in self.comb_entries.iter().enumerate() {
             if let CombItem::BulkArrayCopy { runs } = &entry.item {
                 for run in runs.iter() {
                     if is_packed_id(run.src_first) {
-                        let seg = packed_mem::packed_seg_idx(run.src_first);
-                        if seg < self.packed_seg_deps.len() {
-                            let deps = &mut self.packed_seg_deps[seg];
-                            if deps.last() != Some(&(eidx as u32)) && !deps.contains(&(eidx as u32))
-                            {
-                                deps.push(eidx as u32);
-                            }
-                        }
+                        add_seg(packed_mem::packed_seg_idx(run.src_first), eidx as u32);
                     }
                 }
+            }
+            for &seg in &entry.cold.read_packed_segs {
+                add_seg(seg, eidx as u32);
+            }
+        }
+    }
+
+    /// Build `sig_range_deps`: sorted disjoint `(first_id, end_id, entries)`
+    /// for large non-packed unpacked arrays read whole or dynamically indexed.
+    pub(super) fn rebuild_sig_range_deps(&mut self) {
+        let mut pairs: Vec<((usize, usize), u32)> = Vec::new();
+        for (eidx, entry) in self.comb_entries.iter().enumerate() {
+            for &(lo, hi) in &entry.cold.read_sig_ranges {
+                if lo < hi {
+                    pairs.push(((lo, hi), eidx as u32));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        self.sig_range_deps.clear();
+        for ((lo, hi), eidx) in pairs {
+            if let Some((last_lo, last_hi, deps)) = self.sig_range_deps.last_mut()
+                && *last_lo == lo
+                && *last_hi == hi
+            {
+                if deps.last() != Some(&eidx) {
+                    deps.push(eidx);
+                }
+            } else {
+                self.sig_range_deps.push((lo, hi, vec![eidx]));
             }
         }
     }

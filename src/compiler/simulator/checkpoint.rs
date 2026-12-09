@@ -1614,6 +1614,7 @@ checkpoint_state!(
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
+    sig_range_deps,
     packed_array_copy_values,
     packed_blocking_fill_collapses,
     par_cal_seq_insns,

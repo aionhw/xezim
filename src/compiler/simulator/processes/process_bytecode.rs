@@ -435,20 +435,48 @@ impl Simulator {
         // same per-element dependency ids are already registered together.
         // Packed arena cells have no entries in the comb dependency table.
         let deps_end = self.comb_dep_offsets.len().saturating_sub(1);
+        let mut seen_entries: HashSet<u32> = HashSet::default();
         for name in &arrays {
             if let Some(&(first, lo, hi)) = self.array_first_id.get(name.as_str()) {
+                if is_packed_id(first) {
+                    let seg = super::packed_mem::packed_seg_idx(first);
+                    if let Some(deps) = self.packed_seg_deps.get(seg) {
+                        for &e in deps {
+                            if !seen_entries.insert(e) {
+                                continue;
+                            }
+                            for &out in &self.comb_entries[e as usize].cold.write_signal_ids {
+                                if reached.insert(out) {
+                                    frontier.push(out);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let count = (hi - lo + 1).max(0) as usize;
                 let end = first.saturating_add(count).min(deps_end);
                 frontier.extend((first..end).filter(|&id| {
                     self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
                 }));
+                if let Some(deps) = Self::sig_range_deps_in(&self.sig_range_deps, first) {
+                    for &e in deps {
+                        if !seen_entries.insert(e) {
+                            continue;
+                        }
+                        for &out in &self.comb_entries[e as usize].cold.write_signal_ids {
+                            if reached.insert(out) {
+                                frontier.push(out);
+                            }
+                        }
+                    }
+                }
             } else if let Some((lo, hi, _)) = self.array_bounds_opt(name) {
                 frontier.extend((lo..=hi).filter_map(|idx| {
                     self.signal_name_to_id.get(&format!("{name}[{idx}]")).copied()
                 }));
             }
         }
-        let mut seen_entries: HashSet<u32> = HashSet::default();
         while let Some(id) = frontier.pop() {
             if id + 1 >= self.comb_dep_offsets.len() {
                 continue;

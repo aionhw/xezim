@@ -302,6 +302,9 @@ impl Simulator {
         if self.settling || !self.dirty_any {
             return;
         }
+        if !self.sig_range_deps.is_empty() {
+            return self.settle_combinatorial_inner();
+        }
         let num_entries = self.comb_entries.len();
         if self.comb_level.len() != num_entries || num_entries == 0 {
             self.settle_combinatorial_inner();
@@ -1807,6 +1810,7 @@ impl Simulator {
         let dep_offsets = std::mem::take(&mut self.comb_dep_offsets);
         let dep_entries = std::mem::take(&mut self.comb_dep_entries);
         let mut dep_edges = std::mem::take(&mut self.comb_dep_edges);
+        let sig_range_deps = std::mem::take(&mut self.sig_range_deps);
         debug_assert_eq!(dep_edges.len(), dep_entries.len());
         let tree_sig = std::mem::take(&mut self.is_clock_tree_signal);
         let tree_entry = std::mem::take(&mut self.is_clock_tree_entry);
@@ -1923,6 +1927,18 @@ impl Simulator {
                                 }
                             }
                         }
+                        if let Some(rdeps) = Self::sig_range_deps_in(&sig_range_deps, id) {
+                            for &eidx_u32 in rdeps {
+                                let eidx = eidx_u32 as usize;
+                                if skip_deferred_at_t0 && entries[eidx].defer_at_time0 {
+                                    continue;
+                                }
+                                if !triggered[eidx] {
+                                    triggered[eidx] = true;
+                                    next_list.push(eidx);
+                                }
+                            }
+                        }
                     }
                 }
             };
@@ -2024,6 +2040,7 @@ impl Simulator {
             self.comb_dep_offsets = dep_offsets;
             self.comb_dep_entries = dep_entries;
             self.comb_dep_edges = dep_edges;
+            self.sig_range_deps = sig_range_deps;
             self.is_clock_tree_signal = tree_sig;
             self.is_clock_tree_entry = tree_entry;
             self.settle_triggered = triggered;
@@ -2308,6 +2325,48 @@ impl Simulator {
                         }
                     }
                 }
+                if __chg != 0
+                    && let Some(__rdeps) = Self::sig_range_deps_in(&sig_range_deps, __tid)
+                {
+                    for &__dep_u32 in __rdeps {
+                        let __dep = __dep_u32 as usize;
+                        if __dep == $eidx
+                            && (matches!(
+                                entries[__dep].item,
+                                CombItem::AlwaysBlock {
+                                    is_always_comb: true,
+                                    ..
+                                } | CombItem::CompiledAlwaysBlock {
+                                    is_always_comb: true,
+                                    ..
+                                }
+                            ) || self
+                                .comb_self_exempt
+                                .get(__dep)
+                                .copied()
+                                .unwrap_or_else(|| entries[__dep].reads_own_writes()))
+                        {
+                            continue;
+                        }
+                        debug_assert!(__dep < triggered.len());
+                        if !unsafe { *triggered.get_unchecked(__dep) } {
+                            unsafe { *triggered.get_unchecked_mut(__dep) = true };
+                            if __dep > $eidx {
+                                unsafe {
+                                    *inject_bits.get_unchecked_mut(__dep >> 6) |=
+                                        1u64 << (__dep & 63);
+                                    *inject_sum.get_unchecked_mut(__dep >> 12) |=
+                                        1u64 << ((__dep >> 6) & 63);
+                                }
+                                if __dep < next_inject {
+                                    next_inject = __dep;
+                                }
+                            } else {
+                                next_list.push(__dep);
+                            }
+                        }
+                    }
+                }
             }};
         }
         // `mark_dirty_id`'s activity-monitor half, for the write paths that
@@ -2577,6 +2636,18 @@ impl Simulator {
                                 if is_packed_id(run.src_first) {
                                     self.note_packed_seg_dirty(run.src_first);
                                 }
+                            }
+                        }
+                        for &seg in &entries[eidx].cold.read_packed_segs {
+                            if seg < self.packed_seg_dirty.len() && !self.packed_seg_dirty[seg] {
+                                self.packed_seg_dirty[seg] = true;
+                                self.dirty_packed_segs.push(seg);
+                            }
+                            self.dirty_any = true;
+                        }
+                        if !entries[eidx].cold.read_sig_ranges.is_empty() {
+                            for &(lo, _) in &entries[eidx].cold.read_sig_ranges {
+                                self.defer_proc_reads(&[lo], false);
                             }
                         }
                         let reads = &entries[eidx].cold.read_signal_ids;
@@ -3578,6 +3649,7 @@ impl Simulator {
         self.comb_dep_offsets = dep_offsets;
         self.comb_dep_entries = dep_entries;
         self.comb_dep_edges = dep_edges;
+        self.sig_range_deps = sig_range_deps;
         self.is_clock_tree_signal = tree_sig;
         self.is_clock_tree_entry = tree_entry;
         self.settle_inject_bits = inject_bits;

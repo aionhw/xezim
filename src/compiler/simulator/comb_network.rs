@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Resolution of a whole unpacked-array (or large dynamic-index) read (#1716).
+pub(super) enum WholeArrayRead {
+    /// Contiguous `signal_table` elements `[first_id .. first_id + count)`.
+    Signals { first_id: usize, count: usize },
+    /// Packed-arena segment index (`packed_mem::packed_seg_idx(first_id)`).
+    PackedSeg(usize),
+}
+
 /// Lazy two-state lowering state for one comb entry (see P5 lowering in
 /// bytecode.rs). `Arc` so the eval site can clone the handle out of `self`
 /// before running with `&mut self`.
@@ -646,13 +654,26 @@ pub(super) struct CombEntry {
 }
 
 impl CombEntry {
+    pub(super) fn has_read_deps(&self) -> bool {
+        !self.cold.read_signal_ids.is_empty()
+            || !self.cold.read_packed_segs.is_empty()
+            || !self.cold.read_sig_ranges.is_empty()
+    }
+
     /// A procedural block that reads a signal it also writes, whose own writes
     /// must not re-queue it. A continuous assignment re-runs until it settles.
     pub(super) fn reads_own_writes(&self) -> bool {
         matches!(
             self.item,
             CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
-        ) && (self.cold.read_signal_ids.iter()).any(|r| self.cold.write_signal_ids.contains(r))
+        ) && ((self.cold.read_signal_ids.iter())
+            .any(|r| self.cold.write_signal_ids.contains(r))
+            || self.cold.read_sig_ranges.iter().any(|&(lo, hi)| {
+                self.cold
+                    .write_signal_ids
+                    .iter()
+                    .any(|&w| w >= lo && w < hi)
+            }))
     }
 }
 
@@ -688,6 +709,11 @@ pub(super) struct CombEntryCold {
     /// read signals accessed through a collapsed identity input port formal,
     /// for top-scope non-`always_comb` entries checked by `fire_time0_input_port_blocks`.
     pub(super) alias_t0_reads: Option<Box<Vec<(usize, u8)>>>,
+    /// Packed-arena segments (`packed_seg_idx`) read as whole/dynamic unpacked arrays (#1716).
+    pub(super) read_packed_segs: Vec<usize>,
+    /// Signal-ID ranges `(first_id, end_id)` for large non-packed unpacked arrays
+    /// read as whole/dynamic arrays without materializing O(N) dependency edges (#1716).
+    pub(super) read_sig_ranges: Vec<(usize, usize)>,
 }
 
 /// One `comb_dep_edges` element: a dependent entry and the bits of the

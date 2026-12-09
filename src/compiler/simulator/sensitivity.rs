@@ -1469,6 +1469,7 @@ impl Simulator {
         if rev_indices.len() != shape.len() {
             return None;
         }
+        let mut total: u64 = 1;
         let choices: Vec<Vec<i64>> = shape
             .iter()
             .zip(rev_indices)
@@ -1476,12 +1477,19 @@ impl Simulator {
                 let lo = left.min(right);
                 let hi = left.max(right);
                 match Self::constant_array_index(index, module) {
-                    Some(i) if (lo..=hi).contains(&i) => vec![i],
-                    Some(_) => Vec::new(),
-                    None => (lo..=hi).collect(),
+                    Some(i) if (lo..=hi).contains(&i) => Some(vec![i]),
+                    Some(_) => Some(Vec::new()),
+                    None => {
+                        total = total.saturating_mul(lo.abs_diff(hi) + 1);
+                        if total > 64 {
+                            None
+                        } else {
+                            Some((lo..=hi).collect())
+                        }
+                    }
                 }
             })
-            .collect();
+            .collect::<Option<Vec<_>>>()?;
         if choices.iter().any(Vec::is_empty) {
             return Some(Vec::new());
         }
@@ -1582,6 +1590,57 @@ impl Simulator {
         None
     }
 
+    /// Resolve a whole unpacked-array read `r` (`a`, `u.lane[0].payload`, `top.a`)
+    /// qualified by `scopes`, then as `r`, then without `top_prefix`, returning its
+    /// contiguous `signal_table` range or `PackedMem` segment without allocating O(N) names.
+    pub(super) fn resolve_whole_array_read(
+        &self,
+        r: &str,
+        scopes: &[Option<&str>],
+        top_prefix: &str,
+    ) -> Option<WholeArrayRead> {
+        let qualified = scopes.iter().flatten().map(|s| format!("{s}.{r}"));
+        let bare =
+            std::iter::once(r.to_string()).chain(r.strip_prefix(top_prefix).map(str::to_string));
+        for cand in qualified.chain(bare) {
+            if self.has_dynamic_array(&cand)
+                || self.has_queue_var(&cand)
+                || self.has_assoc_entry(&cand)
+            {
+                continue;
+            }
+            if let Some(&(first_id, lo, hi)) = self.array_first_id.get(cand.as_str()) {
+                if is_packed_id(first_id) {
+                    return Some(WholeArrayRead::PackedSeg(packed_mem::packed_seg_idx(
+                        first_id,
+                    )));
+                }
+                let count = (hi - lo + 1).max(0) as usize;
+                let end = first_id.saturating_add(count).min(self.signal_table.len());
+                return Some(WholeArrayRead::Signals {
+                    first_id,
+                    count: end.saturating_sub(first_id),
+                });
+            }
+            if let Some((first_id, shape)) = self.array_nd_first_id.get(cand.as_str()) {
+                if is_packed_id(*first_id) {
+                    return Some(WholeArrayRead::PackedSeg(packed_mem::packed_seg_idx(
+                        *first_id,
+                    )));
+                }
+                let count = shape.iter().fold(1usize, |acc, &(lo, hi)| {
+                    acc.saturating_mul((hi - lo + 1).max(0) as usize)
+                });
+                let end = first_id.saturating_add(count).min(self.signal_table.len());
+                return Some(WholeArrayRead::Signals {
+                    first_id: *first_id,
+                    count: end.saturating_sub(*first_id),
+                });
+            }
+        }
+        None
+    }
+
     /// #1108, #1110, §7.4, §10.3.2: the element signals of a whole
     /// unpacked-array read `r` (`a`, `u.lane[0].payload`, `top.a`), looked
     /// up qualified by each of `scopes`, then as `r`, then without the top
@@ -1594,36 +1653,12 @@ impl Simulator {
         scopes: &[Option<&str>],
         top_prefix: &str,
     ) -> Option<Option<Vec<usize>>> {
-        let qualified = scopes.iter().flatten().map(|s| format!("{s}.{r}"));
-        let bare =
-            std::iter::once(r.to_string()).chain(r.strip_prefix(top_prefix).map(str::to_string));
-        for cand in qualified.chain(bare) {
-            if let Some(&(first_id, lo, hi)) = self.array_first_id.get(cand.as_str()) {
-                if is_packed_id(first_id) {
-                    return Some(None);
-                }
-                let count = (hi - lo + 1).max(0) as usize;
-                return Some(Some(
-                    (first_id..first_id + count)
-                        .filter(|&id| id < self.signal_table.len())
-                        .collect(),
-                ));
-            }
-            if let Some((first_id, shape)) = self.array_nd_first_id.get(cand.as_str()) {
-                if is_packed_id(*first_id) {
-                    return Some(None);
-                }
-                let count = shape.iter().fold(1usize, |acc, &(lo, hi)| {
-                    acc.saturating_mul((hi - lo + 1).max(0) as usize)
-                });
-                return Some(Some(
-                    (*first_id..*first_id + count)
-                        .filter(|&id| id < self.signal_table.len())
-                        .collect(),
-                ));
+        match self.resolve_whole_array_read(r, scopes, top_prefix)? {
+            WholeArrayRead::PackedSeg(_) => Some(None),
+            WholeArrayRead::Signals { first_id, count } => {
+                Some(Some((first_id..first_id + count).collect()))
             }
         }
-        None
     }
 
     /// Append the ids of `ids` that `rids` does not hold yet, in linear time
@@ -1851,12 +1886,10 @@ impl Simulator {
                     }
                 }
                 note_whole_read(&name);
-                // §9.2.2.2.1, §7.6: a whole fixed unpacked array, or a slice
-                // of one (the range arm recurses here), has no signal of its
-                // own: its elements are the signals that change, so depend on
-                // them. `always_comb s = b;` never re-fired after time zero
-                // (#867).
-                Self::insert_unpacked_elem_reads(&name, module, reads);
+                // Whole fixed unpacked arrays register only the base array name
+                // here (#1716); downstream dependency resolution maps the base
+                // to element IDs, packed segments, or signal ranges in O(1)
+                // string allocations instead of materializing per-element strings.
                 reads.insert(name);
             }
             ExprKind::Index { expr: base, index } => {
@@ -1903,10 +1936,13 @@ impl Simulator {
                             if (*lo..=*hi).contains(&i) {
                                 reads.insert(format!("{}[{}]", name, i));
                             }
-                        } else {
+                        } else if lo.abs_diff(*hi) < 64 {
                             for i in *lo..=*hi {
                                 reads.insert(format!("{}[{}]", name, i));
                             }
+                        } else {
+                            note_whole_read(&name);
+                            reads.insert(name);
                         }
                     } else {
                         note_whole_read(&name);
@@ -2390,41 +2426,6 @@ impl Simulator {
             }
             _ => {}
         }
-    }
-
-    /// The element names of the fixed unpacked array `name` (`a[3]`,
-    /// `m[1][4]`), when it is one with at most 65,536 elements.
-    fn insert_unpacked_elem_reads(
-        name: &str,
-        module: &ElaboratedModule,
-        reads: &mut HashSet<String>,
-    ) {
-        if module.dynamic_arrays.contains(name) || module.associative_arrays.contains_key(name) {
-            return;
-        }
-        let dims: Vec<(i64, i64)> = if let Some(&(lo, hi, _)) = module.arrays.get(name) {
-            vec![(lo, hi)]
-        } else if let Some(&(d0, d1, _)) = module.arrays_2d.get(name) {
-            vec![d0, d1]
-        } else if let Some((d, _)) = module.arrays_nd.get(name) {
-            d.clone()
-        } else {
-            return;
-        };
-        let count = dims
-            .iter()
-            .try_fold(1u64, |n, &(l, r)| n.checked_mul(l.abs_diff(r) + 1));
-        if !count.is_some_and(|n| n <= 1 << 16) {
-            return;
-        }
-        let mut names = vec![name.to_string()];
-        for (l, r) in dims {
-            names = names
-                .iter()
-                .flat_map(|p| (l.min(r)..=l.max(r)).map(move |i| format!("{p}[{i}]")))
-                .collect();
-        }
-        reads.extend(names);
     }
 
     /// Collect reads/writes from a statement (for always @* / always_comb blocks).
@@ -3332,6 +3333,7 @@ impl Simulator {
             body_suspends,
         );
         SKIP_FN_BODY_READS.with(|c| c.set(skip));
+        let top_prefix = format!("{}.", self.module.name);
         let mut out: Vec<Sensitivity> = Vec::new();
         let mut seen: HashSet<String> = HashSet::default();
         for r in reads.iter() {
@@ -3411,6 +3413,24 @@ impl Simulator {
                     });
                     matched = true;
                 }
+            }
+            if !matched
+                && let Some(WholeArrayRead::Signals { first_id, count }) =
+                    self.resolve_whole_array_read(r, &[hint.as_deref()], &top_prefix)
+                && count <= 256
+            {
+                for id in first_id..first_id + count {
+                    let elem = self.name_for_id(id);
+                    if !elem.is_empty() && seen.insert(elem.to_string()) {
+                        out.push(Sensitivity {
+                            signal_name: elem.to_string(),
+                            edge: EdgeKind::AnyEdge,
+                            iff: None,
+                            value_of: None,
+                        });
+                    }
+                }
+                matched = true;
             }
             if !matched
                 && let Some((_, proxy)) = self.lookup_static_read_proxy(r, hint.as_deref())
