@@ -471,6 +471,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arrays, queues, method formals (`output`/`inout`/`ref`), and specialized scope
   declarations, including when the base parameters come from an expression in
   the extends clause (§6.18, §8.13, §8.25, §13.5.1).
+- A class object's queue, dynamic, associative and fixed array properties, and the collections inside its struct properties, are stored with the object and released with it. A shallow copy (`b = new a`) owns its own nested rows, so a `delete` or write through the copy no longer reached the source's rows (`int v[][int][string]`, `st.d[0]`); `$bits` and streaming of an associative member of a struct property (`$bits(o.st.aa)`) use its entries; and a compiled method whose return type is a type parameter bound to `string` returns the whole string, not its last four bytes (§7.2, §7.8, §7.10, §8.12, §8.25, §11.4.14, §20.6.2, #1714, contributed by Thomasb81)
 
 **Performance**
 
@@ -564,6 +565,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   behavior. Identifier lookup uses a first-byte filter for special names.
 - Interpreted comparisons reuse task-frame type lookups and skip width
   queries for plain reads compared with known integer literals.
+- A compiled class method writes a member of an unpacked struct property (`p.a = e`) without leaving compiled code, about 40% fewer instructions on a loop of such writes (#1714, contributed by Thomasb81)
 
 **Command line**
 

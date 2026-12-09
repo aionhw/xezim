@@ -804,7 +804,7 @@ impl Simulator {
         self.qref_users.remove(&id);
         self.detached_qref_vals.remove(&id);
         if !self.qref_users.values().any(|(q, _)| q == queue) {
-            class_metadata!(self.queue_elem_ids, remove(queue));
+            self.queue_elem_ids.remove(queue);
         }
     }
 

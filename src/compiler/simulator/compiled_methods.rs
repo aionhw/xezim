@@ -435,6 +435,97 @@ impl Simulator {
         out
     }
 
+    /// Widths of each integral member cell (`<prop>.<member>`) of the
+    /// UNPACKED-STRUCT instance properties declared by `cname`'s chain, for
+    /// the struct-member fast path (`p.a` → `ClassMemberRef::struct_cell`).
+    /// Only members with a fully static, integral width are admitted: the
+    /// width drives the aggregate-cell `resize_for_assign`, so a string,
+    /// real, class-handle, unpacked (array or struct) or parameter-sized
+    /// member (whose width depends on an instance's type binding) is
+    /// excluded — those stay on the AST path.
+    pub(super) fn struct_cell_widths(
+        &self,
+        cname: &str,
+    ) -> HashMap<String, (u32, bool)> {
+        use crate::ast::types::DataType;
+        let mut out = HashMap::default();
+        // §8.25: these facts serve every specialization, and a member typed
+        // or sized by a class parameter has each specialization's width
+        // (`struct { T a; }`, `logic [W-1:0] a`); the AST path lays the
+        // struct out per object.
+        let mut chain = Some(cname);
+        for _ in 0..64 {
+            let Some(cd) = chain.and_then(|c| self.module.classes.get(c)) else {
+                break;
+            };
+            if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                return out;
+            }
+            chain = cd.extends.as_deref();
+        }
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            for (p, dt) in &cd.property_types {
+                // Statics live in the class-static store, not an instance's
+                // unslotted side map — a struct-cell read/write through `this`
+                // would miss them. Exclude (`cd.static_properties`).
+                if cd.static_properties.contains(p) {
+                    continue;
+                }
+                // Only the DECLARING class admits a cell; a derived shadow
+                // with the same `<prop>.<member>` key is skipped by the
+                // `contains_key` guard below.
+                let resolved = self.resolve_dt_ref(dt);
+                let DataType::Struct(su) = resolved else {
+                    continue;
+                };
+                if !Self::spreads_member_wise(su) {
+                    continue; // packed structs / unions are not member cells
+                }
+                for m in &su.members {
+                    for d in &m.declarators {
+                        let mname = d.name.name.as_str();
+                        let key = format!("{}.{}", p, mname);
+                        if out.contains_key(&key) {
+                            continue;
+                        }
+                        // An integral scalar only (§7.2): a member with
+                        // unpacked dimensions, its own or a typedef's, or of
+                        // an unpacked struct, class, string or real type is
+                        // not one cell.
+                        if !d.dimensions.is_empty()
+                            || self.type_is_unpacked_collection(&m.data_type)
+                            || !Self::integral_dt(self.resolve_dt_ref(&m.data_type))
+                        {
+                            continue;
+                        }
+                        let w = super::elaborate::resolve_type_width(
+                            &m.data_type,
+                            Some(&self.module.parameters),
+                            Some(&self.module.typedefs),
+                        );
+                        if w > 0 {
+                            let signed = super::elaborate::is_type_signed_resolved(
+                                &m.data_type,
+                                &self.module.typedef_types,
+                            );
+                            out.insert(key, (w, signed));
+                        }
+                    }
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        out
+    }
+
     /// §8.25: when `dt` names a TYPE parameter of `cname` (`KEY`, `T`), what
     /// the active specialization binds it to — a `string` or a class — or
     /// None (unbound, integral, or not a type parameter). A compiled-method
@@ -534,6 +625,40 @@ impl Simulator {
             cur = cd.extends.clone();
         }
         false
+    }
+
+    /// §8.25: whether a function's return type is a class TYPE parameter of
+    /// `cname` whose binding on the active specialization is `string`. A
+    /// type parameter bound to a string is a width-0 passthrough (like a
+    /// real or a class handle): its value is a byte vector whose carried
+    /// width is the string length, and clamping it to the bare `T` default
+    /// width (32) would truncate a compiled `return` to the trailing bytes
+    /// (the `resource#(string)::read() -> ell//o` loss).
+    pub(super) fn param_result_is_string(&self, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return false;
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() || !name.scopes.is_empty() {
+            return false;
+        }
+        let tn = name.name.name.as_str();
+        let base = cname.split('#').next().unwrap_or(cname);
+        let Some(cd) = self.module.classes.get(base) else {
+            return false;
+        };
+        if !cd.type_param_names.iter().any(|t| t == tn) {
+            return false;
+        }
+        let Some(binding) = self.resolve_type_param_binding(tn) else {
+            return false;
+        };
+        self.bound_type_name_is_string(binding.trim(), cd)
     }
 
     /// class-perf: does `dt` (a TypeReference, possibly through a typedef
@@ -1566,8 +1691,7 @@ impl Simulator {
         }
         out.retain(|n| {
             !self.has_array_entry(n)
-                && !self.module.arrays_2d.contains_key(n)
-                && !self.module.arrays_nd.contains_key(n)
+                && !self.has_array_2d_or_nd(n)
                 && !self.has_dynamic_array(n)
                 && !self.has_assoc_entry(n)
                 && !self.has_queue_var(n)
@@ -2512,10 +2636,14 @@ impl Simulator {
         };
         // Effective result width: instance-resolved for param-bounded packed
         // returns, else the static width from the plan. A type parameter bound
-        // to a real is a width-0 passthrough (see `param_result_is_real`) —
-        // resolving the bare `T` through module typedefs would otherwise yield
-        // an int width and the compiled return would truncate the real.
-        let result_width = if self.param_result_is_real(cname, &pre.return_type) {
+        // to a real or a string is a width-0 passthrough (see
+        // `param_result_is_real` / `param_result_is_string`) — resolving the
+        // bare `T` through module typedefs would otherwise yield an int width
+        // and the compiled return would truncate the real, or chop a
+        // multi-byte string to its trailing 4 bytes.
+        let result_width = if self.param_result_is_real(cname, &pre.return_type)
+            || self.param_result_is_string(cname, &pre.return_type)
+        {
             0
         } else if pre.param_able_result
             && let Some(w) = self.method_formal_param_width(handle, cname, &pre.return_type)
@@ -3253,6 +3381,12 @@ impl Simulator {
                                 if !slots.is_empty() {
                                     facts.instance_field_slots.insert(class.clone(), slots);
                                 }
+                            }
+                            let struct_cells = self.struct_cell_widths(class);
+                            if !struct_cells.is_empty() {
+                                facts
+                                    .instance_struct_cell_widths
+                                    .insert(class.clone(), struct_cells);
                             }
                         }
                         facts.instance_fields.insert(class.clone(), fields);
@@ -4040,7 +4174,7 @@ impl Simulator {
             if self.module.classes.contains_key(&cn) {
                 let rn = pre.fn_ret_name.clone();
                 self.record_local_class_type(&rn, &cn);
-                class_metadata!(self.var_class_types, insert(rn, cn));
+                self.var_class_types.insert(rn, cn);
             }
         }
         let _prev_comp = if SAMPLER_READY.load(Ordering::Relaxed) {
@@ -4429,13 +4563,21 @@ impl Simulator {
         };
         let setter_field = if coerce.len() == 1 {
             match meaningful.as_slice() {
+                // A struct member cell (`p.a = x`) is fitted to the member
+                // width by the instruction itself, which the setter shortcut
+                // skips.
                 [Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v == rc_entry.this_reg + 1 =>
+                    if *h == rc_entry.this_reg
+                        && *v == rc_entry.this_reg + 1
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }
                 [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v1 == rc_entry.this_reg + 1 && *v == *v2 =>
+                    if *h == rc_entry.this_reg
+                        && *v1 == rc_entry.this_reg + 1
+                        && *v == *v2
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }

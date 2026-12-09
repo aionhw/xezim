@@ -62,8 +62,11 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.7 (#1718): Simulator::finished_process_children retains descendants of finished processes.
 // §7.2, §12.7.3 (#1814, #1815, #1816): ClassMemberNames::struct_members.
 // §8.30: Simulator::weak_references, ::weak_ref_by_referent, ::weak_ref_ids, ::next_weak_ref_id.
+// §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
+// extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
+// ::has_extra_fixed_scalar.
 // §16.9.3: SampledWatch::site, the assertion that clocks a $past nested in a $past operand.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2f";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
 
 #[derive(Default)]
 struct Session {
@@ -895,7 +898,7 @@ impl Simulator {
                     (
                         i.class_name.to_string(),
                         i.fields.len(),
-                        i.collections.as_deref().map(Vec::len),
+                        i.collections.as_deref().map(|c| c.slots.len()),
                     )
                 })
             else {
@@ -919,7 +922,7 @@ impl Simulator {
             let tpl = self.inst_template(&chain);
             if tpl.property_seed_keys.is_none()
                 && fields_len == tpl.layout.keys.len()
-                && colls_len.is_none_or(|n| n == tpl.layout.coll_slots.len())
+                && colls_len.is_none_or(|n| n == 0 || n == tpl.layout.coll_slots.len())
                 && let Some(Some(inst)) = self.heap.get_mut(handle)
             {
                 inst.layout = Some(std::rc::Rc::clone(&tpl.layout));
@@ -1072,7 +1075,6 @@ impl Simulator {
             Ok(())
         })?;
         self.signals.rebuild_owner_index();
-        self.rebuild_class_metadata_keys();
         self.rebuild_mailbox_put_index();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
@@ -1524,6 +1526,8 @@ checkpoint_state!(
     growth_trace_next,
     has_method_cache,
     has_coll_rows,
+    has_extra_class_colls,
+    has_extra_fixed_scalar,
     has_modclass,
     heap,
     hint_key_scratch,

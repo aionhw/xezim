@@ -106,22 +106,28 @@ impl Simulator {
         }
         let (dims, ew): (Vec<(i64, i64)>, u32) =
             if let Some((lo, hi, ew)) = self.array_bounds_opt(name) {
-                let d = match self.module.unpacked_decl_dims.get(name) {
+                let d = match self.unpacked_decl_dims_opt(name) {
                     Some(d) if d.len() == 1 => d[0],
-                    _ if self.module.descending_arrays.contains(name) => (hi, lo),
+                    _ if self.is_descending_array(name) => (hi, lo),
                     _ => (lo, hi),
                 };
                 (vec![d], ew)
-            } else if let Some(&(r0, r1, ew)) = self.module.arrays_2d.get(name) {
-                match self.module.unpacked_decl_dims.get(name) {
+            } else if let Some((r0, r1, ew)) = self.array_2d_opt(name) {
+                match self.unpacked_decl_dims_opt(name) {
                     Some(d) if d.len() == 2 => (d.to_vec(), ew),
                     _ => (vec![r0, r1], ew),
                 }
-            } else if let Some((shape, ew)) = self.module.arrays_nd.get(name) {
-                match self.module.unpacked_decl_dims.get(name) {
-                    Some(d) if d.len() == shape.len() => (d.to_vec(), *ew),
-                    _ => (shape.clone(), *ew),
+            } else if let Some((shape, ew)) = self.array_nd_opt(name) {
+                match self.unpacked_decl_dims_opt(name) {
+                    Some(d) if d.len() == shape.len() => (d.to_vec(), ew),
+                    _ => (shape.to_vec(), ew),
                 }
+            } else if let Some((shape, ew)) = self.extra_fixed_dims_for(name) {
+                let dims = match self.unpacked_decl_dims_of(name) {
+                    Some(d) if d.len() == shape.len() => d,
+                    _ => shape.to_vec(),
+                };
+                (dims, ew)
             } else {
                 return None;
             };
@@ -178,7 +184,8 @@ impl Simulator {
     pub(super) fn stream_operand_elems(
         &mut self,
         p: &Expression,
-        unpack: Option<usize>,
+        unpack: bool,
+        max_bits: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         use crate::ast::expr::RangeKind;
         let inner = match &p.kind {
@@ -234,7 +241,7 @@ impl Simulator {
             Sel::All => self.stream_elem_order(&name),
             Sel::Single(idx) => {
                 let i = self.eval_expr(idx).to_i64()?;
-                self.stream_ranged_elem_names(&name, i, i, unpack)
+                self.stream_ranged_elem_names(&name, i, i, unpack, max_bits)
             }
             Sel::Range { kind, left, right } => {
                 let l = self.eval_expr(left).to_i64()?;
@@ -249,7 +256,7 @@ impl Simulator {
                     RangeKind::IndexedUp => (l, l + r - 1),
                     RangeKind::IndexedDown => (l - r + 1, l),
                 };
-                self.stream_ranged_elem_names(&name, lo, hi, unpack)
+                self.stream_ranged_elem_names(&name, lo, hi, unpack, max_bits)
             }
         }
     }
@@ -274,7 +281,8 @@ impl Simulator {
         name: &str,
         lo: i64,
         hi: i64,
-        unpack: Option<usize>,
+        unpack: bool,
+        max_bits: Option<usize>,
     ) -> Option<(Vec<String>, u32)> {
         // Declared bounds and direction of the single dimension, in the same
         // form `stream_elem_order` uses (declared left/right; a descending
@@ -283,9 +291,9 @@ impl Simulator {
         let (dl, dh, descending): (i64, i64, bool) = if dynamic {
             (0, self.get_queue_size(name) as i64 - 1, false)
         } else if let Some((alo, ahi, _)) = self.array_bounds_opt(name) {
-            let (l0, r0) = match self.module.unpacked_decl_dims.get(name) {
+            let (l0, r0) = match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 1 => d[0],
-                _ if self.module.descending_arrays.contains(name) => (ahi, alo),
+                _ if self.is_descending_array(name) => (ahi, alo),
                 _ => (alo, ahi),
             };
             (l0.min(r0), l0.max(r0), l0 > r0)
@@ -293,26 +301,25 @@ impl Simulator {
             // Not a 1-D fixed array or dynamic/queue collection.
             return None;
         };
+        let ew = self
+            .lookup_signal_width(&format!("{name}[0]"))
+            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
+            .unwrap_or(8)
+            .max(1);
         let (lo, hi) = if dynamic {
             // Dynamic indices start at 0; an unpack grows the array to the
-            // range's upper bound.
+            // range's upper bound, capped to the remaining stream bits so a
+            // short stream with a large runtime length cannot OOM.
             let lo = lo.max(0);
-            let mut hi = hi;
-            if let Some(bits) = unpack {
-                // §11.4.14.3: a stream with fewer bits than its targets is an
-                // error. A range past the stream's end (its size often read
-                // from the stream itself, `p.payload with [0 +: p.len]`) is
-                // cut to the elements the stream can fill: grown to the range
-                // as written, the array took a size from garbage bits and the
-                // run aborted allocating gigabytes.
-                let ew = self
-                    .lookup_signal_width(&format!("{name}[0]"))
-                    .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
-                    .unwrap_or(8)
-                    .max(1);
-                let fill = i64::try_from(bits / ew as usize).unwrap_or(i64::MAX);
-                if hi >= lo && hi - lo >= fill {
-                    // An object's collection is keyed `<handle>#<member>`.
+            let hi = if unpack
+                && let Some(avail_bits) = max_bits
+                && hi >= lo
+            {
+                let avail_elems = (avail_bits / ew as usize) as i64;
+                if hi - lo + 1 > avail_elems {
+                    // §11.4.14.3: range runs past the stream's end (size often
+                    // read from the stream itself); cut to the elements the
+                    // stream can fill and warn.
                     let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
                     self.warn_system_task_once(
                         "stream-unpack-range",
@@ -322,23 +329,22 @@ impl Simulator {
                              stream fills are written (IEEE 1800-2023 §11.4.14.3, §11.4.14.4)"
                         ),
                     );
-                    hi = lo + fill - 1;
+                    lo + avail_elems - 1
+                } else {
+                    hi
                 }
-                if hi > dh {
-                    self.set_queue_size(name, (hi + 1) as u64);
-                }
+            } else {
+                hi
+            };
+            if unpack && hi > dh {
+                self.set_queue_size(name, (hi + 1) as u64);
             }
             (lo, hi)
-        } else if unpack.is_some() {
+        } else if unpack {
             (lo.max(dl), hi.min(dh))
         } else {
             (lo, hi)
         };
-        let ew = self
-            .lookup_signal_width(&format!("{name}[0]"))
-            .or_else(|| self.array_bounds_opt(name).map(|t| t.2))
-            .unwrap_or(8)
-            .max(1);
         // Stream order for a descending decl runs high→low (left bound
         // first), matching the whole-array traversal `stream_elem_order`.
         if lo > hi {
@@ -400,12 +406,11 @@ impl Simulator {
             })?;
         match sel {
             Sel::All => {
-                if !self.has_dynamic_array(&name)
-                    && !self.has_queue_var(&name)
-                    && !self.has_assoc_entry(&name)
-                    && !self.module.arrays_2d.contains_key(&name)
-                    && !self.module.arrays_nd.contains_key(&name)
-                    && let Some((alo, ahi, ew)) = self.array_bounds_opt(&name)
+                if !self.module.dynamic_arrays.contains(&name)
+                    && !self.module.queue_vars.contains(&name)
+                    && !self.module.associative_arrays.contains_key(&name)
+                    && !self.has_array_2d_or_nd(&name)
+                    && let Some(&(alo, ahi, ew)) = self.module.arrays.get(&name)
                 {
                     let ew = ew.max(1);
                     let (lo, hi) = (alo.min(ahi), alo.max(ahi));
@@ -414,11 +419,9 @@ impl Simulator {
                         return None;
                     }
                     let descending = self
-                        .module
-                        .unpacked_decl_dims
-                        .get(&name)
+                        .unpacked_decl_dims_opt(&name)
                         .is_some_and(|d| d.len() == 1 && d[0].0 > d[0].1)
-                        || self.module.descending_arrays.contains(&name);
+                        || self.is_descending_array(&name);
                     if !self.module.parameters.contains_key(&name)
                         && !self.module.interconnect_nets.contains(&name)
                         && !name.contains('.')
@@ -476,9 +479,8 @@ impl Simulator {
                     }
                     return Some(Value::concat_refs(vals.iter()));
                 }
-                if self.has_dynamic_array(&name)
-                    && !self.module.arrays_2d.contains_key(&name)
-                    && !self.module.arrays_nd.contains_key(&name)
+                if self.module.dynamic_arrays.contains(&name)
+                    && !self.has_array_2d_or_nd(&name)
                 {
                     let len = self.get_queue_size(&name) as usize;
                     let mut buf = String::with_capacity(name.len() + 16);
@@ -538,9 +540,9 @@ impl Simulator {
         let descending = if dynamic {
             false
         } else if let Some((alo, ahi, _)) = self.array_bounds_opt(name) {
-            let (l0, r0) = match self.module.unpacked_decl_dims.get(name) {
+            let (l0, r0) = match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 1 => d[0],
-                _ if self.module.descending_arrays.contains(name) => (ahi, alo),
+                _ if self.is_descending_array(name) => (ahi, alo),
                 _ => (alo, ahi),
             };
             l0 > r0
@@ -644,8 +646,7 @@ impl Simulator {
         let nm = self.resolve_hier_name(h);
         self.has_array_entry(&*nm)
             || self.has_dynamic_array(&*nm)
-            || self.module.arrays_2d.contains_key(&*nm)
-            || self.module.arrays_nd.contains_key(&*nm)
+            || self.has_array_2d_or_nd(&*nm)
     }
 
     /// Storage name of an ASSOCIATIVE-array operand (`a`, `this.a`,
@@ -838,8 +839,7 @@ impl Simulator {
         if let Some(s) = self.instance_assoc_member(&nm) {
             nm = s;
         }
-        if self.module.arrays_2d.contains_key(&nm)
-            || self.module.arrays_nd.contains_key(&nm)
+        if self.has_fixed_array_dims(&nm)
             || self.is_associative_array(&nm)
             || self
                 .module
@@ -880,11 +880,14 @@ impl Simulator {
     }
 
     pub(super) fn foreach_dims(&self, name: &str) -> Option<Vec<(i64, i64)>> {
-        if let Some((shape, _)) = self.module.arrays_nd.get(name) {
-            return Some(shape.clone());
+        if let Some((shape, _)) = self.array_nd_opt(name) {
+            return Some(shape.to_vec());
         }
-        if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(name) {
+        if let Some((d1, d2, _)) = self.array_2d_opt(name) {
             return Some(vec![d1, d2]);
+        }
+        if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            return Some(shape.to_vec());
         }
         self.array_bounds_opt(name)
             .map(|(lo, hi, _)| vec![(lo, hi)])
@@ -892,17 +895,20 @@ impl Simulator {
 
     #[inline]
     pub(super) fn has_fixed_array_dims(&self, name: &str) -> bool {
-        self.module.arrays_nd.contains_key(name)
-            || self.module.arrays_2d.contains_key(name)
+        self.has_array_nd(name)
+            || self.has_array_2d(name)
+            || self.extra_fixed_dims_for(name).is_some()
             || self.has_array_entry(name)
     }
 
     #[inline]
     pub(super) fn fixed_unpacked_dim_count(&self, name: &str) -> usize {
-        if let Some((shape, _)) = self.module.arrays_nd.get(name) {
+        if let Some((shape, _)) = self.array_nd_opt(name) {
             shape.len()
-        } else if self.module.arrays_2d.contains_key(name) {
+        } else if self.has_array_2d(name) {
             2
+        } else if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            shape.len()
         } else if self.has_array_entry(name) {
             1
         } else {
@@ -912,14 +918,16 @@ impl Simulator {
 
     #[inline]
     pub(super) fn fixed_unpacked_dim_at(&self, name: &str, idx: usize) -> Option<(i64, i64)> {
-        if let Some((shape, _)) = self.module.arrays_nd.get(name) {
+        if let Some((shape, _)) = self.array_nd_opt(name) {
             shape.get(idx).copied()
-        } else if let Some(&(d1, d2, _)) = self.module.arrays_2d.get(name) {
+        } else if let Some((d1, d2, _)) = self.array_2d_opt(name) {
             match idx {
                 0 => Some(d1),
                 1 => Some(d2),
                 _ => None,
             }
+        } else if let Some((shape, _)) = self.extra_fixed_dims_for(name) {
+            shape.get(idx).copied()
         } else if idx == 0 {
             self.array_bounds_opt(name).map(|(lo, hi, _)| (lo, hi))
         } else {
@@ -933,6 +941,7 @@ impl Simulator {
             .coll_shapes
             .get(name)
             .or_else(|| self.local_coll_shapes.get(name))
+            .or_else(|| self.root_coll_shape(name))
     }
 
     #[inline]
@@ -990,8 +999,7 @@ impl Simulator {
         let resolved = self.resolve_hier_name(hier);
         if self.signal_name_to_id.contains_key(resolved.as_ref())
             || self.has_array_entry(&*resolved)
-            || self.module.arrays_2d.contains_key(&*resolved)
-            || self.module.arrays_nd.contains_key(&*resolved)
+            || self.has_array_2d_or_nd(&*resolved)
             || self.has_dynamic_array(&*resolved)
             || self.has_assoc_entry(&*resolved)
             || self.lookup_signal_width(&resolved).is_some()
@@ -1034,21 +1042,10 @@ impl Simulator {
     /// Run `body` once per index tuple, last dimension varying fastest.
     /// IEEE 1800-2017 §12.7.3: a dimension whose loop variable is OMITTED
     /// (`foreach (m[, j])`) is not traversed at all — only the named ones are.
-    pub(super) fn exec_foreach_nested(
-        &mut self,
-        all_dims: &[(i64, i64)],
-        vars: &[Option<crate::ast::Identifier>],
-        body: &Statement,
-        scope: Option<&str>,
-        iterations: &mut u64,
-    ) {
-        self.exec_foreach_nested_dir(all_dims, vars, body, scope, None, iterations)
-    }
-
-    /// §12.7.3: the loop variable ranges LEFT bound → RIGHT bound. `desc`
-    /// (aligned to `all_dims`, dims still normalized (lo,hi)) marks
-    /// dimensions whose declared left bound is the HIGH one — those iterate
-    /// hi→lo (packed `[3:0]` visits 3,2,1,0).
+    /// The loop variable ranges LEFT bound → RIGHT bound; `desc` (aligned to
+    /// `all_dims`, dims still normalized (lo,hi)) marks dimensions whose
+    /// declared left bound is the HIGH one — those iterate hi→lo (packed
+    /// `[3:0]` visits 3,2,1,0).
     pub(super) fn exec_foreach_nested_dir(
         &mut self,
         all_dims: &[(i64, i64)],
@@ -1352,7 +1349,15 @@ impl Simulator {
             {
                 match self.handle_assoc_storage_name(cur) {
                     Some(n) => n,
-                    None => return self.inner_assoc_compound_key(base, &rev, 2),
+                    None => {
+                        if depth == 2
+                            && !self.struct_colls_possible()
+                            && self.module.associative_arrays.is_empty()
+                        {
+                            return None;
+                        }
+                        return self.inner_assoc_compound_key(base, &rev, 2);
+                    }
                 }
             }
             // §7.4.5 / §7.8: the root is NOT associative but an element of it
@@ -1360,14 +1365,19 @@ impl Simulator {
             // class property of that shape), or it is an associative struct
             // member (`a[0].m`): the compound key starts at the prefix naming
             // that associative array, `v[0]`.
-            None => return self.inner_assoc_compound_key(base, &rev, 2),
+            None => {
+                if depth == 2 {
+                    return None;
+                }
+                return self.inner_assoc_compound_key(base, &rev, 2);
+            }
         };
         // Distinguish a true multidim assoc from an assoc-of-queue/
         // dynamic-array (`m[k1][i]`): if the first-level element `m[K1]` is a
         // registered queue/dynamic collection, defer to the collection paths.
         let k0 = self.eval_expr(rev[depth - 1]);
         let k0s = self.assoc_key_str(&base_name, &k0);
-        let first_elem = format!("{}[{}]", base_name, k0s);
+        let first_elem = Self::name_with_key(&base_name, &k0s);
         if self.has_dynamic_array(&first_elem)
             || self.has_array_entry(&first_elem)
         {
@@ -1379,11 +1389,13 @@ impl Simulator {
         // root). Below a queue row (`q["x"][5][0]` of
         // `int q[string][int][$]`) the last key is the element index, and
         // the compound key is that row's element name.
-        let mut key = base_name.clone();
-        for idx in rev.iter().rev() {
+        let mut key = first_elem;
+        for idx in rev[..depth - 1].iter().rev() {
             let kv = self.eval_expr(idx);
             let ks = self.nested_level_key(&key, &base_name, &kv);
-            key = format!("{}[{}]", key, ks);
+            key.push('[');
+            key.push_str(&ks);
+            key.push(']');
         }
         Some((base_name, key))
     }
@@ -1440,8 +1452,11 @@ impl Simulator {
                 } else {
                     self.dynamic_assoc_dims.get(&key).cloned()
                 };
-                let ks =
-                    self.assoc_key_str(if declared_tail.is_some() { &key } else { &name }, &kv);
+                let ks = if declared_tail.is_some() {
+                    self.assoc_key_str(&key, &kv)
+                } else {
+                    self.nested_level_key(&key, &name, &kv)
+                };
                 let prior = declared_tail.as_ref().map(|_| key.clone());
                 key.push('[');
                 key.push_str(&ks);
@@ -2106,18 +2121,18 @@ impl Simulator {
             }
         }
         for (base, (lo, hi), w) in new_outer {
-            class_metadata!(self.module.arrays_2d, remove(&base));
-            class_metadata!(self.module.arrays, insert(base, (lo, hi, w)));
+            self.module.arrays_2d.remove(&base);
+            self.module.arrays.insert(base, (lo, hi, w));
         }
         for (name, w, is_q) in new_dyn {
             if self.has_dynamic_array(&name) {
                 continue;
             }
-            class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+            self.module.dynamic_arrays.insert(name.clone());
             if is_q {
-                class_metadata!(self.module.queue_vars, insert(name.clone()));
+                self.module.queue_vars.insert(name.clone());
             }
-            class_metadata!(self.module.arrays, insert(name.clone(), (0, 63, w)));
+            self.module.arrays.insert(name.clone(), (0, 63, w));
             self.set_queue_size(&name, 0);
         }
         // Every other statically named dynamic member: one inside a NESTED
@@ -2144,8 +2159,7 @@ impl Simulator {
                     .collect(),
                 Some(_) => continue,
                 None if self.is_associative_array(root) => continue,
-                None if self.module.arrays_2d.contains_key(root.as_str())
-                    || self.module.arrays_nd.contains_key(root.as_str()) =>
+                None if self.has_array_2d_or_nd(root.as_str()) =>
                 {
                     continue;
                 }

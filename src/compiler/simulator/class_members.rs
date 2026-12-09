@@ -47,9 +47,7 @@ impl Simulator {
                 .then(|| self.instance_assoc_member(&h.path[0].name.name))
                 .flatten()
         })?;
-        (key.contains("::")
-            && (self.module.arrays_2d.contains_key(&key) || self.module.arrays_nd.contains_key(&key)))
-        .then_some(key)
+        (key.contains("::") && self.has_array_2d_or_nd(&key)).then_some(key)
     }
 
     /// §8.9: the shared store key of a static class array of any number of
@@ -533,7 +531,7 @@ impl Simulator {
     /// be clobbered by a nested `int m` (§6.21/§23.8). Outside any frame
     /// (process scope) it is a plain removal, as before.
     pub(super) fn forget_string_flag(&mut self, name: &str) {
-        if class_metadata!(self.string_signals, remove(name)) {
+        if self.string_signals.remove(name) {
             if let Some(log) = self.string_signals_removed.last_mut() {
                 log.push(name.to_string());
             }
@@ -2603,12 +2601,9 @@ impl Simulator {
     /// declaration records its own (§8.25: they name its specialization).
     pub(super) fn note_formal_type_args(&mut self, name: &str, type_args: &[Expression]) {
         if !type_args.is_empty() {
-            class_metadata!(
-                self.var_type_args,
-                insert(name.to_string(), type_args.to_vec())
-            );
+            self.var_type_args.insert(name.to_string(), type_args.to_vec());
         } else if !self.var_type_args.is_empty() {
-            class_metadata!(self.var_type_args, remove(name));
+            self.var_type_args.remove(name);
         }
     }
 

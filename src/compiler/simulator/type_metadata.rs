@@ -69,10 +69,7 @@ impl Simulator {
                         .contains_key(cn.split('#').next().unwrap_or(cn)));
             if cn_is_class {
                 self.record_local_class_type(name, cn);
-                class_metadata!(
-                    self.var_class_types,
-                    insert(name.to_string(), cn.to_string())
-                );
+                self.var_class_types.insert(name.to_string(), cn.to_string());
                 // A typedef'd local (e.g. `table_q_t rq` where
                 // `table_q_t = shared#(Foo[$])`) resolves to
                 // `cn` but hides the type_args inside the
@@ -82,7 +79,7 @@ impl Simulator {
                 // (§8.25 — otherwise `T` stays unbound).
                 if let crate::ast::types::DataType::TypeReference { name: tref, .. } = data_type {
                     if let Some((_, Some(ta))) = self.resolve_typeref_class_with_type_args(tref) {
-                        class_metadata!(self.var_type_args, insert(name.to_string(), ta));
+                        self.var_type_args.insert(name.to_string(), ta);
                     }
                 }
             } else if self.resolve_type_param_binding(cn).is_some() {
@@ -104,10 +101,7 @@ impl Simulator {
                 // `new()` could not resolve CB, and the return
                 // value came back null to the caller.
                 self.record_local_class_type(name, cn);
-                class_metadata!(
-                    self.var_class_types,
-                    insert(name.to_string(), cn.to_string())
-                );
+                self.var_class_types.insert(name.to_string(), cn.to_string());
             }
         }
         // Record a parameterized local's declared `#(...)` type
@@ -126,20 +120,17 @@ impl Simulator {
                 None
             };
         if let Some(ta) = self.scoped_class_type_args(data_type) {
-            class_metadata!(self.var_type_args, insert(name.to_string(), ta));
+            self.var_type_args.insert(name.to_string(), ta);
         } else if let crate::ast::types::DataType::TypeReference { type_args, .. } = data_type {
             if !type_args.is_empty() {
-                class_metadata!(
-                    self.var_type_args,
-                    insert(name.to_string(), type_args.clone())
-                );
+                self.var_type_args.insert(name.to_string(), type_args.clone());
             } else if let Some(ta) = resolved_ta {
-                class_metadata!(self.var_type_args, insert(name.to_string(), ta));
+                self.var_type_args.insert(name.to_string(), ta);
             } else {
-                class_metadata!(self.var_type_args, remove(name));
+                self.var_type_args.remove(name);
             }
         } else {
-            class_metadata!(self.var_type_args, remove(name));
+            self.var_type_args.remove(name);
         }
         // §15.3/§15.4: record a mailbox/semaphore-typed local so
         // a later separate `name = new(bound)` allocates the right
@@ -148,13 +139,10 @@ impl Simulator {
         // var_class_types) when this decl isn't a container.
         match class_name.and_then(|t| self.builtin_container_kind(t)) {
             Some(k) => {
-                class_metadata!(
-                    self.var_container_types,
-                    insert(name.to_string(), k.to_string())
-                );
+                self.var_container_types.insert(name.to_string(), k.to_string());
             }
             None => {
-                class_metadata!(self.var_container_types, remove(name));
+                self.var_container_types.remove(name);
             }
         }
         // LRM §6.19.6: track typedef-typed locals so
@@ -190,7 +178,7 @@ impl Simulator {
                 || self.module.typedefs.contains_key(&tn)
                 || self.module.typedef_types.contains_key(&tn)
             {
-                class_metadata!(self.var_typedef_types, insert(name.to_string(), tn.clone()));
+                self.var_typedef_types.insert(name.to_string(), tn.clone());
                 // Record the frame-scoped typedef too so a
                 // method-local enum type is resolvable without
                 // the flat `var_class_types`/`var_typedef_types`
@@ -379,18 +367,18 @@ impl Simulator {
         macro_rules! restore {
             ($($field:ident).+, $value:expr) => {
                 if let Some(value) = $value {
-                    class_metadata!(self.$($field).+, insert(name.to_owned(), value.clone()));
+                    self.$($field).+.insert(name.to_owned(), value.clone());
                 } else {
-                    class_metadata!(self.$($field).+, remove(name));
+                    self.$($field).+.remove(name);
                 }
             };
         }
         macro_rules! flag {
             ($field:ident, $on:expr) => {
                 if $on {
-                    class_metadata!(self.$field, insert(name.to_owned()));
+                    self.$field.insert(name.to_owned());
                 } else {
-                    class_metadata!(self.$field, remove(name));
+                    self.$field.remove(name);
                 }
             };
         }
@@ -410,12 +398,12 @@ impl Simulator {
         // Clear the outgoing shape, then install the saved shape.
         macro_rules! replace_members {
             ($field:ident, $old:expr, $new:expr, $insert:ident) => {
-                class_metadata!(self.module.$field, remove(name));
+                self.module.$field.remove(name);
                 for (key, _) in $old {
-                    class_metadata!(self.module.$field, remove(key.as_str()));
+                    self.module.$field.remove(key.as_str());
                 }
                 for (key, value) in $new {
-                    class_metadata!(self.module.$field, $insert(key.clone(), value.clone()));
+                    self.module.$field.$insert(key.clone(), value.clone());
                 }
             };
         }
@@ -757,19 +745,19 @@ impl Simulator {
             }
         }
         if m.1 {
-            class_metadata!(self.signed_signals, insert(name.to_string()));
+            self.signed_signals.insert(name.to_string());
         } else {
-            class_metadata!(self.signed_signals, remove(name));
+            self.signed_signals.remove(name);
         }
         if m.2 {
-            class_metadata!(self.real_signals, insert(name.to_string()));
+            self.real_signals.insert(name.to_string());
         } else {
-            class_metadata!(self.real_signals, remove(name));
+            self.real_signals.remove(name);
         }
         if m.3 {
-            class_metadata!(self.string_signals, insert(name.to_string()));
+            self.string_signals.insert(name.to_string());
         } else {
-            class_metadata!(self.string_signals, remove(name));
+            self.string_signals.remove(name);
         }
     }
 
@@ -912,9 +900,9 @@ impl Simulator {
         let mut v = v.resize(w);
         v.is_signed = self.type_is_signed_concrete(data_type);
         if v.is_signed {
-            class_metadata!(self.signed_signals, insert(name.to_string()));
+            self.signed_signals.insert(name.to_string());
         } else {
-            class_metadata!(self.signed_signals, remove(name));
+            self.signed_signals.remove(name);
         }
         v
     }

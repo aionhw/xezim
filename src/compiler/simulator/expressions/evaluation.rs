@@ -3580,21 +3580,95 @@ impl Simulator {
                         }
                     }
                 }
+                let class_coll_row = if !self.no_class_objects()
+                    && matches!(expr.kind, ExprKind::Index { .. })
+                {
+                    self.class_array_of_coll_key(expr)
+                } else {
+                    None
+                };
+                if let Some(ref row) = class_coll_row {
+                    if self.has_dynamic_array(row) {
+                        if let Some((h, rel, ..)) = self.parse_class_extra_seq(row)
+                            && !self.extra_seq_rows_external(h, rel)
+                        {
+                            let has_dollar = Self::expr_contains_dollar(index);
+                            if has_dollar {
+                                let len = self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel));
+                                self.dollar_bound.push(len as i64 - 1);
+                            }
+                            let j = self.eval_expr(index).to_i64().unwrap_or(0);
+                            if has_dollar {
+                                self.dollar_bound.pop();
+                            }
+                            if j >= 0
+                                && let Some(ev) = self.heap[h]
+                                    .as_deref()
+                                    .and_then(|inst| inst.extra_seq_coll(rel))
+                                    .and_then(|q| q.get(j as usize))
+                            {
+                                return ev.clone();
+                            }
+                            return self
+                                .coll_missing_elem_value(row)
+                                .unwrap_or_else(|| Value::zero(32));
+                        }
+                        let has_dollar = Self::expr_contains_dollar(index);
+                        if has_dollar {
+                            self.dollar_bound.push(self.get_queue_size(row) as i64 - 1);
+                        }
+                        let j = self.eval_expr(index).to_i64().unwrap_or(0);
+                        if has_dollar {
+                            self.dollar_bound.pop();
+                        }
+                        if self
+                            .live_coll_size(row)
+                            .is_some_and(|n| j < 0 || j as u64 >= n)
+                        {
+                            return self
+                                .coll_missing_elem_value(row)
+                                .unwrap_or_else(|| Value::zero(32));
+                        }
+                        return self
+                            .get_signal_value_by_name(&Self::name_with_index(row, j))
+                            .unwrap_or_else(|| {
+                                self.coll_missing_elem_value(row)
+                                    .unwrap_or_else(|| Value::zero(32))
+                            });
+                    }
+                    if self.is_associative_array(row) {
+                        return self.assoc_read_expr(row, row, index, ctx_width);
+                    }
+                }
+                let indexed_flat = if class_coll_row.is_none()
+                    && matches!(expr.kind, ExprKind::Index { .. })
+                {
+                    self.flat_member_name(expr)
+                } else {
+                    None
+                };
                 // Element of an unpacked ARRAY OF QUEUES: `q[i][k]` selects
                 // element k of the queue `q[i]` (§7.4.5). Without this the base
                 // resolves to a scalar and `[k]` becomes a bit-select.
-                if let Some(qn) = self.indexed_queue_base(expr) {
+                if let Some(ref qn) = indexed_flat
+                    && self.has_dynamic_array(qn)
+                {
                     // `$` is the last valid index of THIS queue.
-                    self.dollar_bound.push(self.get_queue_size(&qn) as i64 - 1);
+                    let has_dollar = Self::expr_contains_dollar(index);
+                    if has_dollar {
+                        self.dollar_bound.push(self.get_queue_size(qn) as i64 - 1);
+                    }
                     let k = self.eval_expr(index).to_i64().unwrap_or(0);
-                    self.dollar_bound.pop();
+                    if has_dollar {
+                        self.dollar_bound.pop();
+                    }
                     // §7.10.1, §7.8.6: past the queue's size the element does
                     // not exist (a shrink leaves the old cells in the store)
                     // and reads the element type's default.
                     let default =
-                        |s: &Self| s.coll_missing_elem_value(&qn).unwrap_or(Value::new(32));
+                        |s: &Self| s.coll_missing_elem_value(qn).unwrap_or(Value::new(32));
                     if self
-                        .live_coll_size(&qn)
+                        .live_coll_size(qn)
                         .is_some_and(|n| k < 0 || k as u64 >= n)
                     {
                         return default(self);
@@ -3612,8 +3686,10 @@ impl Simulator {
                 }
                 // Element of an unpacked array of ASSOCIATIVE arrays:
                 // `a[i][key]` looks the key up in the assoc array `a[i]`.
-                if let Some(an) = self.indexed_assoc_base(expr) {
-                    return self.assoc_read_expr(&an, &an, index, ctx_width);
+                if let Some(ref an) = indexed_flat
+                    && self.has_assoc_entry(an)
+                {
+                    return self.assoc_read_expr(an, an, index, ctx_width);
                 }
                 // Multidimensional associative-array read `m[k1][k2]...[kn]`:
                 // look up the flat compound key `m[K1][K2]...[Kn]`. Mirrors
@@ -3640,17 +3716,18 @@ impl Simulator {
                 // through a class member (`m[i][j]`, `obj.m[i][j]`): the base
                 // `m[i]` is itself a dynamic array, stored flat under the
                 // instance-scoped row name `<h>#m[i]`.
-                if let Some(row) = self.coll_elem_expr_key(expr) {
-                    if self.has_dynamic_array(&row) {
+                let first_coll_row = class_coll_row.or_else(|| self.coll_elem_expr_key(expr));
+                if let Some(row) = first_coll_row.as_deref() {
+                    if self.has_dynamic_array(row) {
                         let j = self.eval_expr(index).to_i64().unwrap_or(0);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
-                            .live_coll_size(&row)
+                            .live_coll_size(row)
                             .is_some_and(|n| j < 0 || j as u64 >= n)
                         {
                             return self
-                                .coll_missing_elem_value(&row)
+                                .coll_missing_elem_value(row)
                                 .unwrap_or_else(|| Value::zero(32));
                         }
                         return self
@@ -3659,9 +3736,14 @@ impl Simulator {
                     }
                     // Associative element of an array-of-collections class
                     // property (`aa[0][key]`).
-                    if self.is_associative_array(&row) {
-                        return self.assoc_read_expr(&row, &row, index, ctx_width);
+                    if self.is_associative_array(row) {
+                        return self.assoc_read_expr(row, row, index, ctx_width);
                     }
+                }
+                if let Some(v) =
+                    self.extra_fixed_oob_elem_read(expr, first_coll_row.as_deref(), ctx_width)
+                {
+                    return v;
                 }
                 // Ascending packed vector bit-select (`logic [0:7] pa; pa[i]`):
                 // label i is the MSB end, so it reads internal bit (W-1)-i
@@ -3700,21 +3782,59 @@ impl Simulator {
                     if self.is_associative_array(&an) {
                         return self.assoc_read_expr(&an, &an, index, ctx_width);
                     }
+                    if let Some((handle, slot, ..)) = self.parse_class_seq_slot(&an) {
+                        let has_dollar = Self::expr_contains_dollar(index);
+                        if has_dollar {
+                            let len = self.heap[handle].as_deref().map_or(0, |i| i.seq_len(slot));
+                            self.dollar_bound.push(len as i64 - 1);
+                        }
+                        let idx_val = self.eval_expr(index);
+                        if has_dollar {
+                            self.dollar_bound.pop();
+                        }
+                        if idx_val.has_xz() && !idx_val.is_real {
+                            if let Some(v) = self.coll_missing_elem_value(&an) {
+                                return v;
+                            }
+                            if self.is_string_collection(&an) {
+                                return Value::from_string("");
+                            }
+                            let ew = self.assoc_elem_width(&an).unwrap_or(ctx_width.max(1));
+                            return Value::new(ew.max(1));
+                        }
+                        if let Some(i) = idx_val.to_i64().filter(|&i| i >= 0)
+                            && let Some(ev) = self.heap[handle]
+                                .as_deref()
+                                .and_then(|inst| inst.seq_coll(slot))
+                                .and_then(|q| q.get(i as usize))
+                        {
+                            return ev.clone();
+                        }
+                        return self
+                            .assoc_missing_elem_value(&an)
+                            .unwrap_or_else(|| Value::zero(32));
+                    }
                     // For a queue member, `$` in the index means last-index;
                     // make its bound available (e.g. `instr_list[$]`).
                     let is_dyn = self.has_dynamic_array(&an);
-                    if is_dyn {
+                    let q_size = if is_dyn {
+                        Some(self.get_queue_size(&an))
+                    } else {
+                        None
+                    };
+                    let has_dollar = is_dyn && Self::expr_contains_dollar(index);
+                    if has_dollar {
                         self.dollar_bound
-                            .push((self.get_queue_size(&an) as i64) - 1);
+                            .push((q_size.unwrap_or(0) as i64) - 1);
                     }
                     let idx_val = self.eval_expr(index);
-                    if is_dyn {
+                    if has_dollar {
                         self.dollar_bound.pop();
                     }
                     // §11.5.1: an x/z index into a queue or dynamic array
                     // reads an all-x element (an associative array's key may
                     // legitimately carry x bits, so it is left alone).
-                    if !self.is_associative_array(&an) && idx_val.has_xz() && !idx_val.is_real {
+                    if idx_val.has_xz() && !idx_val.is_real {
                         if let Some(v) = self.coll_missing_elem_value(&an) {
                             return v;
                         }
@@ -3724,8 +3844,6 @@ impl Simulator {
                         let ew = self.assoc_elem_width(&an).unwrap_or(ctx_width.max(1));
                         return Value::new(ew.max(1));
                     }
-                    let idx_str = self.assoc_key_str(&an, &idx_val);
-                    let elem_name = Self::name_with_key(&an, &idx_str);
                     // §7.9 / §7.10.4: an element at or past a queue's or
                     // dynamic array's current SIZE does not exist. Shrinking
                     // (`delete()`, `delete(i)`, `pop_front`/`pop_back`) only
@@ -3733,28 +3851,36 @@ impl Simulator {
                     // store, so the lookups below returned the retired
                     // element instead of falling through to the element
                     // type's default (x / 0 / null / "" as its type dictates).
-                    let in_range = !is_dyn
-                        || self.is_associative_array(&an)
-                        || idx_val
+                    let in_range_idx = if let Some(sz) = q_size {
+                        idx_val
                             .to_i64()
-                            .is_some_and(|i| i >= 0 && (i as u64) < self.get_queue_size(&an));
+                            .filter(|&i| i >= 0 && (i as u64) < sz)
+                    } else {
+                        None
+                    };
+                    let in_range = !is_dyn || in_range_idx.is_some();
                     if in_range {
+                        let elem_name = if let Some(i) = in_range_idx {
+                            Self::name_with_index(&an, i)
+                        } else {
+                            let idx_str = self.assoc_key_str(&an, &idx_val);
+                            Self::name_with_key(&an, &idx_str)
+                        };
                         if let Some(ev) = self.sig_get(&elem_name) {
                             return ev.clone();
                         }
+                        // A struct member queue of a FIXED array element
+                        // (`fa[1].q[0]`) can have its cells in the signal table.
+                        if is_dyn
+                            && let Some(ev) = self.table_elem_value(&elem_name)
+                        {
+                            return ev;
+                        }
                     }
-                    // A struct member queue of a FIXED array element
-                    // (`fa[1].q[0]`) can have its cells in the signal table.
-                    if in_range
-                        && is_dyn
-                        && let Some(ev) = self.table_elem_value(&elem_name)
-                    {
-                        return ev;
-                    }
-                    // §7.9.11: a `default:` the array was assigned.
-                    if !self.class_assoc_defaults.is_empty()
-                        && let Some(v) = self.class_assoc_defaults.get(&an)
-                    {
+                    // §7.9.11: a `default:` the array was assigned (rides
+                    // the AssociTable's evaluated_default, never a global
+                    // `class_assoc_defaults` key).
+                    if let Some(v) = self.assoc_default_val(&an) {
                         return v.clone();
                     }
                     // §7.8.6: a missing key reads the element type's default
@@ -3777,7 +3903,7 @@ impl Simulator {
                         cur = inner_e.as_ref();
                     }
                     if let ExprKind::Ident(hier) = &cur.kind {
-                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
+                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
                         let oob_default_val = |sim: &Self, arr_name: &str, w: u32| -> Value {
                             if let Some(v) = sim.coll_missing_elem_value(arr_name) {
                                 return v;
@@ -3795,7 +3921,7 @@ impl Simulator {
                                 Value::new(w.max(1))
                             }
                         };
-                        if let Some((shape, w)) = self.module.arrays_nd.get(&*base_name).cloned() {
+                        if let Some((shape, w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                             if rev_idxs.len() == shape.len() {
                                 let mut name = base_name.to_string();
                                 let mut valid = true;
@@ -3863,11 +3989,11 @@ impl Simulator {
                                     }
                                 }
                                 if oob {
-                                    let w = self.widths.get(root.as_ref()).copied().unwrap_or(32);
+                                    let w = self.width_get(root.as_ref()).unwrap_or(32);
                                     return oob_default_val(self, root.as_ref(), w);
                                 }
                                 let rem = rev_idxs.len() - split;
-                                if rem == 2 && let Some(&(rows, cols, w)) = self.module.arrays_2d.get(pref.as_str()) {
+                                if rem == 2 && let Some((rows, cols, w)) = self.array_2d_opt(pref.as_str()) {
                                     let dyn_outer = self.has_dynamic_array(pref.as_str());
                                     if dyn_outer {
                                         self.dollar_bound.push(self.get_queue_size(&pref) as i64 - 1);
@@ -3901,7 +4027,7 @@ impl Simulator {
                                     }
                                     return oob_default_val(self, &pref, w);
                                 }
-                                if let Some((shape, w)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                                if let Some((shape, w)) = self.array_nd_opt(pref.as_str()).map(|(sh, w)| (sh.to_vec(), w))
                                     && rem == shape.len()
                                 {
                                     let mut elem_name = pref.clone();
@@ -3943,8 +4069,8 @@ impl Simulator {
                 } = &expr.kind
                 {
                     if let ExprKind::Ident(hier) = &inner_expr.kind {
-                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.module.arrays_2d.contains_key(n));
-                        if let Some(&(rows, cols, w)) = self.module.arrays_2d.get(&*name) {
+                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
+                        if let Some((rows, cols, w)) = self.array_2d_opt(&*name) {
                             // §7.10.1: in the row select of a queue of
                             // fixed-size rows (`q[$][1]`), `$` is the queue's
                             // last index.

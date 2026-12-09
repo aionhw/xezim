@@ -402,6 +402,261 @@ pub(super) enum ObjectCollection {
         lo: i64,
         elems: Box<[Value]>,
     },
+    SparseFixed(Box<HashMap<u64, Value>>),
+}
+
+/// Metadata for one collection nested at a struct/aggregate path (or an
+/// unslotted top-level collection) inside a class instance, keyed on the
+/// per-instance relative path (e.g. `st.a`, `st.in.q`, `aa[k].q`). The
+/// instance-relative (not `{h}#...`) scoping lets the whole subtree die with
+/// the object instead of polluting the global metadata tables.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ExtraCollection {
+    pub(super) data: ObjectCollection,
+    /// The collection kind of the struct/aggregate member, `None` until
+    /// registered (mirrors `register_coll_name`).
+    pub(super) kind: Option<StructCollKind>,
+    /// Element width in bits (mirrors `module.assoc_elem_widths` / `module.arrays`).
+    pub(super) elem_width: u32,
+    /// Associative member keyed by string (`[]` vs `[string]` assoc index).
+    pub(super) string_key: bool,
+    /// Associative member keyed by a class type (so GC traces the keys).
+    pub(super) key_is_class: bool,
+    /// Queue bound (`[$:k]`), evaluated capacity, for a queue struct member
+    /// (mirrors `module.queue_max_sizes`).
+    pub(super) max_size: Option<u32>,
+    /// Whether the Sequence values are signed (mirrors `signed_class_colls`).
+    pub(super) is_signed: bool,
+    /// True when the 1-D sequence owns only its length, not its element cells:
+    /// multi-dim / unpacked-struct-element collections (`d[][string]`, `S q[$]`)
+    /// keep `{h}#d[0]` / `{h}#q[0].f` element rows global so dynamic row
+    /// resize/delete can find them.
+    pub(super) rows_external: bool,
+    /// True on a `rows_external` DYNAMIC parent whose element rows are each an
+    /// associative array (`int d[][key]`): the rows `d[i]` are stored as
+    /// per-object Assoc collections in the same `extra` map keyed `d[i]`, so no
+    /// `{h}#d[i]` key reaches the global metadata tables. GC drops the whole
+    /// `extra` map with the object.
+    pub(super) rows_assoc: bool,
+    /// Assoc key width `(bits, is_signed)` cached on the parent (and copied to
+    /// each row) so `assoc_index_width_for` never needs `module.assoc_index_widths`.
+    pub(super) assoc_index_width: Option<(u32, bool)>,
+    /// Declared element type of the collection (mirrors `module.var_decl_types`),
+    /// stored per-object for struct-member collections so dynamic-of-assoc
+    /// resize (`dynamic_assoc_decl` re-derivation of row width/key) resolves
+    /// without landing an owned `{h}#...` key in the global `var_decl_types`.
+    pub(super) elem_dt: Option<crate::ast::types::DataType>,
+    /// Inclusive `(lo, hi)` bounds for each fixed outer dimension of a
+    /// `StructCollKind::Fixed` parent (`int dd[4][string]` -> `[(0, 3)]`,
+    /// `int f4[2][2][string][int]` -> `[(0, 1), (0, 1)]`).
+    #[serde(default)]
+    pub(super) fixed_dims: Vec<(i64, i64)>,
+    /// Per-level associative key metadata `(string_key, assoc_index_width, key_is_class)`
+    /// for nested levels (`tail[1..]`) below a `rows_external && rows_assoc`
+    /// dynamic-of-assoc parent (level 0 rides `string_key`, `assoc_index_width`,
+    /// and `key_is_class` directly on the parent).
+    #[serde(default)]
+    pub(super) assoc_tail_meta: Vec<(bool, Option<(u32, bool)>, bool)>,
+    /// Full per-level tail descriptor below `fixed_dims` (ordered `tail[0..]`).
+    #[serde(default)]
+    pub(super) tail_levels: Vec<ExtraTailLevel>,
+    /// Declared unpacked ranges (`lo, hi` in declaration order, preserving
+    /// descending dimensions like `[3:1]`) for `StructCollKind::FixedScalar`.
+    #[serde(default)]
+    pub(super) fixed_decl_dims: Vec<(i64, i64)>,
+    /// Default element value (§6.8/§7.4) for unwritten cells of
+    /// `StructCollKind::FixedScalar`.
+    #[serde(default)]
+    pub(super) fixed_fill: Option<Value>,
+}
+
+impl ExtraCollection {
+    #[inline]
+    pub(super) fn fixed_scalar_total_len(&self) -> u64 {
+        let mut total: u128 = 1;
+        for &(lo, hi) in &self.fixed_dims {
+            let extent = (hi - lo + 1).max(0) as u128;
+            total = total.saturating_mul(extent);
+        }
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    #[inline]
+    pub(super) fn fixed_scalar_default(&self) -> Value {
+        self.fixed_fill
+            .clone()
+            .unwrap_or_else(|| Value::zero(self.elem_width))
+    }
+
+    #[inline]
+    pub(super) fn fixed_scalar_flat_idx(&self, indices: &[i64]) -> Option<u64> {
+        if indices.len() != self.fixed_dims.len() || self.fixed_dims.is_empty() {
+            return None;
+        }
+        let mut flat: u128 = 0;
+        for (&idx, &(lo, hi)) in indices.iter().zip(&self.fixed_dims) {
+            if idx < lo || idx > hi {
+                return None;
+            }
+            let extent = (hi - lo + 1) as u128;
+            flat = flat.checked_mul(extent)?.checked_add((idx - lo) as u128)?;
+        }
+        u64::try_from(flat).ok()
+    }
+
+    /// Decode a flat row-major cell index back into normalized `(i0, i1, ...)` indices.
+    pub(super) fn fixed_scalar_coords(&self, mut flat: u64) -> Vec<i64> {
+        let mut coords = vec![0i64; self.fixed_dims.len()];
+        for (pos, &(lo, hi)) in self.fixed_dims.iter().enumerate().rev() {
+            let extent = ((hi - lo + 1).max(1)) as u64;
+            let off = (flat % extent) as i64;
+            flat /= extent;
+            coords[pos] = lo + off;
+        }
+        coords
+    }
+
+    pub(super) fn fixed_scalar_get(&self, indices: &[i64]) -> Option<&Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        match &self.data {
+            ObjectCollection::Empty => self.fixed_fill.as_ref(),
+            ObjectCollection::Fixed { elems, .. } => {
+                elems.get(flat as usize).or(self.fixed_fill.as_ref())
+            }
+            ObjectCollection::SparseFixed(map) => map.get(&flat).or(self.fixed_fill.as_ref()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fixed_scalar_contains(&self, indices: &[i64]) -> bool {
+        let Some(flat) = self.fixed_scalar_flat_idx(indices) else {
+            return false;
+        };
+        let total = self.fixed_scalar_total_len();
+        if total <= 65536 {
+            true
+        } else {
+            matches!(&self.data, ObjectCollection::SparseFixed(map) if map.contains_key(&flat))
+        }
+    }
+
+    pub(super) fn fixed_scalar_get_mut(&mut self, indices: &[i64]) -> Option<&mut Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        self.ensure_fixed_scalar_storage();
+        let fill = self.fixed_scalar_default();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => elems.get_mut(flat as usize),
+            ObjectCollection::SparseFixed(map) => Some(map.entry(flat).or_insert(fill)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fixed_scalar_set(&mut self, indices: &[i64], val: Value) -> bool {
+        let Some(flat) = self.fixed_scalar_flat_idx(indices) else {
+            return false;
+        };
+        self.ensure_fixed_scalar_storage();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => {
+                if let Some(slot) = elems.get_mut(flat as usize) {
+                    *slot = val;
+                    true
+                } else {
+                    false
+                }
+            }
+            ObjectCollection::SparseFixed(map) => {
+                map.insert(flat, val);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn fixed_scalar_remove(&mut self, indices: &[i64]) -> Option<Value> {
+        let flat = self.fixed_scalar_flat_idx(indices)?;
+        let fill = self.fixed_scalar_default();
+        match &mut self.data {
+            ObjectCollection::Fixed { elems, .. } => {
+                elems.get_mut(flat as usize).map(|slot| std::mem::replace(slot, fill))
+            }
+            ObjectCollection::SparseFixed(map) => map.remove(&flat),
+            _ => None,
+        }
+    }
+
+    fn ensure_fixed_scalar_storage(&mut self) {
+        if matches!(
+            self.data,
+            ObjectCollection::Fixed { .. } | ObjectCollection::SparseFixed(_)
+        ) {
+            return;
+        }
+        let total = self.fixed_scalar_total_len();
+        if total > 0 && total <= 65536 {
+            let fill = self.fixed_scalar_default();
+            self.data = ObjectCollection::Fixed {
+                lo: 0,
+                elems: vec![fill; total as usize].into_boxed_slice(),
+            };
+        } else {
+            self.data = ObjectCollection::SparseFixed(Box::default());
+        }
+    }
+}
+
+/// Per-level collection descriptor for levels below a `StructCollKind::Fixed`
+/// parent (`int dd[4][string]`, `int two[2][int][string]`, `int signedarr[2][$]`,
+/// `int f4[2][2][string][int]`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum ExtraTailLevel {
+    Queue {
+        max_size: Option<u32>,
+    },
+    Dynamic,
+    Assoc {
+        string_key: bool,
+        assoc_index_width: Option<(u32, bool)>,
+        key_is_class: bool,
+    },
+    Fixed {
+        lo: i64,
+        hi: i64,
+    },
+}
+
+impl ExtraCollection {
+    /// Associative key metadata `(string_key, assoc_index_width, key_is_class)`
+    /// at associative nesting level `level` under a `rows_external && rows_assoc`
+    /// parent (`0` for the first associative row, `1..` for nested levels).
+    #[inline]
+    pub(super) fn assoc_level_meta(&self, level: usize) -> (bool, Option<(u32, bool)>, bool) {
+        if level == 0 {
+            (self.string_key, self.assoc_index_width, self.key_is_class)
+        } else {
+            self.assoc_tail_meta[level - 1]
+        }
+    }
+
+    /// Current element count when this collection holds a `Seq` (including a
+    /// `rows_external` dynamic/queue parent's length counter), `0` otherwise.
+    #[inline]
+    pub(super) fn seq_len_raw(&self) -> u64 {
+        match &self.data {
+            ObjectCollection::Seq(q) => q.len() as u64,
+            _ => 0,
+        }
+    }
+}
+
+/// Per-instance collection storage: the dense `u16`-slotted top-level members
+/// plus any struct/aggregate-nested collections. Splitting the fast slotted
+/// path from the sparse extra map keeps `new()` free and slotted access a
+/// single deref.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClassCollections {
+    pub(super) slots: Vec<ObjectCollection>,
+    pub(super) extra: HashMap<String, ExtraCollection>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -421,11 +676,12 @@ pub(super) struct ClassInstance {
     /// `properties`. Serialized directly in checkpoints; `layout` is reattached
     /// on restore.
     pub(super) fields: Box<[Value]>,
-    /// Lazily allocated per-object storage for slotted collection members
-    /// (`ClassLayout::coll_slots`). Thin 8-byte pointer keeps `ClassInstance`
-    /// within a single 64-byte cache line and costs zero heap allocations on
-    /// `new()` until a collection is written.
-    pub(super) collections: Option<Box<Vec<ObjectCollection>>>,
+    /// Lazily allocated per-object storage for collection members
+    /// (`ClassLayout::coll_slots` slotted members plus struct/aggregate-nested
+    /// collections). Thin 8-byte pointer keeps `ClassInstance` within a single
+    /// 64-byte cache line and costs zero heap allocations on `new()` until a
+    /// collection is written.
+    pub(super) collections: Option<Box<ClassCollections>>,
 }
 
 /// A memoized `method_defining_class` answer: the defining class, the
@@ -847,7 +1103,7 @@ pub(super) struct PropSnapshot {
     class: Option<Rc<ClassLayout>>,
     fields: Box<[Value]>,
     properties: Option<Box<PropMap>>,
-    collections: Option<Box<Vec<ObjectCollection>>>,
+    collections: Option<Box<ClassCollections>>,
 }
 
 impl ClassInstance {
@@ -883,12 +1139,12 @@ impl ClassInstance {
 
     #[inline]
     pub(super) fn coll_at(&self, slot: u16) -> Option<&ObjectCollection> {
-        self.collections.as_deref()?.get(slot as usize)
+        self.collections.as_deref()?.slots.get(slot as usize)
     }
 
     #[inline]
     pub(super) fn coll_at_mut(&mut self, slot: u16) -> Option<&mut ObjectCollection> {
-        self.collections.as_deref_mut()?.get_mut(slot as usize)
+        self.collections.as_deref_mut()?.slots.get_mut(slot as usize)
     }
 
     #[inline]
@@ -899,11 +1155,546 @@ impl ClassInstance {
             .map_or(slot as usize + 1, |l| l.coll_slots.len().max(slot as usize + 1));
         let colls = self
             .collections
-            .get_or_insert_with(|| Box::new(vec![ObjectCollection::Empty; n]));
-        if colls.len() < n {
-            colls.resize_with(n, Default::default);
+            .get_or_insert_with(|| Box::new(ClassCollections::default()));
+        if colls.slots.len() < n {
+            colls.slots.resize_with(n, Default::default);
         }
-        &mut colls[slot as usize]
+        &mut colls.slots[slot as usize]
+    }
+
+    #[inline(always)]
+    pub(super) fn has_extra_colls(&self) -> bool {
+        self.collections.as_deref().is_some_and(|c| !c.extra.is_empty())
+    }
+
+    #[inline]
+    pub(super) fn extra_coll(&self, rel: &str) -> Option<&ExtraCollection> {
+        self.collections.as_deref()?.extra.get(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_coll_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
+        self.collections.as_deref_mut()?.extra.get_mut(rel)
+    }
+
+    #[inline]
+    pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
+        if !self.collections.as_deref().is_some_and(|c| c.extra.contains_key(rel)) {
+            // Lazy materialization of an element row (at any depth) of a
+            // per-object fixed-of-collection (`dd[0]`, `two[0][5]`, `signedarr[0]`)
+            // or dynamic-of-assoc (`v[0]`, `v[0][5]`) parent: seed the row's
+            // collection kind and metadata from the parent's declared level so
+            // GC key tracing, queue bounds, and assoc index widths resolve
+            // without global class-metadata tables.
+            struct Seed {
+                kind: StructCollKind,
+                elem_width: u32,
+                string_key: bool,
+                key_is_class: bool,
+                assoc_index_width: Option<(u32, bool)>,
+                max_size: Option<u32>,
+                rows_external: bool,
+                rows_assoc: bool,
+                elem_dt: Option<crate::ast::types::DataType>,
+                is_signed: bool,
+            }
+            let seed = if let Some((_, level, p, tail)) = self.coll_tail_at(rel) {
+                let nested = level + 1 < p.tail_levels.len();
+                let next_assoc = matches!(
+                    p.tail_levels.get(level + 1),
+                    Some(ExtraTailLevel::Assoc { .. })
+                );
+                match tail {
+                    ExtraTailLevel::Assoc {
+                        string_key,
+                        assoc_index_width,
+                        key_is_class,
+                    } => Some(Seed {
+                        kind: StructCollKind::Assoc,
+                        elem_width: p.elem_width,
+                        string_key: *string_key,
+                        key_is_class: *key_is_class,
+                        assoc_index_width: *assoc_index_width,
+                        max_size: None,
+                        rows_external: nested,
+                        rows_assoc: next_assoc,
+                        elem_dt: p.elem_dt.clone(),
+                        is_signed: p.is_signed,
+                    }),
+                    ExtraTailLevel::Queue { max_size } => Some(Seed {
+                        kind: StructCollKind::Queue,
+                        elem_width: p.elem_width,
+                        string_key: false,
+                        key_is_class: false,
+                        assoc_index_width: None,
+                        max_size: *max_size,
+                        rows_external: nested,
+                        rows_assoc: next_assoc,
+                        elem_dt: p.elem_dt.clone(),
+                        is_signed: p.is_signed,
+                    }),
+                    ExtraTailLevel::Dynamic => Some(Seed {
+                        kind: StructCollKind::Dynamic,
+                        elem_width: p.elem_width,
+                        string_key: false,
+                        key_is_class: false,
+                        assoc_index_width: None,
+                        max_size: None,
+                        rows_external: nested,
+                        rows_assoc: next_assoc,
+                        elem_dt: p.elem_dt.clone(),
+                        is_signed: p.is_signed,
+                    }),
+                    ExtraTailLevel::Fixed { .. } => None,
+                }
+            } else {
+                self.dyn_assoc_ancestor_legacy(rel).map(|(_, level, p)| {
+                    let (string_key, assoc_index_width, key_is_class) = p.assoc_level_meta(level);
+                    Seed {
+                        kind: StructCollKind::Assoc,
+                        elem_width: p.elem_width,
+                        string_key,
+                        key_is_class,
+                        assoc_index_width,
+                        max_size: None,
+                        rows_external: false,
+                        rows_assoc: false,
+                        elem_dt: p.elem_dt.clone(),
+                        is_signed: p.is_signed,
+                    }
+                })
+            };
+            let row = self
+                .collections
+                .get_or_insert_with(|| Box::new(ClassCollections::default()))
+                .extra
+                .entry(rel.to_string())
+                .or_default();
+            if let Some(s) = seed {
+                if row.elem_width == 0 {
+                    row.elem_width = s.elem_width;
+                }
+                row.string_key = s.string_key;
+                row.key_is_class = s.key_is_class;
+                row.assoc_index_width = s.assoc_index_width;
+                row.max_size = s.max_size;
+                row.rows_external = s.rows_external;
+                row.rows_assoc = s.rows_assoc;
+                if row.elem_dt.is_none() {
+                    row.elem_dt = s.elem_dt;
+                }
+                if s.is_signed {
+                    row.is_signed = true;
+                }
+                row.kind = Some(s.kind);
+            } else {
+                row.kind = Some(StructCollKind::Assoc);
+            }
+            row
+        } else {
+            self.collections
+                .as_deref_mut()
+                .expect("just checked")
+                .extra
+                .get_mut(rel)
+                .expect("present")
+        }
+    }
+
+    /// Resolve a `StructCollKind::Fixed` parent `(parent_rel, tail_level,
+    /// parent_ec, tail_desc)` for an instance-relative row path (`dd[0]`,
+    /// `two[0][5]`, `signedarr[0]`, `f4[0][1]["a"]`) when all leading fixed
+    /// indices parse and lie within `parent_ec.fixed_dims`.
+    #[allow(dead_code)]
+    pub(super) fn fixed_tail_at<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection, &'a ExtraTailLevel)> {
+        self.coll_tail_at(rel)
+            .filter(|(_, _, p, _)| matches!(p.kind, Some(StructCollKind::Fixed)))
+    }
+
+    /// Resolve a `tail_levels`-bearing parent (`StructCollKind::Fixed` or a
+    /// `rows_external` `StructCollKind::Dynamic` / `Queue` Category B parent)
+    /// `(parent_rel, tail_level, parent_ec, tail_desc)` for an
+    /// instance-relative row path (`dd[0]`, `d[0]`, `ddd[0][1]`, `da2d[0][1]`,
+    /// `qqq[0]`, ...), validating every leading fixed/dynamic/queue selector
+    /// against its bounds/current length.
+    pub(super) fn coll_tail_at<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection, &'a ExtraTailLevel)> {
+        if !rel.ends_with(']') {
+            return None;
+        }
+        let extra = &self.collections.as_deref()?.extra;
+        if extra.is_empty() {
+            return None;
+        }
+        let mut cur = rel;
+        let mut depth = 0usize;
+        loop {
+            let stripped = cur.strip_suffix(']')?;
+            let open = stripped.rfind('[')?;
+            let parent = &stripped[..open];
+            depth += 1;
+            if let Some(p) = extra.get(parent) {
+                if matches!(p.kind, Some(StructCollKind::Fixed)) {
+                    let f = p.fixed_dims.len();
+                    if f == 0 || depth < f {
+                        return None;
+                    }
+                    if f == 1 && depth == 1 {
+                        let idx_val = stripped[open + 1..].parse::<i64>().ok()?;
+                        let (lo, hi) = p.fixed_dims[0];
+                        let (l, h) = (lo.min(hi), lo.max(hi));
+                        if !(l..=h).contains(&idx_val) {
+                            return None;
+                        }
+                        let tail = p.tail_levels.first()?;
+                        return Some((parent, 0, p, tail));
+                    }
+                    let mut rest = &rel[parent.len()..];
+                    for &(lo, hi) in &p.fixed_dims {
+                        rest = rest.strip_prefix('[')?;
+                        let close = rest.find(']')?;
+                        let idx_val = rest[..close].parse::<i64>().ok()?;
+                        let (l, h) = (lo.min(hi), lo.max(hi));
+                        if !(l..=h).contains(&idx_val) {
+                            return None;
+                        }
+                        rest = &rest[close + 1..];
+                    }
+                    let level = depth - f;
+                    let tail = p.tail_levels.get(level)?;
+                    return Some((parent, level, p, tail));
+                }
+                if p.rows_external
+                    && !p.tail_levels.is_empty()
+                    && matches!(p.kind, Some(StructCollKind::Dynamic | StructCollKind::Queue))
+                {
+                    let level = depth - 1;
+                    let tail = p.tail_levels.get(level)?;
+                    if depth == 1 {
+                        let idx0 = stripped[open + 1..].parse::<u64>().ok()?;
+                        if idx0 >= p.seq_len_raw() {
+                            return None;
+                        }
+                        return Some((parent, 0, p, tail));
+                    }
+                    let mut pos = parent.len();
+                    let rest = &rel[pos..];
+                    let seg0_open = rest.strip_prefix('[')?;
+                    let seg0_close = seg0_open.find(']')?;
+                    let idx0 = seg0_open[..seg0_close].parse::<u64>().ok()?;
+                    if idx0 >= p.seq_len_raw() {
+                        return None;
+                    }
+                    pos += 1 + seg0_close + 1;
+                    for k in 1..depth {
+                        let sub_rel = &rel[..pos];
+                        let sub_rest = &rel[pos..];
+                        let seg_open = sub_rest.strip_prefix('[')?;
+                        let seg_close = seg_open.find(']')?;
+                        let seg = &seg_open[..seg_close];
+                        match &p.tail_levels[k - 1] {
+                            ExtraTailLevel::Fixed { lo, hi } => {
+                                let idx_val = seg.parse::<i64>().ok()?;
+                                let (l, h) = ((*lo).min(*hi), (*lo).max(*hi));
+                                if !(l..=h).contains(&idx_val) {
+                                    return None;
+                                }
+                            }
+                            ExtraTailLevel::Dynamic | ExtraTailLevel::Queue { .. } => {
+                                let idx_k = seg.parse::<u64>().ok()?;
+                                let sub_len = extra
+                                    .get(sub_rel)
+                                    .map_or(0, ExtraCollection::seq_len_raw);
+                                if idx_k >= sub_len {
+                                    return None;
+                                }
+                            }
+                            ExtraTailLevel::Assoc { .. } => {
+                                if !extra.contains_key(sub_rel) {
+                                    return None;
+                                }
+                            }
+                        }
+                        pos += 1 + seg_close + 1;
+                    }
+                    return Some((parent, level, p, tail));
+                }
+            }
+            cur = parent;
+        }
+    }
+
+    pub(super) fn dyn_assoc_ancestor_legacy<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection)> {
+        if !rel.ends_with(']') {
+            return None;
+        }
+        let extra = &self.collections.as_deref()?.extra;
+        if extra.is_empty() {
+            return None;
+        }
+        let mut cur = rel;
+        let mut depth = 0usize;
+        loop {
+            let stripped = cur.strip_suffix(']')?;
+            let open = stripped.rfind('[')?;
+            let idx = &stripped[open + 1..];
+            let parent = &stripped[..open];
+            depth += 1;
+            let first_row = cur;
+            if let Some(p) = extra.get(parent)
+                && p.rows_external
+                && p.rows_assoc
+                && p.tail_levels.is_empty()
+                && !matches!(p.kind, Some(StructCollKind::Fixed))
+            {
+                let is_assoc_parent = matches!(p.kind, Some(StructCollKind::Assoc));
+                if !is_assoc_parent
+                    && (idx.is_empty() || !idx.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return None;
+                }
+                let level = if is_assoc_parent { depth } else { depth - 1 };
+                if level > p.assoc_tail_meta.len() {
+                    return None;
+                }
+                if depth >= 2 && !extra.contains_key(first_row) {
+                    return None;
+                }
+                return Some((parent, level, p));
+            }
+            cur = parent;
+        }
+    }
+
+    /// Instance-relative `rows_external && rows_assoc` parent `(parent_rel,
+    /// assoc_level, parent_ec)` for an arbitrarily nested row path (`v[0]` ->
+    /// level 0, `v[0][5]` -> level 1, `dd[0]` -> level 0, `f4[0][1]["a"]` ->
+    /// level 1, `qqq[0]` -> level 0, `da2d[0][1]` -> level 1). Returns `None`
+    /// if no ancestor is `rows_external` with an `Assoc` tail at that level,
+    /// if a fixed/dynamic selector is invalid/OOB, or if `assoc_level` exceeds
+    /// the declared associative tail.
+    pub(super) fn dyn_assoc_ancestor<'a>(
+        &'a self,
+        rel: &'a str,
+    ) -> Option<(&'a str, usize, &'a ExtraCollection)> {
+        if let Some((parent, level, p, tail)) = self.coll_tail_at(rel) {
+            return (p.rows_external && matches!(tail, ExtraTailLevel::Assoc { .. }))
+                .then_some((parent, level, p));
+        }
+        self.dyn_assoc_ancestor_legacy(rel)
+    }
+
+    /// Resolved associative metadata `(elem_width, string_key, key_is_class,
+    /// assoc_index_width)` for a materialized `extra` assoc collection OR an
+    /// unmaterialized row under a `rows_external` parent.
+    #[inline]
+    pub(super) fn extra_assoc_meta(
+        &self,
+        rel: &str,
+    ) -> Option<(u32, bool, bool, Option<(u32, bool)>)> {
+        let extra = &self.collections.as_deref()?.extra;
+        if extra.is_empty() {
+            return None;
+        }
+        if let Some(ec) = extra.get(rel) {
+            return (matches!(ec.kind, Some(StructCollKind::Assoc))
+                || matches!(ec.data, ObjectCollection::Assoc(_)))
+            .then_some((
+                ec.elem_width,
+                ec.string_key,
+                ec.key_is_class,
+                ec.assoc_index_width,
+            ));
+        }
+        if !rel.ends_with(']') {
+            return None;
+        }
+        if let Some((_, _, p, tail)) = self.coll_tail_at(rel) {
+            return match tail {
+                ExtraTailLevel::Assoc {
+                    string_key,
+                    assoc_index_width,
+                    key_is_class,
+                } => Some((p.elem_width, *string_key, *key_is_class, *assoc_index_width)),
+                _ => None,
+            };
+        }
+        let (_, level, p) = self.dyn_assoc_ancestor_legacy(rel)?;
+        if level == 0 && !matches!(p.kind, Some(StructCollKind::Fixed)) {
+            return None;
+        }
+        let (string_key, assoc_index_width, key_is_class) = p.assoc_level_meta(level);
+        Some((p.elem_width, string_key, key_is_class, assoc_index_width))
+    }
+
+    /// Resolved sequence metadata `(elem_width, max_size, is_signed, is_queue)`
+    /// for a materialized `extra` queue/dynamic collection OR an unmaterialized
+    /// queue/dynamic row under a `tail_levels`-bearing parent.
+    #[inline]
+    pub(super) fn extra_seq_meta(&self, rel: &str) -> Option<(u32, Option<u32>, bool, bool)> {
+        let extra = &self.collections.as_deref()?.extra;
+        if extra.is_empty() {
+            return None;
+        }
+        if let Some(ec) = extra.get(rel) {
+            return match ec.kind {
+                Some(StructCollKind::Queue) => {
+                    Some((ec.elem_width, ec.max_size, ec.is_signed, true))
+                }
+                Some(StructCollKind::Dynamic) => Some((ec.elem_width, None, ec.is_signed, false)),
+                _ => None,
+            };
+        }
+        if !rel.ends_with(']') {
+            return None;
+        }
+        let (_, _, p, tail) = self.coll_tail_at(rel)?;
+        match tail {
+            ExtraTailLevel::Queue { max_size } => {
+                Some((p.elem_width, *max_size, p.is_signed, true))
+            }
+            ExtraTailLevel::Dynamic => Some((p.elem_width, None, p.is_signed, false)),
+            _ => None,
+        }
+    }
+
+    /// Element width when `rel` is a leaf (non-`rows_external`) `Queue`/`Dynamic`
+    /// collection in `extra` or an unmaterialized leaf row under `tail_levels`.
+    #[inline]
+    pub(super) fn extra_seq_elem_meta(&self, rel: &str) -> Option<u32> {
+        let extra = &self.collections.as_deref()?.extra;
+        if extra.is_empty() {
+            return None;
+        }
+        if let Some(ec) = extra.get(rel) {
+            return (!ec.rows_external
+                && matches!(
+                    ec.kind,
+                    Some(StructCollKind::Queue | StructCollKind::Dynamic)
+                ))
+            .then_some(ec.elem_width);
+        }
+        if !rel.ends_with(']') {
+            return None;
+        }
+        let (_, level, p, tail) = self.coll_tail_at(rel)?;
+        (level + 1 == p.tail_levels.len()
+            && matches!(tail, ExtraTailLevel::Queue { .. } | ExtraTailLevel::Dynamic))
+        .then_some(p.elem_width)
+    }
+
+    /// True when `rel` is an intermediate fixed-size dimension row under a
+    /// `tail_levels`-bearing parent (e.g. `da2d[0]` of `int da2d[][2][string]`).
+    #[inline]
+    pub(super) fn extra_tail_is_fixed(&self, rel: &str) -> bool {
+        matches!(
+            self.coll_tail_at(rel),
+            Some((_, _, _, ExtraTailLevel::Fixed { .. }))
+        )
+    }
+
+    /// Fixed outer dimensions and element width when `rel` is a `StructCollKind::Fixed`
+    /// collection in `extra`.
+    #[inline]
+    pub(super) fn extra_fixed_dims(&self, rel: &str) -> Option<(&[(i64, i64)], u32)> {
+        let ec = self.extra_coll(rel)?;
+        matches!(ec.kind, Some(StructCollKind::Fixed))
+            .then_some((ec.fixed_dims.as_slice(), ec.elem_width))
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar(&self, rel: &str) -> Option<&ExtraCollection> {
+        let ec = self.extra_coll(rel)?;
+        matches!(ec.kind, Some(StructCollKind::FixedScalar)).then_some(ec)
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
+        let ec = self.extra_coll_mut(rel)?;
+        matches!(ec.kind, Some(StructCollKind::FixedScalar)).then_some(ec)
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_dims(&self, rel: &str) -> Option<(&[(i64, i64)], u32)> {
+        let ec = self.extra_fixed_scalar(rel)?;
+        Some((ec.fixed_dims.as_slice(), ec.elem_width))
+    }
+
+    #[inline]
+    pub(super) fn extra_fixed_scalar_decl_dims(&self, rel: &str) -> Option<&[(i64, i64)]> {
+        let ec = self.extra_fixed_scalar(rel)?;
+        if ec.fixed_decl_dims.is_empty() {
+            Some(ec.fixed_dims.as_slice())
+        } else {
+            Some(ec.fixed_decl_dims.as_slice())
+        }
+    }
+    
+    #[inline]
+    pub(super) fn extra_colls(&self) -> &HashMap<String, ExtraCollection> {
+        static EMPTY: std::sync::LazyLock<HashMap<String, ExtraCollection>> =
+            std::sync::LazyLock::new(HashMap::default);
+        self.collections
+            .as_ref()
+            .map_or(&*EMPTY, |c| &c.extra)
+    }
+
+    /// Drop the per-object `extra` entries satisfying `pred` (used to reset
+    /// discarded dynamic-of-assoc element rows on shrink).
+    /// Drop the per-object collections whose relative names match `pred`;
+    /// returns how many were dropped.
+    pub(super) fn extra_retain(&mut self, pred: impl Fn(&str) -> bool) -> usize {
+        let Some(c) = self.collections.as_deref_mut() else {
+            return 0;
+        };
+        let before = c.extra.len();
+        c.extra.retain(|k, _| !pred(k));
+        before - c.extra.len()
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll(&self, rel: &str) -> Option<&VecDeque<Value>> {
+        let ec = self.extra_coll(rel)?;
+        if let ObjectCollection::Seq(q) = &ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_mut(&mut self, rel: &str) -> Option<&mut VecDeque<Value>> {
+        let ec = self.extra_coll_mut(rel)?;
+        if let ObjectCollection::Seq(q) = &mut ec.data {
+            Some(q)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_coll_or_default(&mut self, rel: &str) -> &mut VecDeque<Value> {
+        let ec = self.extra_collection_mut_or_insert(rel);
+        if !matches!(ec.data, ObjectCollection::Seq(_)) {
+            ec.data = ObjectCollection::Seq(VecDeque::new());
+        }
+        match &mut ec.data {
+            ObjectCollection::Seq(q) => q,
+            _ => unreachable!(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn extra_seq_len(&self, rel: &str) -> usize {
+        self.extra_seq_coll(rel).map_or(0, VecDeque::len)
     }
 
     #[inline]
@@ -1510,11 +2301,13 @@ pub(super) enum PackedHop {
 /// carries an unsized `[]`, queue `[$]` or associative `[k]` dimension.
 /// (Distinct from the rand-collection [`CollKind`]: this one separates the
 /// queue and dynamic registrations.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum StructCollKind {
     Dynamic,
     Queue,
     Assoc,
+    Fixed,
+    FixedScalar,
 }
 
 /// IEEE 1800-2017 §18.4: a constraint target that is not a bare rand property

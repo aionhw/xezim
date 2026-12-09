@@ -1081,8 +1081,7 @@ impl Simulator {
     fn resolve_memory_name(&self, expr: &Expression, kind: MemKind) -> Option<(String, bool)> {
         let is_mem = |n: &str| -> Option<bool> {
             let one = kind != MemKind::MultiDim && self.has_array_entry(n);
-            let multi = kind != MemKind::OneDim
-                && (self.module.arrays_2d.contains_key(n) || self.module.arrays_nd.contains_key(n));
+            let multi = kind != MemKind::OneDim && self.has_array_2d_or_nd(n);
             if one {
                 Some(false)
             } else if multi {
@@ -1858,7 +1857,7 @@ impl Simulator {
     /// `ram [4][2][3:0]`; §21.4.3). `None` for anything else, which the
     /// one-dimensional path then takes or reports.
     fn nd_memory_target(&mut self, arg: &Expression) -> Option<NdMemory> {
-        if self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty() {
+        if !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         // The subarray selects, outermost first. `ram[1]` is an index
@@ -1908,9 +1907,9 @@ impl Simulator {
             return None;
         }
         let dims = self.multi_dim_memory_dims(&base)?;
-        let width = match self.module.arrays_2d.get(&base) {
-            Some(&(_, _, w)) => w,
-            None => self.module.arrays_nd.get(&base)?.1,
+        let width = match self.array_2d_opt(&base) {
+            Some((_, _, w)) => w,
+            None => self.array_nd_opt(&base)?.1,
         };
         if selects.len() >= dims.len() {
             return None;
@@ -1948,16 +1947,16 @@ impl Simulator {
         {
             return None;
         }
-        if let Some(&(r0, r1, _)) = self.module.arrays_2d.get(name) {
-            return Some(match self.module.unpacked_decl_dims.get(name) {
+        if let Some((r0, r1, _)) = self.array_2d_opt(name) {
+            return Some(match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 2 => d.to_vec(),
                 _ => vec![r0, r1],
             });
         }
-        let (shape, _) = self.module.arrays_nd.get(name)?;
-        Some(match self.module.unpacked_decl_dims.get(name) {
+        let (shape, _) = self.array_nd_opt(name)?;
+        Some(match self.unpacked_decl_dims_opt(name) {
             Some(d) if d.len() == shape.len() => d.to_vec(),
-            _ => shape.clone(),
+            _ => shape.to_vec(),
         })
     }
 

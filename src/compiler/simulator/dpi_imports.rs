@@ -1109,13 +1109,10 @@ impl Simulator {
     }
 
     pub(super) fn dpi_multi_dim_elem_width(&self, name: &str) -> u32 {
-        if let Some(&(_, _, w)) = self.module.arrays_2d.get(name) {
+        if let Some((_, _, w)) = self.array_2d_opt(name) {
             return w.max(1);
         }
-        self.module
-            .arrays_nd
-            .get(name)
-            .map_or(32, |(_, w)| (*w).max(1))
+        self.array_nd_opt(name).map_or(32, |(_, w)| w.max(1))
     }
 
     /// Element names of a multi-dimensional array, row-major, each

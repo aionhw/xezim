@@ -2013,7 +2013,7 @@ impl Simulator {
             // must land the target INSIDE its declared range, not just satisfy
             // the one item they are looking at (§18.5.12 — the constraint set is
             // solved as a whole).
-            self.replace_rand_ranges(prop_allowed_ranges.clone());
+            self.rand_ranges = prop_allowed_ranges.clone();
 
             // Second pass: identify equality "assignments"
             let mut assignments: HashMap<String, Expression> = HashMap::default();
@@ -4231,13 +4231,11 @@ impl Simulator {
             return None;
         }
         let scoped = format!("{}#{}", handle, prop);
-        if let Some(&(a, b, _)) = self.module.arrays_2d.get(scoped.as_str()) {
+        if let Some((a, b, _)) = self.array_2d_opt(scoped.as_str()) {
             return Some(vec![a, b]);
         }
-        self.module
-            .arrays_nd
-            .get(scoped.as_str())
-            .map(|(sh, _)| sh.clone())
+        self.array_nd_opt(scoped.as_str())
+            .map(|(sh, _)| sh.to_vec())
     }
 
     pub(super) fn respec_member_elem_widths(
@@ -4245,7 +4243,67 @@ impl Simulator {
         handle: usize,
         chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
     ) {
-        for cdef in chain {
+        for (ci, cdef) in chain.iter().enumerate() {
+            for prop in cdef.array_of_coll_properties.keys() {
+                let Some(inst) = self.heap.get(handle).and_then(|o| o.as_deref()) else {
+                    continue;
+                };
+                if !inst.extra_coll(prop).is_some_and(|ec| {
+                    matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                }) {
+                    continue;
+                }
+                let updated_tail = self
+                    .class_prop_fixed_of_coll_parent(cdef, prop, inst, chain, ci)
+                    .map(|(_, t)| t);
+                let new_w = self
+                    .spec_member_elem_width(cdef, handle, prop)
+                    .filter(|&w| w > 0);
+                if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                    && let Some(ec) = inst.extra_coll_mut(prop)
+                {
+                    if let Some(w) = new_w {
+                        ec.elem_width = w;
+                    }
+                    if let Some(tail_levels) = updated_tail {
+                        Self::apply_extra_tail_levels(ec, tail_levels);
+                    }
+                }
+            }
+            for prop in cdef.queue_properties.keys() {
+                let Some(inst) = self.heap.get(handle).and_then(|o| o.as_deref()) else {
+                    continue;
+                };
+                if !inst.extra_coll(prop).is_some_and(|ec| {
+                    ec.rows_external
+                        && !ec.tail_levels.is_empty()
+                        && matches!(
+                            ec.kind,
+                            Some(
+                                super::class_state::StructCollKind::Dynamic
+                                    | super::class_state::StructCollKind::Queue
+                            )
+                        )
+                }) {
+                    continue;
+                }
+                let updated_tail = self
+                    .class_prop_dyn_of_coll_parent(cdef, prop, inst, chain, ci)
+                    .map(|(_, t)| t);
+                let new_w = self
+                    .spec_member_elem_width(cdef, handle, prop)
+                    .filter(|&w| w > 0);
+                if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                    && let Some(ec) = inst.extra_coll_mut(prop)
+                {
+                    if let Some(w) = new_w {
+                        ec.elem_width = w;
+                    }
+                    if let Some(tail_levels) = updated_tail {
+                        Self::apply_extra_tail_levels(ec, tail_levels);
+                    }
+                }
+            }
             // §8.25: the default specialization and an explicit binding can
             // have equal widths but different state domains (int/integer).
             for (prop, sig) in &cdef.properties {
@@ -4314,6 +4372,17 @@ impl Simulator {
                 }
             }
             for (prop, &(lo, hi, _)) in &cdef.array_properties {
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(prop))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                    })
+                {
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };
@@ -4322,7 +4391,7 @@ impl Simulator {
                 }
                 let (lo, hi) = self.inst_fixed_bounds(cdef, handle, prop, (lo, hi));
                 let scoped = format!("{}#{}", handle, prop);
-                class_metadata!(self.module.arrays, insert(scoped.clone(), (lo, hi, w)));
+                self.module.arrays.insert(scoped.clone(), (lo, hi, w));
                 // §6.8: x for a 4-state element type.
                 let fill = self.class_bound_array_fill(cdef, handle, prop, w);
                 let su = self
@@ -4341,6 +4410,39 @@ impl Simulator {
                 }
             }
             for (prop, (shape, _)) in &cdef.array_nd_properties {
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(prop))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                    })
+                {
+                    continue;
+                }
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_fixed_scalar(prop))
+                    .is_some()
+                {
+                    if let Some(w) = self.spec_member_elem_width(cdef, handle, prop).filter(|&w| w > 0) {
+                        let fill = self.class_bound_array_fill(cdef, handle, prop, w);
+                        if let Some(ec) = self
+                            .heap
+                            .get_mut(handle)
+                            .and_then(|o| o.as_deref_mut())
+                            .and_then(|inst| inst.extra_fixed_scalar_mut(prop))
+                        {
+                            ec.elem_width = w;
+                            ec.fixed_fill = Some(fill);
+                            ec.data = super::class_state::ObjectCollection::Empty;
+                        }
+                    }
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };
@@ -4376,6 +4478,19 @@ impl Simulator {
                 }
             }
             for (prop, &(width, _)) in &cdef.queue_properties {
+                let root = prop.split('[').next().unwrap_or(prop);
+                if self
+                    .heap
+                    .get(handle)
+                    .and_then(|o| o.as_deref())
+                    .and_then(|inst| inst.extra_coll(root))
+                    .is_some_and(|ec| {
+                        matches!(ec.kind, Some(super::class_state::StructCollKind::Fixed))
+                            || (ec.rows_external && !ec.tail_levels.is_empty())
+                    })
+                {
+                    continue;
+                }
                 let Some(w) = self.spec_member_elem_width(cdef, handle, prop) else {
                     continue;
                 };
@@ -4385,6 +4500,18 @@ impl Simulator {
                 let scoped = format!("{}#{}", handle, prop);
                 if let Some(e) = self.module.arrays.get_mut(&scoped) {
                     e.2 = w;
+                } else if let Some(inst) = self.heap.get_mut(handle).and_then(|o| o.as_deref_mut())
+                    && let Some(ec) = inst.extra_coll_mut(prop)
+                    && matches!(
+                        ec.kind,
+                        Some(super::class_state::StructCollKind::Queue)
+                            | Some(super::class_state::StructCollKind::Dynamic)
+                    )
+                {
+                    // §8.25: a value-parameter-sized element width recovers
+                    // after `heap.place`; reflect it on the routed `extra`
+                    // collection.
+                    ec.elem_width = w;
                 }
             }
         }

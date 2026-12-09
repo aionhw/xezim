@@ -1966,9 +1966,9 @@ impl Simulator {
                     dimensions = recorded.to_vec();
                     width = total;
                 }
-                let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&name) {
+                let unpacked = if let Some((dims, _)) = self.array_nd_opt(&name) {
                     dims.len()
-                } else if self.module.arrays_2d.contains_key(&name) {
+                } else if self.has_array_2d(&name) {
                     2
                 } else if self.has_array_entry(&name)
                     || self.has_dynamic_array(&name)
@@ -2787,9 +2787,9 @@ impl Simulator {
         };
         let nm = self.resolve_hier_name(h);
         let dims = self.module.packed_full_dims.get(&*nm)?;
-        let mut udepth = if let Some((sh, _)) = self.module.arrays_nd.get(&*nm) {
+        let mut udepth = if let Some((sh, _)) = self.array_nd_opt(&*nm) {
             sh.len()
-        } else if self.module.arrays_2d.contains_key(&*nm) {
+        } else if self.has_array_2d(&*nm) {
             2
         } else if self.has_array_entry(&*nm)
             || self.has_dynamic_array(&*nm)
@@ -3210,10 +3210,7 @@ impl Simulator {
                             if dyn_rows {
                                 for i in old.min(n)..n {
                                     let row = format!("{key}[{i}]");
-                                    class_metadata!(
-                                        self.module.dynamic_arrays,
-                                        insert(row.clone())
-                                    );
+                                    self.module.dynamic_arrays.insert(row.clone());
                                     self.set_queue_size(&row, 0);
                                 }
                             }
@@ -3353,12 +3350,7 @@ impl Simulator {
             {
                 let nm = self.resolve_hier_name(h).into_owned();
                 let nm = self.instance_assoc_member(&nm).unwrap_or(nm);
-                let shape: Option<(Vec<(i64, i64)>, u32)> =
-                    if let Some(&(d0, d1, w)) = self.module.arrays_2d.get(&nm) {
-                        Some((vec![d0, d1], w))
-                    } else {
-                        self.module.arrays_nd.get(&nm).map(|(sh, w)| (sh.clone(), *w))
-                    };
+                let shape = self.array_any_nd_opt(&nm);
                 if let Some((dims, w)) = shape
                     && dims.len() >= 2
                 {
@@ -3430,9 +3422,7 @@ impl Simulator {
                 }
             }
             if let Some(nm) = self.array_operand_name(lv) {
-                if self.module.arrays_nd.contains_key(&nm)
-                    || self.module.arrays_2d.contains_key(&nm)
-                {
+                if self.has_array_2d_or_nd(&nm) {
                     return Err(rand_csp::CspOutcome::NotApplicable);
                 }
                 let dynamic = self.has_dynamic_array(&nm)
@@ -4312,16 +4302,16 @@ impl Simulator {
                             let n = (hi - lo).unsigned_abs() + 1;
                             return Value::from_u64(n * ew as u64, 32);
                         }
-                        if let Some(&((a0, a1), (b0, b1), ew)) = self.module.arrays_2d.get(&*name) {
+                        if let Some(((a0, a1), (b0, b1), ew)) = self.array_2d_opt(&*name) {
                             let n = ((a1 - a0).unsigned_abs() + 1) * ((b1 - b0).unsigned_abs() + 1);
                             return Value::from_u64(n * ew as u64, 32);
                         }
-                        if let Some((shape, ew)) = self.module.arrays_nd.get(&*name) {
+                        if let Some((shape, ew)) = self.array_nd_opt(&*name) {
                             let n: u64 = shape
                                 .iter()
                                 .map(|(l, h)| (h - l).unsigned_abs() + 1)
                                 .product();
-                            return Value::from_u64(n * *ew as u64, 32);
+                            return Value::from_u64(n * ew as u64, 32);
                         }
                         // §8.25/§6.18: a typedef of a parameterized class
                         // (`typedef logic [W-1:0] r;`) is sized by the
@@ -4575,7 +4565,7 @@ impl Simulator {
                         if let Some(nm) = self
                             .array_operand_name(base)
                             .filter(|n| self.has_dynamic_array(n))
-                            && let Some(&(_, (b0, b1), ew)) = self.module.arrays_2d.get(&nm)
+                            && let Some((_, (b0, b1), ew)) = self.array_2d_opt(&nm)
                         {
                             let n = (b1 - b0).unsigned_abs() + 1;
                             return Value::from_u64(n * ew as u64, 32);
@@ -6134,8 +6124,8 @@ impl Simulator {
         }
         let elem_w = self.array_bounds_opt(aname)
             .map(|(_, _, w)| w)
-            .or_else(|| self.module.arrays_2d.get(aname).map(|&(_, _, w)| w))
-            .or_else(|| self.module.arrays_nd.get(aname).map(|(_, w)| *w))
+            .or_else(|| self.array_2d_opt(aname).map(|(_, _, w)| w))
+            .or_else(|| self.array_nd_opt(aname).map(|(_, w)| w))
             .or_else(|| {
                 self.signal_name_to_id
                     .get(aname)
@@ -6358,7 +6348,11 @@ impl Simulator {
                         }
                         Dim::Dyn | Dim::Queue => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 let sz = if row.is_empty() {
                                     0
                                 } else {
@@ -6370,7 +6364,11 @@ impl Simulator {
                         }
                         Dim::Assoc(_) => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 return if row.is_empty() {
                                     Self::signed_x32()
                                 } else {
@@ -6438,7 +6436,7 @@ impl Simulator {
             && matches!(&arg.kind, ExprKind::MemberAccess { expr, .. }
                 if matches!(expr.kind, ExprKind::Specialization { .. }))
             && let Some(store) = self.array_operand_name(arg)
-            && let Some(bounds) = self.module.unpacked_decl_dims.get(&store)
+            && let Some(bounds) = self.unpacked_decl_dims_opt(&store)
             && let Some(&(left, right)) = bounds.first()
         {
             let dims = super::elaborate::TypeQueryDims {
@@ -6471,51 +6469,57 @@ impl Simulator {
             let aname = aname.as_ref();
             if let Some(shape) = self.coll_shape_of(aname).cloned() {
                 if dim <= shape.dims.len() {
-                    return match &shape.dims[dim - 1] {
-                        Dim::Fixed(Some((l, r))) => {
-                            let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                            let result = match sn {
-                                "$left" => *l,
-                                "$right" => *r,
-                                "$low" => lo,
-                                "$high" => hi,
-                                "$size" => hi - lo + 1,
-                                "$increment" => if *l >= *r { 1 } else { -1 },
-                                _ => 0,
-                            };
-                            Self::signed_int32(result)
-                        }
-                        Dim::Dyn | Dim::Queue => {
-                            if dim == 1 {
-                                Self::dynamic_query_result(sn, self.get_queue_size(aname))
-                            } else {
-                                Self::signed_x32()
+                    let unresolved_fixed = matches!(shape.dims[dim - 1], Dim::Fixed(None))
+                        && self.extra_fixed_dims_for(aname).is_some();
+                    if !unresolved_fixed {
+                        return match &shape.dims[dim - 1] {
+                            Dim::Fixed(Some((l, r))) => {
+                                let (lo, hi) = ((*l).min(*r), (*l).max(*r));
+                                let result = match sn {
+                                    "$left" => *l,
+                                    "$right" => *r,
+                                    "$low" => lo,
+                                    "$high" => hi,
+                                    "$size" => hi - lo + 1,
+                                    "$increment" => if *l >= *r { 1 } else { -1 },
+                                    _ => 0,
+                                };
+                                Self::signed_int32(result)
                             }
-                        }
-                        Dim::Assoc(_) => {
-                            if dim == 1 {
-                                self.eval_assoc_dim_query(sn, aname)
-                            } else {
-                                Self::signed_x32()
+                            Dim::Dyn | Dim::Queue => {
+                                if dim == 1 {
+                                    Self::dynamic_query_result(sn, self.get_queue_size(aname))
+                                } else {
+                                    Self::signed_x32()
+                                }
                             }
-                        }
-                        Dim::Fixed(None) => Self::signed_x32(),
-                    };
+                            Dim::Assoc(_) => {
+                                if dim == 1 {
+                                    self.eval_assoc_dim_query(sn, aname)
+                                } else {
+                                    Self::signed_x32()
+                                }
+                            }
+                            Dim::Fixed(None) => Self::signed_x32(),
+                        };
+                    }
                 }
             }
             let n_unpacked = self.unpacked_dim_count(aname);
             if dim <= n_unpacked {
                 let decl_sel = self
-                    .module
-                    .unpacked_decl_dims
-                    .get(aname)
+                    .unpacked_decl_dims_opt(aname)
                     .and_then(|d| d.get(dim - 1))
-                    .copied();
+                    .copied()
+                    .or_else(|| {
+                        self.unpacked_decl_dims_of(aname)
+                            .and_then(|d| d.get(dim - 1).copied())
+                    });
                 let (lo, hi, descending) = if let Some((l, r)) = decl_sel {
                     (l.min(r), l.max(r), l >= r)
                 } else if let Some((l, h)) = self.fixed_unpacked_dim_at(aname, dim - 1) {
                     let desc = l == h
-                        || (dim == 1 && self.module.descending_arrays.contains(aname));
+                        || (dim == 1 && self.is_descending_array(aname));
                     (l, h, desc)
                 } else {
                     return Self::signed_x32();
@@ -6567,8 +6571,8 @@ impl Simulator {
             }
             let elem_w = self.array_bounds_opt(aname)
                 .map(|(_, _, w)| w)
-                .or_else(|| self.module.arrays_2d.get(aname).map(|&(_, _, w)| w))
-                .or_else(|| self.module.arrays_nd.get(aname).map(|(_, w)| *w));
+                .or_else(|| self.array_2d_opt(aname).map(|(_, _, w)| w))
+                .or_else(|| self.array_nd_opt(aname).map(|(_, w)| w));
             let packed_w = if let Some(w) = elem_w {
                 w
             } else if let Some(&id) = self.signal_name_to_id.get(aname) {

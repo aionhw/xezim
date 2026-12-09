@@ -3438,7 +3438,21 @@ impl Simulator {
                         self.vm_regs[*dest as usize] = Value::new(32);
                         break;
                     }
-                    let value = if mref.lexical_class.is_some() {
+                    let value =
+                        if let Some(w) = mref.agg_width {
+                            // An UNPACKED-STRUCT instance-property member
+                            // cell (`p.<member>` in the unslotted side map).
+                            // Mirrors the interpreter's
+                            // `ClassAggRef::Unpacked` read: the absent-cell
+                            // default is `Value::zero(w.max(1))`, not
+                            // `Value::zero(1)`.
+                            self.heap
+                                .get(h)
+                                .and_then(|o| o.as_ref())
+                                .and_then(|inst| inst.get_unslotted_prop(mref.field.as_ref()))
+                                .cloned()
+                                .unwrap_or_else(|| Value::zero(w.max(1)))
+                        } else if mref.lexical_class.is_some() {
                         // A shadowed member of the method's lexical class
                         // resolves at runtime against the object's leaf class
                         // (§8.14): the copy `base` declares when a descendant
@@ -3481,6 +3495,27 @@ impl Simulator {
                     } else {
                         None
                     };
+                    if let Some(w) = mref.agg_width {
+                        // An UNPACKED-STRUCT instance-property member cell
+                        // (`p.<member>` in the unslotted side map). Mirrors
+                        // the interpreter's `ClassAggRef::Unpacked` write +
+                        // `fit_member_cell(key, w.max(1), val)`: the member
+                        // is admitted integral (non-string/non-real), so
+                        // `resize_for_assign` is exact and no string-overflow
+                        // guard is needed, and no real conversion. The cell
+                        // holds the member's own signedness (§6.11.3), not
+                        // the right-hand side's. The cell is the whole store:
+                        // the declared-property path below finds no property
+                        // named `p.<member>` and would write the unfitted
+                        // value over it.
+                        let mut nv = self.vm_regs[*value as usize].resize_for_assign(w.max(1));
+                        nv.is_signed = mref.agg_signed;
+                        if let Some(Some(o)) = self.heap.get_mut(h) {
+                            o.insert_unslotted_prop(mref.field.to_string(), nv);
+                        }
+                        pc += 1;
+                        continue;
+                    }
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`
                     // write does (`fit_class_prop`) — otherwise a compiled

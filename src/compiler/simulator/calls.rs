@@ -981,10 +981,13 @@ impl Simulator {
                 // `m[i]` / `obj.m[i]`, which is not the storage name — resolve
                 // the instance-scoped row (`<h>#m[i]`) instead.
                 if let Some(row) = self.coll_elem_expr_key(expr) {
-                    // A queue/dyn row, or an associative element of an
-                    // array-of-collections class property (`aa[0].exists(k)`).
+                    // A queue/dyn row, an associative element of an array-of-
+                    // collections class property (`aa[0].exists(k)`), or a
+                    // fixed subarray row (`c.fv[0].sum()`).
                     if self.has_dynamic_array(&row)
                         || self.has_assoc_entry(&row)
+                        || (self.has_any_arrays_2d_or_nd()
+                            && self.fixed_reduction_dimension(&row).is_some())
                     {
                         if let Some(res) = self.eval_builtin_method(&row, mname, args) {
                             return res;
@@ -1414,8 +1417,8 @@ impl Simulator {
                         if matches!(mname, "push_back" | "push_front" | "insert")
                             && !self.is_declared_row(&cn)
                         {
-                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
-                            class_metadata!(self.module.arrays, entry(cn.clone()))
+                            self.module.dynamic_arrays.insert(cn.clone());
+                            self.module.arrays.entry(cn.clone())
                                 .or_insert((0, 63, 32));
                         }
                         if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1434,7 +1437,7 @@ impl Simulator {
                             && (self.has_dynamic_array(&cn)
                                 || self.sig_contains_key(&format!("{}.size", cn)))
                         {
-                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
+                            self.module.dynamic_arrays.insert(cn.clone());
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
                                 return res;
                             }

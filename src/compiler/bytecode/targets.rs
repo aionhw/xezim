@@ -1819,6 +1819,39 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         let val_reg = self.two_state_select_value(lhs, val_reg);
+        // class-perf D.5: a struct-member STORE through a bare unpacked-struct
+        // instance property of `this` (`p.a = e`) lowers to a
+        // `ClassMemberRef::struct_cell` store of the unslotted `<p.a>` cell —
+        // mirroring the interpreter's `ClassAggRef::Unpacked` write
+        // (`fit_member_cell` = `resize_for_assign(w)`), not `fit_class_prop`
+        // (no is_signed overwrite / real conversion).
+        if self.method_mode
+            && let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
+            && let ExprKind::Ident(h) = &base.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+        {
+            let p = h.path[0].name.name.as_str();
+            let key = format!("{}.{}", p, member.name);
+            if let Some(this_reg) = self.method_this_reg
+                && !self.local_var_regs.contains_key(p)
+                && let Some((w, signed)) = self.method_admission.as_ref().and_then(|facts| {
+                    facts
+                        .instance_struct_cell_widths
+                        .get(self.method_class.as_deref().unwrap_or(""))
+                        .and_then(|m| m.get(&key))
+                        .copied()
+                })
+            {
+                self.emit(Insn::StoreClassMember(
+                    this_reg,
+                    val_reg,
+                    Box::new(ClassMemberRef::struct_cell(key, w, signed)),
+                ));
+                return true;
+            }
+        }
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode

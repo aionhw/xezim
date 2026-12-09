@@ -114,7 +114,7 @@ impl Simulator {
     /// the object's indexed leaf cells, including under a queue or dynamic
     /// outer dimension. Snapshot the RHS before changing any destination.
     pub(super) fn assign_class_scalar_row(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
-        if self.module.arrays_2d.is_empty() || self.no_class_objects() {
+        if !self.has_any_arrays_2d() || self.no_class_objects() {
             return false;
         }
         if !matches!(&lhs.kind, ExprKind::Index { .. })
@@ -132,7 +132,7 @@ impl Simulator {
         if Self::class_storage_owner(&name).is_none() {
             return false;
         }
-        let Some(&(outer, inner, width)) = self.module.arrays_2d.get(&name) else {
+        let Some((outer, inner, width)) = self.array_2d_opt(&name) else {
             return false;
         };
         let Some(dt) = self.class_member_coll_type(&name).cloned() else {
@@ -421,6 +421,13 @@ impl Simulator {
                     DataType::Struct(su) if Self::spreads_member_wise(su)
                 )
             });
+            let needed = exprs.len() as u64;
+            if self.has_extra_class_colls
+                && self.parse_class_extra_coll(&scoped).is_some()
+                && self.get_queue_size(&scoped) < needed
+            {
+                self.set_queue_size(&scoped, needed);
+            }
             for (i, e) in exprs.iter().enumerate() {
                 let elem = format!("{scoped}[{i}]");
                 if self.assoc_row_item(&elem, None, e) {
@@ -434,7 +441,7 @@ impl Simulator {
                     self.pattern_leaf_at_elem_width(&elem, e, ew);
                 }
             }
-            self.set_queue_size(&scoped, exprs.len() as u64);
+            self.set_queue_size(&scoped, needed);
             return true;
         }
         false
@@ -534,7 +541,9 @@ impl Simulator {
                             &self.module.typedef_types,
                         );
                     }
-                    class_metadata!(self.class_assoc_defaults, insert(scoped.to_string(), v.clone()));
+                    // §7.9.11: the decoded `default:` rides the AssocTable's
+                    // evaluated_default (per-object), never an owned `{h}#...`
+                    // key in a global metadata table (#1714 E.6).
                     self.assoc_table_or_default(scoped).evaluated_default = Some(v);
                 }
                 continue;
@@ -610,8 +619,7 @@ impl Simulator {
                 }
                 if (self.has_dynamic_array(target)
                     || self.has_array_entry(target)
-                    || self.module.arrays_2d.contains_key(target)
-                    || self.module.arrays_nd.contains_key(target))
+                    || self.has_array_2d_or_nd(target))
                     && self.assign_pattern_aggregate(target, sub)
                 {
                     self.pattern_nba_leaves = capture;
@@ -1171,10 +1179,7 @@ impl Simulator {
             _ => return false,
         };
         if !self.ensure_row(cell) {
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(cell.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(cell.to_string(), is_str);
         }
         self.assign_whole_coll(cell, elem_dt, e);
         true
@@ -1286,10 +1291,7 @@ impl Simulator {
         let snap = Self::RET_ASSOC_SNAP;
         if src != snap {
             let is_str = self.is_string_keyed_array(src);
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(snap.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(snap.to_string(), is_str);
             self.copy_assoc_entries(snap, src);
         }
         self.pending_ret_collection = Some(snap.to_string());
@@ -1327,52 +1329,47 @@ impl Simulator {
         if !self.has_assoc_entry(dst)
             && let Some(is_str) = self.assoc_string_keyed_opt(src)
         {
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(dst.to_string(), is_str)
-            );
+            self.module.associative_arrays.insert(dst.to_string(), is_str);
         }
-        if !self.module.assoc_index_widths.contains_key(dst)
-            && let Some(&iw) = self.module.assoc_index_widths.get(src)
+        let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
+        if !dst_extra
+            && !self.module.assoc_index_widths.contains_key(dst)
+            && let Some(iw) = self.assoc_index_width_for(src)
         {
-            class_metadata!(
-                self.module.assoc_index_widths,
-                insert(dst.to_string(), iw)
-            );
+            self.module.assoc_index_widths.insert(dst.to_string(), iw);
         }
-        if !self.module.assoc_elem_widths.contains_key(dst)
-            && let Some(&ew) = self.module.assoc_elem_widths.get(src)
+        if !dst_extra
+            && !self.module.assoc_elem_widths.contains_key(dst)
+            && let Some(ew) = self.assoc_elem_width(src)
         {
-            class_metadata!(self.module.assoc_elem_widths, insert(dst.to_string(), ew));
+            self.module.assoc_elem_widths.insert(dst.to_string(), ew);
         }
-        if !self.module.assoc_key_type_names.contains_key(dst)
+        if !dst_extra
+            && !self.module.assoc_key_type_names.contains_key(dst)
             && let Some(kt) = self.module.assoc_key_type_names.get(src).cloned()
         {
-            class_metadata!(
-                self.module.assoc_key_type_names,
-                insert(dst.to_string(), kt)
-            );
+            self.module.assoc_key_type_names.insert(dst.to_string(), kt);
         }
-        if self.module.wildcard_assoc_arrays.contains(src) {
-            class_metadata!(self.module.wildcard_assoc_arrays, insert(dst.to_string()));
+        if !dst_extra && self.module.wildcard_assoc_arrays.contains(src) {
+            self.module.wildcard_assoc_arrays.insert(dst.to_string());
         }
-        if !self.module.assoc_key_struct_types.contains_key(dst)
+        if !dst_extra
+            && !self.module.assoc_key_struct_types.contains_key(dst)
             && let Some(ks) = self.module.assoc_key_struct_types.get(src).cloned()
         {
-            class_metadata!(
-                self.module.assoc_key_struct_types,
-                insert(dst.to_string(), ks)
-            );
+            self.module.assoc_key_struct_types.insert(dst.to_string(), ks);
         }
-        if !self.module.two_state_signals.contains(dst)
+        if !dst_extra
+            && !self.module.two_state_signals.contains(dst)
             && self.module.two_state_signals.contains(src)
         {
-            class_metadata!(self.module.two_state_signals, insert(dst.to_string()));
+            self.module.two_state_signals.insert(dst.to_string());
         }
-        if !self.module.var_decl_types.contains_key(dst)
+        if !dst_extra
+            && !self.module.var_decl_types.contains_key(dst)
             && let Some(dt) = self.module.var_decl_types.get(src).cloned()
         {
-            class_metadata!(self.module.var_decl_types, insert(dst.to_string(), dt));
+            self.module.var_decl_types.insert(dst.to_string(), dt);
         }
         // §7.9.9: every element, including the member leaves of an
         // unpacked-struct element (`src[k].x`), which do not end in `]`.
@@ -1398,10 +1395,7 @@ impl Simulator {
             self.sig_insert(k, v);
         }
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
-            class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
-        }
-        if let Some(d) = self.class_assoc_defaults.get(src).cloned() {
-            class_metadata!(self.class_assoc_defaults, insert(dst.to_string(), d));
+            self.module.assoc_defaults.insert(dst.to_string(), d);
         }
         let mut table_any = false;
         if let Some(src_table) = self.assoc_table(src).cloned() {
@@ -1414,7 +1408,10 @@ impl Simulator {
                     }
                     super::assoc_store::AssocEntry::Compound(_) => {
                         let dst_prefix = format!("{dst}[{}]", ak.to_canon_string());
-                        if !self.sig_contains_key(&dst_prefix) {
+                        if !(self.has_extra_class_colls
+                            && self.parse_class_extra_assoc_row(&dst_prefix))
+                            && !self.sig_contains_key(&dst_prefix)
+                        {
                             self.sig_insert(dst_prefix.clone(), Value::zero(1));
                         }
                         dst_entries.insert(ak, super::assoc_store::AssocEntry::Compound(dst_prefix));
@@ -1438,12 +1435,25 @@ impl Simulator {
             );
         }
         let nested_prefix = format!("{src}[");
-        let nested_tables: Vec<(String, super::assoc_store::AssocTable)> = self
+        let mut nested_tables: Vec<(String, super::assoc_store::AssocTable)> = self
             .assoc_tables
             .iter()
             .filter(|(k, _)| k.starts_with(&nested_prefix))
             .map(|(k, t)| (format!("{dst}{}", &k[src.len()..]), t.clone()))
             .collect();
+        if self.has_extra_class_colls
+            && let Some((sh, srel)) = self.parse_class_extra_coll(src)
+            && let Some(inst) = self.heap.get(sh).and_then(Option::as_deref)
+        {
+            let srel_prefix = format!("{srel}[");
+            for (rel, ec) in inst.extra_colls() {
+                if let Some(rest) = rel.strip_prefix(&srel_prefix)
+                    && let super::class_state::ObjectCollection::Assoc(t) = &ec.data
+                {
+                    nested_tables.push((format!("{dst}[{rest}"), (**t).clone()));
+                }
+            }
+        }
         for (dk, mut tbl) in nested_tables {
             for entry in tbl.entries.values_mut() {
                 if let super::assoc_store::AssocEntry::Compound(cp) = entry
@@ -1452,7 +1462,7 @@ impl Simulator {
                     *cp = format!("{dst}{}", &cp[src.len()..]);
                 }
             }
-            class_metadata!(self.assoc_tables, insert(dk, tbl));
+            self.assoc_table_insert(dk, tbl);
         }
         let nested_assoc: Vec<(String, bool)> = self
             .module
@@ -1462,7 +1472,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_assoc {
-            class_metadata!(self.module.associative_arrays, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                self.module.associative_arrays.insert(dk, v);
+            }
         }
         let nested_iw: Vec<(String, (u32, bool))> = self
             .module
@@ -1472,7 +1484,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_iw {
-            class_metadata!(self.module.assoc_index_widths, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                self.module.assoc_index_widths.insert(dk, v);
+            }
         }
         let nested_ew: Vec<(String, u32)> = self
             .module
@@ -1482,7 +1496,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_ew {
-            class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
+                self.module.assoc_elem_widths.insert(dk, v);
+            }
         }
         let nested_dyn: Vec<String> = self
             .module
@@ -1492,7 +1508,9 @@ impl Simulator {
             .map(|k| format!("{dst}{}", &k[src.len()..]))
             .collect();
         for dk in nested_dyn {
-            class_metadata!(self.module.dynamic_arrays, insert(dk));
+            if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
+                self.module.dynamic_arrays.insert(dk);
+            }
         }
         let nested_q: Vec<String> = self
             .module
@@ -1502,7 +1520,9 @@ impl Simulator {
             .map(|k| format!("{dst}{}", &k[src.len()..]))
             .collect();
         for dk in nested_q {
-            class_metadata!(self.module.queue_vars, insert(dk));
+            if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
+                self.module.queue_vars.insert(dk);
+            }
         }
         let nested_qmax: Vec<(String, u32)> = self
             .module
@@ -1512,7 +1532,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_qmax {
-            class_metadata!(self.module.queue_max_sizes, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
+                self.module.queue_max_sizes.insert(dk, v);
+            }
         }
         let nested_arr: Vec<(String, (i64, i64, u32))> = self
             .module
@@ -1522,7 +1544,9 @@ impl Simulator {
             .map(|(k, &v)| (format!("{dst}{}", &k[src.len()..]), v))
             .collect();
         for (dk, v) in nested_arr {
-            class_metadata!(self.module.arrays, insert(dk, v));
+            if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
+                self.module.arrays.insert(dk, v);
+            }
         }
         if sig_any || table_any {
             self.mark_struct_coll_owner_present(dst);
@@ -2429,11 +2453,11 @@ impl Simulator {
             // members default to 0 as well (§7.2.1, §7.4) — seeded per
             // element leaf (`arr[1].a`), never on the container name.
             if self.packed_type_is_mixed(&dt) {
-                class_metadata!(self.mixed_packed_vars, insert(vname.clone()));
+                self.mixed_packed_vars.insert(vname.clone());
             }
             let fixed_1d = self.array_bounds_opt(&vname);
-            let fixed_2d = self.module.arrays_2d.get(&vname).copied();
-            let fixed_nd = self.module.arrays_nd.get(&vname).cloned();
+            let fixed_2d = self.array_2d_opt(&vname);
+            let fixed_nd = self.array_nd_opt(&vname).map(|(s, w)| (s.to_vec(), w));
             if fixed_1d.is_some() || fixed_2d.is_some() || fixed_nd.is_some() {
                 let su = match self.resolve_dt(&dt) {
                     DataType::Struct(su) if Self::spreads_member_wise(&su) => su,
@@ -2639,12 +2663,9 @@ impl Simulator {
         if let DataType::Struct(su) = self.resolve_dt_in_ctx(dt) {
             let mut ts = HashSet::default();
             self.collect_two_state_leaves(&su, "", &mut ts);
-            class_metadata!(
-                self.mixed_local_two_state,
-                insert(name.to_string(), std::sync::Arc::new(ts))
-            );
+            self.mixed_local_two_state.insert(name.to_string(), std::sync::Arc::new(ts));
         } else {
-            class_metadata!(self.mixed_local_two_state, remove(name));
+            self.mixed_local_two_state.remove(name);
         }
     }
 
@@ -2927,7 +2948,7 @@ impl Simulator {
                                 self.widths.insert(leaf.clone(), v.width);
                             }
                             if signed && !is_real {
-                                class_metadata!(self.signed_signals, insert(leaf.clone()));
+                                self.signed_signals.insert(leaf.clone());
                             }
                         }
                         self.set_signal_value_by_name(&leaf, v);
@@ -3130,16 +3151,16 @@ impl Simulator {
         {
             return None;
         }
-        if let Some(&(r0, r1, _)) = self.module.arrays_2d.get(name) {
-            return Some(match self.module.unpacked_decl_dims.get(name) {
+        if let Some((r0, r1, _)) = self.array_2d_opt(name) {
+            return Some(match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 2 => d.to_vec(),
                 _ => vec![r0, r1],
             });
         }
-        let (shape, _) = self.module.arrays_nd.get(name)?;
-        Some(match self.module.unpacked_decl_dims.get(name) {
+        let (shape, _) = self.array_nd_opt(name)?;
+        Some(match self.unpacked_decl_dims_opt(name) {
             Some(d) if d.len() == shape.len() => d.to_vec(),
-            _ => shape.clone(),
+            _ => shape.to_vec(),
         })
     }
 
@@ -3201,9 +3222,7 @@ impl Simulator {
     ) -> Option<Vec<(Expression, Value)>> {
         // Only a 2-D or N-D unpacked array has rows (`fixed_unpacked_dims`);
         // most designs have none, and every indexed NBA comes through here.
-        if !matches!(lvalue.kind, ExprKind::Index { .. })
-            || (self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty())
-        {
+        if !matches!(lvalue.kind, ExprKind::Index { .. }) || !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         let targets = self.unpacked_row_suffixes(lvalue)?;
@@ -3694,7 +3713,7 @@ impl Simulator {
                         continue;
                     }
                     if !self.ensure_struct_member_coll(&d) {
-                        class_metadata!(self.module.dynamic_arrays, insert(d.clone()));
+                        self.module.dynamic_arrays.insert(d.clone());
                     }
                     let n = self.get_queue_size(&sname);
                     for j in 0..n {
@@ -3746,9 +3765,9 @@ impl Simulator {
     pub(super) fn write_struct_leaf(&mut self, flat: &str, v: Value, is_str: bool) {
         if let Some((h, key)) = flat.split_once('#')
             && let Ok(h) = h.parse::<usize>()
-            && !flat.split_once('[').is_some_and(|(root, _)| {
-                self.module.arrays_2d.contains_key(root) || self.module.arrays_nd.contains_key(root)
-            })
+            && !flat
+                .split_once('[')
+                .is_some_and(|(root, _)| self.has_array_2d_or_nd(root))
             && let Some(Some(inst)) = self.heap.get_mut(h)
             && let Some(old) = inst.read_prop(key)
         {
@@ -3892,13 +3911,37 @@ impl Simulator {
             return;
         }
         // Queue of FIXED arrays: an element is a whole ROW of `[j]` slots.
-        if let Some(&(_, (jlo, jhi), _)) = self.module.arrays_2d.get(src_obj) {
+        if let Some((_, (jlo, jhi), _)) = self.array_2d_opt(src_obj) {
             for j in jlo..=jhi {
                 let v = self
                     .get_signal_value_by_name(&format!("{}[{}]", src, j))
                     .unwrap_or_else(|| Value::zero(32));
                 self.set_signal_value_by_name(&format!("{}[{}]", dst, j), v);
             }
+            return;
+        }
+        // A queue/dynamic of FIXED-of-collections row (e.g. `da2d[i]` of
+        // `int da2d[][2][string]`): copy each fixed sub-row recursively.
+        if self.has_extra_class_colls
+            && self.extra_coll_is_fixed_dim(&src)
+            && let Some((shape, depth)) = self.coll_shape_at(&src)
+            && let Some(super::elaborate::Dim::Fixed(Some((lo, hi)))) = shape.dims.get(depth)
+        {
+            let (lo, hi) = ((*lo).min(*hi), (*lo).max(*hi));
+            for j in lo..=hi {
+                let ssub = format!("{src}[{j}]");
+                let dsub = format!("{dst}[{j}]");
+                if self.has_assoc_entry(&ssub) {
+                    self.store_assoc_elem(&dsub, &ssub);
+                } else if self.has_dynamic_array(&ssub) {
+                    self.copy_dyn_tree(&dsub, &ssub);
+                }
+            }
+            return;
+        }
+        // A queue/dynamic of dynamic arrays or queues: copy the nested tree.
+        if self.has_dynamic_array(&src) {
+            self.copy_dyn_tree(&dst, &src);
             return;
         }
         // A queue of ASSOCIATIVE arrays: an element is a set of keyed entries.
@@ -3936,13 +3979,12 @@ impl Simulator {
     /// §7.8: make collection element `elem` an associative array holding
     /// exactly the entries of associative array `src`.
     pub(super) fn store_assoc_elem(&mut self, elem: &str, src: &str) {
-        let is_str = self.is_string_keyed_array(src);
-        class_metadata!(
-            self.module.associative_arrays,
-            insert(elem.to_string(), is_str)
-        );
-        if let Some(w) = self.module.assoc_elem_widths.get(src).copied() {
-            class_metadata!(self.module.assoc_elem_widths, insert(elem.to_string(), w));
+        if !(self.has_extra_class_colls && self.parse_class_extra_coll(elem).is_some()) {
+            let is_str = self.is_string_keyed_array(src);
+            self.module.associative_arrays.insert(elem.to_string(), is_str);
+            if let Some(w) = self.module.assoc_elem_widths.get(src).copied() {
+                self.module.assoc_elem_widths.insert(elem.to_string(), w);
+            }
         }
         self.copy_assoc_entries(elem, src);
     }
@@ -4075,7 +4117,7 @@ impl Simulator {
     /// some other storage could answer for (a call frame, a forced name, a
     /// packed container, a scope-qualified twin).
     fn plain_queue_cells(&self, obj: &str) -> Result<Option<(usize, u64)>, ()> {
-        if self.module.arrays_2d.contains_key(obj)
+        if self.has_array_2d(obj)
             || (!self.forced_names.is_empty()
                 && self.forced_names.iter().any(|k| {
                     k.starts_with(obj) && k.as_bytes().get(obj.len()) == Some(&b'[')
@@ -4187,6 +4229,34 @@ impl Simulator {
                     } else {
                         seq.remove(i);
                     }
+                }
+            }
+            return true;
+        }
+        // A structurally-identical per-object `extra` sequence (a routed class
+        // or struct scalar 1-D queue/dynamic, `rows_external == false`) has its
+        // cells in the instance's `VecDeque`; shift there directly instead of
+        // falling back to the by-name element moves.
+        if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj)
+            && !self.extra_seq_rows_external(h, rel)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+        {
+            let i = idx as usize;
+            if open {
+                let seq = inst.extra_seq_coll_or_default(rel);
+                let z = Value::zero(elem_width.max(1));
+                if i == 0 {
+                    seq.push_front(z);
+                } else {
+                    seq.insert(i.min(seq.len()), z);
+                }
+            } else if let Some(seq) = inst.extra_seq_coll_mut(rel)
+                && i < seq.len()
+            {
+                if i == 0 {
+                    seq.pop_front();
+                } else {
+                    seq.remove(i);
                 }
             }
             return true;
@@ -4891,6 +4961,11 @@ impl Simulator {
     /// rows are registered like the source's and start empty.
     pub(super) fn copy_dyn_tree(&mut self, dst: &str, src: &str) {
         let n = self.get_queue_size(src);
+        let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
+        if dst_extra {
+            self.clear_dyn_row(dst);
+            self.set_queue_size(dst, n);
+        }
         for i in 0..n {
             let (srow, drow) = (format!("{src}[{i}]"), format!("{dst}[{i}]"));
             if self.has_dynamic_array(&srow) {
@@ -4900,17 +4975,25 @@ impl Simulator {
                 self.queue_copy_elem(src, i, dst, i);
             }
         }
-        self.set_queue_size(dst, n);
+        if !dst_extra {
+            self.set_queue_size(dst, n);
+        }
     }
 
     /// Register `row` as an empty dynamic row shaped like `like`.
     pub(super) fn register_dyn_row_like(&mut self, row: &str, like: &str) {
         self.clear_dyn_row(row);
-        class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(row)
+        {
+            let _ = self.extract_extra_coll(h, rel);
+            return;
+        }
+        self.module.dynamic_arrays.insert(row.to_string());
         let shape = self.array_bounds_opt(like).unwrap_or((0, 63, 32));
-        class_metadata!(self.module.arrays, insert(row.to_string(), shape));
+        self.module.arrays.insert(row.to_string(), shape);
         if self.has_queue_var(like) {
-            class_metadata!(self.module.queue_vars, insert(row.to_string()));
+            self.module.queue_vars.insert(row.to_string());
         }
         self.set_queue_size(row, 0);
     }
@@ -5535,7 +5618,7 @@ impl Simulator {
     pub(super) fn pop_row_operand(&mut self, e: &Expression) -> Option<String> {
         const RET_SNAP: &str = "__xz_ret_coll__";
         let (obj, pop) = self.row_queue_pop_call(e)?;
-        let &(_, (jlo, jhi), w) = self.module.arrays_2d.get(&obj)?;
+        let (_, (jlo, jhi), w) = self.array_2d_opt(&obj)?;
         let dt = self.row_queue_elem_type(&obj)?;
         let order: Vec<i64> = match self
             .unpacked_decl_dims_of(&obj)
@@ -5570,9 +5653,9 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{RET_SNAP}[{pos}]"), v.clone());
         }
         self.set_queue_size(RET_SNAP, row.len() as u64);
-        class_metadata!(self.module.arrays, insert(RET_SNAP.to_string(), (0, -1, w)));
-        class_metadata!(self.module.dynamic_arrays, insert(RET_SNAP.to_string()));
-        class_metadata!(self.module.var_decl_types, insert(RET_SNAP.to_string(), dt));
+        self.module.arrays.insert(RET_SNAP.to_string(), (0, -1, w));
+        self.module.dynamic_arrays.insert(RET_SNAP.to_string());
+        self.module.var_decl_types.insert(RET_SNAP.to_string(), dt);
         Some(RET_SNAP.to_string())
     }
 
@@ -5669,7 +5752,7 @@ impl Simulator {
     /// Nothing is evaluated.
     pub(super) fn is_pop_row_call(&mut self, e: &Expression) -> bool {
         self.row_queue_pop_call(e)
-            .is_some_and(|(obj, _)| self.module.arrays_2d.contains_key(&obj))
+            .is_some_and(|(obj, _)| self.has_array_2d(&obj))
     }
 
     /// `queue_pop_call`, or a pop of an object's queue property
@@ -5785,7 +5868,7 @@ impl Simulator {
         // elements at `q[i][j]` — evaluating the row to one packed value
         // would land in a phantom scalar `q[i]` that no read ever visits.
         // Dynamic dimensions can have backing bounds in arrays_2d too.
-        if let Some(&(_, (jlo, jhi), _)) = self.module.arrays_2d.get(obj_name)
+        if let Some((_, (jlo, jhi), _)) = self.array_2d_opt(obj_name)
             && !self.is_queue_or_dyn_row(elem)
         {
             // §10.9.1 / §7.6: the row pairs by position from its declared
@@ -5881,10 +5964,17 @@ impl Simulator {
                 ExprKind::AssignmentPattern(items) => {
                     let items = self.pattern_ordered(items);
                     if nested {
+                        let needed = items.len() as u64;
+                        if self.has_extra_class_colls
+                            && self.parse_class_extra_coll(elem).is_some()
+                            && self.get_queue_size(elem) < needed
+                        {
+                            self.set_queue_size(elem, needed);
+                        }
                         for (j, value) in items.iter().enumerate() {
                             self.queue_store_elem(elem, &format!("{elem}[{j}]"), value);
                         }
-                        self.set_queue_size(elem, items.len() as u64);
+                        self.set_queue_size(elem, needed);
                         return;
                     }
                     // Snapshot the row's expressions before overwriting its cells.
@@ -7362,9 +7452,7 @@ impl Simulator {
         // instance's `u.v[2][2]`, a generate block's `g.w`) keeps its shape:
         // the dynamic-array fallback below reclassified it and handed each
         // row a bare pattern.
-        let registered_fixed = self.has_array_entry(base)
-            || self.module.arrays_2d.contains_key(base)
-            || self.module.arrays_nd.contains_key(base);
+        let registered_fixed = self.has_array_entry(base) || self.has_array_2d_or_nd(base);
         // §10.9: a declared packed variable takes a pattern as one value.
         if !registered_fixed
             && self.module.var_decl_types.contains_key(base)
@@ -7381,7 +7469,7 @@ impl Simulator {
                 let pet = self.p_elem_type(base);
                 pet.is_some()
             } {
-                class_metadata!(self.module.dynamic_arrays, insert(base.to_string()));
+                self.module.dynamic_arrays.insert(base.to_string());
                 let exprs = self.pattern_ordered(items);
                 if exprs.is_empty() {
                     return false;
@@ -7414,13 +7502,11 @@ impl Simulator {
             // Each dimension's direction from its declared bounds; without
             // them only the outermost one is known.
             let descending: Vec<bool> = match self
-                .module
-                .unpacked_decl_dims
-                .get(base)
+                .unpacked_decl_dims_opt(base)
                 .filter(|d| d.len() == dims.len())
             {
                 Some(decl) => decl.iter().map(|&(l, r)| l > r).collect(),
-                None => vec![dims.len() == 1 && self.module.descending_arrays.contains(base)],
+                None => vec![dims.len() == 1 && self.is_descending_array(base)],
             };
             self.assign_pattern_array(base, &dims, &dt, items, &descending);
             return true;
@@ -7512,9 +7598,7 @@ impl Simulator {
         };
         // Each remaining dimension's direction from its declared bounds.
         let descending: Vec<bool> = match self
-            .module
-            .unpacked_decl_dims
-            .get(&name)
+            .unpacked_decl_dims_opt(&name)
             .filter(|d| d.len() == dims.len())
         {
             Some(decl) => decl[k..].iter().map(|&(l, r)| l > r).collect(),
@@ -8174,7 +8258,7 @@ impl Simulator {
         let mut bounds: Option<Vec<(i64, i64)>> =
             if *base_idx > 0 || self.has_assoc_entry(base) {
                 None
-            } else if let Some(dd) = self.module.unpacked_decl_dims.get(base) {
+            } else if let Some(dd) = self.unpacked_decl_dims_opt(base) {
                 Some(dd.to_vec())
             } else {
                 self.array_bounds_opt(base)
@@ -8367,8 +8451,7 @@ impl Simulator {
         self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// Does a SUBROUTINE-LOCAL variable `name` of declared type
@@ -8516,7 +8599,7 @@ impl Simulator {
     /// stored at `name`: a module or local array's, or a class member's
     /// (`<handle>#prop`). A dynamic dimension may be listed or left out.
     pub(super) fn unpacked_decl_dims_of(&self, name: &str) -> Option<Vec<(i64, i64)>> {
-        if let Some(d) = self.module.unpacked_decl_dims.get(name) {
+        if let Some(d) = self.unpacked_decl_dims_opt(name) {
             return Some(d.to_vec());
         }
         let (h, prop) = name.split_once('#')?;
@@ -8546,16 +8629,9 @@ impl Simulator {
 
     pub(super) fn render_p_dyn_rows(&mut self, name: &str, sz: u64) -> Option<Vec<String>> {
         let inner: Option<Vec<(i64, i64)>> = self
-            .module
-            .arrays_2d
-            .get(name)
-            .map(|&(_, d2, _)| vec![d2])
-            .or_else(|| {
-                self.module
-                    .arrays_nd
-                    .get(name)
-                    .map(|(sh, _)| sh[1..].to_vec())
-            });
+            .array_2d_opt(name)
+            .map(|(_, d2, _)| vec![d2])
+            .or_else(|| self.array_nd_opt(name).map(|(sh, _)| sh[1..].to_vec()));
         // §7.4.5: the rows are queues or dynamic arrays as declared.
         let dyn_rows = inner.is_none()
             && match self.coll_shape_at(name) {
@@ -8715,8 +8791,7 @@ impl Simulator {
         if self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
         {
             self.p_top_level = false;
         }
@@ -8778,15 +8853,13 @@ impl Simulator {
         }
         // A MULTI-dimensional unpacked array is a nested element list; only the
         // 1-D case was handled, so `int m[2][3]` printed `'{x, x}`.
-        if self.module.arrays_2d.contains_key(name) || self.module.arrays_nd.contains_key(name) {
+        if self.has_array_2d_or_nd(name) {
             let dims = self.foreach_dims(name)?;
             let dt = self.p_elem_type(name)?;
             // Declared bounds give each dimension's direction: `[1:0]`
             // prints element 1 first.
             if let Some(decl) = self
-                .module
-                .unpacked_decl_dims
-                .get(name)
+                .unpacked_decl_dims_opt(name)
                 .filter(|d| d.len() == dims.len())
             {
                 let lists: Vec<Vec<i64>> = decl
@@ -8917,9 +8990,9 @@ impl Simulator {
             if hi >= lo && (hi - lo) < 4096 {
                 // §21.2.1.7: elements print in declared (left to right)
                 // order — a descending `[2:0]` array starts at index 2.
-                let descending = match self.module.unpacked_decl_dims.get(name) {
+                let descending = match self.unpacked_decl_dims_opt(name) {
                     Some(d) if d.len() == 1 => d[0].0 > d[0].1,
-                    _ => self.module.descending_arrays.contains(name),
+                    _ => self.is_descending_array(name),
                 };
                 if descending {
                     let list: Vec<i64> = (lo..=hi).rev().collect();

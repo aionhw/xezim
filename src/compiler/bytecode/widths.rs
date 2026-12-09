@@ -208,6 +208,30 @@ impl<'a> BytecodeCompiler<'a> {
             // (0) and StoreClassMember fits them; a guessed 32-bit context
             // truncated strings and wide values.
             ExprKind::MemberAccess { expr, member } if self.method_mode => {
+                // class-perf D.5: a bare unpacked-struct instance-property
+                // member store (`p.id = e`) is a struct cell of declared
+                // width `w`; sizing the RHS to that width (not the 32-bit
+                // fallback) keeps a >32-bit value intact before the cell
+                // store's `resize_for_assign(w)`.
+                if let ExprKind::Ident(h) = &expr.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                {
+                    let p = h.path[0].name.name.as_str();
+                    let key = format!("{}.{}", p, member.name);
+                    if !self.local_var_regs.contains_key(p)
+                        && let Some((w, _)) = self.method_admission.as_ref().and_then(|facts| {
+                            facts
+                                .instance_struct_cell_widths
+                                .get(self.method_class.as_deref().unwrap_or(""))
+                                .and_then(|m| m.get(&key))
+                                .copied()
+                        })
+                    {
+                        return w;
+                    }
+                }
                 if self.method_handle_chain_ok(expr)
                     && self.method_instance_field_ok(expr, &member.name)
                 {

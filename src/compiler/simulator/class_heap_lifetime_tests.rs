@@ -173,7 +173,9 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
         Some(42)
     );
     assert!(sim.signals.elem_keys(&dead_assoc).is_empty());
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(!sim.module.arrays.contains_key(&dead_array));
+    assert!(!sim.module.arrays.contains_key(&dead_queue));
+    assert!(!sim.assoc_tables.contains_key(&dead_assoc_data));
 
     let live_slot = (live, "event".to_owned());
     let dead_slot = (dead, "event".to_owned());
@@ -215,11 +217,39 @@ fn class_sweep_removes_owned_storage_and_preserves_other_instances() {
     assert!(!sim.event_obj_ids.contains_key(&dead_slot));
     assert_eq!(sim.event_obj_ids.get(&live_slot), Some(&101));
     assert_eq!(sim.event_obj_slots[&101], [live_slot]);
-    assert!(sim.class_metadata_keys_are_current());
     assert!(
         !sim.signals
             .keys()
             .any(|n| super::Simulator::class_storage_owner(&n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .arrays
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .dynamic_arrays
+            .iter()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .queue_vars
+            .iter()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.module
+            .associative_arrays
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
+    );
+    assert!(
+        !sim.assoc_tables
+            .keys()
+            .any(|n| super::Simulator::class_storage_owner(n) == Some(dead))
     );
     assert_eq!(sim.sig_get(&format!("{live_array}[0]")), Some(&saved));
     assert!(sim.has_array_entry(&live_array));
@@ -644,13 +674,10 @@ fn private_collection_owner_drops_metadata_only_rows() {
     let row = "@rows#10[4]";
     let member = "@rows#10[4].a";
     let other = "@rows#11[4]";
-    class_metadata!(
-        sim.module.assoc_key_type_names,
-        insert(row.into(), "int".into())
-    );
-    class_metadata!(sim.module.associative_arrays, insert(member.into(), false));
-    class_metadata!(sim.real_signals, insert(member.into()));
-    class_metadata!(sim.module.associative_arrays, insert(other.into(), false));
+    sim.module.assoc_key_type_names.insert(row.into(), "int".into());
+    sim.module.associative_arrays.insert(member.into(), false);
+    sim.real_signals.insert(member.into());
+    sim.module.associative_arrays.insert(other.into(), false);
     sim.widths.insert(member.into(), 64);
     sim.signals
         .insert(format!("{row}.size"), super::Value::from_u64(2, 32));
@@ -663,7 +690,10 @@ fn private_collection_owner_drops_metadata_only_rows() {
     assert!(!sim.widths.contains_key(member));
     assert!(sim.signals.elem_keys(root).is_empty());
     assert!(sim.module.associative_arrays.contains_key(other));
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(!sim.assoc_tables.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.queue_elem_ids.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.active_union_tag.keys().any(|k| k.starts_with(root)));
+    assert!(!sim.tagged_union_strings.keys().any(|k| k.starts_with(root)));
 }
 
 /// §7.8.4–§7.8.5, §8.7: an integral key and value do not pin an
@@ -741,13 +771,10 @@ fn associative_delete_releases_owned_rows_without_touching_siblings() {
     let array = "@rows#40";
     let deleted = "@rows#40[1]";
     let retained = "@rows#40[10]";
-    class_metadata!(sim.module.associative_arrays, insert(array.into(), false));
+    sim.module.associative_arrays.insert(array.into(), false);
     for row in [deleted, retained] {
-        class_metadata!(sim.module.dynamic_arrays, insert(row.into()));
-        class_metadata!(
-            sim.class_assoc_defaults,
-            insert(format!("{row}[3]"), super::Value::from_u64(17, 32))
-        );
+        sim.module.dynamic_arrays.insert(row.into());
+        sim.class_assoc_defaults.insert(format!("{row}[3]"), super::Value::from_u64(17, 32));
         sim.widths.insert(format!("{row}[9]"), 32);
         sim.signals
             .insert(format!("{row}.size"), super::Value::from_u64(1, 32));
@@ -778,7 +805,11 @@ fn associative_delete_releases_owned_rows_without_touching_siblings() {
     assert!(!sim.module.dynamic_arrays.contains(retained));
     assert!(sim.signals.elem_keys(array).is_empty());
     assert!(sim.module.associative_arrays.contains_key(array));
-    assert!(sim.class_metadata_keys_are_current());
+    assert!(
+        !sim.class_assoc_defaults
+            .contains_key(&format!("{retained}[3]"))
+    );
+    assert!(!sim.widths.contains_key(&format!("{retained}[9]")));
 }
 
 /// §7.8.4–§7.8.5, §8.25: the concrete key type of a parameterized class
@@ -891,9 +922,11 @@ endmodule
     assert!(cache.len() < 8, "{} memoized prefixes", cache.len());
 }
 
-/// §8.7 (#1667): the object table does not grow with the run: a swept
-/// object's handle is reused by the next allocation, so the table stays at
-/// the live-object watermark and keeps few pages resident.
+/// §8.7 (#1667): the object table drops the pages whose objects were all
+/// reclaimed instead of growing without bound. With the swept-handle
+/// free-list (E.6-2) the table also bounds the high-water mark by recycling
+/// a released handle, so a long churn run holds the peak LIVE count, not one
+/// slot per object ever allocated.
 #[test]
 fn object_table_drops_pages_of_reclaimed_objects() {
     if super::heap_gc::class_gc_mode() == super::heap_gc::ClassGcMode::Off {
@@ -922,7 +955,18 @@ fn object_table_drops_pages_of_reclaimed_objects() {
     assert_eq!(sim.error_count, 0);
     assert!(sim.output.iter().any(|o| o.message.contains("PAGES_PASS")));
     assert!(sim.class_gc_runs > 1, "no collection ran");
-    assert!(sim.heap.len() < 120_000, "{} slots for 120000 objects", sim.heap.len());
+    // §8.7 (#1667): with the swept-handle free-list (E.6-2) active, a released
+    // handle is REUSED by the next `new()`, so `heap.len()` is the peak LIVE
+    // watermark, not the count of objects ever allocated — the object table
+    // must not grow with the run (120,000 objects were allocated here). It
+    // must instead stay bounded well below that, while pages of all-empty
+    // slots are dropped (checked below).
+    assert!(
+        sim.heap.len() < 120_000,
+        "handles not reused: {} slots for 120000 allocations",
+        sim.heap.len()
+    );
+    assert!(sim.heap.len() > 2, "no objects retained: {}", sim.heap.len());
     let pages = sim.heap.resident_pages();
     assert!(pages < 60, "{pages} pages resident for {} slots", sim.heap.len());
 }
@@ -1002,4 +1046,146 @@ fn queue_element_ref_does_not_retain_popped_objects() {
         live < 25_000,
         "{live} objects still live after 40000 allocations"
     );
+}
+
+#[test]
+fn class_and_local_collection_churn_leaves_no_owned_metadata_leaks() {
+    let source = r#"
+    typedef union tagged {
+      int A;
+      string B;
+    } tu_t;
+    typedef struct {
+      int x;
+      string s;
+    } st_t;
+    class Item;
+      int v;
+      function new(int n); v = n; endfunction
+    endclass
+    class Box;
+      int q[$];
+      int d[];
+      int aa[string];
+      int f2[2][3];
+      int faa[2][string];
+      int qq[$][$];
+      int da2[][string];
+      Item iq[$];
+      Item iaa[string];
+      st_t st_aa[string];
+      st_t st_nd[2][2];
+      tu_t u;
+    endclass
+    function automatic void bump(ref int x);
+      x += 1;
+    endfunction
+    task automatic run_locals(int k);
+      int lq[$];
+      int ld[];
+      int laa[string];
+      int lqq[$][$];
+      int lda[][string];
+      int lfaa[2][string];
+      tu_t lu;
+      lq.push_back(k);
+      bump(lq[0]);
+      ld = new[2];
+      ld[0] = k;
+      laa["k"] = k;
+      lqq.push_back('{k, k + 1});
+      lda = new[1];
+      lda[0]["a"] = k;
+      lfaa[1]["b"] = k;
+      lu = tagged B "local";
+    endtask
+    module top;
+      initial begin
+        Box h;
+        Item tmp;
+        for (int i = 0; i < 40; i++) begin
+          h = new();
+          h.q.push_back(i);
+          bump(h.q[0]);
+          h.d = new[2];
+          h.d[0] = i;
+          h.aa["k"] = i;
+          h.f2[1][2] = i;
+          h.faa[0]["a"] = i;
+          h.qq.push_back('{i, i + 1});
+          h.da2 = new[1];
+          h.da2[0]["z"] = i;
+          tmp = new(i);
+          h.iq.push_back(tmp);
+          h.iaa["item"] = new(i);
+          h.st_aa["s"].x = i;
+          h.st_aa["s"].s = "str";
+          h.st_nd[0][1].x = i;
+          h.st_nd[0][1].s = "nd";
+          h.u = tagged B "class";
+          run_locals(i);
+          h = null;
+          #1;
+        end
+        $display("OWNED_CLEAN_PASS");
+        $finish;
+      end
+    endmodule
+    "#;
+    let mut sim = crate::simulate(source, 1000).expect("owned churn fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("OWNED_CLEAN_PASS")));
+    let marked = sim.class_heap_reachability_probe().expect("mark roots");
+    let mut dead: Vec<bool> = marked.into_iter().map(|m| !m).collect();
+    dead[0] = false;
+    let released = sim.release_unreachable_class_storage(&dead);
+    let total_swept = sim.class_gc_released + released;
+    assert!(total_swept > 50, "expected most objects swept, got {total_swept}");
+    let live = sim.heap.iter().filter(|o| o.is_some()).count();
+    assert!(live < 40, "expected bounded live objects, got {live}");
+    // Verify no @local#id keys linger in any metadata table.
+    let has_local = |k: &str| super::heap_gc::StorageOwner::of(k).is_some_and(|o| {
+        matches!(o, super::heap_gc::StorageOwner::Local(_))
+    });
+    assert!(!sim.module.arrays.keys().any(|k| has_local(k)));
+    assert!(!sim.module.arrays_2d.keys().any(|k| has_local(k)));
+    assert!(!sim.module.arrays_nd.keys().any(|k| has_local(k)));
+    assert!(!sim.module.dynamic_arrays.iter().any(|k| has_local(k)));
+    assert!(!sim.module.queue_vars.iter().any(|k| has_local(k)));
+    assert!(!sim.module.associative_arrays.keys().any(|k| has_local(k)));
+    assert!(!sim.module.assoc_elem_widths.keys().any(|k| has_local(k)));
+    assert!(!sim.module.assoc_index_widths.keys().any(|k| has_local(k)));
+    assert!(!sim.module.var_decl_types.keys().any(|k| has_local(k)));
+    assert!(!sim.assoc_tables.keys().any(|k| has_local(k)));
+    assert!(!sim.local_coll_shapes.keys().any(|k| has_local(k)));
+    assert!(!sim.local_coll_elems.keys().any(|k| has_local(k)));
+    assert!(!sim.dynamic_assoc_dims.keys().any(|k| has_local(k)));
+    assert!(!sim.queue_elem_ids.keys().any(|k| has_local(k)));
+    assert!(!sim.active_union_tag.keys().any(|k| has_local(k)));
+    assert!(!sim.tagged_union_strings.keys().any(|k| has_local(k)));
+    assert!(!sim.string_signals.iter().any(|k| has_local(k)));
+    // And verify any swept class handles have zero lingering metadata entries.
+    let is_dead_class = |k: &str| {
+        super::Simulator::class_storage_owner(k)
+            .is_some_and(|h| sim.heap.get(h).and_then(Option::as_ref).is_none())
+    };
+    assert!(!sim.module.arrays.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.arrays_2d.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.arrays_nd.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.dynamic_arrays.iter().any(|k| is_dead_class(k)));
+    assert!(!sim.module.queue_vars.iter().any(|k| is_dead_class(k)));
+    assert!(!sim.module.associative_arrays.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.assoc_elem_widths.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.assoc_index_widths.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.var_decl_types.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.unpacked_decl_dims.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.module.descending_arrays.iter().any(|k| is_dead_class(k)));
+    assert!(!sim.assoc_tables.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.queue_elem_ids.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.active_union_tag.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.tagged_union_strings.keys().any(|k| is_dead_class(k)));
+    assert!(!sim.string_signals.iter().any(|k| is_dead_class(k)));
+    assert!(sim.queue_elem_ids.is_empty(), "queue_elem_ids should be empty");
+    assert!(!sim.active_union_tag.keys().any(|k| is_dead_class(k) || has_local(k)));
+    assert!(!sim.tagged_union_strings.keys().any(|k| is_dead_class(k) || has_local(k)));
 }

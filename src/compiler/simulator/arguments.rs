@@ -1212,7 +1212,7 @@ impl Simulator {
                         .max(1);
                         if !self.has_array_entry(&key) {
                             self.meta_note(&key);
-                            class_metadata!(self.module.arrays, insert(key, (lo, hi, w)));
+                            self.module.arrays.insert(key, (lo, hi, w));
                         }
                     }
                     _ => {}
@@ -1415,10 +1415,7 @@ impl Simulator {
         self.meta_note(key);
         if let Some(fields) = self.packed_struct_layout_in_ctx(dt) {
             if !fields.is_empty() {
-                class_metadata!(
-                    self.module.packed_struct_fields,
-                    insert(key.to_string(), fields)
-                );
+                self.module.packed_struct_fields.insert(key.to_string(), fields);
             }
         }
     }
@@ -2408,8 +2405,7 @@ impl Simulator {
         self.has_array_entry(name)
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// Bind an ASSOCIATIVE-array formal. Returns `(storage, caller, prior)`:
@@ -2454,10 +2450,7 @@ impl Simulator {
                 ),
                 _ => false,
             });
-            class_metadata!(
-                self.module.associative_arrays,
-                insert(key.clone(), is_string_key)
-            );
+            self.module.associative_arrays.insert(key.clone(), is_string_key);
             let w = resolve_type_width(
                 &port.data_type,
                 Some(&self.module.parameters),
@@ -2489,10 +2482,7 @@ impl Simulator {
         self.register_packed_leaf_layout(&key, &port.data_type);
         self.register_formal_shape(&key, &port.dimensions);
         let is_string_key = self.is_string_keyed_array(&caller);
-        class_metadata!(
-            self.module.associative_arrays,
-            insert(key.clone(), is_string_key)
-        );
+        self.module.associative_arrays.insert(key.clone(), is_string_key);
         if !matches!(port.direction, PortDirection::Output) {
             // §13.5.1: copy every element in, including `AssocTable` (with
             // evaluated `default:`), nested row tables, and unpacked-struct member leaves.
@@ -2502,7 +2492,7 @@ impl Simulator {
             self.widths.insert(key.clone(), w);
         }
         if self.string_signals.contains(caller.as_str()) {
-            class_metadata!(self.string_signals, insert(key.clone()));
+            self.string_signals.insert(key.clone());
         }
         Some((key, caller, None))
     }
@@ -2519,15 +2509,12 @@ impl Simulator {
             // An entry predated THIS call (it belongs to an enclosing frame
             // whose bindings are still live) — put it back.
             Some(is_string_key) => {
-                class_metadata!(
-                    self.module.associative_arrays,
-                    insert(param.to_string(), is_string_key)
-                );
+                self.module.associative_arrays.insert(param.to_string(), is_string_key);
             }
             // This call created the registration; no enclosing frame wanted
             // it — drop it.
             None => {
-                class_metadata!(self.module.associative_arrays, remove(param));
+                self.module.associative_arrays.remove(param);
             }
         }
     }
@@ -2558,16 +2545,13 @@ impl Simulator {
                     }
                 }
             }
-            class_metadata!(
-                self.assoc_tables,
-                insert(
+            self.assoc_tables.insert(
                     tmp.clone(),
                     super::assoc_store::AssocTable {
                         entries: moved_entries,
                         evaluated_default: table.evaluated_default,
                     },
-                )
-            );
+                );
         }
         let pre = format!("{}[", param);
         let moved: Vec<(String, Value)> = self.sig_keys_with_elem_prefix(&pre)
@@ -2609,7 +2593,7 @@ impl Simulator {
         for (tmp, caller) in staged {
             self.writeback_assoc_param(&tmp, &caller);
             self.assoc_clear(&tmp, true);
-            class_metadata!(self.assoc_tables, remove(&tmp));
+            self.assoc_tables.remove(&tmp);
             self.cleanup_dyn_storage(&tmp);
         }
     }
@@ -2639,7 +2623,7 @@ impl Simulator {
     pub(super) fn array_formal_key(&mut self, port: &crate::ast::decl::FunctionPort) -> String {
         let dt = &port.data_type;
         let key = self.formal_dyn_key(&port.name.name, dt);
-        class_metadata!(self.module.var_decl_types, insert(key.clone(), dt.clone()));
+        self.module.var_decl_types.insert(key.clone(), dt.clone());
         key
     }
 
@@ -2725,9 +2709,9 @@ impl Simulator {
             )
             .max(1);
             let param = self.array_formal_key(port);
-            class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, w)));
+            self.module.arrays.insert(param.clone(), (lo, hi, w));
             if descending {
-                class_metadata!(self.module.descending_arrays, insert(param.clone()));
+                self.module.descending_arrays.insert(param.clone());
             }
             if self.assign_struct_concat(&param, parts.iter().collect()) {
                 return Some((param, String::new(), lo, hi));
@@ -2763,7 +2747,7 @@ impl Simulator {
             )
             .max(1);
             let param = self.array_formal_key(port);
-            class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, w)));
+            self.module.arrays.insert(param.clone(), (lo, hi, w));
             self.note_formal_direction(&param, descending);
             let indices: Vec<i64> = if descending {
                 (lo..=hi).rev().collect()
@@ -2809,9 +2793,7 @@ impl Simulator {
         // goes to the caller's array while the call runs and nothing is
         // copied back.
         if matches!(port.direction, PortDirection::Ref)
-            && (self.has_array_entry(&*caller)
-                || self.module.arrays_2d.contains_key(&*caller)
-                || self.module.arrays_nd.contains_key(&*caller))
+            && (self.has_array_entry(&*caller) || self.has_array_2d_or_nd(&*caller))
         {
             self.map_formal_dyn(&port.name.name, &caller);
             return Some((caller, String::new(), lo, hi));
@@ -2823,9 +2805,7 @@ impl Simulator {
         // copy back through `writeback_array_args`. Only the first dimension
         // was handled before: a 2-D formal read x and never wrote back.
         if dims.len() >= 2 {
-            if !self.module.arrays_2d.contains_key(&*caller)
-                && !self.module.arrays_nd.contains_key(&*caller)
-            {
+            if !self.has_array_2d_or_nd(&*caller) {
                 return None;
             }
             let param = self.array_formal_key(port);
@@ -2837,24 +2817,16 @@ impl Simulator {
                 .collect();
             let suffixes = Self::nd_elem_suffixes(&declared);
             let w = self
-                .module
-                .arrays_2d
-                .get(&*caller)
+                .array_2d_opt(&*caller)
                 .map(|s| s.2)
-                .or_else(|| self.module.arrays_nd.get(&*caller).map(|s| s.1))?;
+                .or_else(|| self.array_nd_opt(&*caller).map(|s| s.1))?;
             if numeric.len() == 2 {
-                class_metadata!(
-                    self.module.arrays_2d,
-                    insert(param.clone(), (numeric[0], numeric[1], w))
-                );
+                self.module.arrays_2d.insert(param.clone(), (numeric[0], numeric[1], w));
             } else {
-                class_metadata!(self.module.arrays_nd, insert(param.clone(), (numeric, w)));
+                self.module.arrays_nd.insert(param.clone(), (numeric, w));
             }
-            class_metadata!(
-                self.module.unpacked_decl_dims,
-                insert(param.clone(), declared)
-            );
-            class_metadata!(self.multi_dim_array_names, insert(param.clone()));
+            self.module.unpacked_decl_dims.insert(param.clone(), declared);
+            self.multi_dim_array_names.insert(param.clone());
             if param != caller {
                 let w = match self.module.arrays_2d.get(&param) {
                     Some(&(_, _, w)) => w,
@@ -2922,7 +2894,7 @@ impl Simulator {
             (0i64, (dyn_len as i64) - 1, false)
         } else {
             let (clo, chi, _) = self.array_bounds_opt(&*caller).unwrap_or((0, -1, 32));
-            (clo, chi, self.module.descending_arrays.contains(&*caller))
+            (clo, chi, self.is_descending_array(&*caller))
         };
         let out_default = if param == caller {
             None
@@ -2967,7 +2939,7 @@ impl Simulator {
                 self.sig_insert(format!("{}[{}]", param, f_idx), v);
             }
         }
-        class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, w)));
+        self.module.arrays.insert(param.clone(), (lo, hi, w));
         // §7.6: a store to a descending formal (`output int o[5:3]`) starts
         // at its left bound, as for any other descending array.
         self.note_formal_direction(&param, descending);
@@ -2978,9 +2950,9 @@ impl Simulator {
     /// descending, for the stores of the body (§7.6).
     fn note_formal_direction(&mut self, param: &str, descending: bool) {
         if descending {
-            class_metadata!(self.module.descending_arrays, insert(param.to_string()));
+            self.module.descending_arrays.insert(param.to_string());
         } else {
-            class_metadata!(self.module.descending_arrays, remove(param));
+            self.module.descending_arrays.remove(param);
         }
     }
 
@@ -3142,10 +3114,10 @@ impl Simulator {
 
     /// Element suffixes of a name registered as a multi-dimensional array.
     pub(super) fn nd_formal_suffixes(&self, name: &str) -> Option<Vec<String>> {
-        if let Some(&(a, b, _)) = self.module.arrays_2d.get(name) {
+        if let Some((a, b, _)) = self.array_2d_opt(name) {
             return Some(self.nd_ordered_suffixes(name, &[a, b], 0));
         }
-        if let Some((shape, _)) = self.module.arrays_nd.get(name) {
+        if let Some((shape, _)) = self.array_nd_opt(name) {
             return Some(self.nd_ordered_suffixes(name, shape, 0));
         }
         None
@@ -3178,12 +3150,12 @@ impl Simulator {
 
     /// Drop the array registrations a formal received in `bind_array_arg`.
     pub(super) fn purge_array_formal(&mut self, param: &str) {
-        class_metadata!(self.module.arrays, remove(param));
-        if class_metadata!(self.module.arrays_2d, remove(param)).is_some()
-            | class_metadata!(self.module.arrays_nd, remove(param)).is_some()
+        self.module.arrays.remove(param);
+        if self.module.arrays_2d.remove(param).is_some()
+            | self.module.arrays_nd.remove(param).is_some()
         {
-            class_metadata!(self.module.unpacked_decl_dims, remove(param));
-            class_metadata!(self.multi_dim_array_names, remove(param));
+            self.module.unpacked_decl_dims.remove(param);
+            self.multi_dim_array_names.remove(param);
         }
     }
 
@@ -3227,7 +3199,7 @@ impl Simulator {
                 }
                 if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
                     if !self.has_dynamic_array(&*name) {
-                        let desc = self.module.descending_arrays.contains(&*name);
+                        let desc = self.is_descending_array(&*name);
                         let mut sfx: Vec<String> = (lo..=hi).map(|i| format!("[{}]", i)).collect();
                         if desc {
                             sfx.reverse();
@@ -3251,9 +3223,7 @@ impl Simulator {
                         let n = self.resolve_hier_name(h).into_owned();
                         if let Some(store) = self.class_nd_store(expr, &n) {
                             store
-                        } else if self.module.arrays_2d.contains_key(&n)
-                            || self.module.arrays_nd.contains_key(&n)
-                        {
+                        } else if self.has_array_2d_or_nd(&n) {
                             n
                         } else if self.is_associative_array(&n)
                             && let Some((dims, desc)) = self.coll_fixed_row_dims(&n)
@@ -3279,13 +3249,13 @@ impl Simulator {
                     _ => return None,
                 };
                 let rest: Vec<(i64, i64)> =
-                    if let Some(&(a, b, _)) = self.module.arrays_2d.get(&*name) {
+                    if let Some((a, b, _)) = self.array_2d_opt(&*name) {
                         vec![a, b]
-                    } else if let Some((shape, _)) = self.module.arrays_nd.get(&*name) {
+                    } else if let Some((shape, _)) = self.array_nd_opt(&*name) {
                         if shape.len() < 2 {
                             return None;
                         }
-                        shape.clone()
+                        shape.to_vec()
                     } else {
                         return None;
                     };
@@ -3323,9 +3293,8 @@ impl Simulator {
                 .then(|| self.instance_assoc_member(bare))
                 .flatten()
         })?;
-        ((self.module.arrays_2d.contains_key(&store) || self.module.arrays_nd.contains_key(&store))
-            && !self.has_dynamic_array(&store))
-        .then_some(store)
+        (self.has_array_2d_or_nd(&store) && !self.has_dynamic_array(&store))
+            .then_some(store)
     }
 
     /// Whether a single index selects a fixed unpacked row (§7.6)
@@ -3349,8 +3318,7 @@ impl Simulator {
             return false;
         }
         let name = self.resolve_hier_name(h);
-        self.module.arrays_2d.contains_key(name.as_ref())
-            || self.module.arrays_nd.contains_key(name.as_ref())
+        self.has_array_2d_or_nd(name.as_ref())
     }
 
     /// `w = v` / `r = v[1]` / `v[1] = r` over multi-dimensional unpacked
@@ -3362,8 +3330,7 @@ impl Simulator {
     ) -> bool {
         // An associative array of fixed-size rows has a declared shape and no
         // 2-D table entry.
-        if self.module.arrays_2d.is_empty()
-            && self.module.arrays_nd.is_empty()
+        if !self.has_any_arrays_2d_or_nd()
             && self.module.coll_shapes.is_empty()
             && self.no_class_objects()
         {
@@ -3474,7 +3441,7 @@ impl Simulator {
                 .or_else(|| self.p_elem_type(caller))
                 .and_then(|dt| self.unpacked_struct_of(&dt));
             let formal_len = (*hi - *lo + 1).max(0) as usize;
-            let p_desc = self.module.descending_arrays.contains(param);
+            let p_desc = self.is_descending_array(param);
             let caller_is_dyn = self.has_dynamic_array(caller.as_str());
             let (clo, chi, c_desc) = if caller_is_dyn {
                 let dyn_len = self.get_queue_size(caller) as usize;
@@ -3490,7 +3457,7 @@ impl Simulator {
                 }
                 (0i64, (dyn_len as i64) - 1, false)
             } else if let Some((c_lo, c_hi, _)) = self.array_bounds_opt(caller.as_str()) {
-                (c_lo, c_hi, self.module.descending_arrays.contains(caller.as_str()))
+                (c_lo, c_hi, self.is_descending_array(caller.as_str()))
             } else {
                 (*lo, *hi, p_desc)
             };

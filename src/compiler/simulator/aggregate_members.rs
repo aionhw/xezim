@@ -231,7 +231,7 @@ impl Simulator {
             }
         })();
         let Some((decl, su)) = su else {
-            class_metadata!(self.static_struct_holders, insert(key, usize::MAX));
+            self.static_struct_holders.insert(key, usize::MAX);
             return None;
         };
         // §8.25: a specialization's holder (`P#int::one`) remembers its
@@ -244,7 +244,7 @@ impl Simulator {
         inst.set_spec(spec);
         let h = self.heap.push(Some(Box::new(inst)));
         self.seed_class_struct_cells(h, prop, &su);
-        class_metadata!(self.static_struct_holders, insert(key, h));
+        self.static_struct_holders.insert(key, h);
         Some(h)
     }
 
@@ -277,7 +277,7 @@ impl Simulator {
             if !is_struct {
                 continue;
             }
-            class_metadata!(self.static_struct_names, insert(prop.clone()));
+            self.static_struct_names.insert(prop.clone());
             if !self.class_is_parameterized(&cls) {
                 let _ = self.static_struct_holder(&cls, &prop);
             }
@@ -4582,7 +4582,56 @@ impl Simulator {
             Some(&self.module.typedefs),
         )
         .max(1);
+        // An owned `{h}#...` associative struct member is registered per-object
+        // (see `register_coll_name`); its remaining metadata was already
+        // captured on the `ExtraCollection`, so skip the global module-
+        // metadata tail writes for it below. Scalar 1-D queue/dynamic members
+        // share the same per-object `Seq` routing (their queue bound rides the
+        // `ExtraCollection`, so the global `queue_max_sizes` tail is skipped).
+        let extra_routed = match kind {
+            StructCollKind::Assoc => {
+                self.is_struct_coll_owned_path(name)
+                    || (name.contains('#') && self.parse_class_extra_assoc_row(name))
+            }
+            StructCollKind::Queue | StructCollKind::Dynamic => {
+                self.is_struct_coll_owned_path(name)
+                    && (self.extra_seq_scalar_1d(name, kind).is_some()
+                        || (kind == StructCollKind::Dynamic
+                            && self.extra_dyn_of_assoc(name).is_some()))
+            }
+            StructCollKind::Fixed | StructCollKind::FixedScalar => false,
+        };
         self.register_coll_name(name, kind, elem_w, string_key);
+        if extra_routed {
+            // §8.7/§7.8: a `[ClassKey]` member keys entries by class handles;
+            // GC must trace those keys so a key referenced only inside a live
+            // struct collection is retained.
+            if let Some((handle, rel)) = self.parse_owned_class_rel(name)
+                && let Some((_, dims, depth)) = self.struct_member_path_decl(name)
+                && let Some(crate::ast::types::UnpackedDimension::Associative { data_type, .. }) =
+                    dims.get(depth)
+                && let Some(kt) = data_type.as_deref()
+            {
+                let tyname = match kt {
+                    crate::ast::types::DataType::TypeReference { name, .. } => {
+                        if let Some(s) = name.scopes.last() {
+                            Some(s.name.name.as_str())
+                        } else {
+                            Some(name.name.name.as_str())
+                        }
+                    }
+                    _ => None,
+                };
+                let is_class = tyname.is_some_and(|t| self.module.classes.contains_key(t));
+                if is_class
+                    && let Some(inst) = self.heap[handle].as_deref_mut()
+                    && let Some(ec) = inst.extra_coll_mut(rel)
+                {
+                    ec.key_is_class = true;
+                }
+            }
+            return true;
+        }
         if let Some((_, dims, depth)) = self.struct_member_path_decl(name) {
             match dims.get(depth) {
                 Some(crate::ast::types::UnpackedDimension::Queue {
@@ -4595,10 +4644,7 @@ impl Simulator {
                     )
                     .and_then(Self::bounded_queue_capacity)
                     {
-                        class_metadata!(
-                            self.module.queue_max_sizes,
-                            insert(name.to_string(), capacity)
-                        );
+                        self.module.queue_max_sizes.insert(name.to_string(), capacity);
                     }
                 }
                 Some(crate::ast::types::UnpackedDimension::Associative { data_type, .. }) => {
@@ -4609,10 +4655,7 @@ impl Simulator {
                         &self.module.typedef_types,
                     );
                     if let Some(index) = index {
-                        class_metadata!(
-                            self.module.assoc_index_widths,
-                            insert(name.to_string(), index)
-                        );
+                        self.module.assoc_index_widths.insert(name.to_string(), index);
                     }
                 }
                 _ => {}
@@ -4624,7 +4667,7 @@ impl Simulator {
             self.register_packed_leaf_layout(name, &dt);
         }
         if self.owner_is_assoc_elem(name) {
-            class_metadata!(self.assoc_elem_colls, insert(name.to_string()));
+            self.assoc_elem_colls.insert(name.to_string());
         }
         true
     }
@@ -4983,6 +5026,141 @@ impl Simulator {
         }
     }
 
+    /// Split an owned class-relative collection name `<handle>#<rel>` into
+    /// `(handle, rel)` when `handle` is a live class instance. `None` for
+    /// module/local/type-scoped names or non-existent handles so the
+    /// [`register_coll_name`] Assoc fast path never allocates.
+    #[inline]
+    pub(super) fn parse_owned_class_rel<'a>(&self, name: &'a str) -> Option<(usize, &'a str)> {
+        let (handle, rel) = Self::parse_handle_prefix(name)?;
+        self.heap
+            .get(handle)
+            .and_then(Option::as_ref)
+            .is_some()
+            .then_some((handle, rel))
+    }
+
+    /// True when `name` is a header-class-owned `{h}#<rel>` path for a
+    /// *collection* (not one of its element rows) — i.e. the collection is
+    /// eligible for per-object `extra` storage. Element rows (`a[0]`,
+    /// `st.a[0]`) end in `]` and stay in the global tables so dynamic
+    /// resize/delete can find them.
+    fn is_struct_coll_owned_path(&self, name: &str) -> bool {
+        self.parse_owned_class_rel(name)
+            .is_some_and(|(_, rel)| !rel.ends_with(']'))
+    }
+
+    /// Get-or-create the per-object `extra` collection for `(handle, rel)`.
+    pub(super) fn extract_extra_coll(&mut self, handle: usize, rel: &str) -> &mut super::class_state::ExtraCollection {
+        self.heap[handle]
+            .as_deref_mut()
+            .expect("live class handle")
+            .extra_collection_mut_or_insert(rel)
+    }
+
+    /// For a struct-member QUEUE or DYNAMIC collection `name` (an owned
+    /// `{h}#<rel>` root, no trailing `]`), is it safe to store its element
+    /// cells directly in the per-object `Seq` (scalar 1-D element type)?
+    /// Returns `Some((is_signed, max_size))` when eligible. Multi-dim
+    /// (element rows are themselves collections, kept global), unpacked-struct
+    /// and class elements (spliced leaves / object handles needing GC wiring)
+    /// return `None` and stay on the global tables.
+    fn extra_seq_scalar_1d(
+        &self,
+        name: &str,
+        kind: StructCollKind,
+    ) -> Option<(bool, Option<u32>)> {
+        use crate::ast::types::{DataType, UnpackedDimension as UD};
+        let (mdt, dims, depth) = self.struct_member_path_decl(name)?;
+        // Only a single outer collection dim: the element cell is one packed
+        // Value. `dims.len() > depth+1` means an element row is itself a
+        // nested collection (`d[][string]`, `d[][4]`) whose rows stay global.
+        if dims.len() != depth + 1 {
+            return None;
+        }
+        // §7.10/7.8: the routed outer dim must actually be the Queue/Dynamic
+        // collection kind, not a fixed range above a nested collection.
+        match (kind, dims.get(depth)) {
+            (StructCollKind::Queue, Some(UD::Queue { .. })) | (StructCollKind::Dynamic, Some(UD::Unsized(_))) => {}
+            _ => return None,
+        }
+        // Element type must be a scalar / packed leaf storable as one Value,
+        // and not a class handle (whose GC trace would run through the Seq).
+        let resolved = self.resolve_dt_ref(&mdt);
+        match resolved {
+            DataType::Struct(su) if Self::spreads_member_wise(su) => {
+                return None;
+            }
+            // Classes and other non-pack-leaf elements are deferred.
+            _ => {}
+        }
+        if self.is_class_type(resolved) {
+            return None;
+        }
+        let is_signed = Self::decl_is_signed(resolved);
+        // Queue bound capacity from the routed dimension.
+        let max_size = match (kind, dims.get(depth)) {
+            (StructCollKind::Queue, Some(UD::Queue { max_size: Some(bound), .. })) => {
+                super::elaborate::const_eval_i64_with_params(bound, Some(&self.module.parameters))
+                    .and_then(Self::bounded_queue_capacity)
+            }
+            _ => None,
+        };
+        Some((is_signed, max_size))
+    }
+
+    /// Whether the resolved element type is a class handle (not a scalar leaf).
+    pub(super) fn is_class_type(&self, dt: &crate::ast::types::DataType) -> bool {
+        match dt {
+            crate::ast::types::DataType::TypeReference { name, .. } => {
+                // Unspecialized class handle or a `#(T)`-typed class cannot
+                // be a scalar queue element here; the bare name decides.
+                self.module.classes.contains_key(name.name.name.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the resolved element type is signed (for `signed_class_colls`).
+    fn decl_is_signed(dt: &crate::ast::types::DataType) -> bool {
+        match dt {
+            crate::ast::types::DataType::IntegerVector { signing, .. }
+            | crate::ast::types::DataType::IntegerAtom { signing, .. }
+            | crate::ast::types::DataType::Implicit { signing, .. } => {
+                matches!(signing, Some(crate::ast::types::Signing::Signed))
+            }
+            crate::ast::types::DataType::Simple { kind, .. } => {
+                matches!(kind, crate::ast::types::SimpleType::String)
+            }
+            crate::ast::types::DataType::Real { .. }
+            | crate::ast::types::DataType::Enum(_) => true,
+            _ => false,
+        }
+    }
+
+    /// For a struct-member DYNAMIC collection `name` (`{h}#<rel>`, no trailing
+    /// `]`) whose element type is itself an associative array (`int d[][key]`
+    /// inside a struct): the dynamic dimension is followed by one or more
+    /// associative dims, so each row `d[i]` is its own per-object Assoc
+    /// collection. Returns the row's associative key metadata needed to seed
+    /// lazy row creation without touching the global metadata tables.
+    fn extra_dyn_of_assoc(
+        &self,
+        name: &str,
+    ) -> Option<Vec<(bool, Option<(u32, bool)>, bool)>> {
+        use crate::ast::types::UnpackedDimension as UD;
+        if !name.as_bytes().contains(&b'#') {
+            return None;
+        }
+        let (_mdt, dims, depth) = self.struct_member_path_decl(name)?;
+        // Dynamic outer dim, with at least the element row dim following, all
+        // associative: `int d[][key][key2]` (rows are Assoc collections).
+        if dims.len() <= depth + 1 || !matches!(dims.get(depth), Some(UD::Unsized(_))) {
+            return None;
+        }
+        self.assoc_tail_key_meta(&dims[depth + 1..])
+    }
+
     /// Put the collection `name` on the §7.8 collection registries, mirroring
     /// what a directly-declared collection gets: element cells at
     /// `<name>[k]`, the size shadow at `<name>.size`, queue append-on-write
@@ -4995,24 +5173,105 @@ impl Simulator {
         elem_w: u32,
         string_key: bool,
     ) {
+        // A struct/aggregate-nested ASSOCIATIVE collection (`{h}#st.a`, a
+        // `{h}#`-owned name) is stored per-object in the instance's `extra`
+        // map, so its metadata and values die with the object instead of
+        // landing an owned `{h}#...` key in the global metadata tables. An
+        // element ROW of a dynamic-of-assoc member (`{h}#st.d[0]`, trailing
+        // `]`) is stored the same way (in the per-object row `st.d[0]`) so the
+        // dynamic resize/clear can find it next to its parent.
+        if kind == StructCollKind::Assoc
+            && let Some((handle, rel)) = self.parse_owned_class_rel(name)
+            && (!rel.ends_with(']') || self.parse_class_extra_assoc_row(name))
+        {
+            let ec = self.extract_extra_coll(handle, rel);
+            ec.kind = Some(StructCollKind::Assoc);
+            if ec.elem_width == 0 {
+                ec.elem_width = elem_w;
+            }
+            ec.string_key = string_key;
+            self.has_extra_class_colls = true;
+            return;
+        }
+        // A struct-member DYNAMIC collection whose element type is itself an
+        // associative array (`{h}#st.d` of `int d[][key]`) is routed per-object
+        // as a `rows_external` Dynamic parent: its element rows are the
+        // per-object Assoc collections `st.d[0]`, `st.d[1]`, ... in the same
+        // `extra` map, so resize deletes exactly the rows it drops and the
+        // whole subtree dies with the object. Rides the same admission gate as
+        // the scalar-1-D arm below except the element is a nested Assoc.
+        if kind == StructCollKind::Dynamic
+            && let Some((handle, rel)) = self.parse_owned_class_rel(name)
+            && !rel.ends_with(']')
+            && let Some(tail_meta) = self.extra_dyn_of_assoc(name)
+        {
+            let (dyn_string_key, index, key_is_class) = tail_meta[0];
+            let is_signed = self
+                .struct_member_path_decl(name)
+                .map(|(d, _, _)| Self::decl_is_signed(self.resolve_dt_ref(&d)))
+                .unwrap_or(false);
+            let ec = self.extract_extra_coll(handle, rel);
+            ec.kind = Some(StructCollKind::Dynamic);
+            ec.rows_external = true;
+            ec.rows_assoc = true;
+            if ec.elem_width == 0 {
+                ec.elem_width = elem_w;
+            }
+            ec.string_key = dyn_string_key;
+            ec.is_signed = is_signed;
+            ec.assoc_index_width = index;
+            ec.key_is_class = key_is_class;
+            ec.assoc_tail_meta = tail_meta[1..].to_vec();
+            self.has_extra_class_colls = true;
+            return;
+        }
+        // A scalar 1-D struct-member queue/dynamic collection (`{h}#st.q`,
+        // `{h}#st.d`) is likewise stored per-object: its element cells and
+        // `.size` live in the instance's `extra` `Seq`, and its queue bound
+        // rides the `ExtraCollection` metadata, so none of the owned `{h}#...`
+        // metadata-table keys are produced. Multi-dim / struct / class-element
+        // collections (whose element rows stay external/global) are deferred.
+        if (kind == StructCollKind::Queue || kind == StructCollKind::Dynamic)
+            && let Some((handle, rel)) = self.parse_owned_class_rel(name)
+            && !rel.ends_with(']')
+            && let Some((is_signed, max_size)) = self.extra_seq_scalar_1d(name, kind)
+        {
+            let ec = self.extract_extra_coll(handle, rel);
+            ec.kind = Some(kind);
+            if ec.elem_width == 0 {
+                ec.elem_width = elem_w;
+            }
+            ec.is_signed = is_signed;
+            ec.max_size = max_size;
+            self.has_extra_class_colls = true;
+            return;
+        }
+        if (kind == StructCollKind::Queue || kind == StructCollKind::Dynamic)
+            && self.has_extra_class_colls
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+        {
+            let _ = self.extract_extra_coll(handle, rel);
+            return;
+        }
         let name = name.to_string();
         let known = match kind {
             StructCollKind::Dynamic => self.has_dynamic_array(&name),
             StructCollKind::Queue => self.has_queue_var(&name),
             StructCollKind::Assoc => self.has_assoc_entry(&name),
+            StructCollKind::Fixed | StructCollKind::FixedScalar => return,
         };
         if known {
             return;
         }
         match kind {
             StructCollKind::Dynamic | StructCollKind::Queue => {
-                class_metadata!(self.module.arrays, insert(name.clone(), (0, -1, elem_w)));
-                class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+                self.module.arrays.insert(name.clone(), (0, -1, elem_w));
+                self.module.dynamic_arrays.insert(name.clone());
                 if kind == StructCollKind::Queue {
-                    class_metadata!(self.module.queue_vars, insert(name.clone()));
+                    self.module.queue_vars.insert(name.clone());
                 }
                 if elem_w > 0 {
-                    class_metadata!(self.module.assoc_elem_widths, insert(name.clone(), elem_w));
+                    self.module.assoc_elem_widths.insert(name.clone(), elem_w);
                 }
                 if self
                     .get_signal_value_by_name(&Self::name_with_suffix(&name, ".size"))
@@ -5022,14 +5281,12 @@ impl Simulator {
                 }
             }
             StructCollKind::Assoc => {
-                class_metadata!(
-                    self.module.associative_arrays,
-                    insert(name.clone(), string_key)
-                );
+                self.module.associative_arrays.insert(name.clone(), string_key);
                 if elem_w > 0 {
-                    class_metadata!(self.module.assoc_elem_widths, insert(name, elem_w));
+                    self.module.assoc_elem_widths.insert(name, elem_w);
                 }
             }
+            StructCollKind::Fixed | StructCollKind::FixedScalar => {}
         }
     }
 

@@ -132,23 +132,23 @@ impl Simulator {
             return None;
         }
         if let Some((lo, hi, ew)) = self.array_bounds_opt(name) {
-            let d = match self.module.unpacked_decl_dims.get(name) {
+            let d = match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 1 => d[0],
-                _ if self.module.descending_arrays.contains(name) => (hi, lo),
+                _ if self.is_descending_array(name) => (hi, lo),
                 _ => (lo, hi),
             };
             return Some((vec![d], ew));
         }
-        if let Some(&(r0, r1, ew)) = self.module.arrays_2d.get(name) {
-            return Some(match self.module.unpacked_decl_dims.get(name) {
+        if let Some((r0, r1, ew)) = self.array_2d_opt(name) {
+            return Some(match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 2 => (d.to_vec(), ew),
                 _ => (vec![r0, r1], ew),
             });
         }
-        let (shape, ew) = self.module.arrays_nd.get(name)?;
-        Some(match self.module.unpacked_decl_dims.get(name) {
-            Some(d) if d.len() == shape.len() => (d.to_vec(), *ew),
-            _ => (shape.clone(), *ew),
+        let (shape, ew) = self.array_nd_opt(name)?;
+        Some(match self.unpacked_decl_dims_opt(name) {
+            Some(d) if d.len() == shape.len() => (d.to_vec(), ew),
+            _ => (shape.to_vec(), ew),
         })
     }
 
@@ -516,9 +516,7 @@ impl Simulator {
         e: &'e Expression,
     ) -> Option<UnpackedLayout<'e>> {
         let e = Self::unparen(e);
-        if !matches!(e.kind, ExprKind::Index { .. })
-            || (self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty())
-        {
+        if !matches!(e.kind, ExprKind::Index { .. }) || !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         self.unpacked_operand_layout::<true>(e)
@@ -526,10 +524,10 @@ impl Simulator {
 
     /// Reject element selects before building a layout or allocating dimensions.
     fn fixed_concat_rank(&self, name: &str) -> Option<usize> {
-        if self.module.arrays_2d.contains_key(name) {
+        if self.has_array_2d(name) {
             return Some(2);
         }
-        if let Some((dims, _)) = self.module.arrays_nd.get(name) {
+        if let Some((dims, _)) = self.array_nd_opt(name) {
             return Some(dims.len());
         }
         let (handle, member) = name.split_once('#')?;
@@ -762,8 +760,7 @@ impl Simulator {
                     continue;
                 };
                 let target = Self::index_expr(&dst.root, position);
-                if self.module.arrays_2d.get(&dst.root_name).is_none()
-                    && self.module.arrays_nd.get(&dst.root_name).is_none()
+                if !self.has_array_2d_or_nd(&dst.root_name)
                     && self.class_unpacked_elem_is_heap_owned(&target)
                 {
                     self.assign_class_unpacked_elem(&target, value, &su);
@@ -841,8 +838,7 @@ impl Simulator {
         // A row needs a multidimensional array; a member, a structure or an
         // object.
         match lvalue.kind {
-            ExprKind::Index { .. }
-                if !(self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty()) => {}
+            ExprKind::Index { .. } if self.has_any_arrays_2d_or_nd() => {}
             ExprKind::MemberAccess { .. } => {}
             _ => return false,
         }
@@ -1008,7 +1004,7 @@ impl Simulator {
         for (&i, v) in order.iter().zip(values) {
             self.sig_insert(format!("{param}[{i}]"), v);
         }
-        class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, src.ew)));
+        self.module.arrays.insert(param.clone(), (lo, hi, src.ew));
         let copies_back = !matches!(port.direction, crate::ast::types::PortDirection::Input);
         let caller = if copies_back {
             self.slice_arg_seq += 1;

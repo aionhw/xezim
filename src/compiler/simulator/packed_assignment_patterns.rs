@@ -1002,9 +1002,9 @@ impl Simulator {
             Some(&self.module.port_aliases),
         )?
         .clone();
-        let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&name) {
+        let unpacked = if let Some((dims, _)) = self.array_nd_opt(&name) {
             dims.len()
-        } else if self.module.arrays_2d.contains_key(&name) {
+        } else if self.has_array_2d(&name) {
             2
         } else if self.has_array_entry(&name)
             || self.has_dynamic_array(&name)
@@ -1038,9 +1038,9 @@ impl Simulator {
         if flat.contains('[') {
             return None;
         }
-        let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&flat) {
+        let unpacked = if let Some((dims, _)) = self.array_nd_opt(&flat) {
             dims.len()
-        } else if self.module.arrays_2d.contains_key(&flat) {
+        } else if self.has_array_2d(&flat) {
             2
         } else if self.has_array_entry(&flat)
             || self.has_dynamic_array(&flat)

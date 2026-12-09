@@ -208,8 +208,7 @@ impl Simulator {
         (whole.width == width
             && !frame.contains_key(format!("\u{1}array_formal:{n}").as_str())
             && !self.has_array_entry(n)
-            && !self.module.arrays_2d.contains_key(n)
-            && !self.module.arrays_nd.contains_key(n)
+            && !self.has_array_2d_or_nd(n)
             && !self.has_dynamic_array(n)
             && !self.has_queue_var(n))
         .then_some(depth)
@@ -317,9 +316,9 @@ impl Simulator {
                         .and_then(|name| self.concrete_type_signed(&name));
                 }
                 let name = self.resolve_hier_name(h);
-                let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(name.as_ref()) {
+                let unpacked = if let Some((dims, _)) = self.array_nd_opt(name.as_ref()) {
                     dims.len()
-                } else if self.module.arrays_2d.contains_key(name.as_ref()) {
+                } else if self.has_array_2d(name.as_ref()) {
                     2
                 } else {
                     usize::from(

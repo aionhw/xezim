@@ -1857,15 +1857,13 @@ impl Simulator {
             if hi < lo {
                 return None;
             }
-            if self.module.descending_arrays.contains(name) {
+            if self.is_descending_array(name) {
                 vec![(hi, lo)]
             } else {
                 vec![(lo, hi)]
             }
-        } else if self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
-        {
-            self.module.unpacked_decl_dims.get(name)?.to_vec()
+        } else if self.has_array_2d_or_nd(name) {
+            self.unpacked_decl_dims_opt(name)?.to_vec()
         } else {
             return None;
         };

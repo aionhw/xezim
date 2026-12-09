@@ -21,6 +21,10 @@ mod class_struct_percent_p;
 mod class_param_struct_percent_p_shapes;
 #[path = "classes/class_param_struct_property_percent_p.rs"]
 mod class_param_struct_property_percent_p;
+#[path = "classes/nested_assoc_row_release.rs"]
+mod nested_assoc_row_release;
+#[path = "classes/shallow_copy_nested_rows.rs"]
+mod shallow_copy_nested_rows;
 #[path = "classes/solve_before_modulo_distribution.rs"]
 mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
@@ -83,6 +87,12 @@ mod class_queue_struct_prop_copy;
 mod class_property_x_default;
 #[path = "classes/issue320_harness_mwe.rs"]
 mod issue320_harness_mwe;
+#[path = "classes/struct_member_assoc_bits.rs"]
+mod struct_member_assoc_bits;
+#[path = "classes/struct_member_cell_admission.rs"]
+mod struct_member_cell_admission;
+#[path = "classes/struct_member_cell_store.rs"]
+mod struct_member_cell_store;
 #[path = "classes/vif_specialization_keys.rs"]
 mod vif_specialization_keys;
 #[path = "classes/package_scoped_type_args.rs"]
@@ -1630,3 +1640,9 @@ mod class_typedef_packed_array_local;
 mod batch21_class_struct_foreach_fixes;
 #[path = "classes/batch22_class_and_cg_fixes.rs"]
 mod batch22_class_and_cg_fixes;
+#[path = "classes/fixed_outer_coll.rs"]
+mod fixed_outer_coll;
+#[path = "classes/multi_dyn_queue_coll.rs"]
+mod multi_dyn_queue_coll;
+#[path = "classes/fixed_scalar_nd.rs"]
+mod fixed_scalar_nd;

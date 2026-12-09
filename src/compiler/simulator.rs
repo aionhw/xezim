@@ -254,7 +254,9 @@ thread_local! {}
 // #1867: ref formal inlining gate; #1879: ArrayOperand::Dense carries elem_two_state.
 // §16.3, §16.4 (#1855): immediate and deferred assertions of an instance carry its file;
 // §7.2.1, §11.5.1 (core #341): parameters folded from constant-function selects.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a0;
+// §6.11.3, §7.2, §8.25 (#1714): ClassMemberRef::agg_width/agg_signed, a compiled struct-member
+// property store, and a string type-parameter return kept whole.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -661,28 +663,8 @@ macro_rules! write_sig {
 // §7.6, §10.3, §10.7 (#1865): a row driven by a whole 1-D or same-shape N-D unpacked array is
 // expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB097";
-
-// Register the actual names written to each table, including dynamically
-// created associative rows and metadata with no corresponding signal value.
-macro_rules! class_metadata {
-    ($sim:ident.$first:ident$(.$table:ident)*, $op:ident($key:expr $(, $arg:expr)* $(,)?)) => {{
-        const FIELD: crate::compiler::simulator::heap_gc::ClassMetadataField =
-            crate::compiler::simulator::heap_gc::ClassMetadataField::named(
-                concat!(stringify!($first) $(, ".", stringify!($table))*),
-            );
-        $sim.$first$(.$table)*.$op(class_metadata!(@key $sim, FIELD, $op, $key) $(, $arg)*)
-    }};
-    (@key $sim:ident, $field:ident, remove, $key:expr) => {
-        $sim.class_metadata_keys.forget($field, $key)
-    };
-    (@key $sim:ident, $field:ident, remove_entry, $key:expr) => {
-        $sim.class_metadata_keys.forget($field, $key)
-    };
-    (@key $sim:ident, $field:ident, $op:ident, $key:expr) => {
-        $sim.class_metadata_keys.record($field, $key)
-    };
-}
+// §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB098";
 
 mod aggregate_assignments;
 mod pattern_array_items;
@@ -1813,8 +1795,15 @@ pub struct Simulator {
     class_gc_coll_elems: usize,
     class_gc_released: usize,
     class_gc_runs: usize,
-    #[serde(skip)]
-    class_metadata_keys: heap_gc::ClassMetadataKeys,
+    /// Set once any class instance holds a struct/aggregate-nested collection
+    /// in its per-object `extra` map. Cheap guard for the `parse_class_extra_coll`
+    /// fast path so class-only designs with no nested collections pay one
+    /// boolean test. Serialized so the fast path stays correct after restore.
+    has_extra_class_colls: bool,
+    /// Set once any class instance holds a `StructCollKind::FixedScalar` N-D
+    /// unpacked array in its per-object `extra` map. Keeps `has_any_arrays_2d`
+    /// and N-D scalar lookups off the hot path when no `FixedScalar` exists.
+    has_extra_fixed_scalar: bool,
     /// LRM §25.8 virtual-interface bindings.
     /// Key: `(class_instance_handle, property_name)`.
     /// Value: `(bound_iface_inst_name, modport_opt)`. The modport is
