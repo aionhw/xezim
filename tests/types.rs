@@ -1026,3 +1026,6 @@ mod packed_assoc_trailing_part_select_clip;
 
 #[path = "types/packed_assoc_cousin_dispatch.rs"]
 mod packed_assoc_cousin_dispatch;
+
+#[path = "types/package_wildcard_struct_member_write.rs"]
+mod package_wildcard_struct_member_write;
