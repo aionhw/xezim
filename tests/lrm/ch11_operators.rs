@@ -18,22 +18,19 @@ fn c11_4_12_1_string_replication() {
 // §11.4.3: Unary minus on an unsigned operand, self-determined ($display)
 #[test]
 fn c11_4_3_unary_minus_unsigned_display() {
-    // Known gap (§11.4.3): `r1` reference `13 13`, xezim `-3 -3`
-    // Known gap (§11.4.3): `r4` reference `255`, xezim `-1`
     check(
         "11.4.3_unary_minus_unsigned_display",
         include_str!("sv/11.4.3_unary_minus_unsigned_display.sv"),
         "rng",
         Order::Exact,
-        &["T|r2|1", "T|r3|253", "T|r5|4"],
-        &["T|r1|", "T|r4|"],
+        &["T|r1|13 13", "T|r2|1", "T|r3|253", "T|r4|255", "T|r5|4"],
+        &[],
     );
 }
 
 // §11.3.2, §11.6.1, §11.8.1: expression bit lengths, signedness, operand sizing
 #[test]
 fn c11_6_expression_bit_lengths() {
-    // Known gap (§11.4.3): `11.4.3l` reference `255 -1.500000`, xezim `-1 -1.500000`
     check(
         "c11_more",
         include_str!("sv/c11_more.sv"),
@@ -106,8 +103,9 @@ fn c11_6_expression_bit_lengths() {
             "T|11.4.5d|1",
             "T|11.4.5e|1",
             "T|11.4.2c|xxxx",
+            "T|11.4.3l|255 -1.500000",
         ],
-        &["T|11.4.3l|"],
+        &[],
     );
 }
 
@@ -146,8 +144,6 @@ fn c11_9_tagged_union_inactive_member() {
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
 #[test]
 fn c11_operators() {
-    // Known gap (§11.4.3): `11.4.3i` reference `13`, xezim `-3`
-    // Known gap (§11.4.11): `11.4.11c` reference `0.000000`, xezim `2.000000`
     check(
         "c11_ops",
         include_str!("sv/c11_ops.sv"),
@@ -164,6 +160,7 @@ fn c11_operators() {
             "T|11.4.3f|-56",
             "T|11.4.3g|-56",
             "T|11.4.3h|1.414214 3.500000",
+            "T|11.4.3i|13",
             "T|11.4.3j|14",
             "T|11.4.4a|x 1",
             "T|11.4.4b|0",
@@ -187,6 +184,7 @@ fn c11_operators() {
             "T|11.4.10e|00000000",
             "T|11.4.11a|xx10",
             "T|11.4.11b|1111",
+            "T|11.4.11c|0.000000",
             "T|11.4.11d|3",
             "T|11.4.11e|xx",
             "T|11.4.12a|101001",
@@ -266,6 +264,6 @@ fn c11_operators() {
             "T|11.10|1",
             "T|11.4.11f|3.000000",
         ],
-        &["T|11.4.3i|", "T|11.4.11c|"],
+        &[],
     );
 }
