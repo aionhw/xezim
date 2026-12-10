@@ -2531,6 +2531,12 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
+    /// (see [`write_tracking::name_bit`]). A leaf whose two bits are not both
+    /// set in this word names no ambiguous package name, so `resolve_hier_name`
+    /// may take its memo without hashing the set. Only ever a false-positive
+    /// filter: a saturated word falls back to the exact `contains` lookup.
+    pkg_ambiguous_filter: u64,
     /// §26.3: every package enum member as `pkg::member` -> (value, width),
     /// for the bytecode compiler. The inliner spells a member two packages
     /// both declare as `pkg.member`; compiled blocks used to resolve that to
