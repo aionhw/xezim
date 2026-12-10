@@ -822,3 +822,42 @@ fn issue_1178_package_import_width_typedef_cousins() {
     assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
     assert!(msgs.iter().any(|m| m == "TEST PASSED"), "{:#?}", msgs);
 }
+
+/// The reporter's associative-array part-select sweep, run verbatim: writing a
+/// slice of an ABSENT associative element must create that element (§7.8.6),
+/// and the five defects that made it fail are pinned here together.
+///
+/// 1. A same-name collection local/formal in a class silently DROPPED the
+///    write: the same-name/hiding guard consulted only the scalar local stack,
+///    never the dynamic rename frames, so a local `em_t other;` in a class with
+///    a same-named property looked like a hidden packed-property write and
+///    matched no write arm (§8.4).
+/// 2. An absent element of a 4-state element type was 0-filled instead of
+///    X-filled: a typedef of a packed aggregate was recorded as a class-handle
+///    element, so the array read as a handle collection and the missing element
+///    took the null-handle `0` rather than the element type's `'x` default
+///    (§6.19, §7.8.6). 2-state elements must still 0-fill.
+/// 3. A select PAST the key into a multi-dimensional packed element
+///    (`pretzel[1][1][3:2] = v`) was dropped entirely: only one level after the
+///    key was peeled, so every index was not folded against its own declared
+///    packed dimension (§7.4.1).
+/// 4. The same shape on a NON-ZERO-BASED element (`typedef bit [7:4]`) wrote
+///    the wrong bits: labels were not normalized against the declared range
+///    (§7.4.1).
+/// 5. A nonblocking part-select creating a new element of a SUBROUTINE-LOCAL
+///    associative array was lost: the deferred update restored the frame's
+///    `this`/class context but not its dynamic collection rename, so it
+///    committed after the declaring frame was gone (§10.4).
+///
+/// `tests/collections/assoc_part_select_create.rs` restates each shape as its
+/// own focused test.
+#[test]
+fn assoc_part_select_create_mwe_1907() {
+    let msgs = outputs(
+        include_str!("../issue_cases/assoc_part_select_1907.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{:#?}", msgs);
+}
+

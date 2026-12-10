@@ -345,6 +345,8 @@ mod dyn_row_sized_new_copy;
 
 #[path = "collections/assoc_elem_select_read.rs"]
 mod assoc_elem_select_read;
+#[path = "collections/assoc_part_select_create.rs"]
+mod assoc_part_select_create;
 #[path = "collections/assoc_packed_elem.rs"]
 mod assoc_packed_elem;
 #[path = "collections/packed_struct_member_idx_select.rs"]
