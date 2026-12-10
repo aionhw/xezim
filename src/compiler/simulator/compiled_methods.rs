@@ -561,6 +561,40 @@ impl Simulator {
             .then_some(TypeParamKind::Class)
     }
 
+    /// §8.25 / §7.2: does `dt` name a TYPE parameter of `cname` that the
+    /// active specialization binds to an UNPACKED struct (or tagged union),
+    /// i.e. one stored member-wise? A compiled-method plan is keyed by
+    /// specialization, so the answer is fixed for it.
+    pub(super) fn type_param_binds_unpacked_struct(&self, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+        else {
+            return false;
+        };
+        if !dimensions.is_empty() || !name.scopes.is_empty() {
+            return false;
+        }
+        let base = cname.split('#').next().unwrap_or(cname);
+        let Some(cd) = self.module.classes.get(base) else {
+            return false;
+        };
+        if !cd.type_param_names.iter().any(|t| *t == name.name.name) {
+            return false;
+        }
+        let Some(bound) = self.resolve_type_param_binding(&name.name.name) else {
+            return false;
+        };
+        // `p::xt` and `xt` both name the typedef `xt`: typedefs are keyed by
+        // their bare name.
+        let bare = bound.trim().rsplit("::").next().unwrap_or("").trim();
+        match self.module.typedef_types.get(bare) {
+            Some(next) => matches!(self.resolve_dt_ref(next),
+                DataType::Struct(su) if Self::spreads_member_wise(su)),
+            None => false,
+        }
+    }
+
     /// class-perf: does the declared return type name a CLASS type parameter
     /// (bare `T`) whose concrete binding on this specialization is `real`?
     /// The width-0 passthrough that serves class handles and generic type-
@@ -2542,6 +2576,23 @@ impl Simulator {
                             _ => false,
                         }
                     });
+                    // §7.2 / §13.5.2: a TYPE-PARAMETER formal bound, in this
+                    // specialization, to an UNPACKED struct is stored member-
+                    // wise (`t.a`, `t.v` leaves), which only the interpreter's
+                    // binder fills. The width-0 register below held the
+                    // argument but none of its leaves, so the body read every
+                    // member as 0 -- and forwarded zeros: a struct written
+                    // through `uvm_analysis_port#(T)::write`, which loops
+                    // over its imps, reached every subscriber zeroed. A
+                    // formal DECLARED as the struct already declines through
+                    // the scalar gate; decline the type-parameter route too.
+                    if is_type_param_formal
+                        && self.type_param_binds_unpacked_struct(cname, &port.data_type)
+                    {
+                        trace_decline("formal_type_param_struct");
+                        self.compiled_method_skip.insert((cid, mid, spec_id));
+                        return None;
+                    }
                     let Some(pw) = (if is_type_param_formal {
                         Some(0)
                     } else {
