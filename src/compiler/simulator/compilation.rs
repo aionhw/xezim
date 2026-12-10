@@ -2248,7 +2248,7 @@ impl Simulator {
                 self.process_scope_hint.insert(tmp_pid, ib.scope);
             }
             self.exec_statement(&ib.stmt);
-            if !self.process_parents.values().any(|&p| p == tmp_pid) {
+            if !self.has_direct_children(tmp_pid) {
                 self.process_scope_hint.remove(&tmp_pid);
                 self.process_m_scope.remove(&tmp_pid);
                 self.process_m_label.remove(&tmp_pid);

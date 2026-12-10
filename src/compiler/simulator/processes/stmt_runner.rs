@@ -1218,15 +1218,15 @@ impl Simulator {
                                     // try_gets it).
                                     let lvalue = args[0].clone();
                                     let cont = pc.resume_at(pc.start + i + 1);
-                                    self.mailbox_get_waiters
-                                        .entry(handle)
-                                        .or_default()
-                                        .push_back(MailboxGetWaiter {
+                                    self.mailbox_get_waiters.push_back(
+                                        handle,
+                                        MailboxGetWaiter {
                                             pid,
                                             lvalue,
                                             cont,
                                             is_peek: method == "peek",
-                                        });
+                                        },
+                                    );
                                     if env_set_cached!("XEZIM_MBX_DBG") {
                                         eprintln!(
                                             "[MBX] t={} pid={} PARKED {} handle={}",
@@ -1275,10 +1275,10 @@ impl Simulator {
                                     .unwrap_or(1) as i64;
                                 if count < n {
                                     let cont = pc.resume_at(pc.start + i + 1);
-                                    self.semaphore_get_waiters
-                                        .entry(handle)
-                                        .or_default()
-                                        .push_back(SemGetWaiter { pid, n, cont });
+                                    self.semaphore_get_waiters.push_back(
+                                        handle,
+                                        SemGetWaiter { pid, n, cont },
+                                    );
                                     return;
                                 }
                             }
@@ -2496,7 +2496,7 @@ impl Simulator {
                 for s in spawnable {
                     let pid_child = self.next_pid;
                     self.next_pid += 1;
-                    self.process_parents.insert(pid_child, pid);
+                    self.set_process_parent(pid_child, pid);
                     self.note_fork_spawn(pid_child, pc);
                     // §9.3.2: a fork child executes in the forking process's
                     // scope, so it inherits the parent's instance-scope hint

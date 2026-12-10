@@ -739,3 +739,6 @@ mod process_await_and_suspend;
 
 #[path = "misc/process_illegal_new_and_extends.rs"]
 mod process_illegal_new_and_extends;
+
+#[path = "misc/fork_scale_perf.rs"]
+mod fork_scale_perf;

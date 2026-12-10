@@ -367,8 +367,57 @@ impl Simulator {
             // mailbox-get delivery into `phase` while this child runs).
             self.fork_baselines
                 .insert(pid, Arc::new(ctx.local_stack.clone()));
-            self.fork_signal_captures.insert(pid, signal_caps);
+            self.insert_fork_signal_captures(pid, signal_caps);
             self.process_contexts.insert(pid, ctx);
+        }
+    }
+
+    /// Record a non-empty captured-signal list for fork child `pid` and index
+    /// each name in `fork_signal_capture_pids`.
+    pub(in crate::compiler::simulator) fn insert_fork_signal_captures(
+        &mut self,
+        pid: usize,
+        signal_caps: Vec<String>,
+    ) {
+        if signal_caps.is_empty() {
+            return;
+        }
+        for name in &signal_caps {
+            self.fork_signal_capture_pids
+                .entry(name.clone())
+                .or_default()
+                .push(pid);
+        }
+        self.fork_signal_captures.insert(pid, signal_caps);
+    }
+
+    /// Remove `pid`'s captured-signal record and unlink it from `fork_signal_capture_pids`.
+    pub(in crate::compiler::simulator) fn remove_fork_signal_captures(&mut self, pid: usize) {
+        let Some(caps) = self.fork_signal_captures.remove(&pid) else {
+            return;
+        };
+        for name in caps {
+            if let Some(pids) = self.fork_signal_capture_pids.get_mut(&name) {
+                if let Some(pos) = pids.iter().position(|&p| p == pid) {
+                    pids.swap_remove(pos);
+                }
+                if pids.is_empty() {
+                    self.fork_signal_capture_pids.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// Rebuild `fork_signal_capture_pids` from `fork_signal_captures` after restore.
+    pub(in crate::compiler::simulator) fn rebuild_fork_signal_capture_index(&mut self) {
+        self.fork_signal_capture_pids.clear();
+        for (&pid, caps) in &self.fork_signal_captures {
+            for name in caps {
+                self.fork_signal_capture_pids
+                    .entry(name.clone())
+                    .or_default()
+                    .push(pid);
+            }
         }
     }
 
@@ -510,6 +559,9 @@ impl Simulator {
         let mut parent_writes = Vec::new();
         let mut sibling_writes = Vec::new();
         for (i, cf) in child_frames.iter().enumerate() {
+            if cf.is_empty() {
+                continue;
+            }
             let g = child_gens.get(i).copied().unwrap_or(0);
             let bf = baseline.get(i);
             if let Some(bf) = bf.filter(|f| f.len() == cf.len()) {
@@ -613,9 +665,9 @@ impl Simulator {
         for i in 0..n {
             let g = child_gens.get(i).copied().unwrap_or(0);
             let same_activation = parent_gens.get(i).copied() == child_gens.get(i).copied();
-            if !same_activation {
-                // The parent slot `i` no longer belongs to the activation this
-                // child forked from — keep this child's locals out of it.
+            if !same_activation || child_frames[i].is_empty() || parent_frames[i].is_empty() {
+                // Either slot `i` belongs to a different activation, or one
+                // side has no locals to read/update.
                 continue;
             }
             // The unchanged test first: nearly every inherited key is

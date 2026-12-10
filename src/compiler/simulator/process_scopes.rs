@@ -65,11 +65,10 @@ impl Simulator {
                 } else if !self.killed_pids.contains(&pid) && self.is_process_top_label(pid, &x) {
                     // The process's top-level block holds everything it forked.
                     let mut kids: Vec<usize> = self
-                        .process_parents
-                        .iter()
-                        .filter(|&(_, &p)| p == pid)
-                        .map(|(&c, _)| c)
-                        .collect();
+                        .parent_children
+                        .get(&pid)
+                        .cloned()
+                        .unwrap_or_default();
                     kids.sort_unstable();
                     for k in kids {
                         self.proc_kill(k);
@@ -145,11 +144,12 @@ impl Simulator {
 
     /// Direct fork children of `pid` that were spawned inside named block `x`.
     pub(super) fn children_forked_in(&self, pid: usize, x: &str) -> Vec<usize> {
-        let mut kids: Vec<usize> = self
-            .process_parents
+        let Some(direct) = self.parent_children.get(&pid) else {
+            return Vec::new();
+        };
+        let mut kids: Vec<usize> = direct
             .iter()
-            .filter(|&(_, &p)| p == pid)
-            .map(|(&c, _)| c)
+            .copied()
             .filter(|c| {
                 self.fork_spawn_cont
                     .get(c)
@@ -234,7 +234,7 @@ impl Simulator {
         let mut all = self.fork_block_children.remove(&key).unwrap_or_default();
         all.retain(|pid| {
             !self.killed_pids.contains(pid) && (!self.finished_pids.contains(pid)
-                || self.process_parents.values().any(|parent| parent == pid))
+                || self.has_direct_children(*pid))
         });
         all.extend(children.iter().copied());
         self.fork_block_children.insert(key, all);
@@ -517,11 +517,10 @@ impl Simulator {
             }
             let kids: Vec<usize> = if task_owner {
                 let mut v: Vec<usize> = self
-                    .process_parents
-                    .iter()
-                    .filter(|&(_, &pp)| pp == a)
-                    .map(|(&kc, _)| kc)
-                    .collect();
+                    .parent_children
+                    .get(&a)
+                    .cloned()
+                    .unwrap_or_default();
                 v.sort_unstable();
                 v
             } else {

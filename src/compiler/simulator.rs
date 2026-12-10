@@ -1528,13 +1528,13 @@ pub struct Simulator {
     /// slot, held for resumption in the Reactive region — after `apply_nba` and
     /// `tick_clocking_blocks` — instead of running in the Active region with the
     /// raw edge. See `EventWaiter::is_clocking`.
-    deferred_clocking_conts: Vec<(usize, ProcCont)>,
+    deferred_clocking_conts: PidVec<ProcCont>,
     /// §9.4.2.3/§14.13: clocking-event waiters (`@(cb iff g)`) whose edge
     /// fired this slot but whose `iff` guard is judged only once the block
     /// has sampled — the clocking event, and so its guard, occurs after the
     /// clockvars update. Each entry holds the waiter and the guard of the
     /// term that fired; see `resolve_deferred_clocking_guards`.
-    deferred_clocking_guarded: Vec<(EventWaiter, Rc<Expression>)>,
+    deferred_clocking_guarded: PidIndexedVec<(EventWaiter, Rc<Expression>)>,
     /// LRM §4.4 "reactive region" — drained AFTER the observed region
     /// has fired and BEFORE the postponed region runs. In a strict LRM
     /// implementation this hosts `program`-block procedural code so a
@@ -1558,7 +1558,7 @@ pub struct Simulator {
     program_initials_live: HashMap<String, usize>,
     /// §24.3: program-process continuations woken in the Active region (an
     /// edge, a delay, a join), held for this slot's Reactive region.
-    reactive_conts: Vec<(usize, ProcCont)>,
+    reactive_conts: PidVec<ProcCont>,
     /// Set while `drain_reactive_region` runs program processes.
     in_reactive_drain: bool,
     /// §7.9.11: the `default:` value of a class associative-array member
@@ -2280,9 +2280,12 @@ pub struct Simulator {
     /// Current covergroup instance if in sampling context.
     cg_this: Option<usize>,
     /// Processes waiting for join
-    join_waiters: Vec<JoinWaiter>,
+    join_waiters: PidIndexedVec<JoinWaiter>,
     /// Map from child PID -> parent PID
     process_parents: HashMap<usize, usize>,
+    /// Derived reverse index: parent PID -> direct child PIDs (O(1) child lookup).
+    /// Maintained alongside `process_parents`; rebuilt on checkpoint restore.
+    parent_children: HashMap<usize, Vec<usize>>,
     /// §9.7 (#1718): original children of an already-finished process whose
     /// `process_parents` entries were re-parented up to a grandparent, so
     /// `p.kill()` on the finished process still terminates its live descendants.
@@ -3240,7 +3243,7 @@ pub struct Simulator {
     /// `run_process_stmts_inner` parks the post-statement continuation.
     self_suspend_pending: bool,
     /// §9.7 `process::await()`: processes waiting for another's termination.
-    await_waiters: Vec<AwaitWaiter>,
+    await_waiters: PidIndexedVec<AwaitWaiter>,
     /// Names of init-declared (automatic) `for`-loop variables that — because
     /// the enclosing process had no local frame — currently live in the signal
     /// table. A `fork` child must capture these BY VALUE at fork time so the
@@ -3669,7 +3672,7 @@ pub struct Simulator {
     /// `uvm_wait_for_nba_region`: `nba <= next_nba; @(nba)` where `nba` is a
     /// procedural variable). Resumed in `run_one_tick` after all active +
     /// inactive (`#0`) deltas have settled and `apply_nba` has committed.
-    nba_region_waiters: Vec<(usize, ProcCont)>,
+    nba_region_waiters: PidVec<ProcCont>,
     /// Bumped whenever a `wait(expr)` condition evaluates true (a parked waiter
     /// proceeds). The condition-waiter fixpoint uses it to detect "no progress
     /// this round" and stop (genuine stall).
@@ -3701,7 +3704,7 @@ pub struct Simulator {
     /// expression to receive the value, and the post-get continuation
     /// statements. `put` drains a waiter, assigns the value into its lvalue,
     /// and re-schedules the continuation at the current time.
-    mailbox_get_waiters: HashMap<usize, std::collections::VecDeque<MailboxGetWaiter>>,
+    mailbox_get_waiters: WaiterQueueMap<MailboxGetWaiter>,
     /// IEEE 1800-2023 §9.3.2: a fork child's WRITES to the parent's automatic
     /// variables must be visible to the parent after the child finishes. xezim
     /// gives each child a COPY of the parent's locals (see
@@ -3736,8 +3739,11 @@ pub struct Simulator {
     /// child's changed values back INTO `self.signals` (true shared storage,
     /// per §6.21's enclosing-scope rule).
     fork_signal_captures: HashMap<usize, Vec<String>>,
+    /// Derived inverted index: captured signal name -> pids that captured it.
+    /// Rebuilt from `fork_signal_captures` on checkpoint restore.
+    fork_signal_capture_pids: HashMap<String, Vec<usize>>,
     /// Processes blocked in `semaphore.get()` on an under-full semaphore.
-    semaphore_get_waiters: HashMap<usize, std::collections::VecDeque<SemGetWaiter>>,
+    semaphore_get_waiters: WaiterQueueMap<SemGetWaiter>,
     /// IEEE 1800-2017 §9.4.5 intra-assignment delay (`lhs = #d rhs`): RHS
     /// values captured at statement execution, keyed by the slot index baked
     /// into the synthesized `$__xz_intra_saved(idx)` continuation. Taken

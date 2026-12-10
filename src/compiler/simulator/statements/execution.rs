@@ -1395,7 +1395,7 @@ impl Simulator {
                 for s in spawnable {
                     let pid = self.next_pid;
                     self.next_pid += 1;
-                    self.process_parents.insert(pid, self.current_pid);
+                    self.set_process_parent(pid, self.current_pid);
                     // Same scope-hint inheritance as the run_process_stmts
                     // ParBlock arm — §9.3.2, additive.
                     if let Some(h) = self.process_scope_hint.get(&self.current_pid).cloned() {
@@ -2032,7 +2032,7 @@ impl Simulator {
                             self.killed_pids.insert(pid);
                             self.release_killed_process_state(pid);
                             self.vc_cancel_process(pid);
-                            self.process_parents.remove(&pid);
+                            self.remove_process_parent(pid);
                             self.process_contexts.remove(&pid);
                             // §9.6.2: purge the killed pid's future-time
                             // #delay too, or the wheel keeps reporting
@@ -2042,12 +2042,10 @@ impl Simulator {
                         }
                         self.event_waiters.remove_pids(&to_kill);
                         self.instance_event_waiters.remove_pids(to_kill.iter());
-                        for q in self.mailbox_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        for q in self.semaphore_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
+                        self.mailbox_get_waiters
+                            .retain_all(|w| !to_kill.contains(&w.pid));
+                        self.semaphore_get_waiters
+                            .retain_all(|w| !to_kill.contains(&w.pid));
                         self.await_waiters
                             .retain(|w| !to_kill.contains(&w.waiter_pid));
                         self.release_killed_from_join_waiters(&to_kill);
@@ -2176,7 +2174,7 @@ impl Simulator {
                     self.killed_pids.insert(pid);
                     self.release_killed_process_state(pid);
                     self.vc_cancel_process(pid);
-                    self.process_parents.remove(&pid);
+                    self.remove_process_parent(pid);
                     self.process_contexts.remove(&pid);
                     // §9.6.2: incl. its future-time #delay (see above).
                     self.event_queue.remove_pid(pid);
@@ -2199,12 +2197,10 @@ impl Simulator {
                     .retain(|(p, _)| !to_kill.contains(p));
                 self.deferred_clocking_guarded
                     .retain(|(w, _)| !to_kill.contains(&w.pid));
-                for q in self.mailbox_get_waiters.values_mut() {
-                    q.retain(|w| !to_kill.contains(&w.pid));
-                }
-                for q in self.semaphore_get_waiters.values_mut() {
-                    q.retain(|w| !to_kill.contains(&w.pid));
-                }
+                self.mailbox_get_waiters
+                    .retain_all(|w| !to_kill.contains(&w.pid));
+                self.semaphore_get_waiters
+                    .retain_all(|w| !to_kill.contains(&w.pid));
                 self.await_waiters
                     .retain(|w| !to_kill.contains(&w.waiter_pid));
                 // A killed process must no longer hold back a join waiter: drop

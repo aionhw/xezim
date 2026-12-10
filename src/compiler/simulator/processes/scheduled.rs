@@ -548,13 +548,14 @@ impl Simulator {
         let signal_caps = self.fork_signal_captures.get(&pid);
         // Parent-frame keys the child's writes reached, for the wake below.
         let mut written: Vec<String> = Vec::new();
+        let has_nonempty_child_frames = child_frames.iter().any(|f| !f.is_empty());
         // #1778: compute the changed keys against `sibling_baseline` ONCE in a
         // single lockstep pass instead of scanning all inherited locals 3x plus
         // rescanning every sibling's entire baseline on every wakeup.
-        let sparse_diff = baseline.filter(|_| !child_frames.is_empty()).map(|base| {
-            Self::diff_fork_writes(child_frames, child_frames_gen, base, &child_private)
-        });
-        if !child_frames.is_empty() {
+        let sparse_diff = baseline
+            .filter(|_| has_nonempty_child_frames)
+            .map(|base| Self::diff_fork_writes(child_frames, child_frames_gen, base, &child_private));
+        if has_nonempty_child_frames {
             if let Some(parent_pid) = self.process_parents.get(&pid).copied() {
                 // (a) subroutine-frame merge
                 if let Some((ref parent_writes, _)) = sparse_diff {
@@ -630,13 +631,21 @@ impl Simulator {
         // the frame broadcast below never reaches them: hand them the value
         // and make it their baseline, so a later write of the fork-time value
         // by one of them is still a write.
-        if !stored.is_empty() {
-            let others: Vec<usize> = self
-                .fork_signal_captures
-                .iter()
-                .filter(|(p, caps)| **p != pid && stored.iter().any(|(n, _)| caps.contains(n)))
-                .map(|(p, _)| *p)
-                .collect();
+        if !stored.is_empty() && self.fork_signal_captures.len() > 1 {
+            let mut others: Vec<usize> = Vec::new();
+            for (n, _) in &stored {
+                if let Some(pids) = self.fork_signal_capture_pids.get(n) {
+                    for &p in pids {
+                        if p != pid {
+                            others.push(p);
+                        }
+                    }
+                }
+            }
+            if others.len() > 1 {
+                others.sort_unstable();
+                others.dedup();
+            }
             for other_pid in others {
                 let Some(other) = self.process_contexts.get_mut(&other_pid) else {
                     continue;
@@ -798,7 +807,7 @@ impl Simulator {
         } else {
             self.process_contexts.remove(&pid);
             self.fork_baselines.remove(&pid);
-            self.fork_signal_captures.remove(&pid);
+            self.remove_fork_signal_captures(pid);
         }
         self.restore_process_context(saved);
         self.auto_loop_vars.truncate(saved_auto_len);

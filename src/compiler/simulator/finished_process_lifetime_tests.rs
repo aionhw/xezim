@@ -161,7 +161,7 @@ fn declined_children_release_metadata_after_native_stack_unwinds() {
     sim.dpi_export_depth = 1;
     sim.release_killed_process_state(pid);
     sim.killed_pids.insert(pid);
-    sim.process_parents.remove(&pid);
+    sim.remove_process_parent(pid);
     sim.reset_stall_window();
     assert!(sim.process_origin.contains_key(&pid));
     sim.dpi_export_depth = 0;
@@ -243,9 +243,9 @@ fn retirement_sweep_preserves_live_children_and_clears_request() {
     // Exercise an actual native-guard decline; ordinary window deferrals
     // no longer request a sweep. Recreate the child's pre-retirement link.
     sim.dpi_export_depth = 1;
-    sim.process_parents.insert(ended, 0);
+    sim.set_process_parent(ended, 0);
     sim.release_killed_process_state(ended);
-    sim.process_parents.remove(&ended);
+    sim.remove_process_parent(ended);
     assert!(sim.retired_fork_sweep_needed);
     sim.reset_stall_window();
     assert!(sim.retired_fork_sweep_needed);
@@ -301,7 +301,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     let mut sim = crate::simulate("module top; initial #1000000; endmodule", 1).unwrap();
     let span = sim.process_origin.values().next().unwrap().0;
     let add_child = |sim: &mut super::Simulator, pid| {
-        sim.process_parents.insert(pid, 0);
+        sim.set_process_parent(pid, 0);
         sim.process_origin
             .insert(pid, (span, super::FORK_CHILD_ORIGIN));
         sim.process_scope_hint.insert(pid, "top".into());
@@ -313,7 +313,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         add_child(&mut sim, pid);
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         sim.reset_stall_window();
     }
     assert!(sim.retired_fork_pids.is_empty());
@@ -357,7 +357,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         }
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         assert!(!sim.retired_fork_sweep_needed);
         assert_eq!(sim.retired_fork_pids.len(), 1);
         if sim.proc_depth != 0 {

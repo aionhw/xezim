@@ -1075,6 +1075,9 @@ impl Simulator {
         })?;
         self.signals.rebuild_owner_index();
         self.rebuild_mailbox_put_index();
+        self.rebuild_parent_children();
+        self.event_queue.rebuild_index();
+        self.rebuild_fork_signal_capture_index();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
