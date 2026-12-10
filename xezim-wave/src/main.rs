@@ -2,8 +2,11 @@
 //!   xezim-wave dump.fst              open a dump
 //!   xezim-wave design.sv [args...]   run `xezim --fst <tmp> design.sv args...`, then open it
 mod cmd;
+mod cov;
+mod covui;
 mod ctl;
 mod expr;
+mod json;
 mod model;
 mod msgs;
 mod png;
@@ -143,6 +146,14 @@ struct App {
     no_layout: bool, // --no-layout: no saved layout is read or written this session
     log_gen: u64,    // bumped when lines leave the transcript's front, to rebuild its filter list
     log_cache: std::cell::RefCell<LogCache>,
+    cov: Option<cov::Cov>, // xezim_cov.json, once a run has written it
+    cov_path: Option<std::path::PathBuf>, // `coverage open`: this file instead of the usual place
+    cov_loaded: Option<(std::path::PathBuf, std::time::SystemTime)>, // which file version is in `cov`
+    cov_fail_names: std::collections::HashSet<String>, // labels of the assertions that failed
+    cov_ui: covui::CovUi,
+    show_cov: bool,
+    msg_assert_only: bool, // the messages pane lists assertion failures only
+    started: std::time::SystemTime, // a coverage file older than this is from an earlier run
     last_title: String,
     recent: Vec<String>, // dumps opened lately, newest first
 }
@@ -240,6 +251,14 @@ impl App {
             no_layout: false,
             log_gen: 0,
             log_cache: Default::default(),
+            cov: None,
+            cov_path: None,
+            cov_loaded: None,
+            cov_fail_names: Default::default(),
+            cov_ui: Default::default(),
+            show_cov: false,
+            msg_assert_only: false,
+            started: std::time::SystemTime::now(),
             last_title: String::new(),
             recent: vec![],
         })
@@ -325,6 +344,7 @@ impl App {
         (self.msg_rx, self.log_rx) = (Some(s.msg_rx), Some(s.log_rx));
         self.msgs.clear();
         self.msgs_dropped = 0;
+        self.reset_cov();
         self.analog_range.clear();
         self.last_search = None;
         self.pending_reveal = None;
@@ -346,6 +366,7 @@ impl App {
         self.restarting = None;
         self.path = path.to_string();
         (self.msgs, self.msgs_dropped) = (vec![], 0);
+        self.reset_cov();
         self.analog_range.clear();
         self.last_search = None;
         self.pending_reveal = None;
@@ -769,7 +790,80 @@ impl App {
     }
 
     /// Live update: when the dump file grew, pull in the new changes.
+    /// The results file: the one named with `coverage open`, else $XEZIM_COV_DB, else
+    /// ./xezim_cov.json. Without `force`, only a file written since this window started is
+    /// read (an old one is from an earlier run), and each version of it once.
+    fn load_cov(&mut self, force: bool) -> Result<(), String> {
+        let path = self
+            .cov_path
+            .clone()
+            .or_else(|| std::env::var_os("XEZIM_COV_DB").map(Into::into))
+            .unwrap_or_else(|| "xezim_cov.json".into());
+        let shown = path.display();
+        let mtime = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("coverage: {shown}: {e}"))?;
+        let version = (path.clone(), mtime);
+        if !force && (mtime < self.started || self.cov_loaded.as_ref() == Some(&version)) {
+            return Ok(());
+        }
+        self.cov_loaded = Some(version); // a file that does not parse is not re-read until it changes
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("coverage: {shown}: {e}"))?;
+        let c = cov::parse(&text).map_err(|e| format!("coverage: {shown}: {e}"))?;
+        let (_, fails, never) = c.counts();
+        self.cov_fail_names = c.failing_names();
+        self.cov = Some(c);
+        self.log.push(format!(
+            "coverage: {shown}: {fails} failing, {never} cover(s) never hit"
+        ));
+        Ok(())
+    }
+
+    /// A new run: what the last one wrote is stale.
+    fn reset_cov(&mut self) {
+        (self.cov, self.cov_loaded) = (None, None);
+        self.cov_fail_names.clear();
+        self.started = std::time::SystemTime::now();
+    }
+
+    fn cov_window(&mut self, ctx: &egui::Context) {
+        if !self.show_cov {
+            return;
+        }
+        let (mut open, mut reload) = (true, false);
+        let mut out = covui::Out::default();
+        let title = match &self.cov_loaded {
+            Some((p, _)) => format!("Coverage - {}", p.display()),
+            None => "Coverage".into(),
+        };
+        egui::Window::new(title).id(egui::Id::new("coverage")).open(&mut open).default_size([700.0, 440.0]).show(ctx, |ui| {
+            if ui.button("Reload").on_hover_text("read the results file again").clicked() {
+                reload = true;
+            }
+            match &self.cov {
+                Some(c) => covui::show(ui, c, &mut self.cov_ui, &mut out),
+                None => {
+                    ui.weak("no results file yet: xezim writes xezim_cov.json when a run ends (needs a covergroup, an assertion or --code-coverage). `coverage open <file>` reads another.");
+                }
+            }
+        });
+        self.show_cov = open;
+        if reload {
+            if let Err(e) = self.load_cov(true) {
+                self.log.push(format!("error: {e}"));
+            }
+        }
+        if let Some(l) = out.open {
+            self.open_source(&l);
+        }
+        if let Some(n) = out.messages_for {
+            self.msg_filter = n;
+            self.show_msgs = true;
+        }
+    }
+
     fn poll(&mut self) {
+        let _ = self.load_cov(false); // no file yet, or a half-written one: nothing to do
         if self.wave.file_shrunk() {
             // A new run wrote over the file (a script re-ran the simulation): start over on it.
             self.reload();
@@ -972,6 +1066,7 @@ impl App {
         let f = self.msg_filter.trim();
         (0..self.msgs.len())
             .filter(|&i| self.msg_show[self.msgs[i].sev as usize])
+            .filter(|&i| !self.msg_assert_only || self.is_assertion(&self.msgs[i]))
             .filter(|&i| {
                 f.is_empty()
                     || cmd::wild(f, &self.msgs[i].text)
@@ -980,10 +1075,37 @@ impl App {
             .collect()
     }
 
+    /// Is this message an assertion failure? xezim prints one as `** Error: Assertion error.` (or
+    /// the assertion's own `else $error` text) under the assertion's scope, whose last part is
+    /// its label; the results file names the ones that failed.
+    fn is_assertion(&self, m: &msgs::Message) -> bool {
+        m.text.starts_with("Assertion")
+            || m.scope
+                .rsplit('.')
+                .next()
+                .is_some_and(|n| !n.is_empty() && self.cov_fail_names.contains(n))
+    }
+
+    /// `v`: the next or previous assertion failure, whatever the severity filter shows.
+    fn jump_assertion(&mut self, forward: bool) {
+        let pool: Vec<usize> = (0..self.msgs.len())
+            .filter(|&i| self.is_assertion(&self.msgs[i]))
+            .collect();
+        self.jump_in(
+            forward,
+            pool,
+            "no more assertion failures in that direction",
+        );
+    }
+
     /// Move the cursor to the next (`forward`) or previous message after/before it.
     fn jump_message(&mut self, forward: bool) {
-        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
         let v = self.visible_msgs();
+        self.jump_in(forward, v, "no more messages in that direction");
+    }
+
+    fn jump_in(&mut self, forward: bool, v: Vec<usize>, none: &str) {
+        let here = self.active_time().unwrap_or(self.t0.max(0.0) as u64);
         let hit = if forward {
             v.iter().copied().find(|&i| self.msgs[i].t > here)
         } else {
@@ -1002,7 +1124,7 @@ impl App {
                     self.msgs[i].text
                 ));
             }
-            None => self.log.push("no more messages in that direction".into()),
+            None => self.log.push(none.into()),
         }
     }
 
@@ -1653,6 +1775,25 @@ impl App {
                 }
                 Cmd::Restart => self.restart()?,
                 Cmd::Open(f) => self.open_dump(&f)?,
+                Cmd::Coverage(args) => match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+                    [] | ["show"] => {
+                        self.show_cov = true;
+                        if self.cov.is_none() {
+                            self.load_cov(true)?;
+                        }
+                    }
+                    ["hide"] => self.show_cov = false,
+                    ["reload"] => {
+                        self.show_cov = true;
+                        self.load_cov(true)?;
+                    }
+                    ["open", f] => {
+                        self.cov_path = Some((*f).into());
+                        self.show_cov = true;
+                        self.load_cov(true)?;
+                    }
+                    _ => return Err("coverage [show|hide|reload|open <file>]".into()),
+                },
                 Cmd::WaveAxis(rel) => self.rel_axis = rel,
                 Cmd::Zoom(Zoom::Cursors) => self.zoom_cursors(),
                 Cmd::Screenshot(f) => {
@@ -1956,6 +2097,7 @@ impl App {
                     p(Key::X),
                     p(Key::C),
                     p(Key::F2),
+                    p(Key::V),
                 ],
                 i.modifiers.shift,
             )
@@ -1977,7 +2119,11 @@ impl App {
             x,
             c,
             f2,
+            v,
         ] = pressed;
+        if v {
+            self.jump_assertion(!shift);
+        }
         if x {
             self.cycle_radix();
         }
@@ -2615,6 +2761,7 @@ impl App {
         self.clamp_view(); // commands, keys and drops may have moved the view
         self.track_edits();
         self.record_sizes(ui.ctx());
+        self.cov_window(ui.ctx());
         let name = match self.launch.as_ref().and_then(|l| l.args.first()) {
             Some(d) => d.clone(),
             None => self.path.clone(),
@@ -2901,6 +3048,20 @@ impl App {
                 {
                     self.queue.push_back("restart".into());
                 }
+                if ui
+                    .selectable_label(self.show_cov, "Coverage")
+                    .on_hover_text("assertions, covergroups and code coverage from xezim_cov.json")
+                    .clicked()
+                {
+                    self.queue.push_back(
+                        if self.show_cov {
+                            "coverage hide"
+                        } else {
+                            "coverage show"
+                        }
+                        .into(),
+                    );
+                }
                 ui.checkbox(&mut self.rel_axis, "Δ axis")
                     .on_hover_text("the ruler in time from Cursor 1");
                 if ui
@@ -3078,6 +3239,7 @@ impl App {
                         for (k, label) in ["info", "warning", "error", "fatal"].into_iter().enumerate() {
                             ui.checkbox(&mut self.msg_show[k], label);
                         }
+                        ui.checkbox(&mut self.msg_assert_only, "assertions only");
                         if ui.small_button("clear").clicked() {
                             self.msgs.clear();
                             self.msgs_dropped = 0;
@@ -4097,16 +4259,31 @@ impl App {
                 let x = self.x_of(m.t as f64, wave_rect.left());
                 let c = sev_color(m.sev);
                 let y = area.top() + RULER_H;
+                let assertion = self.is_assertion(m);
                 painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        Pos2::new(x - 4.0, y - 8.0),
-                        Pos2::new(x + 4.0, y - 8.0),
-                        Pos2::new(x, y - 1.0),
-                    ],
-                    c,
+                    if assertion {
+                        // a diamond: an assertion failure, among the other messages
+                        vec![
+                            Pos2::new(x, y - 10.0),
+                            Pos2::new(x + 5.0, y - 5.0),
+                            Pos2::new(x, y),
+                            Pos2::new(x - 5.0, y - 5.0),
+                        ]
+                    } else {
+                        vec![
+                            Pos2::new(x - 4.0, y - 8.0),
+                            Pos2::new(x + 4.0, y - 8.0),
+                            Pos2::new(x, y - 1.0),
+                        ]
+                    },
+                    if assertion {
+                        Color32::from_rgb(255, 70, 160)
+                    } else {
+                        c
+                    },
                     Stroke::NONE,
                 ));
-                if m.sev >= msgs::Sev::Warning {
+                if m.sev >= msgs::Sev::Warning || assertion {
                     painter.line_segment(
                         [Pos2::new(x, y), Pos2::new(x, area.bottom())],
                         Stroke::new(
@@ -7612,5 +7789,158 @@ mod ui_tests {
         (app.persist, app.no_layout) = (true, true);
         app.restore_layout();
         assert!(app.layout.is_none());
+    }
+
+    fn msg(t: u64, scope: &str, text: &str) -> msgs::Message {
+        msgs::Message {
+            t,
+            sev: msgs::Sev::Error,
+            scope: scope.into(),
+            text: text.into(),
+            loc: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_coverage_window_lists_failures_and_covers_never_hit() {
+        let (json, _) = crate::testutil::assert_run();
+        let mut app = with_dump();
+        app.exec(&format!("coverage open {{{json}}}"));
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
+        assert!(app.show_cov && app.cov.is_some());
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        for want in [
+            "FAIL",
+            "never hit",
+            "p_five",
+            "c_never",
+            "2 failing",
+            "covers never hit",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        // the filter narrows the table
+        app.cov_ui.filter = "c_*".into();
+        frame(&ctx, &mut app, vec![]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            text.contains("c_never") && !text.contains("p_five"),
+            "{text}"
+        );
+        app.cov_ui.tab = covui::Tab::Groups;
+        app.cov_ui.filter.clear();
+        frame(&ctx, &mut app, vec![]);
+        assert!(shape_text(&frame_out(&ctx, &mut app)).contains("cg  -  "));
+        app.cov_ui.tab = covui::Tab::Code;
+        frame(&ctx, &mut app, vec![]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            text.contains("statement ") && text.contains("[t]"),
+            "{text}"
+        );
+        app.exec("coverage hide");
+        assert!(!app.show_cov);
+        app.exec("coverage nonsense");
+        assert!(app.log.last().unwrap().starts_with("error: coverage"));
+    }
+
+    #[test]
+    fn a_results_file_written_by_this_run_is_picked_up_and_an_old_one_is_not() {
+        let (json, _) = crate::testutil::assert_run();
+        let file = std::path::Path::new(&json).with_file_name("picked-up.json");
+        std::fs::copy(&json, &file).unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        let mut now = with_dump();
+        now.cov_path = Some(file.clone());
+        now.started = std::time::SystemTime::now() - hour; // the file is newer than the window
+        now.poll();
+        assert!(now.cov.is_some(), "{:?}", now.log);
+        assert!(now.cov_fail_names.contains("p_five"));
+        let n = now.log.len();
+        now.poll();
+        assert_eq!(now.log.len(), n, "the same file version is read once");
+        let mut old = with_dump();
+        old.cov_path = Some(file);
+        old.started = std::time::SystemTime::now() + hour; // the file is from an earlier run
+        old.poll();
+        assert!(old.cov.is_none());
+        old.exec("coverage reload");
+        assert!(old.cov.is_some(), "asking for it reads it anyway");
+        // a missing file is an error when asked for, silence when polled
+        let mut none = with_dump();
+        none.cov_path = Some("/no/such/cov.json".into());
+        none.poll();
+        assert!(none.log.is_empty());
+        none.exec("coverage reload");
+        assert!(none.log.last().unwrap().starts_with("error: coverage"));
+    }
+
+    #[test]
+    fn assertion_failures_are_marked_and_can_be_jumped_to() {
+        let (json, _) = crate::testutil::assert_run();
+        let mut app = with_dump();
+        app.exec(&format!("coverage open {{{json}}}"));
+        app.msgs = vec![
+            msg(10, "t", "Assertion error."),
+            msg(20, "env.drv", "plain error"),
+            msg(30, "t.p_five", "a hit five"), // the assertion's own text: found by its label
+            msg(40, "t", "Assertion error."),
+        ];
+        let is: Vec<bool> = app.msgs.iter().map(|m| app.is_assertion(m)).collect();
+        assert_eq!(is, [true, false, true, true]);
+        app.jump_assertion(true);
+        assert_eq!(app.cursor, Some(10));
+        app.jump_assertion(true);
+        assert_eq!(app.cursor, Some(30), "the plain error is skipped");
+        app.jump_assertion(true);
+        app.jump_assertion(false);
+        assert_eq!(app.cursor, Some(30));
+        app.jump_assertion(true);
+        app.jump_assertion(true);
+        assert!(
+            app.log
+                .last()
+                .unwrap()
+                .contains("no more assertion failures"),
+            "{:?}",
+            app.log
+        );
+        app.msg_assert_only = true;
+        assert_eq!(app.visible_msgs(), [0, 2, 3]);
+        // the ruler shows a diamond for each, in its own colour
+        app.msg_assert_only = false;
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let out = frame_out(&ctx, &mut app);
+        let diamonds = out
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Path(p) if p.points.len() == 4 && p.fill == Color32::from_rgb(255, 70, 160)))
+            .count();
+        assert_eq!(diamonds, 3, "three assertion failures, not the plain error");
+        // and the v key does the same as the command
+        app.cursor = None;
+        frame(&ctx, &mut app, key_event(Key::V, Modifiers::NONE));
+        assert_eq!(app.cursor, Some(10));
+    }
+
+    #[test]
+    fn a_new_design_or_run_forgets_the_old_coverage() {
+        let (json, _) = crate::testutil::assert_run();
+        let mut app = with_dump();
+        app.exec(&format!("coverage open {{{json}}}"));
+        assert!(!app.cov_fail_names.is_empty());
+        app.exec(&format!("open {{{}}}", crate::testutil::units_dump()));
+        assert!(app.cov.is_none() && app.cov_fail_names.is_empty());
     }
 }

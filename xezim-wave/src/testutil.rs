@@ -105,6 +105,26 @@ pub fn dump() -> String {
     D.get_or_init(|| make("counter", COUNTER)).clone()
 }
 
+/// Two assertion failures (one with its own message), a cover that never matches, a
+/// covergroup, and code to cover.
+const ASSERTS: &str = r#"module t;
+  reg clk = 0; reg [3:0] a = 0; reg [1:0] op = 0;
+  always #5 clk = ~clk;
+  always @(posedge clk) a <= a + 1;
+  p_five: assert property (@(posedge clk) a != 4'd5) else $error("a hit five");
+  p_ok: assert property (@(posedge clk) a < 4'd15);
+  c_big: cover property (@(posedge clk) a == 4'd9);
+  c_never: cover property (@(posedge clk) a == 4'd15 && op == 2'd3);
+  covergroup cg @(posedge clk); coverpoint a { bins lo = {[0:7]}; bins hi = {[8:15]}; } endgroup
+  cg cg_i = new;
+  always @(posedge clk) begin
+    assert (a != 4'd7);
+    if (op == 2'd3) op <= 0;
+  end
+  initial #120 $finish;
+endmodule
+"#;
+
 /// A 128-bit and a 4-bit signal, for the hover box.
 const WIDE: &str = "module t; reg [127:0] w = 0; reg [3:0] n = 0; initial begin #5 w = 128'hdeadbeef; \
     n = 4'h9; #5 $finish; end endmodule\n";
@@ -113,6 +133,33 @@ const WIDE: &str = "module t; reg [127:0] w = 0; reg [3:0] n = 0; initial begin 
 pub fn wide_dump() -> String {
     static D: OnceLock<String> = OnceLock::new();
     D.get_or_init(|| make("wide", WIDE)).clone()
+}
+
+/// Run the assertion design with code coverage: the results file, and what it printed.
+pub fn assert_run() -> (String, String) {
+    static D: OnceLock<(String, String)> = OnceLock::new();
+    D.get_or_init(|| {
+        let dir = fixture_dir("asserts");
+        let (sv, json) = (dir.join("d.sv"), dir.join("cov.json"));
+        std::fs::write(&sv, ASSERTS).unwrap();
+        let out = Command::new(xezim())
+            .current_dir(&dir)
+            .env("XEZIM_COV_DB", &json)
+            .args(["--no-cache", "--code-coverage"])
+            .arg(&sv)
+            .output()
+            .expect("cannot run xezim");
+        assert!(
+            out.status.success(),
+            "xezim failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (
+            json.to_string_lossy().into_owned(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    })
+    .clone()
 }
 
 /// The unknown-value dump, made once per test run.

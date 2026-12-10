@@ -73,7 +73,8 @@ pub enum Cmd {
     Messages(Vec<String>),
     Restart,
     Open(String),
-    WaveAxis(bool), // true: times relative to Cursor 1
+    Coverage(Vec<String>), // show | hide | reload | open <file>
+    WaveAxis(bool),        // true: times relative to Cursor 1
     Screenshot(String),
     Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
     Set(String, String),   // ("", "") lists the variables
@@ -417,6 +418,7 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
         ("now", _) => Ok(Cmd::Now),
         ("restart", _) => Ok(Cmd::Restart),
         ("open", _) => Ok(Cmd::Open(a(1, "a .fst file")?)),
+        ("coverage", _) => Ok(Cmd::Coverage(w[1..].to_vec())),
         ("wave", Some("axis")) => Ok(Cmd::WaveAxis(
             match a(2, "relative or absolute")?.as_str() {
                 "relative" | "rel" => true,
@@ -456,6 +458,9 @@ restart                                   start the simulation again and keep th
 wave screenshot [file.png]                save the window as a PNG
 add wave <signal>[7:4]                    a bit slice as its own row (also [3])
 add wave -r <scope>                       the scope's signals and everything below it
+coverage [show|hide|reload|open <file>]      the Coverage window: assertions, covergroups, code coverage
+                                          from xezim_cov.json (found by itself after a run); key v:
+                                          next assertion failure on the timeline (Shift+V: previous)
 open <file.fst>                           show another dump (also: drop a file on the window)
 write wave <file>                         save the window as a script `do` reads back
 delete wave <pattern>                     remove signals from the view
@@ -524,8 +529,8 @@ pub struct Completion {
 }
 
 const COMMANDS: &[&str] = &[
-    "add", "alias", "delete", "do", "echo", "examine", "help", "messages", "now", "open", "radix",
-    "restart", "run", "search", "set", "source", "wave", "write",
+    "add", "alias", "coverage", "delete", "do", "echo", "examine", "help", "messages", "now",
+    "open", "radix", "restart", "run", "search", "set", "source", "wave", "write",
 ];
 const WAVE_SUBS: &[&str] = &[
     "analog",
