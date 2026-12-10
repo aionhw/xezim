@@ -119,6 +119,7 @@ impl Simulator {
     ) {
         let stmts: &[Statement] = pc.frame();
         self.current_pid = pid;
+        self.self_suspend_pending = false;
         // §16.4.2: the flush happens where the process resumes
         // (`run_scheduled_process_inner`); every continuation of the running
         // activation enters here too (a chained frame, an `always` body
@@ -1612,6 +1613,9 @@ impl Simulator {
                                 // `continue` would re-execute this statement
                                 // forever.
                                 self.exec_statement(body);
+                                if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                                    return;
+                                }
                                 i += 1;
                                 continue;
                             }
@@ -1885,6 +1889,9 @@ impl Simulator {
                     }
                 }
                 self.exec_statement(body);
+                if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                    return;
+                }
                 i += 1;
                 continue;
             }
@@ -1908,6 +1915,9 @@ impl Simulator {
                         return;
                     }
                     self.exec_statement(body);
+                    if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                        return;
+                    }
                     i += 1;
                     continue;
                 } else {
@@ -2164,7 +2174,12 @@ impl Simulator {
                         }
                         // Run the branch we already selected, rather than
                         // re-entering the whole `if`.
-                        Some(branch) => self.exec_statement(branch),
+                        Some(branch) => {
+                            self.exec_statement(branch);
+                            if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                                return;
+                            }
+                        }
                         None => {}
                     }
                     i += 1;
@@ -2224,7 +2239,12 @@ impl Simulator {
                             self.run_process_stmts(pid, &pc.pushed_frame(frame, pc.start + i + 1));
                             return;
                         }
-                        Some(arm) => self.exec_statement(arm),
+                        Some(arm) => {
+                            self.exec_statement(arm);
+                            if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                                return;
+                            }
+                        }
                         None => {}
                     }
                     i += 1;
@@ -2246,6 +2266,9 @@ impl Simulator {
                             return;
                         }
                         self.exec_statement(arm);
+                        if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                            return;
+                        }
                     }
                     i += 1;
                     continue;
@@ -2845,6 +2868,11 @@ impl Simulator {
                     });
                 }
                 self.exec_statement(stmt);
+                if self.park_if_self_suspended(pid, pc, pc.start + i + 1) {
+                    self.exec_park_cont = None;
+                    self.parked_from_exec = false;
+                    return;
+                }
                 // NO-PROGRESS GUARD. This fallback replays the foreach from
                 // index 0 on every resume, so a body that parks here makes no
                 // forward progress: it re-runs iteration 0, parks again, and

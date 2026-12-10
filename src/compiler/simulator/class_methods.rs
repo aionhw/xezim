@@ -3657,6 +3657,10 @@ impl Simulator {
                 // call-count tier: compiling every task on its first call
                 // paid a whole plan + compile for each of the many tasks a
                 // UVM run calls only a few times.
+                let is_fn_method = matches!(method.kind, ClassMethodKind::Function(_));
+                if is_fn_method {
+                    self.in_function_depth += 1;
+                }
                 let mut ast_string_cleanup = None;
                 let compiled_val = if compiled_methods_enabled() {
                     if !aliased_formals {
@@ -3783,6 +3787,9 @@ impl Simulator {
                     }
                     ast_string_cleanup = Some(string_frame);
                 } // end else: AST interpreter path
+                if is_fn_method {
+                    self.in_function_depth -= 1;
+                }
                 if let Some(prev) = _prev_meth {
                     CUR_METHOD_HASH.store(prev, Ordering::Relaxed);
                 }

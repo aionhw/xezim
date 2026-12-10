@@ -106,32 +106,46 @@ impl Simulator {
     }
 
     /// §9.7: check if `expr` is a `handle.await()` call on a process handle.
-    /// Handles both parse shapes: `Call{MemberAccess}` and the flattened
-    /// `Call{Ident([handle, await])}`. Returns the target pid if so.
+    /// Handles `Call{MemberAccess}`, multi-segment `Call{Ident([.., await])}`,
+    /// and parenless task-enable forms (`handle.await;`). Returns the target pid if so.
     pub(super) fn extract_proc_await_target(&mut self, expr: &Expression) -> Option<usize> {
-        if let ExprKind::Call { func, args } = &expr.kind {
-            if args.is_empty() {
-                // MemberAccess form: `job.await()`
-                if let ExprKind::MemberAccess {
-                    expr: receiver,
-                    member,
-                } = &func.kind
-                {
-                    if member.name.as_str() == "await" {
-                        let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
-                        return Self::proc_handle_to_pid(h);
-                    }
+        let mut cur = expr;
+        while let ExprKind::Paren(inner) = &cur.kind {
+            cur = inner;
+        }
+        let callee = match &cur.kind {
+            ExprKind::Call { func, args } => {
+                if !args.is_empty() {
+                    return None;
                 }
-                // Flattened Ident form: `job.await` parses as Ident([job, await])
-                if let ExprKind::Ident(hier) = &func.kind {
-                    if hier.path.len() == 2 && hier.path[1].name.name == "await" {
-                        // Clone and truncate to get just the receiver `job`.
-                        let recv_hier = hier_prefix(hier);
-                        let receiver = Expression::new(ExprKind::Ident(recv_hier), func.span);
-                        let h = self.eval_expr(&receiver).to_u64().unwrap_or(0);
-                        return Self::proc_handle_to_pid(h);
-                    }
-                }
+                func.as_ref()
+            }
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            _ => return None,
+        };
+        // MemberAccess form: `<recv>.await()`
+        if let ExprKind::MemberAccess {
+            expr: receiver,
+            member,
+        } = &callee.kind
+        {
+            if member.name.as_str() == "await" {
+                let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
+                return Self::proc_handle_to_pid(h);
+            }
+        }
+        // Flattened Ident form: `<a.b...>.await()` parses as Ident([..., await])
+        if let ExprKind::Ident(hier) = &callee.kind {
+            if hier.path.len() >= 2
+                && hier
+                    .path
+                    .last()
+                    .is_some_and(|seg| seg.name.name == "await" && seg.selects.is_empty())
+            {
+                let recv_hier = hier_prefix(hier);
+                let receiver = Expression::new(ExprKind::Ident(recv_hier), callee.span);
+                let h = self.eval_expr(&receiver).to_u64().unwrap_or(0);
+                return Self::proc_handle_to_pid(h);
             }
         }
         None
@@ -400,9 +414,44 @@ impl Simulator {
             self.always_inactive_any = true;
             return;
         }
-        // Process is RUNNING (self) or not found — for self-suspend we'd need
-        // to capture the continuation at the call site. For now this is a no-op
-        // for processes that are actively executing (not blocked).
+        // 7) Self-suspend (`pid == self.current_pid`): inside a function,
+        // `suspend()` cannot suspend the executing process (runs to completion).
+        // In a process / task body, mark suspended and defer continuation capture
+        // to `run_process_stmts_inner` (`park_if_self_suspended`).
+        if pid == self.current_pid
+            && self.in_function_depth == 0
+            && self.dpi_export_depth == 0
+            && self.dpi_cur_task.is_none()
+        {
+            self.suspended_pids.insert(pid);
+            if self.is_always_block_pid(pid) {
+                self.always_inactive_any = true;
+            }
+            self.self_suspend_pending = true;
+        }
+    }
+
+    /// Capture and park the continuation when the current statement self-suspended.
+    pub(super) fn park_if_self_suspended(
+        &mut self,
+        pid: usize,
+        pc: &ProcCont,
+        next_idx: usize,
+    ) -> bool {
+        if !self.self_suspend_pending {
+            return false;
+        }
+        self.self_suspend_pending = false;
+        if self.suspended_pids.contains(&pid) && !self.killed_pids.contains(&pid) {
+            self.suspended_proc_info.insert(
+                pid,
+                SuspendedProc {
+                    continuation: pc.resume_at(next_idx),
+                    original_delay_expiry: None,
+                },
+            );
+        }
+        true
     }
 
     /// §9.7 `resume()`: restart a previously suspended process.

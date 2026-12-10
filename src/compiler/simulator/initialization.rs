@@ -5681,6 +5681,8 @@ impl Simulator {
             finished_pids: HashSet::default(),
             suspended_pids: HashSet::default(),
             suspended_proc_info: HashMap::default(),
+            in_function_depth: 0,
+            self_suspend_pending: false,
             await_waiters: Vec::new(),
             auto_loop_vars: Vec::new(),
             ref_binding_stack: Vec::new(),

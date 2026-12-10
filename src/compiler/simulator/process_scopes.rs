@@ -600,25 +600,51 @@ impl Simulator {
         }
     }
 
+    /// §9.7: structurally check if `expr` is a zero-arg `<recv>.<method>()`
+    /// (or parenless `<recv>.<method>`) call on a handle.
+    fn expr_is_proc_method_call(expr: &Expression, method: &str) -> bool {
+        let mut cur = expr;
+        while let ExprKind::Paren(inner) = &cur.kind {
+            cur = inner;
+        }
+        let callee = match &cur.kind {
+            ExprKind::Call { func, args } => {
+                if !args.is_empty() {
+                    return false;
+                }
+                func.as_ref()
+            }
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            _ => return false,
+        };
+        // MemberAccess form: `<recv>.<method>()`
+        if let ExprKind::MemberAccess { member, .. } = &callee.kind {
+            return member.name.as_str() == method;
+        }
+        // Flattened Ident form: `<a.b...>.<method>()` parses as Ident([..., method])
+        if let ExprKind::Ident(hier) = &callee.kind {
+            return hier.path.len() >= 2
+                && hier
+                    .path
+                    .last()
+                    .is_some_and(|seg| seg.name.name == method && seg.selects.is_empty());
+        }
+        false
+    }
+
     /// §9.7: structurally check if `expr` is a `handle.await()` call on a
     /// process handle (no `&mut self` needed — a static shape check). Used by
     /// `stmt_is_blocking` so that a `forever { h.await(); ... }` body is
     /// detected as blocking and routed through `run_process_stmts`, where the
     /// await is intercepted and the process parks in `await_waiters`.
     pub(super) fn expr_is_proc_await(expr: &Expression) -> bool {
-        if let ExprKind::Call { func, args } = &expr.kind {
-            if args.is_empty() {
-                // MemberAccess form: `job.await()`
-                if let ExprKind::MemberAccess { member, .. } = &func.kind {
-                    return member.name.as_str() == "await";
-                }
-                // Flattened Ident form: `job.await` parses as Ident([job, await])
-                if let ExprKind::Ident(hier) = &func.kind {
-                    return hier.path.len() == 2 && hier.path[1].name.name == "await";
-                }
-            }
-        }
-        false
+        Self::expr_is_proc_method_call(expr, "await")
+    }
+
+    /// §9.7: structurally check if `expr` is a `.suspend()` call, so blocks/tasks
+    /// containing self-suspend decompose through `run_process_stmts`.
+    pub(super) fn expr_is_proc_suspend(expr: &Expression) -> bool {
+        Self::expr_is_proc_method_call(expr, "suspend")
     }
 
     /// Every name a block of `stmt` declares (any depth), once per
@@ -2835,7 +2861,7 @@ impl Simulator {
                 // as blocking so exec_forever_sched routes it through
                 // run_process_stmts, where the await is intercepted and the
                 // process parks in await_waiters instead of busy-spinning.
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
                 if self.expr_calls_dpi_task(e) {
@@ -2922,7 +2948,7 @@ impl Simulator {
                 .iter()
                 .any(|it| self.stmt_needs_process_context(&it.stmt, depth)),
             StatementKind::Expr(e) => {
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
                 // A call whose name matches the built-in blocking task

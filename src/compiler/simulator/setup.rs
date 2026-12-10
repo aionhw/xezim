@@ -2632,6 +2632,41 @@ impl Simulator {
         Some(ab)
     }
 
+    fn stmt_contains_proc_suspend(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::Expr(e) => Self::expr_is_proc_suspend(e),
+            StatementKind::TimingControl { stmt: inner, .. } => {
+                Self::stmt_contains_proc_suspend(inner)
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_contains_proc_suspend)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_contains_proc_suspend(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_contains_proc_suspend(e))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| Self::stmt_contains_proc_suspend(&it.stmt))
+            }
+            StatementKind::RandCase { items } => items
+                .iter()
+                .any(|(_, s)| Self::stmt_contains_proc_suspend(s)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. } => Self::stmt_contains_proc_suspend(body),
+            _ => false,
+        }
+    }
+
     /// Roadmap 11-12: compile an `always` body (waits included) into a
     /// process FSM. Returns true when the whole tree compiled with no
     /// fallback and at least one wait point; the pid is scheduled with the
@@ -2644,6 +2679,9 @@ impl Simulator {
         is_always: bool,
         origin: &'static str,
     ) -> bool {
+        if Self::stmt_contains_proc_suspend(stmt) {
+            return false;
+        }
         use super::bytecode::{BytecodeCompiler, Insn};
         let scope_hint = if scope.is_empty() {
             None

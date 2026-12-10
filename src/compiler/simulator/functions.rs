@@ -955,6 +955,7 @@ impl Simulator {
         // result over as `return_value` and the epilogue below runs
         // unchanged, exactly as after an interpreted `return`.
         // Register-backed formals cannot expose writes during a recursive call.
+        self.in_function_depth += 1;
         let compiled = if !has_live_outputs && compiled_methods_enabled() {
             if !aliased_formals {
                 self.try_run_compiled_free_function(fd, pkg_scope.as_deref())
@@ -1013,6 +1014,7 @@ impl Simulator {
                 }
             }
         }
+        self.in_function_depth -= 1;
         if ret_coll.is_some() && self.return_value.is_none() {
             // Hand the return variable's elements over as `return f;` does
             // (evaluating the bare name would call the function again).

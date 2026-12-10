@@ -4932,7 +4932,9 @@ impl Simulator {
         {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5204,7 +5206,9 @@ impl Simulator {
         };
         let saved_return = self.return_flag;
         self.return_flag = false;
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5784,7 +5788,9 @@ impl Simulator {
         if (entry.is_void_result || entry.is_class_result) && (entry.result_reg as usize) < num_regs {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)

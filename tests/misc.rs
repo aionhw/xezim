@@ -733,3 +733,9 @@ mod batch21_standalone_fixes;
 
 #[path = "misc/batch22_core_and_sva_fixes.rs"]
 mod batch22_core_and_sva_fixes;
+
+#[path = "misc/process_await_and_suspend.rs"]
+mod process_await_and_suspend;
+
+#[path = "misc/process_illegal_new_and_extends.rs"]
+mod process_illegal_new_and_extends;

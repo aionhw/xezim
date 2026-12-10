@@ -19,6 +19,7 @@ impl Simulator {
             || self.break_flag
             || self.continue_flag
             || self.return_flag
+            || self.self_suspend_pending
         {
             return;
         }

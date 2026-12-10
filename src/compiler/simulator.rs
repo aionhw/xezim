@@ -3234,6 +3234,11 @@ pub struct Simulator {
     suspended_pids: HashSet<usize>,
     /// §9.7: detailed resumption info for each suspended pid.
     suspended_proc_info: HashMap<usize, SuspendedProc>,
+    /// Active SV function call depth (self-suspend inside functions has no effect).
+    in_function_depth: u32,
+    /// Set when `proc_suspend` suspends the currently executing process so
+    /// `run_process_stmts_inner` parks the post-statement continuation.
+    self_suspend_pending: bool,
     /// §9.7 `process::await()`: processes waiting for another's termination.
     await_waiters: Vec<AwaitWaiter>,
     /// Names of init-declared (automatic) `for`-loop variables that — because
