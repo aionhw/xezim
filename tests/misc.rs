@@ -727,3 +727,6 @@ mod batch21_standalone_fixes;
 
 #[path = "misc/batch22_core_and_sva_fixes.rs"]
 mod batch22_core_and_sva_fixes;
+
+#[path = "misc/sreadmem_strings.rs"]
+mod sreadmem_strings;
