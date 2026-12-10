@@ -1129,10 +1129,9 @@ impl Simulator {
                         .push(super::checkpoint::CheckpointOp::Save(path));
                 }
             }
-            "$sreadmemb" | "$sreadmemh" => {
-                let msg = format!("Warning: {} ignored — memory left unchanged", name);
-                self.warn_system_task_once(name, &msg);
-            }
+            // Annex D: the data come from the string arguments.
+            "$sreadmemb" => self.sread_memory(args, 2),
+            "$sreadmemh" => self.sread_memory(args, 16),
             "$getpattern" => {
                 self.warn_system_task_once(
                     name,

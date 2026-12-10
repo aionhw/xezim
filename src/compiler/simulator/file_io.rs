@@ -1480,6 +1480,45 @@ impl Simulator {
     }
 
     pub(super) fn read_memory_file(&mut self, args: &[Expression], default_radix: u32) -> Value {
+        self.read_memory_text(args, default_radix, None)
+    }
+
+    /// Annex D `$sreadmemb`/`$sreadmemh(mem, start, finish, string {, string})`:
+    /// the data come from the strings, in the format of a `$readmem` file
+    /// (whitespace-separated values, `@address`), one after the other.
+    pub(super) fn sread_memory(&mut self, args: &[Expression], default_radix: u32) {
+        if args.len() < 4 {
+            let name = if default_radix == 2 { "$sreadmemb" } else { "$sreadmemh" };
+            let msg = format!(
+                "Warning: {name} needs a memory, a start and a finish address and at least one string — memory left unchanged"
+            );
+            self.warn_system_task_once(name, &msg);
+            return;
+        }
+        let mut text = String::new();
+        for a in &args[3..] {
+            text.push_str(&self.system_string_arg(a));
+            text.push('\n');
+        }
+        // `read_memory_text` takes the arguments of `$readmem`: a file name
+        // that the text replaces, the memory, then the start and finish.
+        let mut readmem_args = Vec::with_capacity(4);
+        readmem_args.push(Expression::new(
+            ExprKind::StringLiteral(String::new()),
+            args[0].span,
+        ));
+        readmem_args.extend_from_slice(&args[..3]);
+        let _ = self.read_memory_text(&readmem_args, default_radix, Some(text));
+    }
+
+    /// `$readmem*` over `text` when given, else over the file named by the
+    /// first argument.
+    fn read_memory_text(
+        &mut self,
+        args: &[Expression],
+        default_radix: u32,
+        text: Option<String>,
+    ) -> Value {
         self.flush_file_writes();
         if args.len() < 2 {
             sim_dbg_eprintln!("[DEBUG] $readmem*: missing arguments");
@@ -1490,14 +1529,16 @@ impl Simulator {
             return self.read_nd_memory_file(args, default_radix, mem);
         }
         let path = self.system_string_arg(&args[0]);
-        if path.is_empty() {
+        if text.is_none() && path.is_empty() {
             sim_dbg_eprintln!("[DEBUG] $readmem*: empty path");
             return Value::zero(32);
         }
-        let task = match default_radix {
-            2 => "$readmemb",
-            10 => "$readmemd",
-            _ => "$readmemh",
+        let task = match (text.is_some(), default_radix) {
+            (true, 2) => "$sreadmemb",
+            (true, _) => "$sreadmemh",
+            (false, 2) => "$readmemb",
+            (false, 10) => "$readmemd",
+            (false, _) => "$readmemh",
         };
         let Some(MemoryTaskTarget {
             name: mem_name,
@@ -1532,7 +1573,10 @@ impl Simulator {
         let min_idx = lo.min(hi);
         let max_idx = lo.max(hi);
         let empty_dyn = !assoc && hi < lo && self.has_dynamic_array(&mem_name);
-        let content = match std::fs::read_to_string(&path) {
+        let content = match text
+            .map(Ok::<String, std::io::Error>)
+            .unwrap_or_else(|| std::fs::read_to_string(&path))
+        {
             Ok(c) => c,
             Err(e) => {
                 // §21.4: the memory is left unchanged; say why, as the
