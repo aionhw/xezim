@@ -1656,3 +1656,6 @@ mod property_named_like_class_receiver;
 
 #[path = "classes/rand_sub_object_dist_weight_scope.rs"]
 mod rand_sub_object_dist_weight_scope;
+
+#[path = "classes/type_param_struct_formal_forward.rs"]
+mod type_param_struct_formal_forward;

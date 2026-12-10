@@ -269,7 +269,8 @@ thread_local! {}
 // predicate that writes keeps the statement fallback.
 // §6.18, §8.13, §8.25: a base-class type parameter bound by a subclass resolves from the
 // instance's class, so a member chain through such a property types at compile time.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a4;
+// §8.25, §7.2: a type-parameter formal bound to an unpacked struct declines.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a5;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
