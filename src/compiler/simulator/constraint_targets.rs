@@ -2521,7 +2521,7 @@ impl Simulator {
         let mut ok = true;
         for &p in &[0u64, 1, 7, 255, 1000] {
             if let Some(f) = self.local_stack.last_mut() {
-                f.insert("item".to_string(), Value::from_u64(p, 32));
+                f.make_mut().insert("item".to_string(), Value::from_u64(p, 32));
             }
             if self.eval_expr(filter).to_u64() != Some(p) {
                 ok = false;

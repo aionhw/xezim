@@ -133,6 +133,95 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PidVec<T> {
     }
 }
 
+/// Compact 1-bit-per-PID set replacing `HashSet<usize>` for `finished_pids`
+/// and `killed_pids` (~125 KB per 1M PIDs vs ~32 MB for a HashSet, while
+/// keeping exact permanent membership semantics for `status()`, `kill()`, and
+/// stall/lifetime queries).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PidBitSet {
+    pub(super) words: Vec<u64>,
+    len: usize,
+}
+
+impl PidBitSet {
+    #[inline]
+    pub(crate) fn contains(&self, pid: &usize) -> bool {
+        let p = *pid;
+        let word = p >> 6;
+        let mask = 1u64 << (p & 63);
+        self.words.get(word).is_some_and(|w| (*w & mask) != 0)
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, pid: usize) -> bool {
+        let word = pid >> 6;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        let mask = 1u64 << (pid & 63);
+        let slot = &mut self.words[word];
+        if (*slot & mask) != 0 {
+            return false;
+        }
+        *slot |= mask;
+        self.len += 1;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, pid: &usize) -> bool {
+        let p = *pid;
+        let word = p >> 6;
+        let mask = 1u64 << (p & 63);
+        if let Some(slot) = self.words.get_mut(word) {
+            if (*slot & mask) != 0 {
+                *slot &= !mask;
+                self.len -= 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.words.iter().enumerate().flat_map(|(wi, &w)| {
+            PidBitWordIter {
+                base: wi << 6,
+                word: w,
+            }
+        })
+    }
+}
+
+struct PidBitWordIter {
+    base: usize,
+    word: u64,
+}
+
+impl Iterator for PidBitWordIter {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        if self.word == 0 {
+            return None;
+        }
+        let tz = self.word.trailing_zeros() as usize;
+        self.word &= self.word - 1;
+        Some(self.base + tz)
+    }
+}
+
 /// Process id accessor for waiter records indexed by pid.
 pub(crate) trait WaiterPid {
     fn waiter_pid(&self) -> usize;
@@ -1579,10 +1668,68 @@ pub(super) struct ClockingTick {
 /// (`begin_formal_dyn` / `commit_formal_dyn`).
 pub(super) type FormalDynSetup = (usize, Vec<(String, String)>, Vec<(String, String)>);
 
+/// Copy-on-write local variable frame (`Arc<HashMap<String, Value>>`).
+/// Sharing frames across `fork` children and their `fork_baselines` avoids
+/// double deep-cloning every enclosing call frame at fork creation and lets
+/// `diff_fork_writes` / `merge_fork_writes` skip unmodified frames in O(1) via
+/// `LocalFrame::ptr_eq`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(in crate::compiler::simulator) struct LocalFrame(pub(super) Arc<HashMap<String, Value>>);
+
+impl LocalFrame {
+    #[inline]
+    pub(in crate::compiler::simulator) fn from_map(map: HashMap<String, Value>) -> Self {
+        Self(Arc::new(map))
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn make_mut(&mut self) -> &mut HashMap<String, Value> {
+        Arc::make_mut(&mut self.0)
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn into_map(self) -> HashMap<String, Value> {
+        Arc::try_unwrap(self.0).unwrap_or_else(|arc| (*arc).clone())
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn try_unwrap_or_clear(
+        self,
+    ) -> Option<HashMap<String, Value>> {
+        Arc::try_unwrap(self.0).ok().map(|mut m| {
+            m.clear();
+            m
+        })
+    }
+}
+
+impl std::ops::Deref for LocalFrame {
+    type Target = HashMap<String, Value>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a LocalFrame {
+    type Item = (&'a String, &'a Value);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, Value>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct ProcessContext {
     pub(super) this_stack: Vec<Option<usize>>,
-    pub(super) local_stack: Vec<HashMap<String, Value>>,
+    pub(super) local_stack: Vec<LocalFrame>,
     /// Open block scopes of blocking `begin…end` blocks that declare
     /// variables (§6.21), innermost last; see `BlockScopeSave`. Rides process
     /// suspension like `local_stack`, since the block ends after a resume.

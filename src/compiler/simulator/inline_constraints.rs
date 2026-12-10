@@ -1822,6 +1822,7 @@ impl Simulator {
             self.push_local_frame(binds.into_iter().collect());
             return None;
         };
+        let top = top.make_mut();
         Some(
             binds
                 .into_iter()
@@ -1839,6 +1840,7 @@ impl Simulator {
             return;
         };
         if let Some(top) = self.local_stack.last_mut() {
+            let top = top.make_mut();
             for (k, old) in saved.into_iter().rev() {
                 match old {
                     Some(v) => {

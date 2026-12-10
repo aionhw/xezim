@@ -902,7 +902,7 @@ impl Simulator {
             // The scalar return variable seeded above gives way to the
             // collection (an element write `f[i] = v` must not bit-select it).
             if let Some(frame) = self.local_stack.last_mut() {
-                frame.remove(&ret_name);
+                frame.make_mut().remove(&ret_name);
             }
             self.widths.remove(&ret_name);
             let decl = Statement::new(
@@ -1000,6 +1000,7 @@ impl Simulator {
                 && let Some(aliases) = self.ref_alias_stack.last()
                 && let Some(frame) = self.local_stack.last_mut()
             {
+                let frame = frame.make_mut();
                 for (formal, storage) in aliases {
                     if formal == storage {
                         frame.remove(formal);
@@ -4106,6 +4107,7 @@ impl Simulator {
         // `ref_formal_redirect_hier`). Drop its frame copy instead, so plain
         // resolution reaches the actual's storage for reads and writes.
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (formal, storage) in &alias_map {
                 if formal == storage {
                     frame.remove(formal);

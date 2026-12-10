@@ -4,10 +4,21 @@ use super::*;
 
 impl Simulator {
     pub(in crate::compiler::simulator) fn snapshot_process_context(&self) -> ProcessContext {
+        self.snapshot_process_context_with_blocks(true)
+    }
+
+    pub(in crate::compiler::simulator) fn snapshot_process_context_with_blocks(
+        &self,
+        include_blocks: bool,
+    ) -> ProcessContext {
         ProcessContext {
             this_stack: self.this_stack.clone(),
             local_stack: self.local_stack.clone(),
-            block_scope_saves: self.block_scope_saves.clone(),
+            block_scope_saves: if include_blocks {
+                self.block_scope_saves.clone()
+            } else {
+                Vec::new()
+            },
             local_gen_stack: self.local_gen_stack.clone(),
             local_type_stack: self.local_type_stack.clone(),
             class_context_stack: self.class_context_stack.clone(),
@@ -279,14 +290,13 @@ impl Simulator {
     }
 
     pub(in crate::compiler::simulator) fn inherit_fork_child_context(&mut self, pid: usize) {
-        let mut ctx = self.snapshot_process_context();
+        let mut ctx = self.snapshot_process_context_with_blocks(false);
         // The parent's open block scopes close in the parent's stream, never
         // in the child's.
         let mut local_scopes = self.fork_local_scopes.get(&self.current_pid)
             .cloned().unwrap_or_default();
-        Self::overlay_fork_local_scopes(&mut local_scopes, &ctx.block_scope_saves);
+        Self::overlay_fork_local_scopes(&mut local_scopes, &self.block_scope_saves);
         self.fork_local_scopes.insert(pid, local_scopes);
-        ctx.block_scope_saves.clear();
         // §6.21/§9.3.2: automatic block-locals (no call frame) live in
         // `self.signals` and are listed in `auto_loop_vars`. Copy their
         // current VALUES into the child's `local_stack` so each child gets
@@ -313,11 +323,12 @@ impl Simulator {
                 // forking process's other locals — reads consult only the top
                 // frame); otherwise this becomes the child's first frame.
                 if let Some(top) = ctx.local_stack.last_mut() {
+                    let top_map = top.make_mut();
                     for (k, v) in caps {
-                        top.insert(k, v);
+                        top_map.insert(k, v);
                     }
                 } else {
-                    ctx.local_stack.push(caps);
+                    ctx.local_stack.push(LocalFrame::from_map(caps));
                     // A capture frame, not a call frame (see
                     // `in_process_block_scope`).
                     let g = self.next_frame_gen();
@@ -473,6 +484,12 @@ impl Simulator {
                 if other.local_gen_stack.get(i) != Some(&g) {
                     continue;
                 }
+                let Some(other_frame) = other.local_stack.get(i) else {
+                    continue;
+                };
+                if LocalFrame::ptr_eq(frame, other_frame) {
+                    continue;
+                }
                 let other_base_scopes = fork_local_scopes.get(&child_pid);
                 let mut base_updates: Vec<(&str, &Value)> = Vec::new();
                 for (k, parent_val) in frame {
@@ -490,21 +507,34 @@ impl Simulator {
                     );
                     if parent_scope == other_scope
                         && !Self::block_declares(&other.block_scope_saves, g, k)
-                        && let Some(slot) = other.local_stack.get_mut(i).and_then(|f| f.get_mut(k))
+                        && let Some(slot) = other_frame.get(k)
                         && slot != parent_val
                     {
-                        *slot = parent_val.clone();
                         base_updates.push((k.as_str(), parent_val));
                     }
                 }
-                if !base_updates.is_empty()
-                    && let Some(base) = fork_baselines.get_mut(&child_pid)
-                {
-                    let frames = Arc::make_mut(base);
-                    if let Some(bf) = frames.get_mut(i) {
-                        for (k, v) in base_updates {
-                            if let Some(b) = bf.get_mut(k) {
-                                *b = v.clone();
+                if !base_updates.is_empty() {
+                    let aligned_with_base = fork_baselines
+                        .get(&child_pid)
+                        .and_then(|b| b.get(i))
+                        .is_some_and(|bf| LocalFrame::ptr_eq(&other.local_stack[i], bf));
+                    let cf = other.local_stack[i].make_mut();
+                    for &(k, v) in &base_updates {
+                        if let Some(slot) = cf.get_mut(k) {
+                            *slot = v.clone();
+                        }
+                    }
+                    if let Some(base) = fork_baselines.get_mut(&child_pid) {
+                        if aligned_with_base {
+                            // Keep child frame and baseline CoW-shared so
+                            // `diff_fork_writes`/`merge_fork_writes` stay O(1).
+                            Arc::make_mut(base)[i] = other.local_stack[i].clone();
+                        } else if let Some(bf) = Arc::make_mut(base).get_mut(i) {
+                            let bf_map = bf.make_mut();
+                            for (k, v) in base_updates {
+                                if let Some(b) = bf_map.get_mut(k) {
+                                    *b = v.clone();
+                                }
                             }
                         }
                     }
@@ -551,9 +581,9 @@ impl Simulator {
     /// lengths match (the common case) so unchanged keys incur zero hashes and
     /// zero `block_declares` scans.
     pub(super) fn diff_fork_writes(
-        child_frames: &[HashMap<String, Value>],
+        child_frames: &[LocalFrame],
         child_gens: &[u64],
-        baseline: &[HashMap<String, Value>],
+        baseline: &[LocalFrame],
         private: &dyn Fn(u64, &str) -> bool,
     ) -> (Vec<(usize, String, Value)>, Vec<(usize, String, Value)>) {
         let mut parent_writes = Vec::new();
@@ -562,8 +592,13 @@ impl Simulator {
             if cf.is_empty() {
                 continue;
             }
-            let g = child_gens.get(i).copied().unwrap_or(0);
             let bf = baseline.get(i);
+            if let Some(bf) = bf
+                && LocalFrame::ptr_eq(cf, bf)
+            {
+                continue;
+            }
+            let g = child_gens.get(i).copied().unwrap_or(0);
             if let Some(bf) = bf.filter(|f| f.len() == cf.len()) {
                 let mut paired = true;
                 for ((k, v), (bk, bv)) in cf.iter().zip(bf.iter()) {
@@ -606,7 +641,7 @@ impl Simulator {
     /// Apply a sparse list of `(frame_idx, key, val)` updates to `parent_frames`
     /// where activations match (#1778).
     pub(super) fn apply_fork_writes_sparse(
-        parent_frames: &mut [HashMap<String, Value>],
+        parent_frames: &mut [LocalFrame],
         parent_gens: &[u64],
         child_gens: &[u64],
         writes: &[(usize, String, Value)],
@@ -616,8 +651,11 @@ impl Simulator {
             if parent_gens.get(*i).copied() != child_gens.get(*i).copied() {
                 continue;
             }
-            if let Some(slot) = parent_frames.get_mut(*i).and_then(|f| f.get_mut(k))
-                && slot != v
+            if parent_frames
+                .get(*i)
+                .and_then(|f| f.get(k))
+                .is_some_and(|slot| slot != v)
+                && let Some(slot) = parent_frames[*i].make_mut().get_mut(k)
             {
                 *slot = v.clone();
                 note_store_write(name_bit(k));
@@ -653,11 +691,11 @@ impl Simulator {
     /// `baseline` is what the child last published or was given (see
     /// `sync_fork_baseline`), so a write back to the fork-time value counts.
     pub(in crate::compiler::simulator) fn merge_fork_writes(
-        parent_frames: &mut [HashMap<String, Value>],
+        parent_frames: &mut [LocalFrame],
         parent_gens: &[u64],
-        child_frames: &[HashMap<String, Value>],
+        child_frames: &[LocalFrame],
         child_gens: &[u64],
-        baseline: Option<&Vec<HashMap<String, Value>>>,
+        baseline: Option<&Vec<LocalFrame>>,
         private: &dyn Fn(u64, &str) -> bool,
     ) -> Vec<String> {
         let mut propagated = Vec::new();
@@ -665,14 +703,23 @@ impl Simulator {
         for i in 0..n {
             let g = child_gens.get(i).copied().unwrap_or(0);
             let same_activation = parent_gens.get(i).copied() == child_gens.get(i).copied();
-            if !same_activation || child_frames[i].is_empty() || parent_frames[i].is_empty() {
-                // Either slot `i` belongs to a different activation, or one
-                // side has no locals to read/update.
+            if !same_activation
+                || child_frames[i].is_empty()
+                || parent_frames[i].is_empty()
+                || LocalFrame::ptr_eq(&parent_frames[i], &child_frames[i])
+            {
+                // Either slot `i` belongs to a different activation, one side
+                // has no locals, or both share the exact unmodified frame.
                 continue;
             }
             // The unchanged test first: nearly every inherited key is
             // unchanged, and it then needs no parent lookup.
             let base_frame = baseline.and_then(|b| b.get(i));
+            if let Some(bf) = base_frame
+                && LocalFrame::ptr_eq(&child_frames[i], bf)
+            {
+                continue;
+            }
             // A frame whose keys were never inserted or removed since the
             // fork still has its baseline clone's layout, so the two iterate
             // in the same key order and pair up without a lookup. Any key
@@ -688,13 +735,13 @@ impl Simulator {
                     if v == bv || private(g, k) {
                         continue;
                     }
-                    if let Some(slot) = parent_frames[i].get_mut(k) {
-                        if slot != v {
-                            *slot = v.clone();
-                            // A parked `wait` of the parent may read it.
-                            note_store_write(name_bit(k));
-                            propagated.push(k.clone());
-                        }
+                    if parent_frames[i].get(k).is_some_and(|slot| slot != v)
+                        && let Some(slot) = parent_frames[i].make_mut().get_mut(k)
+                    {
+                        *slot = v.clone();
+                        // A parked `wait` of the parent may read it.
+                        note_store_write(name_bit(k));
+                        propagated.push(k.clone());
                     }
                 }
                 if paired {
@@ -708,16 +755,13 @@ impl Simulator {
                 if inherited_unchanged || private(g, k) {
                     continue;
                 }
-                match parent_frames[i].get_mut(k) {
-                    Some(slot) => {
-                        if slot != v {
-                            *slot = v.clone();
-                            // A parked `wait` of the parent may read it.
-                            note_store_write(name_bit(k));
-                            propagated.push(k.clone());
-                        }
-                    }
-                    None => continue,
+                if parent_frames[i].get(k).is_some_and(|slot| slot != v)
+                    && let Some(slot) = parent_frames[i].make_mut().get_mut(k)
+                {
+                    *slot = v.clone();
+                    // A parked `wait` of the parent may read it.
+                    note_store_write(name_bit(k));
+                    propagated.push(k.clone());
                 }
             }
         }

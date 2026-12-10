@@ -2314,7 +2314,7 @@ impl Simulator {
                             } => {
                                 let rv = self.declare_for_init_var(data_type, &name.name, e);
                                 if let Some(frame) = self.local_stack.last_mut() {
-                                    frame.insert(name.name.clone(), rv);
+                                    frame.make_mut().insert(name.name.clone(), rv);
                                     self.hide_loop_static(&name.name, &mut static_hidden);
                                     if let Some(aliases) = self
                                         .local_iface_aliases

@@ -3594,7 +3594,7 @@ impl Simulator {
                     };
                 if let (Some(f), Some(rn)) = (&method_ret_coll, fn_ret_name) {
                     if let Some(frame) = self.local_stack.last_mut() {
-                        frame.remove(rn);
+                        frame.make_mut().remove(rn);
                     }
                     self.widths.remove(rn);
                     let decl = Statement::new(
@@ -3724,6 +3724,7 @@ impl Simulator {
                         && let Some(aliases) = self.ref_alias_stack.last()
                         && let Some(frame) = self.local_stack.last_mut()
                     {
+                        let frame = frame.make_mut();
                         for (formal, storage) in aliases {
                             if formal == storage {
                                 frame.remove(formal);

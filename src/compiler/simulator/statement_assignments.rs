@@ -288,6 +288,7 @@ impl Simulator {
         };
         let mut saved = Vec::with_capacity(binds.len());
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, v) in binds {
                 saved.push((n.clone(), f.insert(n.clone(), v.clone())));
             }
@@ -298,6 +299,7 @@ impl Simulator {
     pub(super) fn pop_pattern_bindings(&mut self, st: (bool, Vec<(String, Option<Value>)>)) {
         let (pushed, saved) = st;
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, prev) in saved {
                 match prev {
                     Some(v) => {
@@ -3675,10 +3677,14 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(lh.path[0].name.name.as_str()));
                 if !is_ref_aliased
+                    && self
+                        .local_stack
+                        .last()
+                        .is_some_and(|f| f.contains_key(&*lname))
                     && let Some(slot) = self
                         .local_stack
                         .last_mut()
-                        .and_then(|f| f.get_mut(&*lname))
+                        .and_then(|f| f.make_mut().get_mut(&*lname))
                 {
                     *slot = sval;
                     // §13.4.2: this direct frame write still updates the
@@ -4559,6 +4565,7 @@ impl Simulator {
                                     self.local_stack
                                         .last_mut()
                                         .unwrap()
+                                        .make_mut()
                                         .insert(lhs_name.to_string(), cur);
                                 } else {
                                     self.set_signal_value_by_name(&lhs_name, cur);

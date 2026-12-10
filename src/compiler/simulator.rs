@@ -2221,7 +2221,7 @@ pub struct Simulator {
     code_cov_toggle_names: Vec<String>,
     /// Call stack for tracking 'this' and local variables.
     this_stack: Vec<Option<usize>>,
-    local_stack: Vec<HashMap<String, Value>>,
+    local_stack: Vec<LocalFrame>,
     /// Open block scopes; see `ProcessContext::block_scope_saves`.
     block_scope_saves: Vec<BlockScopeSave>,
     /// `(body address, frame generation)` of the synchronous loop body whose
@@ -3227,11 +3227,11 @@ pub struct Simulator {
         Option<(Arc<super::bytecode::CompiledBlock>, super::bytecode::RegId, u8)>,
     >,
     /// SV-2023: PIDs killed by `disable fork` — skip dispatch on these.
-    killed_pids: HashSet<usize>,
+    killed_pids: PidBitSet,
     /// Next simulated time `growth_trace` prints at.
     growth_trace_next: u64,
     /// §9.7 `process` class: PIDs that have completed execution (child_finished).
-    finished_pids: HashSet<usize>,
+    finished_pids: PidBitSet,
     /// §9.7 `process` class: PIDs explicitly suspended via `suspend()`. The
     /// continuation + original delay info is in `suspended_proc_info`.
     suspended_pids: HashSet<usize>,
@@ -3713,7 +3713,7 @@ pub struct Simulator {
     /// that the child only INHERITED (never wrote) — which the parent may have
     /// child CHANGED relative to this baseline.
     /// Immutable fork-time snapshots are shared across process resumptions.
-    fork_baselines: HashMap<usize, Arc<Vec<HashMap<String, Value>>>>,
+    fork_baselines: HashMap<usize, Arc<Vec<LocalFrame>>>,
     /// Automatic collection storage retained by surviving fork children.
     fork_collection_captures: HashMap<usize, HashSet<String>>,
     /// Number of live children capturing each key in

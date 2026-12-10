@@ -202,7 +202,10 @@ impl Simulator {
         if self.ref_park_flags & REF_PARK_LEAVES != 0 {
             for (key, storage) in self.ref_frame_leaves() {
                 if let Some(v) = self.ref_alias_peek(&storage)
-                    && let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(&key))
+                    && let Some(slot) = self
+                        .local_stack
+                        .last_mut()
+                        .and_then(|f| f.make_mut().get_mut(&key))
                 {
                     *slot = v;
                 }
@@ -466,7 +469,11 @@ impl Simulator {
         else {
             return;
         };
-        if let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(base)) {
+        if let Some(slot) = self
+            .local_stack
+            .last_mut()
+            .and_then(|f| f.make_mut().get_mut(base))
+        {
             *slot = val.clone();
         }
         self.ref_alias_write(&storage, val);
@@ -492,7 +499,10 @@ impl Simulator {
             return;
         }
         if let Some(v) = self.ref_alias_read(&storage)
-            && let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(name))
+            && let Some(slot) = self
+                .local_stack
+                .last_mut()
+                .and_then(|f| f.make_mut().get_mut(name))
         {
             *slot = v;
         }

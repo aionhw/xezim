@@ -961,7 +961,7 @@ impl Simulator {
                             // shadowing the field's stale value made the second
                             // `for (int hart...)` never iterate).
                             if let Some(frame) = self.local_stack.last_mut() {
-                                frame.insert(name.name.clone(), rv);
+                                frame.make_mut().insert(name.name.clone(), rv);
                                 if let Some(aliases) = self
                                     .local_iface_aliases
                                     .last_mut()
@@ -1036,8 +1036,10 @@ impl Simulator {
                         self.exec_expr_stmt(s);
                     }
                     for nm in &signed_loop_vars {
-                        if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(v) = frame.get_mut(nm) {
+                        if let Some(frame) = self.local_stack.last_mut()
+                            && frame.contains_key(nm)
+                        {
+                            if let Some(v) = frame.make_mut().get_mut(nm) {
                                 v.is_signed = true;
                                 continue;
                             }

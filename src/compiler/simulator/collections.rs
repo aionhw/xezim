@@ -3668,7 +3668,7 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(name.to_string(), fitted);
+                    frame.make_mut().insert(name.to_string(), fitted);
                 }
                 // §13.5.2: an aliased leaf of a `ref` struct formal.
                 if let Some((storage, v)) = through {
@@ -4505,9 +4505,9 @@ impl Simulator {
     /// local frame, so slicing a member into it through `set_signal_value_by_name`
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
-        if let Some(frame) = self.local_stack.last_mut() {
-            if frame.contains_key(name) {
-                frame.insert(name.to_string(), v);
+        if self.local_stack.last().is_some_and(|f| f.contains_key(name)) {
+            if let Some(frame) = self.local_stack.last_mut() {
+                frame.make_mut().insert(name.to_string(), v);
                 return;
             }
         }
@@ -4893,7 +4893,7 @@ impl Simulator {
 
     pub(super) fn set_loop_var(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            frame.insert(name.to_string(), v);
+            frame.make_mut().insert(name.to_string(), v);
             if let Some(aliases) = self
                 .local_iface_aliases
                 .last_mut()
@@ -5005,6 +5005,7 @@ impl Simulator {
         for (n, cur, had_frame, _, _, _, _, prior_vif) in saved {
             if *had_frame {
                 if let Some(m) = self.local_stack.last_mut() {
+                    let m = m.make_mut();
                     match cur {
                         Some(v) => {
                             m.insert(n.clone(), v.clone());

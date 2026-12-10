@@ -2483,6 +2483,7 @@ impl Simulator {
             for d in declarators {
                 let nm = d.name.name.as_str();
                 if let Some(frame) = self.local_stack.last_mut() {
+                    let frame = frame.make_mut();
                     frame.remove(nm);
                     if !(plain && d.dimensions.is_empty()) {
                         let marker = format!("{}.", nm);
@@ -2505,6 +2506,7 @@ impl Simulator {
             }
         }
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (k, v) in sv.shadowed.drain(..) {
                 frame.insert(k, v);
             }

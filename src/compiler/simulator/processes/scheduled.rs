@@ -535,7 +535,7 @@ impl Simulator {
         //       copied them into the child's frame and recorded the names in
         //       `fork_signal_captures`. Write the child's changed values back
         //       into `self.signals`, which is what the parent reads from.
-        let child_frames: &[HashMap<String, Value>] = &child_ctx.local_stack;
+        let child_frames: &[LocalFrame] = &child_ctx.local_stack;
         let child_frames_gen: &[u64] = &child_ctx.local_gen_stack;
         // §6.21, §9.3.2: a variable a block of the child declared is the
         // child's own, even when it has the name of a variable in a frame
@@ -652,28 +652,40 @@ impl Simulator {
                 };
                 let top_gen = other.local_gen_stack.last().copied().unwrap_or(0);
                 let top_idx = other.local_stack.len().saturating_sub(1);
-                let Some(top) = other.local_stack.last_mut() else {
+                let Some(top) = other.local_stack.last() else {
                     continue;
                 };
                 let mut touched: Vec<&(String, Value)> = Vec::new();
                 for pair in &stored {
-                    let (n, v) = pair;
+                    let (n, _) = pair;
                     if Self::block_declares(&other.block_scope_saves, top_gen, n) {
                         continue;
                     }
-                    if let Some(slot) = top.get_mut(n) {
-                        *slot = v.clone();
+                    if top.contains_key(n) {
                         touched.push(pair);
                     }
                 }
-                if !touched.is_empty()
-                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
-                {
-                    let frames = Arc::make_mut(base);
-                    if let Some(bf) = frames.get_mut(top_idx) {
-                        for (n, v) in touched {
-                            if let Some(b) = bf.get_mut(n) {
-                                *b = v.clone();
+                if !touched.is_empty() {
+                    let aligned_with_base = self
+                        .fork_baselines
+                        .get(&other_pid)
+                        .and_then(|b| b.get(top_idx))
+                        .is_some_and(|bf| LocalFrame::ptr_eq(&other.local_stack[top_idx], bf));
+                    let top_map = other.local_stack[top_idx].make_mut();
+                    for &(n, v) in &touched {
+                        if let Some(slot) = top_map.get_mut(n) {
+                            *slot = v.clone();
+                        }
+                    }
+                    if let Some(base) = self.fork_baselines.get_mut(&other_pid) {
+                        if aligned_with_base {
+                            Arc::make_mut(base)[top_idx] = other.local_stack[top_idx].clone();
+                        } else if let Some(bf) = Arc::make_mut(base).get_mut(top_idx) {
+                            let bf_map = bf.make_mut();
+                            for (n, v) in touched {
+                                if let Some(b) = bf_map.get_mut(n) {
+                                    *b = v.clone();
+                                }
                             }
                         }
                     }
@@ -718,7 +730,8 @@ impl Simulator {
                 }
                 let other_base_scopes = self.fork_local_scopes.get(&other_pid);
                 let has_other_blocks = !other.block_scope_saves.is_empty();
-                let mut base_updates: Vec<(usize, &str, &Value)> = Vec::new();
+                let mut direct_updates: Vec<(usize, &str, &Value)> = Vec::new();
+                let mut shadow_updates: Vec<(usize, &str, &Value)> = Vec::new();
                 for (i, k, v) in sibling_changes {
                     let Some(&g) = child_frames_gen.get(*i) else {
                         continue;
@@ -740,13 +753,10 @@ impl Simulator {
                     );
                     if my_scope == other_scope
                         && !Self::block_declares(&other.block_scope_saves, g, k)
-                        && let Some(slot) = other.local_stack.get_mut(*i).and_then(|f| f.get_mut(k))
+                        && let Some(slot) = other.local_stack.get(*i).and_then(|f| f.get(k))
                         && slot != v
                     {
-                        *slot = v.clone();
-                        note_store_write(name_bit(k));
-                        written.push(k.clone());
-                        base_updates.push((*i, k.as_str(), v));
+                        direct_updates.push((*i, k.as_str(), v));
                     }
                     // §6.21: where a block of the sibling hides the variable,
                     // deliver to the hidden variable's saved slot when fork-time
@@ -764,18 +774,58 @@ impl Simulator {
                                 .find_map(|b| b.shadowed.iter_mut().find(|(n, _)| n == k))
                             {
                                 slot.1 = v.clone();
-                                base_updates.push((*i, k.as_str(), v));
+                                shadow_updates.push((*i, k.as_str(), v));
                             }
                         }
                     }
                 }
-                if !base_updates.is_empty()
-                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
-                {
-                    let frames = Arc::make_mut(base);
-                    for (i, k, v) in base_updates {
-                        if let Some(b) = frames.get_mut(i).and_then(|f| f.get_mut(k)) {
-                            *b = v.clone();
+                if !direct_updates.is_empty() || !shadow_updates.is_empty() {
+                    let aligned_frames: Vec<(usize, bool)> = direct_updates
+                        .iter()
+                        .map(|&(fi, _, _)| {
+                            let aligned = !shadow_updates.iter().any(|&(si, _, _)| si == fi)
+                                && self
+                                    .fork_baselines
+                                    .get(&other_pid)
+                                    .and_then(|b| b.get(fi))
+                                    .is_some_and(|bf| {
+                                        LocalFrame::ptr_eq(&other.local_stack[fi], bf)
+                                    });
+                            (fi, aligned)
+                        })
+                        .collect();
+                    for &(i, k, v) in &direct_updates {
+                        if let Some(slot) =
+                            other.local_stack.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                        {
+                            *slot = v.clone();
+                            note_store_write(name_bit(k));
+                            written.push(k.to_string());
+                        }
+                    }
+                    if let Some(base) = self.fork_baselines.get_mut(&other_pid) {
+                        let frames = Arc::make_mut(base);
+                        for &(fi, aligned) in &aligned_frames {
+                            if aligned {
+                                frames[fi] = other.local_stack[fi].clone();
+                            }
+                        }
+                        for (i, k, v) in direct_updates {
+                            if aligned_frames.iter().any(|&(fi, al)| fi == i && al) {
+                                continue;
+                            }
+                            if let Some(b) =
+                                frames.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                            {
+                                *b = v.clone();
+                            }
+                        }
+                        for (i, k, v) in shadow_updates {
+                            if let Some(b) =
+                                frames.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                            {
+                                *b = v.clone();
+                            }
                         }
                     }
                 }
@@ -790,7 +840,7 @@ impl Simulator {
         {
             let frames = Arc::make_mut(base);
             for (i, k, v) in sibling_changes {
-                if let Some(b) = frames.get_mut(*i).and_then(|f| f.get_mut(k)) {
+                if let Some(b) = frames.get_mut(*i).and_then(|f| f.make_mut().get_mut(k)) {
                     *b = v.clone();
                 }
             }

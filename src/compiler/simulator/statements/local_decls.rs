@@ -572,6 +572,7 @@ impl Simulator {
                     // The `<base>.` marker, as `unpacked_struct_leaf_keys`.
                     self.any_struct_formal_markers = true;
                     if let Some(frame) = self.local_stack.last_mut() {
+                        let frame = frame.make_mut();
                         frame.insert(format!("{}.", base), Value::new(0));
                         for (k, dv, _) in leaves {
                             frame.insert(k, dv);
@@ -587,9 +588,14 @@ impl Simulator {
             // container's x instead of the packed members, so
             // `return s;` from a struct-returning function
             // yielded x even though every member was set.
-            self.local_stack
-                .last_mut()
-                .map(|frame| frame.remove(&d.name.name));
+            if self
+                .local_stack
+                .last()
+                .is_some_and(|f| f.contains_key(&d.name.name))
+                && let Some(frame) = self.local_stack.last_mut()
+            {
+                frame.make_mut().remove(&d.name.name);
+            }
             // Record the declared type so type-directed
             // consumers (`%s` string-member detection, `%p`)
             // can resolve `p.member` through the typedef.
@@ -612,7 +618,7 @@ impl Simulator {
                 self.init_unpacked_struct_local(d, data_type, &init_expr);
             }
         } else if let Some(frame) = self.local_stack.last_mut().filter(|_| in_frame) {
-            frame.insert(d.name.name.clone(), v);
+            frame.make_mut().insert(d.name.name.clone(), v);
             if d.dimensions.is_empty() && !plain && self.is_virtual_iface_type(data_type) {
                 if let Some(aliases) = self.local_vif_frame_mut() {
                     aliases.bindings.insert(d.name.name.clone(), String::new());
@@ -2227,7 +2233,7 @@ impl Simulator {
                 };
                 if let Some(pv) = self.static_local_vars.get(&key).cloned() {
                     if let Some(l) = self.local_stack.last_mut() {
-                        l.insert(nm.clone(), pv);
+                        l.make_mut().insert(nm.clone(), pv);
                     }
                 } else {
                     let cur = self
@@ -2325,7 +2331,7 @@ impl Simulator {
                 }
                 self.record_frame_string_kind(&d.name.name, is_string);
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(d.name.name.clone(), v);
+                    frame.make_mut().insert(d.name.name.clone(), v);
                 } else {
                     self.sig_insert(d.name.name.clone(), v);
                 }

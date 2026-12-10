@@ -239,7 +239,7 @@ fn retirement_sweep_preserves_live_children_and_clears_request() {
     )
     .unwrap();
     let live = *sim.process_parents.keys().next().unwrap();
-    let ended = *sim.finished_pids.iter().next().unwrap();
+    let ended = sim.finished_pids.iter().next().unwrap();
     // Exercise an actual native-guard decline; ordinary window deferrals
     // no longer request a sweep. Recreate the child's pre-retirement link.
     sim.dpi_export_depth = 1;
@@ -373,4 +373,34 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     }
     sim.reset_stall_window();
     assert_eq!(sim.retired_fork_reset_visits, 10301);
+}
+
+#[test]
+fn pid_bit_set_tracks_and_compacts_one_bit_per_pid() {
+    let mut set = super::PidBitSet::default();
+    assert!(set.is_empty());
+    assert_eq!(set.len(), 0);
+    assert!(!set.contains(&0));
+
+    for pid in (0..10_000).step_by(3) {
+        assert!(set.insert(pid));
+        assert!(!set.insert(pid));
+    }
+    let expected_len = (0..10_000).step_by(3).count();
+    assert_eq!(set.len(), expected_len);
+    assert!(!set.is_empty());
+    // 1 bit per PID: 10,000 PIDs occupy ceil(10_000 / 64) = 157 u64 words (~1.25 KB).
+    assert_eq!(set.words.len(), (9999 >> 6) + 1);
+
+    for pid in 0..10_000 {
+        assert_eq!(set.contains(&pid), pid % 3 == 0);
+    }
+    let collected: Vec<usize> = set.iter().collect();
+    let expected: Vec<usize> = (0..10_000).step_by(3).collect();
+    assert_eq!(collected, expected);
+
+    assert!(set.remove(&9999));
+    assert!(!set.remove(&9999));
+    assert!(!set.contains(&9999));
+    assert_eq!(set.len(), expected_len - 1);
 }

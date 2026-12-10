@@ -4117,7 +4117,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -4243,6 +4243,7 @@ impl Simulator {
             if !outs.is_empty()
                 && let Some(fr) = self.local_stack.last_mut()
             {
+                let fr = fr.make_mut();
                 for (n, v) in outs {
                     fr.insert(n, v);
                 }
@@ -4281,7 +4282,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -5195,7 +5196,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -5245,7 +5246,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -6153,7 +6154,7 @@ impl Simulator {
                     span,
                 );
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(name, v);
+                    fr.make_mut().insert(name, v);
                     if i < 64 {
                         temps.temps |= 1 << i;
                         temps.strings |= u64::from(is_string) << i;
@@ -6193,6 +6194,7 @@ impl Simulator {
                 format!("\u{0}vmarg{i}")
             };
             let picked = self.local_stack.last_mut().and_then(|fr| {
+                let fr = fr.make_mut();
                 fr.remove(&name)
                     .or_else(|| (i >= 64).then(|| fr.remove(&format!("\u{0}vmstr{i}")))?)
             });
