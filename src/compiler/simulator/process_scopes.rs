@@ -314,18 +314,6 @@ impl Simulator {
         if let Some(&pid) = self.disable_labels.get(&path) {
             return Some(pid);
         }
-        // A multi-segment path whose head is not the top module names a
-        // block nested in ANOTHER process: the head segment is that process's
-        // top-level block label, so the whole path resolves to its process.
-        // Otherwise only the leaf name is searched, and a `disable
-        // p2.outer.inner` could disable p1.outer.inner instead. The
-        // intermediate blocks are nested inside the head process and never
-        // become disable labels themselves.
-        if target.path.len() >= 2 && target.path[0].name.name != self.module.name {
-            if let Some(&pid) = self.disable_labels.get(&target.path[0].name.name) {
-                return Some(pid);
-            }
-        }
         // `top.blk`: the top module's own block, registered by its label.
         let rest = target.path.split_first().map_or(&target.path[..], |(head, rest)| {
             if head.name.name == self.module.name { rest } else { &target.path[..] }
@@ -334,6 +322,66 @@ impl Simulator {
             [only] => self.disable_labels.get(&only.name.name).copied(),
             _ => None,
         }
+    }
+
+    /// §9.6.2: resolve the OWNING process pid of a multi-segment nested-block
+    /// disable path like `p2.outer.inner`, `l[1].lab.sub` or `u.g2.deep.nest`
+    /// — i.e. the pid whose process contains the nested block. Probes prefixes
+    /// of the path (longest-first) against `disable_labels`, which maps each
+    /// process's TOP-LEVEL block label (optionally scope-qualified, e.g.
+    /// `l[1].lab`, `g1.blk`, `u.g2`) to its pid. The longest registered prefix
+    /// is the owner. This is separate from `disable_label_pid`, which must NOT
+    /// return an owner pid for a nested path (doing so would make
+    /// `disable p2.outer.inner` kill p2's whole process).
+    pub(super) fn disable_label_head_pid(
+        &self,
+        head: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<usize> {
+        let mut segs: Vec<String> = Vec::with_capacity(head.path.len());
+        for seg in &head.path {
+            let mut s = seg.name.name.clone();
+            for sel in &seg.selects {
+                use std::fmt::Write as _;
+                let idx = Self::try_const_u64(sel)?;
+                let _ = write!(s, "[{idx}]");
+            }
+            segs.push(s);
+        }
+
+        let mut root_anchored = head.root.is_some();
+        let mut slice: &[String] = &segs;
+        if slice.first().is_some_and(|s| s == "$root") {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.len() > 1 && slice[0] == self.module.name {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.is_empty() {
+            return None;
+        }
+
+        for k in (1..=slice.len()).rev() {
+            let prefix = slice[..k].join(".");
+            if !root_anchored {
+                let mut scope = self
+                    .process_scope_hint
+                    .get(&self.current_pid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                while !scope.is_empty() {
+                    if let Some(&pid) = self.disable_labels.get(&format!("{scope}.{prefix}")) {
+                        return Some(pid);
+                    }
+                    scope = scope.rfind('.').map_or("", |i| &scope[..i]);
+                }
+            }
+            if let Some(&pid) = self.disable_labels.get(&prefix) {
+                return Some(pid);
+            }
+        }
+        None
     }
 
     /// §9.6.2: register a process's top-level block label for `disable`,
@@ -485,6 +533,39 @@ impl Simulator {
             self.disable_target = Some(x.to_string());
             self.break_flag = true;
         }
+    }
+
+    /// §9.6.2: `disable <task>` on an independent CALLER currently executing
+    /// the task must unwind the task invocation and resume the caller after
+    /// the task-enabling statement, and terminate the fork children the task
+    /// spawned -- not kill the whole caller process. Kill `pid`'s fork
+    /// descendants, then unpark `pid` and post a block-disable (`name`) so its
+    /// task frame unwinds when it next runs and control resumes after the
+    /// call.
+    pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str, qualified: bool) {
+        // A path-qualified task target (`disable g_a.t`) cannot be matched to
+        // one specific activation when a same-named task (g_b.t) runs nested
+        // inside it — the frames only record the leaf task name. The precise
+        // caller-resume unwind could pop the WRONG (inner) activation and
+        // leave the outer one running. Fall back to terminating the whole
+        // executing process, which still terminates all activity of the task.
+        if qualified {
+            self.proc_kill(pid);
+            return;
+        }
+        let mut kids: Vec<usize> = self.collect_fork_descendants(pid).into_iter().collect();
+        kids.sort_unstable();
+        for &k in &kids {
+            self.proc_kill(k);
+        }
+        let Some(cont) = self.take_parked_cont(pid) else {
+            // Not parkable (already scheduled as the curent runner): fall back
+            // to killing it so the disable still takes effect.
+            self.proc_kill(pid);
+            return;
+        };
+        self.pending_block_disable.insert(pid, name.to_string());
+        self.event_queue.schedule(self.time, pid, cont);
     }
 
     /// Check if a statement contains @(event) waits.
@@ -2757,15 +2838,6 @@ impl Simulator {
                 Self::call_is_blocking_task(e) || self.callee_transitively_blocks(e)
             }
             StatementKind::Repeat { body, .. } => self.stmt_is_blocking(body),
-            // §9.6.2: a `disable` terminates the named block/task AND every
-            // process forked inside it. That only works from the suspend-aware
-            // runner, which records fork spawn points (`note_fork_spawn`) so
-            // unwinding can find and kill a `fork..join_none` child spawned
-            // just before the `disable` in the same synchronous block. The
-            // plain `exec_statement` path spawns the child without recording
-            // it, so the child survives (`disable blk1` inside `begin : blk1
-            // fork .. join_none; disable blk1; end` left the child alive).
-            StatementKind::Disable(_) => true,
             _ => false,
         }
     }

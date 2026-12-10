@@ -3104,6 +3104,12 @@ pub struct Simulator {
     /// child's spawn — the named blocks the child was forked inside.
     fork_spawn_cont: HashMap<usize, ProcCont>,
     fork_spawn_prune_at: usize,
+    /// §9.6.2: per active SYNCHRONOUS named block, the fork..join_none
+    /// children spawned inside it. The synchronous exec_statement interpreter
+    /// does not populate `fork_spawn_cont`/`named_block_frames`, so a block
+    /// disable there could not find its own fork children; this stack records
+    /// them so the disable kills the children (and its descendants).
+    sync_named_block_children: Vec<Vec<usize>>,
     /// §9.6.2: processes unwound out of a named block or task by another
     /// process's `disable`, applied when each next runs.
     pending_block_disable: HashMap<usize, String>,

@@ -1305,6 +1305,14 @@ impl Simulator {
                 } else {
                     false
                 };
+                // Track fork..join_none children spawned inside this named
+                // block during SYNCHRONOUS exec_statement execution, so a
+                // `disable` of the block can kill them (§9.6.2). The
+                // suspend-aware runner records these in fork_spawn_cont; this
+                // synchronous interpreter does not.
+                if name.is_some() {
+                    self.sync_named_block_children.push(Vec::new());
+                }
                 let scope_pushed = if let Some(mut sv) = scope {
                     sv.owns_loop_frame = owns_loop_frame;
                     self.block_scope_saves.push(sv);
@@ -1334,12 +1342,34 @@ impl Simulator {
                 self.auto_loop_vars.truncate(seq_auto_len);
                 // A `disable` naming THIS block ends here; execution resumes
                 // after it (§9.6.2).
-                if let (Some(target), Some(n)) = (self.disable_target.as_deref(), name.as_ref()) {
+                let disabled_this_block = if let (Some(target), Some(n)) =
+                    (self.disable_target.as_deref(), name.as_ref())
+                {
                     if Self::block_name_matches(target, &n.name) {
                         self.disable_target = None;
                         self.disable_check_pending = false;
                         self.break_flag = false;
                         self.continue_flag = false;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                // Drop this block's synchronous fork-children tracking. If
+                // the block was disabled, terminate every child (and its
+                // descendants): §9.6.2 says all activities enabled within the
+                // named block are terminated too.
+                if name.is_some()
+                    && let Some(children) = self.sync_named_block_children.pop()
+                    && disabled_this_block
+                {
+                    for &c in &children {
+                        for d in self.collect_fork_descendants(c) {
+                            self.proc_kill(d);
+                        }
+                        self.proc_kill(c);
                     }
                 }
             }
@@ -1419,6 +1449,17 @@ impl Simulator {
                             wait_fork: false,
                         });
                         self.break_flag = true; // Suspend current execution
+                    }
+                    // join_none: this process carries on immediately, so the
+                    // children are recorded (when inside a synchronous named
+                    // block) so a later `disable` of that block kills them.
+                    JoinType::JoinNone
+                        if !child_set.is_empty()
+                            && !self.sync_named_block_children.is_empty() =>
+                    {
+                        if let Some(top) = self.sync_named_block_children.last_mut() {
+                            top.extend(child_set.iter().copied());
+                        }
                     }
                     _ => {}
                 }
@@ -2019,7 +2060,13 @@ impl Simulator {
                 }
                 // A label naming ANOTHER process's top-level block terminates
                 // that process and all of its fork descendants (§9.6.2, #1718);
-                // the disabling process carries on.
+                // the disabling process carries on. `disable_label_pid` only
+                // resolves directly-registered top-level block labels (e.g.
+                // `p1`, `top.blk`, `g1.blk`), NOT nested blocks inside another
+                // process — so this path is safe. A nested path
+                // (`p2.outer.inner`) resolves to None here and falls through
+                // to `disable_remote_block_of` below (only unwinding the
+                // nested block, leaving p2 alive).
                 if let Some(pid) = self.disable_label_pid(target) {
                     if pid != self.current_pid {
                         self.proc_kill(pid);
@@ -2051,31 +2098,25 @@ impl Simulator {
                         return;
                     }
                     if !to_kill.is_empty() {
+                        // §9.6.2: `disable <task>` terminates the task's
+                        // activity, but the CALLING process RESUMES at the
+                        // statement after the task-enabling statement -- it is
+                        // not itself killed. So for each independent caller,
+                        // kill the fork children it spawned inside the task
+                        // (and their descendants), then unpark it and post a
+                        // block-disable so its task frame's ScopePop unwinds
+                        // and control resumes after the call.
+                        //
+                        // A HIERARCHICALLY-QUALIFIED task name (`disable
+                        // g_a.t`) cannot be matched to one activation when a
+                        // same-named task (g_b.t) is nested inside — the
+                        // frames only carry a dotted name, and the graceful
+                        // unwind can pop the wrong inner frame. For those we
+                        // fall back to terminating the whole executing
+                        // process, which still stops all activity of the call.
+                        let qualified = name.contains('.');
                         for &pid in &to_kill {
-                            self.killed_pids.insert(pid);
-                            self.release_killed_process_state(pid);
-                            self.vc_cancel_process(pid);
-                            self.process_parents.remove(&pid);
-                            self.process_contexts.remove(&pid);
-                            // §9.6.2: purge the killed pid's future-time
-                            // #delay too, or the wheel keeps reporting
-                            // activity and the idle break never fires
-                            // (UVM's run-phase watchdog timer).
-                            self.event_queue.remove_pid(pid);
-                        }
-                        self.event_waiters.remove_pids(&to_kill);
-                        self.instance_event_waiters.remove_pids(to_kill.iter());
-                        for q in self.mailbox_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        for q in self.semaphore_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        self.release_killed_from_join_waiters(&to_kill);
-                        for set in self.active_task_pids.values_mut() {
-                            for p in &to_kill {
-                                set.remove(p);
-                            }
+                            self.disable_remote_unpark(pid, name, qualified);
                         }
                         return;
                     }
@@ -2089,7 +2130,7 @@ impl Simulator {
                     let only = if target.path.len() > 1 {
                         let mut head = target.clone();
                         head.path.pop();
-                        self.disable_label_pid(&head)
+                        self.disable_label_head_pid(&head)
                     } else {
                         None
                     };

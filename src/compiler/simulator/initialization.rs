@@ -5605,6 +5605,7 @@ impl Simulator {
             named_block_frames: HashMap::default(),
             fork_spawn_cont: HashMap::default(),
             fork_spawn_prune_at: 1024,
+            sync_named_block_children: Vec::new(),
             pending_block_disable: HashMap::default(),
             disable_labels: HashMap::default(),
             fork_block_children: HashMap::default(),
