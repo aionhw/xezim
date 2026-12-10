@@ -2079,6 +2079,10 @@ impl Simulator {
                 // process is terminated — exact for the common `fork
                 // task_a; task_b; join` + `disable task_b` shape.)
                 if let Some(pids) = self.active_task_pids.get(name).cloned() {
+                    // The disabling process is itself an active activation of
+                    // the task (§#19 self-disable): it must unwind its own
+                    // call too, not just terminate the other activations.
+                    let self_runs_task = pids.contains(&self.current_pid);
                     // An ANCESTOR executing the task (the disabling process was
                     // forked inside it) is unwound out of the call instead —
                     // see `disable_remote_block`.
@@ -2097,7 +2101,7 @@ impl Simulator {
                     if to_kill.is_empty() && handled {
                         return;
                     }
-                    if !to_kill.is_empty() {
+                    if !to_kill.is_empty() || self_runs_task {
                         // §9.6.2: `disable <task>` terminates the task's
                         // activity, but the CALLING process RESUMES at the
                         // statement after the task-enabling statement -- it is
@@ -2117,6 +2121,17 @@ impl Simulator {
                         let qualified = name.contains('.');
                         for &pid in &to_kill {
                             self.disable_remote_unpark(pid, name, qualified);
+                        }
+                        // Unwind the calling process's OWN activation of the
+                        // task so it resumes after the task-enabling statement
+                        // (§9.6.2). Unambiguous: the disabler IS that
+                        // activation, and the disable originates in its body,
+                        // so the top task frame to unwind is its own — even
+                        // for a qualified name `disable a.t`.
+                        if self_runs_task {
+                            self.disable_target = Some(name.to_string());
+                            self.break_flag = true;
+                            self.disable_check_pending = true;
                         }
                         return;
                     }

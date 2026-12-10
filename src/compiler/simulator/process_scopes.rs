@@ -439,8 +439,11 @@ impl Simulator {
     /// path names its process (`disable lab.sub`).
     pub(super) fn disable_remote_block_of(&mut self, x: &str, only: Option<usize>) {
         let me = self.current_pid;
-        let mut owner: Option<usize> = None;
-        let mut task_owner = false;
+        // §9.6.2: `disable worker_blk.blk` must terminate the block in EVERY
+        // concurrent activation of `worker_blk`, not just the first one found
+        // (§#19). Collect all matching owners, teardown each.
+        let mut owners: Vec<(usize, bool)> = Vec::new(); // (pid, is_task_owner)
+        let mut seen_owner: HashSet<usize> = HashSet::default();
         let mut c = me;
         let mut steps = 0;
         while let Some(&a) = self.process_parents.get(&c) {
@@ -457,12 +460,13 @@ impl Simulator {
                 .get(&c)
                 .is_some_and(|sp| self.cont_has_named_block(sp, x))
             {
-                owner = Some(a);
+                owners.push((a, false));
+                seen_owner.insert(a);
                 break;
             }
             if self.active_task_pids.get(x).is_some_and(|s| s.contains(&a)) {
-                owner = Some(a);
-                task_owner = true;
+                owners.push((a, true));
+                seen_owner.insert(a);
                 break;
             }
             c = a;
@@ -471,7 +475,7 @@ impl Simulator {
                 break;
             }
         }
-        if owner.is_none() && !self.named_block_frames.is_empty() {
+        if owners.is_empty() && !self.named_block_frames.is_empty() {
             let mut cands: Vec<usize> = self.join_waiters.iter().map(|w| w.parent_pid).collect();
             cands.extend(self.event_waiters.iter().map(|w| w.pid));
             cands.extend(self.condition_waiters.iter().map(|(p, _)| *p));
@@ -486,49 +490,56 @@ impl Simulator {
             );
             cands.sort_unstable();
             cands.dedup();
-            owner = cands.into_iter().find(|&p| {
-                p != me
+            for p in cands {
+                if p != me
                     && only.is_none_or(|o| o == p)
                     && !self.killed_pids.contains(&p)
+                    && !seen_owner.contains(&p)
                     && self
                         .parked_cont_of(p)
                         .is_some_and(|pc| self.cont_has_named_block(pc, x))
-            });
+                {
+                    owners.push((p, false));
+                    seen_owner.insert(p);
+                }
+            }
         }
-        let Some(a) = owner else {
-            return;
-        };
-        let parked_inside = self
-            .parked_cont_of(a)
-            .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
-        if !parked_inside {
+        if owners.is_empty() {
             return;
         }
-        let kids: Vec<usize> = if task_owner {
-            let mut v: Vec<usize> = self
-                .process_parents
-                .iter()
-                .filter(|&(_, &p)| p == a)
-                .map(|(&c, _)| c)
-                .collect();
-            v.sort_unstable();
-            v
-        } else {
-            self.children_forked_in(a, x)
-        };
         let mut doomed: HashSet<usize> = HashSet::default();
-        for &k in &kids {
-            doomed.insert(k);
-            doomed.extend(self.collect_fork_descendants(k));
+        for &(a, task_owner) in &owners {
+            let parked_inside = self
+                .parked_cont_of(a)
+                .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
+            if !parked_inside {
+                continue;
+            }
+            let kids: Vec<usize> = if task_owner {
+                let mut v: Vec<usize> = self
+                    .process_parents
+                    .iter()
+                    .filter(|&(_, &pp)| pp == a)
+                    .map(|(&kc, _)| kc)
+                    .collect();
+                v.sort_unstable();
+                v
+            } else {
+                self.children_forked_in(a, x)
+            };
+            for &k in &kids {
+                doomed.insert(k);
+                doomed.extend(self.collect_fork_descendants(k));
+            }
+            let Some(cont) = self.take_parked_cont(a) else {
+                continue;
+            };
+            for k in kids {
+                self.proc_kill(k);
+            }
+            self.pending_block_disable.insert(a, x.to_string());
+            self.event_queue.schedule(self.time, a, cont);
         }
-        let Some(cont) = self.take_parked_cont(a) else {
-            return;
-        };
-        for k in kids {
-            self.proc_kill(k);
-        }
-        self.pending_block_disable.insert(a, x.to_string());
-        self.event_queue.schedule(self.time, a, cont);
         if doomed.contains(&me) {
             self.disable_target = Some(x.to_string());
             self.break_flag = true;
