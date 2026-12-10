@@ -264,7 +264,8 @@ thread_local! {}
 // an `@`/`wait` body keeps the AST path — and the task-called delay-loop gate requires an
 // `automatic` callee that holds the loop. §16.3 (#1920): a bare immediate
 // assert/assume/cover lowers to `AssertImm` instead of a statement fallback.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a3;
+// §8.25, §7.2: a type-parameter formal bound to an unpacked struct declines.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a4;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
