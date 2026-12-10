@@ -206,9 +206,14 @@ impl P<'_> {
                             if (0xD800..0xDC00).contains(&cp)
                                 && self.s[self.i..].starts_with(b"\\u")
                             {
+                                let after_high = self.i;
                                 self.i += 2;
                                 let lo = self.hex4()?;
-                                cp = 0x10000 + ((cp - 0xD800) << 10) + lo.wrapping_sub(0xDC00);
+                                if (0xDC00..0xE000).contains(&lo) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                } else {
+                                    self.i = after_high; // not a pair: read that escape on its own
+                                }
                             }
                             let ch = char::from_u32(cp).unwrap_or('\u{fffd}');
                             out.extend(ch.to_string().bytes());
@@ -266,6 +271,12 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+        // a high surrogate with no low one after it: a replacement character, never a panic
+        assert_eq!(
+            parse(r#""\ud800\u0041""#).unwrap(),
+            Json::Str("\u{fffd}A".into())
+        );
+        assert_eq!(parse(r#""\ud800""#).unwrap(), Json::Str("\u{fffd}".into()));
         let deep = "[".repeat(10_000);
         assert!(parse(&deep).unwrap_err().contains("deep"));
     }

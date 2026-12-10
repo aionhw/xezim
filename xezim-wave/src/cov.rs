@@ -93,6 +93,7 @@ pub struct Code {
 
 #[derive(Clone, Debug, Default)]
 pub struct Cov {
+    pub version: u64, // another number for each file read: a cache of rows is for one of them
     pub sim_time: u64,
     pub assertions: Vec<Assertion>,
     pub groups: Vec<Group>,
@@ -154,7 +155,9 @@ pub fn parse(text: &str) -> Result<Cov, String> {
         toggle: ratio(cc.get("toggle")),
         scopes: cc.get("scopes").items().iter().map(scope).collect(),
     });
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     Ok(Cov {
+        version: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         sim_time: j.get("sim_time").u64(),
         assertions,
         groups,

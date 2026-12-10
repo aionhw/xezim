@@ -4,6 +4,9 @@ use crate::cmd::wild;
 use crate::cov::{Assertion, Cov, Ratio, Status};
 use eframe::egui::{self, Color32, RichText, Sense};
 
+/// What the cached rows were made from: the filter, the sort, and which file.
+pub type RowsKey = (String, (usize, bool), u64);
+
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
     #[default]
@@ -14,6 +17,7 @@ pub enum Tab {
 
 #[derive(Default)]
 pub struct CovUi {
+    pub cache: Option<(RowsKey, Vec<usize>)>, // the sorted, filtered assertion rows, until something changes
     pub tab: Tab,
     pub filter: String,
     pub sort: (usize, bool), // column, descending (the default: failures first)
@@ -135,7 +139,11 @@ pub fn show(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
 }
 
 fn assertions(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
-    let rows = assertion_rows(cov, &st.filter, st.sort);
+    let key: RowsKey = (st.filter.clone(), st.sort, cov.version);
+    let rows = match st.cache.take() {
+        Some((k, r)) if k == key => r,
+        _ => assertion_rows(cov, &st.filter, st.sort),
+    };
     egui::Grid::new("cov-assertions")
         .striped(true)
         .spacing([14.0, 3.0])
@@ -196,6 +204,7 @@ fn assertions(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
             rows.len()
         ));
     }
+    st.cache = Some((key, rows));
 }
 
 fn groups(ui: &mut egui::Ui, cov: &Cov, filter: &str) {
@@ -203,12 +212,14 @@ fn groups(ui: &mut egui::Ui, cov: &Cov, filter: &str) {
     if cov.groups.is_empty() {
         ui.weak("no covergroup instances in this run");
     }
-    for (i, g) in cov
+    let all: Vec<_> = cov
         .groups
         .iter()
         .enumerate()
         .filter(|(_, g)| f.is_empty() || wild(f, &g.name))
-    {
+        .collect();
+    more(ui, all.len()); // above the list, where it is seen
+    for &(i, g) in all.iter().take(MAX_ROWS) {
         egui::CollapsingHeader::new(format!("{}  -  {} samples", g.name, g.samples))
             .id_salt(("cov-group", i))
             .default_open(cov.groups.len() <= 3)
@@ -260,12 +271,14 @@ fn code(ui: &mut egui::Ui, cov: &Cov, filter: &str, out: &mut Out) {
         }
     });
     let f = filter.trim();
-    for (i, s) in code
+    let all: Vec<_> = code
         .scopes
         .iter()
         .enumerate()
         .filter(|(_, s)| f.is_empty() || wild(f, &s.name) || wild(f, &s.unit))
-    {
+        .collect();
+    more(ui, all.len());
+    for &(i, s) in all.iter().take(MAX_ROWS) {
         let worst = [s.statement, s.branch, s.toggle]
             .into_iter()
             .filter(|r| r.1 > 0)
@@ -307,6 +320,15 @@ fn code(ui: &mut egui::Ui, cov: &Cov, filter: &str, out: &mut Out) {
                     });
                 }
             });
+    }
+}
+
+/// The note under a list that stopped at MAX_ROWS.
+fn more(ui: &mut egui::Ui, n: usize) {
+    if n > MAX_ROWS {
+        ui.weak(format!(
+            "the first {MAX_ROWS} of {n}: type a filter to narrow"
+        ));
     }
 }
 

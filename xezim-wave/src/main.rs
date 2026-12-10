@@ -148,7 +148,9 @@ struct App {
     log_cache: std::cell::RefCell<LogCache>,
     cov: Option<cov::Cov>, // xezim_cov.json, once a run has written it
     cov_path: Option<std::path::PathBuf>, // `coverage open`: this file instead of the usual place
-    cov_loaded: Option<(std::path::PathBuf, std::time::SystemTime)>, // which file version is in `cov`
+    cov_loaded: Option<(std::path::PathBuf, std::time::SystemTime, u64)>, // which file version was read: path, time, size
+    cov_job: Option<CovJob>, // the results file being read on a thread
+    restart_started: Option<std::time::SystemTime>, // when the last restart began
     cov_fail_names: std::collections::HashSet<String>, // labels of the assertions that failed
     cov_ui: covui::CovUi,
     show_cov: bool,
@@ -254,6 +256,8 @@ impl App {
             cov: None,
             cov_path: None,
             cov_loaded: None,
+            cov_job: None,
+            restart_started: None,
             cov_fail_names: Default::default(),
             cov_ui: Default::default(),
             show_cov: false,
@@ -302,6 +306,7 @@ impl App {
         if self.restarting.is_some() {
             return Err("restart: already starting".into());
         }
+        self.restart_started = Some(std::time::SystemTime::now());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = spawn_sim(&l);
@@ -344,7 +349,12 @@ impl App {
         (self.msg_rx, self.log_rx) = (Some(s.msg_rx), Some(s.log_rx));
         self.msgs.clear();
         self.msgs_dropped = 0;
-        self.reset_cov();
+        // From when the restart began: the new run may already have ended and written its file.
+        let since = self
+            .restart_started
+            .take()
+            .unwrap_or_else(std::time::SystemTime::now);
+        self.reset_cov(since);
         self.analog_range.clear();
         self.last_search = None;
         self.pending_reveal = None;
@@ -366,7 +376,7 @@ impl App {
         self.restarting = None;
         self.path = path.to_string();
         (self.msgs, self.msgs_dropped) = (vec![], 0);
-        self.reset_cov();
+        self.reset_cov(std::time::SystemTime::now());
         self.analog_range.clear();
         self.last_search = None;
         self.pending_reveal = None;
@@ -799,31 +809,68 @@ impl App {
             .clone()
             .or_else(|| std::env::var_os("XEZIM_COV_DB").map(Into::into))
             .unwrap_or_else(|| "xezim_cov.json".into());
-        let shown = path.display();
-        let mtime = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
+        let shown = path.display().to_string();
+        let meta = std::fs::metadata(&path).map_err(|e| format!("coverage: {shown}: {e}"))?;
+        let mtime = meta
+            .modified()
             .map_err(|e| format!("coverage: {shown}: {e}"))?;
-        let version = (path.clone(), mtime);
-        if !force && (mtime < self.started || self.cov_loaded.as_ref() == Some(&version)) {
+        // The size too: a file caught half-written can have the same time as the finished one.
+        let version = (path.clone(), mtime, meta.len());
+        if !force
+            && (mtime + COV_SLACK < self.started
+                || self.cov_loaded.as_ref() == Some(&version)
+                || self.cov_job.is_some())
+        {
             return Ok(());
         }
         self.cov_loaded = Some(version); // a file that does not parse is not re-read until it changes
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("coverage: {shown}: {e}"))?;
-        let c = cov::parse(&text).map_err(|e| format!("coverage: {shown}: {e}"))?;
-        let (_, fails, never) = c.counts();
-        self.cov_fail_names = c.failing_names();
-        self.cov = Some(c);
-        self.log.push(format!(
-            "coverage: {shown}: {fails} failing, {never} cover(s) never hit"
-        ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|t| cov::parse(&t));
+            let _ = tx.send(r);
+        });
+        self.cov_job = Some(CovJob {
+            rx,
+            shown,
+            forced: force,
+        });
         Ok(())
     }
 
-    /// A new run: what the last one wrote is stale.
-    fn reset_cov(&mut self) {
-        (self.cov, self.cov_loaded) = (None, None);
+    /// Take the result of a read that has finished.
+    fn finish_cov(&mut self) {
+        let Some(job) = &self.cov_job else { return };
+        let r = match job.rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("the reading thread ended".into()),
+        };
+        let job = self.cov_job.take().unwrap();
+        match r {
+            Ok(c) => {
+                let (_, fails, never) = c.counts();
+                self.cov_fail_names = c.failing_names();
+                self.cov = Some(c);
+                self.log.push(format!(
+                    "coverage: {}: {fails} failing, {never} cover(s) never hit",
+                    job.shown
+                ));
+            }
+            Err(e) if job.forced => self
+                .log
+                .push(format!("error: coverage: {}: {e}", job.shown)),
+            Err(_) => {} // a half-written file: the next version is read when it lands
+        }
+    }
+
+    /// A new run, or another dump: what the last one wrote is stale. A file written since
+    /// `since` is from the new one.
+    fn reset_cov(&mut self, since: std::time::SystemTime) {
+        (self.cov, self.cov_loaded, self.cov_job) = (None, None, None);
         self.cov_fail_names.clear();
-        self.started = std::time::SystemTime::now();
+        self.started = since;
     }
 
     fn cov_window(&mut self, ctx: &egui::Context) {
@@ -833,7 +880,7 @@ impl App {
         let (mut open, mut reload) = (true, false);
         let mut out = covui::Out::default();
         let title = match &self.cov_loaded {
-            Some((p, _)) => format!("Coverage - {}", p.display()),
+            Some((p, _, _)) => format!("Coverage - {}", p.display()),
             None => "Coverage".into(),
         };
         egui::Window::new(title).id(egui::Id::new("coverage")).open(&mut open).default_size([700.0, 440.0]).show(ctx, |ui| {
@@ -842,6 +889,9 @@ impl App {
             }
             match &self.cov {
                 Some(c) => covui::show(ui, c, &mut self.cov_ui, &mut out),
+                None if self.cov_job.is_some() => {
+                    ui.weak("reading the results file...");
+                }
                 None => {
                     ui.weak("no results file yet: xezim writes xezim_cov.json when a run ends (needs a covergroup, an assertion or --code-coverage). `coverage open <file>` reads another.");
                 }
@@ -2822,6 +2872,7 @@ impl App {
             self.queue.push_back(format!("open {{{}}}", p.display()));
         }
         self.finish_restart();
+        self.finish_cov();
         if self.restarting.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
@@ -4869,6 +4920,18 @@ struct LogCache {
     idx: Vec<usize>,
 }
 
+/// A results file being read and parsed off the UI thread (a big design's is megabytes).
+struct CovJob {
+    rx: std::sync::mpsc::Receiver<Result<cov::Cov, String>>,
+    shown: String,
+    forced: bool, // asked for (an error is reported), not found by polling (a bad file is skipped)
+}
+
+/// A coverage file this much older than the window is from an earlier run. (A file's time
+/// comes from a coarse clock, a few milliseconds behind `now`, so a run that ends the moment
+/// the window starts must still count.)
+const COV_SLACK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// What a double-click or F2 on a name is editing.
 struct RenameEdit {
     row: usize,
@@ -5004,6 +5067,7 @@ fn spawn_sim(l: &Launch) -> Result<Spawned, String> {
 }
 
 fn main() -> Result<(), String> {
+    let t_start = std::time::SystemTime::now(); // before the simulation starts: it may end first
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // `--script <file>`: a console script to run once the dump is open. (Not `-do`: xezim
     // takes that itself, and it goes on to xezim.)
@@ -5042,6 +5106,7 @@ fn main() -> Result<(), String> {
     };
     let mut app = App::new(path, child)?;
     app.persist = true;
+    app.started = t_start;
     app.no_layout = fresh;
     app.startup_do = startup_do;
     app.launch = launch;
@@ -7791,6 +7856,19 @@ mod ui_tests {
         assert!(app.layout.is_none());
     }
 
+    /// Wait for the background read of a results file to finish.
+    fn wait_cov(app: &mut App) {
+        let t = std::time::Instant::now();
+        while app.cov_job.is_some() {
+            assert!(
+                t.elapsed().as_secs() < 10,
+                "the results file was never read"
+            );
+            app.finish_cov();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn msg(t: u64, scope: &str, text: &str) -> msgs::Message {
         msgs::Message {
             t,
@@ -7806,6 +7884,7 @@ mod ui_tests {
         let (json, _) = crate::testutil::assert_run();
         let mut app = with_dump();
         app.exec(&format!("coverage open {{{json}}}"));
+        wait_cov(&mut app);
         assert!(
             app.log.iter().all(|l| !l.starts_with("error")),
             "{:?}",
@@ -7862,10 +7941,12 @@ mod ui_tests {
         now.cov_path = Some(file.clone());
         now.started = std::time::SystemTime::now() - hour; // the file is newer than the window
         now.poll();
+        wait_cov(&mut now);
         assert!(now.cov.is_some(), "{:?}", now.log);
         assert!(now.cov_fail_names.contains("p_five"));
         let n = now.log.len();
         now.poll();
+        wait_cov(&mut now);
         assert_eq!(now.log.len(), n, "the same file version is read once");
         let mut old = with_dump();
         old.cov_path = Some(file);
@@ -7873,6 +7954,7 @@ mod ui_tests {
         old.poll();
         assert!(old.cov.is_none());
         old.exec("coverage reload");
+        wait_cov(&mut old);
         assert!(old.cov.is_some(), "asking for it reads it anyway");
         // a missing file is an error when asked for, silence when polled
         let mut none = with_dump();
@@ -7888,6 +7970,7 @@ mod ui_tests {
         let (json, _) = crate::testutil::assert_run();
         let mut app = with_dump();
         app.exec(&format!("coverage open {{{json}}}"));
+        wait_cov(&mut app);
         app.msgs = vec![
             msg(10, "t", "Assertion error."),
             msg(20, "env.drv", "plain error"),
@@ -7939,8 +8022,153 @@ mod ui_tests {
         let (json, _) = crate::testutil::assert_run();
         let mut app = with_dump();
         app.exec(&format!("coverage open {{{json}}}"));
+        wait_cov(&mut app);
         assert!(!app.cov_fail_names.is_empty());
         app.exec(&format!("open {{{}}}", crate::testutil::units_dump()));
         assert!(app.cov.is_none() && app.cov_fail_names.is_empty());
+    }
+
+    #[test]
+    fn a_run_that_ends_before_the_swap_still_has_its_results_loaded() {
+        let (json, _) = crate::testutil::assert_run();
+        let file = std::path::Path::new(&json).with_file_name("fast-run.json");
+        let _ = std::fs::remove_file(&file);
+        let l = Launch {
+            args: vec![crate::testutil::long_design()],
+            interactive: false,
+        };
+        let spawned = spawn_sim(&l).unwrap();
+        let mut app = with_dump();
+        app.cov_path = Some(file.clone());
+        // the restart begins; the new run ends and writes its file; only then is it swapped in
+        app.restart_started = Some(std::time::SystemTime::now());
+        std::thread::sleep(std::time::Duration::from_millis(300)); // (longer than the clock's grain and the slack)
+        std::fs::copy(&json, &file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(spawned)).unwrap();
+        app.restarting = Some(rx);
+        app.finish_restart();
+        app.poll();
+        wait_cov(&mut app);
+        assert!(app.cov.is_some(), "{:?}", app.log);
+    }
+
+    #[test]
+    fn a_half_written_file_is_read_again_when_it_is_finished_at_the_same_time_stamp() {
+        let (json, _) = crate::testutil::assert_run();
+        let file = std::path::Path::new(&json).with_file_name("half.json");
+        let full = std::fs::read_to_string(&json).unwrap();
+        std::fs::write(&file, &full[..full.len() / 2]).unwrap();
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let mut app = with_dump();
+        app.cov_path = Some(file.clone());
+        app.started = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        app.poll();
+        wait_cov(&mut app);
+        assert!(app.cov.is_none(), "half a file does not parse");
+        std::fs::write(&file, &full).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        app.poll();
+        wait_cov(&mut app);
+        assert!(
+            app.cov.is_some(),
+            "the finished file has the old time but a new size"
+        );
+    }
+
+    #[test]
+    fn long_coverage_lists_stop_at_a_limit() {
+        let mut app = with_dump();
+        let group = |i: usize| cov::Group {
+            name: format!("g{i}"),
+            samples: 1,
+            coverpoints: vec![],
+            bins: vec![],
+        };
+        let scope = |i: usize| cov::Scope {
+            name: format!("s{i}"),
+            unit: "u".into(),
+            kind: "instance".into(),
+            statement: cov::Ratio(1, 2),
+            branch: cov::Ratio::default(),
+            toggle: cov::Ratio::default(),
+            holes: vec![],
+        };
+        app.cov = Some(cov::Cov {
+            groups: (0..2500).map(group).collect(),
+            code: Some(cov::Code {
+                kinds: vec!["statement".into()],
+                scopes: (0..2500).map(scope).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        app.show_cov = true;
+        let ctx = egui::Context::default();
+        for tab in [covui::Tab::Groups, covui::Tab::Code] {
+            app.cov_ui.tab = tab;
+            for _ in 0..3 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let text = shape_text(&frame_out(&ctx, &mut app));
+            assert!(
+                text.contains("the first 2000 of 2500"),
+                "{tab:?}: {}",
+                &text[text.len().saturating_sub(300)..]
+            );
+            assert!(
+                !text.contains("s2400 [") && !text.contains("g2400  -"),
+                "{tab:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_assertion_rows_follow_a_new_sort_and_a_new_file() {
+        let (json, _) = crate::testutil::assert_run();
+        let mut app = with_dump();
+        app.exec(&format!("coverage open {{{json}}}"));
+        wait_cov(&mut app);
+        let ctx = egui::Context::default();
+        for _ in 0..4 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let order = |app: &mut App| {
+            let t = shape_text(&frame_out(&ctx, app));
+            ["c_big", "c_never", "p_five", "p_ok"].map(|n| t.find(n).unwrap_or(usize::MAX))
+        };
+        let by_status = order(&mut app);
+        assert!(
+            by_status[2] < by_status[1] && by_status[1] < by_status[3],
+            "failing, never hit, then ok: {by_status:?}"
+        );
+        app.cov_ui.sort = (2, false); // by name
+        frame(&ctx, &mut app, vec![]);
+        let by_name = order(&mut app);
+        assert!(
+            by_name[0] < by_name[1] && by_name[1] < by_name[2] && by_name[2] < by_name[3],
+            "{by_name:?}"
+        );
+        // another file: the cached rows are not shown for it
+        let empty = std::path::Path::new(&json).with_file_name("empty-cov.json");
+        std::fs::write(
+            &empty,
+            r#"{"sim_time": 1, "assertions": [], "covergroups": []}"#,
+        )
+        .unwrap();
+        app.exec(&format!("coverage open {{{}}}", empty.display()));
+        wait_cov(&mut app);
+        frame(&ctx, &mut app, vec![]);
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        assert!(
+            !text.contains("p_five") && text.contains("0 assertion sites"),
+            "{text}"
+        );
     }
 }
