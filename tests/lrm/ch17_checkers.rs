@@ -5,14 +5,13 @@ use crate::harness::{Order, check};
 // §17.3, §17.5: Checker instantiation at module level; assertion inside checker
 #[test]
 fn c17_7_checker_always_ff() {
-    // Known gap (§17.7): `17.7` reference `nreq = 3`, xezim `nreq = 0`
     check(
         "17.7_checker_always_ff",
         include_str!("sv/17.7_checker_always_ff.sv"),
         "c17_simple",
         Order::Exact,
-        &["T|17.2|req_ack F t=65"],
-        &["T|17.7|"],
+        &["T|17.2|req_ack F t=65", "T|17.7|nreq = 3"],
+        &[],
     );
 }
 
