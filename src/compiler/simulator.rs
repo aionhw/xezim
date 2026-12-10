@@ -256,7 +256,8 @@ thread_local! {}
 // §7.2.1, §11.5.1 (core #341): parameters folded from constant-function selects.
 // §6.11.3, §7.2, §8.25 (#1714): ClassMemberRef::agg_width/agg_signed, a compiled struct-member
 // property store, and a string type-parameter return kept whole.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a1;
+// §8.25/§7.2: a type-parameter formal bound to an unpacked struct declines.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a2;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

@@ -1646,3 +1646,5 @@ mod fixed_outer_coll;
 mod multi_dyn_queue_coll;
 #[path = "classes/fixed_scalar_nd.rs"]
 mod fixed_scalar_nd;
+#[path = "classes/type_param_struct_formal_forward.rs"]
+mod type_param_struct_formal_forward;
