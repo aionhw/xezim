@@ -238,7 +238,7 @@ impl Simulator {
         let mut joint = if obj_arrays.is_empty() {
             constraints.to_vec()
         } else {
-            self.csp_obj_prepare(csp, constraints, &obj_arrays)?
+            self.csp_obj_prepare(csp, constraints, &obj_arrays, subs)?
         };
         let mut sub_dynamic = false;
         let mut held_wide = Vec::new();
