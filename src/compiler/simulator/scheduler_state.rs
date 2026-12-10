@@ -56,6 +56,16 @@ pub(super) struct NbaEntry {
     /// With the root's declared class, which selects a property a derived
     /// class redeclares (§8.14), when one is known.
     pub(super) root_frame: Option<(String, Value, Option<String>)>,
+    /// §7.8.6 / §10.4: the storage name a COLLECTION local's bare name had in
+    /// the frame that scheduled the NBA (`bagel` → `@bagel#7`).
+    ///
+    /// The commit runs `assign_value` after that frame's `local_dyn` entry is
+    /// gone, so `bagel[32][15:8] <= 8'h11` inside a task resolved `bagel` to
+    /// nothing (or to a same-named module variable) and the write was dropped,
+    /// while the blocking form in the same task worked. Re-pushing the binding
+    /// for the apply resolves the associative store, exactly as `root_frame`
+    /// pins an object-handle root.
+    pub(super) local_rename: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
