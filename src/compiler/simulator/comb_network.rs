@@ -714,6 +714,9 @@ pub(super) struct CombEntryCold {
     /// Signal-ID ranges `(first_id, end_id)` for large non-packed unpacked arrays
     /// read as whole/dynamic arrays without materializing O(N) dependency edges (#1716).
     pub(super) read_sig_ranges: Vec<(usize, usize)>,
+    /// Unique §9.7 process id for `AlwaysBlock` / `CompiledAlwaysBlock` entries.
+    #[serde(default)]
+    pub(super) always_pid: Option<usize>,
 }
 
 /// One `comb_dep_edges` element: a dependent entry and the bits of the

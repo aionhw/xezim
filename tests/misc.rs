@@ -11,6 +11,12 @@
 //! plain `mod x;` beside itself, not into `tests/<group>/`. To add a test,
 //! drop the file in this group's directory and add one entry here.
 
+#[path = "misc/always_process_identity.rs"]
+mod always_process_identity;
+#[path = "misc/process_kill_finished.rs"]
+mod process_kill_finished;
+#[path = "misc/process_state_enum.rs"]
+mod process_state_enum;
 #[path = "misc/always_timing_lint_forms.rs"]
 mod always_timing_lint_forms;
 #[path = "misc/batch20_standalone_fixes.rs"]

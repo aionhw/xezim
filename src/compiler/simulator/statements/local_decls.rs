@@ -239,14 +239,20 @@ impl Simulator {
         // read-modify-write ORs into it, so an x seed poisoned the
         // whole register write). A class handle defaults to null either
         // way.
-        let two_state = !plain_class
-            && match tp_concrete.as_deref().filter(|_| tp_width.is_some()) {
-                Some(c) => self.concrete_type_two_state(c),
-                None => super::elaborate::is_type_two_state_resolved(
-                    data_type,
-                    &self.module.typedef_types,
-                ),
-            };
+        let is_proc_state = matches!(
+            data_type,
+            crate::ast::types::DataType::TypeReference { name, .. }
+                if Self::is_process_state_type_ref(name)
+        );
+        let two_state = is_proc_state
+            || (!plain_class
+                && match tp_concrete.as_deref().filter(|_| tp_width.is_some()) {
+                    Some(c) => self.concrete_type_two_state(c),
+                    None => super::elaborate::is_type_two_state_resolved(
+                        data_type,
+                        &self.module.typedef_types,
+                    ),
+                });
         // LRM §8.4: an uninitialized class handle defaults to
         // `null`. Treat class-handle types and `chandle` as
         // two-state-zero so `if (h == null)` works without an
@@ -299,11 +305,12 @@ impl Simulator {
         let is_real_type = self.dt_is_real(data_type);
         // §6.11.3: the declared signedness every declarator's value and
         // later reads carry.
-        let decl_signed = !plain_class
-            && match tp_scoped.as_deref() {
-                Some(c) => self.concrete_type_signed(c) == Some(true),
-                None => self.type_is_signed_concrete(data_type),
-            };
+        let decl_signed = is_proc_state
+            || (!plain_class
+                && match tp_scoped.as_deref() {
+                    Some(c) => self.concrete_type_signed(c) == Some(true),
+                    None => self.type_is_signed_concrete(data_type),
+                });
         // §25.9 / IEEE 1800-2023 Table 6-7: a virtual-interface handle
         // defaults to `null`, also when its type is a typedef alias
         // (`vif_t v;`) or an explicit `virtual bus_if v` declaration.
@@ -2146,7 +2153,11 @@ impl Simulator {
                 if let (false, crate::ast::types::DataType::TypeReference { name, .. }) =
                     (class_ref == Some(false), data_type)
                 {
-                    let tn = name.name.name.clone();
+                    let tn = if Self::is_process_state_type_ref(name) {
+                        "process::state".to_string()
+                    } else {
+                        name.name.name.clone()
+                    };
                     // A local declared with a class TYPE PARAMETER
                     // (`T e;` in a parameterized class) isn't in the
                     // flat typedef/enum tables under `T`. Resolve the

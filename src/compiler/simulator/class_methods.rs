@@ -3052,7 +3052,11 @@ impl Simulator {
                         ..
                     } = &port.data_type
                     {
-                        let type_name = tn.name.name.clone();
+                        let type_name = if Self::is_process_state_type_ref(tn) {
+                            "process::state".to_string()
+                        } else {
+                            tn.name.name.clone()
+                        };
                         // A plain class is a class here; a forward-declared
                         // one is registered as its typedef. Class check
                         // first — see the exec_function_call port loop (a

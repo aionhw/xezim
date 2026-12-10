@@ -1305,6 +1305,8 @@ checkpoint_state!(
     active_union_tag,
     tagged_union_strings,
     adopted_pids,
+    always_inactive_any,
+    always_pid_bits,
     annex_n_seed,
     any_struct_formal_markers,
     armed_fast_skips,

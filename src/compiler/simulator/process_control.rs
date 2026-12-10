@@ -151,6 +151,29 @@ impl Simulator {
         }
     }
 
+    /// Record `pid` as owned by a non-scheduled `always` block (`edge_blocks`
+    /// or combinational `AlwaysBlock`/`CompiledAlwaysBlock`).
+    #[inline]
+    pub(super) fn mark_always_block_pid(&mut self, pid: usize) {
+        let word = pid >> 6;
+        if word >= self.always_pid_bits.len() {
+            self.always_pid_bits.resize(word + 1, 0);
+        }
+        self.always_pid_bits[word] |= 1u64 << (pid & 63);
+    }
+
+    #[inline]
+    pub(super) fn is_always_block_pid(&self, pid: usize) -> bool {
+        self.always_pid_bits
+            .get(pid >> 6)
+            .is_some_and(|w| (w >> (pid & 63)) & 1 != 0)
+    }
+
+    #[inline]
+    pub(super) fn is_always_pid_inactive(&self, pid: usize) -> bool {
+        self.killed_pids.contains(&pid) || self.suspended_pids.contains(&pid)
+    }
+
     /// §9.7 `status()`: return the process state enum.
     ///   FINISHED=0, RUNNING=1, WAITING=2, SUSPENDED=3, KILLED=4
     pub(super) fn proc_status(&self, pid: usize) -> u32 {
@@ -166,7 +189,7 @@ impl Simulator {
         if pid == self.current_pid {
             return 1; // RUNNING
         }
-        if self.is_pid_suspended(pid) {
+        if self.is_pid_suspended(pid) || self.is_always_block_pid(pid) {
             return 2; // WAITING
         }
         1 // RUNNING
@@ -174,17 +197,23 @@ impl Simulator {
 
     /// §9.7 `kill()`: forcibly terminate the process and all its descendant
     /// subprocesses. All such processes shall be terminated before kill()
-    /// returns. A process that has already `FINISHED` stays `FINISHED`, while
-    /// its still-live descendants are killed (§9.7 p. 246, #1718).
+    /// returns. Per IEEE 1800-2023 §9.7.5, killing a process whose status
+    /// is `FINISHED` or `KILLED` has no effect (must leave its state and
+    /// any reparented descendants untouched).
     pub(super) fn proc_kill(&mut self, pid: usize) {
-        // Collect the process + all descendants (including live descendants of
-        // an already-finished process via `finished_process_children`).
+        if self.finished_pids.contains(&pid) || self.killed_pids.contains(&pid) {
+            return;
+        }
+        // Collect the process + all descendants of this still-live process.
         let mut to_kill: HashSet<usize> = HashSet::default();
         to_kill.insert(pid);
         to_kill.extend(self.collect_fork_descendants(pid));
         for &p in &to_kill {
             if !self.finished_pids.contains(&p) {
                 self.killed_pids.insert(p);
+                if self.is_always_block_pid(p) {
+                    self.always_inactive_any = true;
+                }
             }
             self.release_killed_process_state(p);
             self.vc_cancel_process(p);
@@ -365,6 +394,12 @@ impl Simulator {
                 }
             }
         }
+        // 6) Non-scheduled always block (edge_blocks / comb_entries) waiting on sensitivity
+        if self.is_always_block_pid(pid) && pid != self.current_pid {
+            self.suspended_pids.insert(pid);
+            self.always_inactive_any = true;
+            return;
+        }
         // Process is RUNNING (self) or not found — for self-suspend we'd need
         // to capture the continuation at the call site. For now this is a no-op
         // for processes that are actively executing (not blocked).
@@ -383,6 +418,8 @@ impl Simulator {
             };
             self.event_queue
                 .schedule(schedule_time, pid, info.continuation);
+        } else if self.is_always_block_pid(pid) {
+            self.suspended_pids.remove(&pid);
         }
     }
 
@@ -694,13 +731,10 @@ impl Simulator {
                     .filter(|&(_, &p)| p == child_pid)
                     .map(|(&c, _)| c)
                     .collect();
-                // Retain the original parent link so `p_child.kill()` on this
-                // already-finished process still reaches its live descendants
-                // (§9.7 p. 246, #1718).
-                self.finished_process_children
-                    .entry(child_pid)
-                    .or_default()
-                    .extend(regrandkids.iter().copied());
+                // Children of the completing process have already been reparented
+                // to `grandparent` above so a live ancestor's `kill()` or
+                // `disable fork` still reaches them; a `kill()` on this
+                // already-finished child itself is a no-op (§9.7.5).
                 for c in regrandkids {
                     self.process_parents.insert(c, grandparent);
                     self.adopted_pids.insert(c);

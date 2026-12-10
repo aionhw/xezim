@@ -1224,6 +1224,35 @@ impl Simulator {
                         .map(|f| f.return_type.clone())
                 })?,
             Some(recv) => {
+                let is_process_class_recv = matches!(
+                    &recv.kind,
+                    ExprKind::Ident(h)
+                        if (h.path.len() == 1 && h.path[0].name.name == "process")
+                            || (h.path.len() == 2
+                                && h.path[0].name.name == "std"
+                                && h.path[1].name.name == "process")
+                ) || matches!(
+                    &recv.kind,
+                    ExprKind::MemberAccess { expr: pkg, member }
+                        if member.name == "process"
+                            && matches!(&pkg.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "std")
+                );
+                if is_process_class_recv && method_name == "self" {
+                    return Some(Self::class_type_ref("process"));
+                }
+                if method_name == "status"
+                    && let Some((dt, rank)) = self.receiver_decl_type(&recv, 0)
+                    && rank.is_element()
+                    && matches!(
+                        &dt,
+                        DataType::TypeReference { name, .. }
+                            if name.name.name == "process"
+                                && (name.scopes.is_empty()
+                                    || (name.scopes.len() == 1 && name.scopes[0].name.name == "std"))
+                    )
+                {
+                    return Some(Self::scoped_type_ref("process::state"));
+                }
                 if let ExprKind::Ident(h) = &recv.kind
                     && h.path.len() == 1
                     && self.module.packages.contains(&h.path[0].name.name)

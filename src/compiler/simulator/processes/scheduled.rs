@@ -179,6 +179,14 @@ impl Simulator {
             match &entry.item {
                 CombItem::AlwaysBlock { .. } => self.eval_ast_comb_entry(&entry),
                 CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                    if self.always_inactive_any
+                        && entry
+                            .cold
+                            .always_pid
+                            .is_some_and(|p| self.is_always_pid_inactive(p))
+                    {
+                        continue;
+                    }
                     // §13.4: see `enter_private_regs`.
                     let caller_regs = (!self.settling).then(|| self.enter_private_regs());
                     if self.vm_regs.len() < compiled.num_regs as usize {
@@ -201,7 +209,14 @@ impl Simulator {
                     } else {
                         None
                     };
+                    let saved_pid = entry
+                        .cold
+                        .always_pid
+                        .map(|p| std::mem::replace(&mut self.current_pid, p));
                     self.exec_insns(insns);
+                    if let Some(p) = saved_pid {
+                        self.current_pid = p;
+                    }
                     if let Some(prev) = saved_hint {
                         *self.name_resolve_hint.borrow_mut() = prev;
                     }
@@ -267,10 +282,15 @@ impl Simulator {
         // §9.2 rescan (see waiter_cont_anyedge_wake). Only the edge-BLOCK
         // flag is cleared here.
         let saved_in_edge_block = std::mem::replace(&mut self.in_edge_block, false);
+        let nested = self.proc_depth > 0;
+        let saved_pid = self.current_pid;
 
         self.proc_depth += 1;
         self.run_scheduled_process_inner(pid, stmts);
         self.proc_depth -= 1;
+        if nested {
+            self.current_pid = saved_pid;
+        }
         self.in_edge_block = saved_in_edge_block;
         if self.proc_depth == 0 {
             self.drain_deferred_comb();

@@ -1044,6 +1044,12 @@ impl Simulator {
                 self.prof_settle_ca_count += 1;
             }
             CombItem::AlwaysBlock { stmt, .. } => {
+                let always_pid = entry.cold.always_pid;
+                if self.always_inactive_any
+                    && always_pid.is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    return;
+                }
                 let scope_hint = entry.cold.scope_hint.clone();
                 let t_entry = std::time::Instant::now();
                 let saved_hint = self.name_resolve_hint.borrow().clone();
@@ -1059,7 +1065,11 @@ impl Simulator {
                 // None would inherit the last scheduled process's timescale.
                 let saved_ts = self.timescale_scope_override.take();
                 self.timescale_scope_override = Some(scope_hint.clone().unwrap_or_default());
+                let saved_pid = always_pid.map(|p| std::mem::replace(&mut self.current_pid, p));
                 self.exec_statement(stmt);
+                if let Some(p) = saved_pid {
+                    self.current_pid = p;
+                }
                 self.timescale_scope_override = saved_ts;
                 *self.name_resolve_hint.borrow_mut() = saved_hint;
                 for i in 0..self.settle_prev_values.len() {
@@ -1148,6 +1158,14 @@ impl Simulator {
             }
             CombItem::CompiledContAssign { compiled, .. }
             | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                if self.always_inactive_any
+                    && entry
+                        .cold
+                        .always_pid
+                        .is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    return;
+                }
                 // Inside a settle the file is already the settle's own; a
                 // `release`, a force refresh or a time-0 replay outside one
                 // can run while a compiled caller waits (§13.4).
@@ -1183,7 +1201,14 @@ impl Simulator {
                 } else {
                     None
                 };
+                let saved_pid = entry
+                    .cold
+                    .always_pid
+                    .map(|p| std::mem::replace(&mut self.current_pid, p));
                 self.exec_insns(insns);
+                if let Some(p) = saved_pid {
+                    self.current_pid = p;
+                }
                 if let Some(saved_ts) = saved_ts {
                     self.timescale_scope_override = saved_ts;
                 }
@@ -2603,6 +2628,14 @@ impl Simulator {
                 // later this pass (or next), the entry is re-triggered by
                 // the worklist propagation below.
                 triggered[eidx] = false;
+                if self.always_inactive_any
+                    && entries[eidx]
+                        .cold
+                        .always_pid
+                        .is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    continue;
+                }
                 if !fast_no_guard {
                     if self.proc_settle_defer
                         && (matches!(
@@ -3153,6 +3186,14 @@ impl Simulator {
                             }
                         }
                         CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                            if self.always_inactive_any
+                                && entries[eidx]
+                                    .cold
+                                    .always_pid
+                                    .is_some_and(|p| self.is_always_pid_inactive(p))
+                            {
+                                continue;
+                            }
                             // §20.3.1, §20.3.3: native statements can also fall
                             // back to the interpreter. Only top needs an override
                             // before native dispatch; the VM and two-state hooks
@@ -3233,7 +3274,14 @@ impl Simulator {
                                                 .unwrap_or_default(),
                                         )
                                     });
+                                    let saved_pid = entries[eidx]
+                                        .cold
+                                        .always_pid
+                                        .map(|p| std::mem::replace(&mut self.current_pid, p));
                                     self.exec_insns(insns);
+                                    if let Some(p) = saved_pid {
+                                        self.current_pid = p;
+                                    }
                                     if let Some(prev) = saved_vm_ts {
                                         self.timescale_scope_override = prev;
                                     }

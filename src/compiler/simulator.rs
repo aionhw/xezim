@@ -664,7 +664,7 @@ macro_rules! write_sig {
 // expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB098";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB099";
 
 mod aggregate_assignments;
 mod pattern_array_items;
@@ -3022,6 +3022,14 @@ pub struct Simulator {
     event_queue: TimingWheel,
     next_pid: usize,
     current_pid: usize,
+    /// Dense bitset of pids owned by non-scheduled `always` blocks
+    /// (`edge_blocks` and combinational `AlwaysBlock`/`CompiledAlwaysBlock`),
+    /// so `proc_status`/`proc_suspend`/`proc_resume`/`proc_kill` identify them
+    /// in O(1) without touching the hot `is_pid_suspended` path.
+    always_pid_bits: Vec<u64>,
+    /// True once any `always` block pid has been killed or suspended, keeping
+    /// the normal RTL dispatch path to a single predicted-not-taken check.
+    always_inactive_any: bool,
     /// Monotonic counter assigning each pushed local call-frame a unique
     /// generation (see `local_gen_stack`). Used to tell apart two different
     /// method activations that reuse the same `local_stack` slot index — e.g.

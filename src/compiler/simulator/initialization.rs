@@ -2303,6 +2303,15 @@ impl Simulator {
         }
     }
 
+    /// Whether `tn` names the built-in §9.7 `process::state` / `std::process::state` enum.
+    pub(super) fn is_process_state_type_ref(tn: &crate::ast::types::TypeName) -> bool {
+        tn.name.name == "state"
+            && ((tn.scopes.len() == 1 && tn.scopes[0].name.name == "process")
+                || (tn.scopes.len() == 2
+                    && tn.scopes[0].name.name == "std"
+                    && tn.scopes[1].name.name == "process"))
+    }
+
     pub fn new(module: ElaboratedModule, max_time: u64) -> Self {
         Self::new_for_sdf(module, max_time, false)
     }
@@ -3337,6 +3346,26 @@ impl Simulator {
             }
         }
 
+        // §9.7: register built-in `process::state` / `std::process::state`
+        // enum members so enum reflection (`.name()`, `.num()`, `.first()`,
+        // `.last()`, `.next()`, `.prev()`), casts, and `%p` resolve natively.
+        {
+            let proc_state_members = vec![
+                ("FINISHED".to_string(), 0u64),
+                ("RUNNING".to_string(), 1u64),
+                ("WAITING".to_string(), 2u64),
+                ("SUSPENDED".to_string(), 3u64),
+                ("KILLED".to_string(), 4u64),
+            ];
+            for k in ["process::state", "std::process::state"] {
+                module
+                    .enum_members
+                    .entry(k.to_string())
+                    .or_insert_with(|| proc_state_members.clone());
+                module.typedefs.insert_if_absent(k.to_string(), 32);
+            }
+        }
+
         // §26.3: package enum members under their qualified spelling, for
         // the bytecode compiler (see `Simulator::pkg_enum_consts`).
         let pkg_enum_consts: HashMap<String, (u64, u32)> = module
@@ -3405,8 +3434,15 @@ impl Simulator {
             }
             id_to_name.push(arc_name);
             if let Some(sig) = sig {
+                let is_proc_state = matches!(
+                    module.var_decl_types.get(name),
+                    Some(DataType::TypeReference { name: tr, .. }) if Self::is_process_state_type_ref(tr)
+                );
                 let mut val = sig.value.to_value();
-                if sig.is_signed {
+                if is_proc_state && val.has_xz() {
+                    val = Value::zero(sig.width.max(32));
+                }
+                if sig.is_signed || is_proc_state {
                     val.is_signed = true;
                 }
                 if sig.is_real {
@@ -3445,10 +3481,19 @@ impl Simulator {
                 );
                 signal_table.push(val);
                 signal_widths_vec.push(sig.width);
-                signal_signed_vec.push(sig.is_signed);
+                signal_signed_vec.push(sig.is_signed || is_proc_state);
                 signal_real_vec.push(sig.is_real);
                 if let Some(ref tn) = sig.type_name {
-                    signal_type_names.insert(id, tn.to_string());
+                    signal_type_names.insert(
+                        id,
+                        if is_proc_state {
+                            "process::state".to_string()
+                        } else {
+                            tn.to_string()
+                        },
+                    );
+                } else if is_proc_state {
+                    signal_type_names.insert(id, "process::state".to_string());
                 }
             } else if let Some(val) = module.parameters.get(name) {
                 sim_dbg_eprintln!(
@@ -5574,6 +5619,8 @@ impl Simulator {
             event_queue: TimingWheel::new(),
             next_pid: 0,
             current_pid: 0,
+            always_pid_bits: Vec::new(),
+            always_inactive_any: false,
             frame_gen: 0,
             dollar_bound: Vec::new(),
             break_flag: false,

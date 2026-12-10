@@ -542,7 +542,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 // A class name can also key the typedef WIDTH table, so the
                 // class check must run FIRST — otherwise a class-typed formal
                 // lands in the typedef maps and `class_of_var` misses it
@@ -698,7 +702,11 @@ impl Simulator {
         // an implicit `function C f(); ... f = new();` returns null because
         // the `new` falls through to a context-free eval that yields 0.
         if let DataType::TypeReference { name: tn, .. } = &fd.return_type {
-            let type_name = tn.name.name.clone();
+            let type_name = if Self::is_process_state_type_ref(tn) {
+                "process::state".to_string()
+            } else {
+                tn.name.name.clone()
+            };
             // Class check first — see the port loop above (a class name can
             // also key the typedef width table).
             if self.module.classes.contains_key(&type_name) {
@@ -829,7 +837,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 if self.module.classes.contains_key(&type_name) {
                     self.record_local_class_type(&port.name.name, &type_name);
                     self.note_formal_type_args(&port.name.name, type_args);

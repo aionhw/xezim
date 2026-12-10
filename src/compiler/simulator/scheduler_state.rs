@@ -183,6 +183,8 @@ pub(super) struct EdgeSensitiveBlock {
     /// Preferred over sensitivity-derived scopes (a port-connected clock's
     /// sensitivity collapses to the PARENT's signal and yields none).
     pub(super) scope: String,
+    /// Unique §9.7 process id assigned to this `always` block.
+    pub(super) pid: usize,
 }
 
 /// A child-module always block of the `@(...) body` shape, kept as its

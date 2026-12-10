@@ -1081,6 +1081,40 @@ impl Simulator {
         self.comb_unresolved_idx = cache.unresolved_idx;
         self.comb_time0_idx = cache.time0_idx;
         self.comb_time0_deferred = cache.time0_deferred;
+        // Cached entries carry pids from the cache-producing run; allocate fresh
+        // non-colliding pids in this Simulator's pid space and register them.
+        let mut pid_remap: HashMap<usize, usize> = HashMap::default();
+        let mut next_pid = self.next_pid;
+        let mut new_always_pids: Vec<usize> = Vec::new();
+        for e in &mut self.comb_entries {
+            if matches!(
+                e.item,
+                CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+            ) {
+                let new_pid = next_pid;
+                next_pid += 1;
+                if let Some(old) = e.cold.always_pid {
+                    pid_remap.insert(old, new_pid);
+                }
+                e.cold.always_pid = Some(new_pid);
+                new_always_pids.push(new_pid);
+            }
+        }
+        for e in &mut self.comb_time0_deferred {
+            if let Some(old) = e.cold.always_pid {
+                let new_pid = *pid_remap.entry(old).or_insert_with(|| {
+                    let p = next_pid;
+                    next_pid += 1;
+                    new_always_pids.push(p);
+                    p
+                });
+                e.cold.always_pid = Some(new_pid);
+            }
+        }
+        self.next_pid = next_pid;
+        for p in new_always_pids {
+            self.mark_always_block_pid(p);
+        }
         self.cont_driven = cache.cont_driven;
         self.initialize_continuously_driven_nets();
         self.rebuild_packed_seg_deps();
@@ -1786,6 +1820,7 @@ impl Simulator {
                             alias_t0_reads: None,
                             read_packed_segs: Vec::new(),
                             read_sig_ranges: Vec::new(),
+                            always_pid: None,
                         }),
                         has_unresolved_reads: false,
                         defer_at_time0: false,
@@ -2802,6 +2837,7 @@ impl Simulator {
                     alias_t0_reads: None,
                     read_packed_segs,
                     read_sig_ranges,
+                    always_pid: None,
                 }),
                 has_unresolved_reads,
                 defer_at_time0: false,
@@ -2826,6 +2862,8 @@ impl Simulator {
             );
         }
         let mut pending_static_proxies: Vec<(usize, String, u32, bool)> = Vec::new();
+        let mut next_always_pid = self.next_pid;
+        let mut new_always_pids: Vec<usize> = Vec::new();
         for ab in &self.module.always_blocks {
             if matches!(
                 ab.kind,
@@ -3206,6 +3244,9 @@ impl Simulator {
                 rids.shrink_to_fit();
                 wids.shrink_to_fit();
                 alias_t0_reads.shrink_to_fit();
+                let always_pid = next_always_pid;
+                next_always_pid += 1;
+                new_always_pids.push(always_pid);
                 entries.push(CombEntry {
                     item,
                     cold: Box::new(CombEntryCold {
@@ -3220,6 +3261,7 @@ impl Simulator {
                             .then(|| Box::new(alias_t0_reads)),
                         read_packed_segs,
                         read_sig_ranges,
+                        always_pid: Some(always_pid),
                     }),
                     has_unresolved_reads,
                     // §9.2.2.1: a level-only `always @(sensitivity)` block
@@ -3243,6 +3285,10 @@ impl Simulator {
                     defer_at_time0: !is_always_comb,
                 });
             }
+        }
+        self.next_pid = next_always_pid;
+        for p in new_always_pids {
+            self.mark_always_block_pid(p);
         }
         for (eidx, skey, w, s) in pending_static_proxies {
             let (id, added) = self.ensure_static_proxy_id(&skey, w, s);

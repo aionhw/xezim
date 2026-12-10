@@ -2411,12 +2411,16 @@ impl Simulator {
                     ),
                     None => (body, None),
                 };
+                let pid = self.next_pid;
+                self.next_pid += 1;
+                self.mark_always_block_pid(pid);
                 Arc::make_mut(&mut self.edge_blocks).push(EdgeSensitiveBlock {
                     resolved_sensitivities: resolved,
                     stmt,
                     lazy,
                     kind: ab.kind,
                     scope: ab.scope,
+                    pid,
                 });
                 return None;
             }

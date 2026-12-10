@@ -6633,6 +6633,11 @@ impl Simulator {
         let owners = self.prop_owners(class_name);
         {
             if let Some((_, cd)) = owners.get(prop) {
+                if let Some(DataType::TypeReference { name, .. }) = cd.property_types.get(prop)
+                    && Self::is_process_state_type_ref(name)
+                {
+                    return Some("process::state".to_string());
+                }
                 if let Some(sig) = cd.properties.get(prop) {
                     if let Some(t) = &sig.type_name {
                         if self.module.classes.contains_key(t.as_str())
@@ -6740,7 +6745,10 @@ impl Simulator {
             }
         }
         let mut best: Option<(usize, String)> = None;
-        for members in self.module.enum_members.values() {
+        for (k, members) in &self.module.enum_members {
+            if k == "process::state" || k == "std::process::state" {
+                continue;
+            }
             for (n, v) in members {
                 if *v == value {
                     let sz = members.len();
