@@ -65,7 +65,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2f";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
 
 #[derive(Default)]
 struct Session {
