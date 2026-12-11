@@ -1441,3 +1441,100 @@ fn vpi_delays_and_intermodule_paths() {
         "the old setup limit still applied:\n{text}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// vpi_put_delays on zero-delay drivers: inertial pulse rejection.
+// ---------------------------------------------------------------------------
+
+const PULSE_C: &str = r#"
+#include <string.h>
+#include "vpi_user.h"
+
+static void put(const char *name, int d) {
+    s_vpi_time da[1];
+    s_vpi_delay dl;
+    memset(da, 0, sizeof da);
+    memset(&dl, 0, sizeof dl);
+    dl.da = da;
+    dl.no_of_delays = 1;
+    dl.time_type = vpiSimTime;
+    da[0].type = vpiSimTime;
+    da[0].low = d;
+    vpi_put_delays(vpi_handle_by_name((PLI_BYTE8 *)name, NULL), &dl);
+    if (vpi_chk_error(NULL))
+        vpi_printf("FAIL: put %s\n", name);
+}
+
+void put_delays(void) {
+    put("top.y", 5);
+    put("top.v", 5);
+    put("top.w", 5);
+    put("top.c", 5);
+}
+"#;
+
+const PULSE_SV: &str = r#"
+`timescale 1ns/1ns
+module top;
+  reg a = 0, b = 0;
+  wire y, c;
+  wire [1:0] v;
+  wire [3:0] w;
+  buf g (y, a);
+  buf g0 (v[0], a);
+  buf g1 (v[1], b);
+  assign w = {4{a}} & 4'b1010;
+  assign c = a;
+  always @(y) if ($time > 0) $display("E y=%b t=%0t", y, $time);
+  always @(v) if ($time > 0) $display("E v=%b t=%0t", v, $time);
+  always @(w) if ($time > 0) $display("E w=%b t=%0t", w, $time);
+  always @(c) if ($time > 0) $display("E c=%b t=%0t", c, $time);
+  import "DPI-C" context function void put_delays();
+  initial begin
+    #10 put_delays();
+    #10 a = 1;
+    #2 a = 0;
+    #20 a = 1;
+    #8 a = 0;
+    #20 b = 1;
+    #1 a = 1;
+    #2 a = 0;
+    #20 $display("F y=%b v=%b w=%b c=%b", y, v, w, c);
+    $finish;
+  end
+endmodule
+"#;
+
+/// §28.16, §38.32 (#1941): a delay put on a zero-delay gate or continuous assignment
+/// is inertial. The two 2 ns pulses of `a` are narrower than the 5 ns
+/// delay and leave every output alone; the 8 ns pulse passes. The return to
+/// the old value was dropped as "no change" while the leading edge was still
+/// pending, so the outputs kept the pulse value. A gate driving one bit of a
+/// vector joins the net's pending update instead of replacing it: `b`'s rise
+/// is kept when `a` pulses on the other bit.
+#[test]
+fn vpi_put_delays_reject_pulses_narrower_than_the_delay() {
+    let d = scratch("vpi_pulse");
+    let lib = shared_lib(&d, "pulse", PULSE_C);
+    let text = run(&d, "--dpi-lib", &lib, PULSE_SV, &[]);
+    let _ = std::fs::remove_dir_all(&d);
+    let time = |l: &str| l.rsplit("t=").next().and_then(|t| t.parse::<u64>().ok());
+    let mut events: Vec<&str> = text.lines().filter(|l| l.starts_with("E ")).collect();
+    events.sort_by_key(|l| (time(l), *l));
+    assert_eq!(
+        events,
+        [
+            "E c=1 t=47",
+            "E v=01 t=47",
+            "E w=1010 t=47",
+            "E y=1 t=47",
+            "E c=0 t=55",
+            "E v=00 t=55",
+            "E w=0000 t=55",
+            "E y=0 t=55",
+            "E v=10 t=75",
+        ],
+        "{text}"
+    );
+    expect(&text, &["F y=0 v=10 w=0000 c=0"]);
+}
