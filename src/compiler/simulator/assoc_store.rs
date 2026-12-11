@@ -864,23 +864,6 @@ impl Simulator {
         Self::extra_dyn_assoc_row_parent(inst, rel).is_some()
     }
 
-    /// Resolve `<handle>#<rel_path>[<idx>]` to `(handle, rel_path, idx)` for
-    /// an element of a struct/aggregate-nested sequence or fixed collection.
-    #[inline]
-    pub(super) fn parse_class_extra_elem<'a>(&self, name: &'a str) -> Option<(usize, &'a str, i64)> {
-        if !self.has_extra_class_colls || !name.ends_with(']') || !name.as_bytes().contains(&b'#') {
-            return None;
-        }
-        let open = name.rfind('[')?;
-        let idx_str = &name[open + 1..name.len() - 1];
-        if idx_str.is_empty() || !idx_str.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let idx = idx_str.parse::<i64>().ok()?;
-        let (handle, rel) = self.parse_class_extra_coll(&name[..open])?;
-        Some((handle, rel, idx))
-    }
-
     /// Resolve `<handle>#<rel>` to a struct/aggregate-nested 1-D QUEUE or
     /// DYNAMIC collection backed by `ExtraCollection::Seq`, returning
     /// `(handle, rel, elem_width, max_size, is_signed, is_queue)`.

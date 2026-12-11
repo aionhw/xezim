@@ -398,11 +398,6 @@ impl EventWaiters {
         }
     }
 
-    /// Drop every waiter of `pid`.
-    pub(super) fn remove_pid(&mut self, pid: usize) {
-        self.remove_where(self.contains_pid(pid), |p| p == pid);
-    }
-
     /// Drop every waiter of the processes in `pids`.
     pub(super) fn remove_pids(&mut self, pids: &HashSet<usize>) {
         let any = if pids.len() <= self.by_pid.len() {

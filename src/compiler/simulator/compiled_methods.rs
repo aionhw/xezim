@@ -5274,31 +5274,6 @@ impl Simulator {
         Some(result)
     }
 
-    /// class-perf P3: direct VM->VM dispatch for `CallMethod` — run a
-    /// compiled callee's block in place, seeding its registers from the
-    /// CALLER's argument registers instead of materializing sized-hex
-    /// constant Expressions and re-entering the interpreter's binding
-    /// loop. `None` = not eligible (guards below); the caller then runs
-    /// the historic interpreter path, byte-identical.
-    ///
-    /// Guards, each mirroring an `exec_method_call` behavior the fast path
-    /// cannot reproduce: constructor-time binding (ctor stack), process /
-    /// mailbox / semaphore / randomize built-in interception, static
-    /// methods (exec_static_method dispatch), parameterized defining
-    /// classes (spec-static seeding), arity mismatch (default-formal
-    /// binding via normalize_call_args), real actuals (real->int
-    /// coercion in the binding loop), and the tier threshold (the same
-    /// counter `try_run_compiled_method` bumps).
-    pub(super) fn vm_try_direct_call(
-        &mut self,
-        handle: usize,
-        method: &str,
-        arg_base: usize,
-        n: usize,
-    ) -> Option<Value> {
-        self.vm_try_direct_call_from(handle, None, method, None, arg_base, n)
-    }
-
     fn is_pure_literal_default_expr(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::Null => true,

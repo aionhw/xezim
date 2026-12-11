@@ -760,11 +760,6 @@ impl VmRegStack {
     }
 
     #[inline]
-    pub(super) fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    #[inline]
     pub(super) fn clear(&mut self) {
         self.len = 0;
         self.fp = 0;
@@ -811,16 +806,6 @@ impl VmRegStack {
     #[inline]
     pub(super) fn as_slice(&self) -> &[Value] {
         &self.buf[self.fp..self.fp + self.len]
-    }
-
-    #[inline]
-    pub(super) fn as_mut_slice(&mut self) -> &mut [Value] {
-        &mut self.buf[self.fp..self.fp + self.len]
-    }
-
-    #[inline]
-    pub(super) fn iter(&self) -> std::slice::Iter<'_, Value> {
-        self.as_slice().iter()
     }
 
     #[inline]
