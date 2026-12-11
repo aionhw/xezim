@@ -4060,18 +4060,16 @@ impl Simulator {
                                             core.insert(0, '+');
                                         }
                                         let dw = Self::dec_default_width(v.width, v.is_signed);
-                                        // Reference-simulator behavior: a
-                                        // leading zero in a %d width (`%06d`)
-                                        // is part of the WIDTH, not a
-                                        // zero-fill flag — decimals space-pad.
-                                        // (`%0d` alone stays the §21.2.1.2
-                                        // minimum-width form.) Exception: the
-                                        // `%+d` sign flag is an xezim
-                                        // EXTENSION the reference simulator
-                                        // rejects outright — keep C-style
-                                        // zero-fill there (`%+08d` ->
-                                        // `+0000123`).
-                                        if plus_sign {
+                                        // §21.2.1.3: a width with a leading
+                                        // 0 zero-fills between the sign and
+                                        // the digits (`%05d` of -42 is
+                                        // `-0042`), as it does for %h/%b;
+                                        // `%0d` alone stays the minimum-width
+                                        // form. An x/z result (`x`, `Z`, ...)
+                                        // keeps space padding. The `%+d` sign
+                                        // flag (an xezim extension) always
+                                        // goes through `field`.
+                                        if plus_sign || (zero_pad && !v.has_unknown()) {
                                             result.push_str(&field(core, dw));
                                         } else {
                                             let w = if has_width { pad_width } else { dw };

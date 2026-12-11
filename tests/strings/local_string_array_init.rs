@@ -46,7 +46,7 @@ endmodule
         "Q1=[qq] len=2 Q0=[] len=0",
         "R1=[zz]",
         "P1pad=[bb    ]",
-        "A 1 bb    |",
+        "A01 bb    |",
     ] {
         assert!(o.contains(expect), "expected `{expect}` in:\n{o}");
     }

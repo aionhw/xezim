@@ -274,9 +274,9 @@ endmodule
 }
 
 #[test]
-fn decimal_width_zero_flag_space_pads() {
-    // Reference-simulator behavior: `%06d` treats the leading 0 as width,
-    // decimals always space-pad.
+fn decimal_width_zero_flag_zero_pads() {
+    // §21.2.1.3: a width with a leading 0 zero-fills `%d` as it does
+    // `%h`/`%b`; a plain width space-pads and `-` left-justifies.
     expect(
         r#"
 `timescale 1ns/1ps
@@ -287,7 +287,7 @@ module top;
   end
 endmodule
 "#,
-        &["[    42][42    ][    42]"],
+        &["[    42][42    ][000042]"],
     );
 }
 
