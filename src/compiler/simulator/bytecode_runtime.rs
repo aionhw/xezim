@@ -854,7 +854,8 @@ impl Simulator {
                 | Insn::NbaAssignRangeDyn(..)
                 | Insn::BlockingAssignArray(..)
                 | Insn::NbaAssignArrayRange(..)
-                | Insn::BlockingAssignArrayRange(..) => {
+                | Insn::BlockingAssignArrayRange(..)
+                | Insn::AssertImm(..) => {
                     unreachable!(
                         "parallel block should not contain fallback/blocking/NbaRangeDyn instructions"
                     );
@@ -1807,7 +1808,8 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
-                | Insn::CovHit(..) => {
+                | Insn::CovHit(..)
+                | Insn::AssertImm(..) => {
                     unsupported = true;
                 }
             }
@@ -4630,6 +4632,14 @@ impl Simulator {
                     // NOT pessimized by `has_forbidden`.
                     let s = payload.0.clone();
                     self.exec_statement(&s);
+                }
+                Insn::AssertImm(pred, data) => {
+                    // #1920: immediate assertion — tally the site and, on
+                    // failure, print the default report. Out of line (the
+                    // `cov_count` precedent) so this loop stays as it is
+                    // without assertions.
+                    let v = self.vm_regs[*pred as usize].clone();
+                    self.vm_assert_imm(&v, data);
                 }
                 Insn::BlockingAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);

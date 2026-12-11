@@ -1444,6 +1444,19 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     None
                 };
+                // §9.3.1: a labelled block whose sole real statement is an
+                // assertion lends it its name — the compiler-side mirror of
+                // the interpreter's `assert_wrap_label`, so a lowered
+                // assertion reports the same site label (§16.5). A coverage
+                // marker is not a real statement of the block.
+                if let Some(n) = name {
+                    let mut real = stmts.iter().filter(|s| !Self::is_cov_marker_stmt(s));
+                    let lends = matches!(real.next(), Some(s) if matches!(s.kind, StatementKind::Assertion(_)))
+                        && real.next().is_none();
+                    if lends {
+                        self.assert_wrap_label = Some(n.name.clone());
+                    }
+                }
                 let mut ok = true;
                 for s in stmts {
                     if !self.compile_stmt(s) {
@@ -2636,6 +2649,62 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("Stmt_Foreach");
                 false
             }
+            StatementKind::Assertion(a) => {
+                // #1920: an immediate `assert`/`assume`/`cover` with no
+                // action blocks lowers to `AssertImm` — the predicate
+                // compiles to a register and only the site tally (plus, on
+                // failure, the default report) runs outside the compiled
+                // insns. Property (§16.5), deferred (§16.4) and action-block
+                // forms keep the fallback below, as does a predicate whose
+                // compilation reaches the interpreter: §20.12 keeps an
+                // assertion that `$assertcontrol` turned off from being
+                // evaluated at all, so a predicate with observable side
+                // effects cannot be pre-computed.
+                let wrap_label = self.assert_wrap_label.take();
+                let lowerable = !a.is_property
+                    && !a.is_sequence
+                    && a.deferred.is_none()
+                    && a.action.is_none()
+                    && a.else_action.is_none();
+                if lowerable {
+                    // The register-backed locals the statement names, when
+                    // the fb machinery is live: only the two-state bridge
+                    // cares (it must not re-run the statement); the
+                    // four-state handler needs none of them.
+                    let carried = if self.fb_live() {
+                        self.fb_stmt_locals(stmt).ok()
+                    } else {
+                        Some(FbLocals::default())
+                    };
+                    if let Some(carried) = carried {
+                        let mark = self.insns.len();
+                        if let Some(pred) = self.compile_expr(&a.expr, 0)
+                            && !self.insns[mark..]
+                                .iter()
+                                .any(|i| Self::insn_bridges_interpreter(i))
+                        {
+                            let data = Box::new(AssertImmData {
+                                stmt: Arc::new(stmt.clone()),
+                                scope: self
+                                    .m_labels
+                                    .iter()
+                                    .map(|n| Box::from(n.name.clone()))
+                                    .collect(),
+                                label: a
+                                    .label
+                                    .as_ref()
+                                    .map(|l| Box::from(l.name.clone()))
+                                    .or_else(|| wrap_label.map(Box::from)),
+                                reads_local_regs: !carried.is_empty(),
+                            });
+                            self.emit(Insn::AssertImm(pred, data));
+                            return true;
+                        }
+                    }
+                }
+                self.bail_reason = Some("Assertion");
+                self.emit_fallback(stmt)
+            }
             other => {
                 let name: &'static str = match other {
                     StatementKind::Expr(_) => "Expr",
@@ -2665,6 +2734,39 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
         }
+    }
+
+    /// #1920: does `insn` reach the AST interpreter — a fallback, a
+    /// delegated call, a dynamic-collection write, a static-local store or
+    /// a coverage count? An assertion predicate containing one cannot be
+    /// pre-computed into a register: §20.12 keeps an assertion that
+    /// `$assertcontrol` turned off from being evaluated at all, and the
+    /// side effect would fire anyway.
+    fn insn_bridges_interpreter(insn: &Insn) -> bool {
+        matches!(
+            insn,
+            Insn::StmtFallback(..)
+                | Insn::EvalExprFallback(..)
+                | Insn::InitLocalColl(..)
+                | Insn::CallFreeFunction(..)
+                | Insn::CallMethod(..)
+                | Insn::CallScopedMethod(..)
+                | Insn::CallStaticScoped(..)
+                | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
+                | Insn::StoreStaticLocal(..)
+                | Insn::CovHit(..)
+        )
+    }
+
+    /// A `--code-coverage` marker statement (the compiler-side twin of the
+    /// interpreter's `is_cov_marker`): not a real statement of its block,
+    /// so it does not stop a named block from lending an assertion its
+    /// label (§9.3.1).
+    fn is_cov_marker_stmt(s: &Statement) -> bool {
+        matches!(&s.kind, StatementKind::Expr(e)
+            if matches!(&e.kind, ExprKind::SystemCall { name, .. }
+                if name == crate::compiler::simulator::COV_HIT_TASK))
     }
 
     /// Compile an expression, returning the register holding the result.
