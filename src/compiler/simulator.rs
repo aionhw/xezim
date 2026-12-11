@@ -260,7 +260,11 @@ thread_local! {}
 // element type folds every select label against its own declared dimension; a collection local
 // hides a same-named class property; and a nonblocking part-select write to a collection local
 // commits through the rename its storage carried in the scheduling frame.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a2;
+// §9.4.2 (#1920): the process-FSM For gate admits only bodies that suspend on `#` delays —
+// an `@`/`wait` body keeps the AST path — and the task-called delay-loop gate requires an
+// `automatic` callee that holds the loop. §16.3 (#1920): a bare immediate
+// assert/assume/cover lowers to `AssertImm` instead of a statement fallback.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a3;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
