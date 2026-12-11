@@ -1894,6 +1894,13 @@ impl Simulator {
                     self.elem_cell(&scoped, &indices)
                 }).or_else(|| self.elem_cell(&base, &indices));
                 if let Some(id) = cell.filter(|&id| !is_packed_id(id)) {
+                    // §6.6.1: a delayed write to an unpacked element is still
+                    // a continuous driver of a net. Before the delay first
+                    // resolves the element reads UNKNOWN, not z (see
+                    // initialize_continuously_driven_nets) — record the cell
+                    // here, after the whole-name check above already skipped
+                    // the `Index` LHS, so the x-window covers the element.
+                    self.cont_driven.insert(id);
                     let span = ca.lhs.span;
                     ca.lhs = super::property_initialization::prop_ident_expr(self.name_for_id(id));
                     ca.lhs.span = span;
