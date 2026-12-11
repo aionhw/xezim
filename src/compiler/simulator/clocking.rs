@@ -354,8 +354,10 @@ impl Simulator {
     pub(super) fn schedule_clocking_update(&mut self, id: usize, val: &Value, delay: u64) {
         let when = self.time.saturating_add(delay);
         let value = self.fit_clocking_value(id, val);
-        self.delayed_updates
-            .retain(|(t, sid, _, _)| *sid != id || *t != when);
+        if self.delayed_updates.count_of(id) != 0 {
+            self.delayed_updates
+                .retain(|(t, sid, _, _)| *sid != id || *t != when);
+        }
         if self
             .clocking_select_due
             .iter()
@@ -372,7 +374,7 @@ impl Simulator {
     /// mature at `when`, removed from it in the order they were scheduled.
     fn take_clocking_whole_drives(&mut self, id: usize, when: u64) -> Vec<Value> {
         let mut taken = Vec::new();
-        if self.delayed_updates.is_empty() {
+        if self.delayed_updates.count_of(id) == 0 {
             return taken;
         }
         self.delayed_updates.retain(|(t, sid, v, mask)| {

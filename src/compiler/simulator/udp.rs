@@ -809,9 +809,8 @@ impl Simulator {
             // revert leaves nothing to change.
             let base_code = self
                 .delayed_updates
-                .iter()
-                .find(|(_, sid, _, _)| *sid == id)
-                .map(|(_, _, v, _)| v.get_bit_code(bit))
+                .first_of(id)
+                .map(|k| self.delayed_updates[k].2.get_bit_code(bit))
                 .unwrap_or_else(|| self.signal_table[id].get_bit_code(bit));
             if base_code != new_code {
                 let mut sel = Value::new(1);
@@ -823,9 +822,8 @@ impl Simulator {
             // subject to its specify (or back-annotated) path delay.
             let mut value = self
                 .delayed_updates
-                .iter()
-                .find(|(_, sid, _, _)| *sid == id)
-                .map(|(_, _, v, _)| v)
+                .first_of(id)
+                .map(|k| &self.delayed_updates[k].2)
                 .unwrap_or(&self.signal_table[id])
                 .clone();
             if value.set_bit_code(bit, new_code) {

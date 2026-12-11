@@ -5234,13 +5234,16 @@ impl Simulator {
     /// Apply delayed signal updates that are due at or before the current time.
     /// Returns true if any updates were applied.
     pub(super) fn apply_delayed_updates(&mut self) -> bool {
-        if self.delayed_updates.is_empty() {
+        if !self.delayed_updates.may_be_due(self.time) {
             return false;
         }
+        self.delayed_updates.note_visits(self.delayed_updates.len());
         let mut applied = false;
         let mut i = 0;
+        let mut later = u64::MAX;
         while i < self.delayed_updates.len() {
-            if self.delayed_updates[i].0 <= self.time {
+            let t = self.delayed_updates[i].0;
+            if t <= self.time {
                 let (_, id, mut val, mask) = self.delayed_updates.swap_remove(i);
                 if let Some(mask) = mask {
                     // Merge at maturity, not when the driver first schedules.
@@ -5262,11 +5265,14 @@ impl Simulator {
                     applied = true;
                 }
             } else {
+                later = later.min(t);
                 i += 1;
             }
         }
         if self.delayed_updates.is_empty() {
             self.delayed_slice_chains = false;
+        } else {
+            self.delayed_updates.set_min(later);
         }
         applied
     }
@@ -5317,7 +5323,7 @@ impl Simulator {
 
     /// Get the next time a delayed update is due (for time advancement).
     pub(super) fn next_delayed_time(&self) -> Option<u64> {
-        let a = self.delayed_updates.iter().map(|(t, _, _, _)| *t).min();
+        let a = self.delayed_updates.next_time();
         let b = self
             .delayed_nba
             .iter()
@@ -5373,7 +5379,7 @@ impl Simulator {
     /// the pulse was narrower than the delay — the pending update must be
     /// dropped (no visible glitch), not left to fire.
     pub(super) fn cancel_delayed(&mut self, id: usize) {
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
     }
 
     /// §10.3.3 inertial delay: is an update of `id` to exactly `val` already
@@ -5382,9 +5388,7 @@ impl Simulator {
     /// update keeps its time. Rescheduling it pushed the change a whole delay
     /// later for every such re-evaluation.
     pub(super) fn delayed_update_pending_is(&self, id: usize, val: &Value) -> bool {
-        self.delayed_updates
-            .iter()
-            .any(|(_, sid, v, _)| *sid == id && v == val)
+        self.delayed_updates.pending_is(id, val)
     }
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).
@@ -5487,7 +5491,7 @@ impl Simulator {
         };
         let target_time = self.time + delay;
         // Inertial delay: remove any pending update for this signal
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
         self.delayed_updates.push((target_time, id, val, None));
     }
 
@@ -5517,24 +5521,8 @@ impl Simulator {
         delay: u64,
     ) {
         let target = self.time + delay;
-        let mut first = None;
-        let mut more = false;
-        if self.delayed_slice_chains {
-            for (k, (_, sid, _, _)) in self.delayed_updates.iter().enumerate() {
-                if *sid == id {
-                    if first.is_some() {
-                        more = true;
-                        break;
-                    }
-                    first = Some(k);
-                }
-            }
-        } else {
-            first = self
-                .delayed_updates
-                .iter()
-                .position(|(_, sid, _, _)| *sid == id);
-        }
+        let first = self.delayed_updates.first_of(id);
+        let more = self.delayed_slice_chains && self.delayed_updates.count_of(id) > 1;
         // One pending update that only this slice changes (its own earlier
         // change, the usual inertial reschedule) or that is due at `target`
         // merges as before; anything else is a chain of updates.
@@ -5592,9 +5580,9 @@ impl Simulator {
         } else {
             self.schedule_delayed_with_delay(id, merged, delay);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
-                for entry in &mut self.delayed_updates {
-                    if entry.1 == id {
-                        entry.3 = mask.clone();
+                for k in 0..self.delayed_updates.len() {
+                    if self.delayed_updates[k].1 == id {
+                        *self.delayed_updates.mask_mut(k) = mask.clone();
                     }
                 }
             }
@@ -5637,14 +5625,14 @@ impl Simulator {
         let current = self.signal_table[id].clone();
         let mut base = current.clone();
         for &(t, k) in &chain {
-            if let Some(mask) = &mut self.delayed_updates[k].3 {
+            if let Some(mask) = self.delayed_updates.mask_mut(k) {
                 // Cancel this slice's old event; only its new due time owns
                 // these bits. Later snapshots retain values for composition.
                 for bit in lo..lo + sel_w {
                     mask.set_bit_code(bit, u8::from(t == target));
                 }
             }
-            let v = &mut self.delayed_updates[k].2;
+            let v = self.delayed_updates.value_mut(k);
             for i in 0..sel_w {
                 let bit = if t < target {
                     current.get_bit_code(lo + i)

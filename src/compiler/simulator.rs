@@ -713,6 +713,7 @@ mod enum_receivers;
 mod event_waiters;
 mod event_loop;
 mod stall_progress;
+mod delayed_queue;
 mod expression_types;
 mod expressions;
 mod file_io;
@@ -1707,7 +1708,7 @@ pub struct Simulator {
     sdf_delays: Vec<u64>,
     /// Pending delayed signal updates: (time, signal_id, value)
     // A mask limits a delayed update to the bits its driver owns (§10.3.3).
-    delayed_updates: Vec<(u64, usize, Value, Option<Value>)>,
+    delayed_updates: delayed_queue::DelayedQueue,
     /// §10.3.3 / §28.16: some net may hold more than one pending update in
     /// `delayed_updates` (select drivers due at different times, see
     /// `schedule_delayed_slice_chain`). Cleared when no update is pending.

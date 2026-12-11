@@ -526,14 +526,17 @@ impl Simulator {
         let old = self.signal_table[id].clone();
         // The net's queued updates, oldest first; each carries every bit
         // changed by the ones before it.
-        let mut pending: Vec<(u64, Value)> = self
-            .delayed_updates
-            .iter()
-            .filter(|(_, sid, _, _)| *sid == id)
-            .map(|(t, _, v, _)| (*t, v.clone()))
-            .collect();
-        pending.sort_by_key(|(t, _)| *t);
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        let mut pending: Vec<(u64, Value)> = Vec::new();
+        if self.delayed_updates.count_of(id) != 0 {
+            pending = self
+                .delayed_updates
+                .iter()
+                .filter(|(_, sid, _, _)| *sid == id)
+                .map(|(t, _, v, _)| (*t, v.clone()))
+                .collect();
+            pending.sort_by_key(|(t, _)| *t);
+            self.delayed_updates.cancel(id);
+        }
         let width = (old.width as usize).min(val.width as usize);
         // (when, bit) for every bit that changes.
         let mut when: Vec<(u64, usize)> = Vec::new();
