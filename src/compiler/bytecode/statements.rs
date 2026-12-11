@@ -1992,13 +1992,34 @@ impl<'a> BytecodeCompiler<'a> {
                         // to handle; the unroller is the CATCH-ALL for bodies
                         // they cannot compile at all — task/function calls,
                         // register-bank locals, const-index folding.
+                        //
+                        // Process-FSM mode (`allow_waits`) adds a third shape:
+                        // a body that suspends on `#` delays ONLY (§9.4.2).
+                        // The generic body compile below lowers each `#d` to
+                        // a WaitDelayReg and the loop variable's register
+                        // lives in the process frame across the suspension,
+                        // so `for (int i = 0; i < n; i++) begin stimulus;
+                        // #2; end` — the canonical testbench stimulus loop,
+                        // and the body of the `run()` task a clocked initial
+                        // block calls — compiles instead of keeping the whole
+                        // process on the AST interpreter (issue #1920: that
+                        // path paid per-write name resolution for every
+                        // stimulus assignment). A body that suspends on
+                        // anything else (`@`, `wait`) keeps the two gates
+                        // above and the AST path: the interpreter's
+                        // vectorized collapses fire there, and an `@` on an
+                        // array element in a compiled loop diverges
+                        // (§9.4.2).
                         ForInit::VarDecl {
                             data_type,
                             name,
                             init,
                         } if (self.for_body_is_simple(body)
                             || (self.fold_const_i64(init).is_none()
-                                && self.for_body_is_simple_with(body, true)))
+                                && self.for_body_is_simple_with(body, true))
+                            || (self.allow_waits
+                                && Self::stmt_is_blocking(body)
+                                && !Self::stmt_suspends_beyond_delay(body)))
                             && !self.stmt_touches_reg_bank(body) =>
                         {
                             // §12.7.1: `for (int i = ...)` — the loop var

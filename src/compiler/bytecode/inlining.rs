@@ -209,6 +209,55 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §9.4.2: does `stmt` suspend on something other than a `#` delay — an
+    /// event control (`@`, including the intra-assignment `lhs = @(e) rhs`
+    /// form), a `wait`, or a `wait fork`? The process-FSM For gate admits a
+    /// suspending body only when this answers false: a body that suspends on
+    /// `@` or `wait` keeps the loop on the AST path, where the interpreter's
+    /// vectorized collapses (packed fill/copy, fused array NBA) fire — a
+    /// compiled loop bypasses them (the packed-matrix workload's fill
+    /// counter) — and an `@` on an array element inside a compiled loop
+    /// diverges from the element-event semantics of §9.4.2
+    /// (`large_array_element_events`).
+    pub(super) fn stmt_suspends_beyond_delay(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::TimingControl { control, stmt } => {
+                matches!(control, crate::ast::stmt::TimingControl::Event(_))
+                    || Self::stmt_suspends_beyond_delay(stmt)
+            }
+            // §9.4.5 `lhs = wait(e) rhs` waits like a `wait` statement.
+            StatementKind::BlockingAssign { rvalue, .. } => matches!(
+                &rvalue.kind,
+                ExprKind::SystemCall { name, .. }
+                    if name == crate::intra_delay::INTRA_EVENT_MARKER
+            ),
+            StatementKind::Wait { .. } | StatementKind::WaitFork => true,
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_suspends_beyond_delay)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_suspends_beyond_delay(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_suspends_beyond_delay(e))
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .any(|it| Self::stmt_suspends_beyond_delay(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. } => Self::stmt_suspends_beyond_delay(body),
+            _ => false,
+        }
+    }
+
     /// §26.3: the function-table key a BARE call names from the body being
     /// compiled. Inside a package function (free-function mode under
     /// `__free_fn__<pkg>`, or the inlined body of a `pkg::f` call) a name
