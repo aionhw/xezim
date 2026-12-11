@@ -184,15 +184,18 @@ impl PidBitSet {
     }
 
     #[inline]
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.len
     }
 
     #[inline]
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(wi, &w)| {
             PidBitWordIter {
@@ -203,11 +206,13 @@ impl PidBitSet {
     }
 }
 
+#[cfg(test)]
 struct PidBitWordIter {
     base: usize,
     word: u64,
 }
 
+#[cfg(test)]
 impl Iterator for PidBitWordIter {
     type Item = usize;
 
