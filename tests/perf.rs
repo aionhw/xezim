@@ -73,6 +73,8 @@ mod class_aggregate_resolution;
 
 #[path = "perf/parked_waiter_index.rs"]
 mod parked_waiter_index;
+#[path = "perf/delayed_queue_scans.rs"]
+mod delayed_queue_scans;
 #[path = "perf/queue_shift_counters.rs"]
 mod queue_shift_counters;
 #[path = "perf/select_store_counters.rs"]
