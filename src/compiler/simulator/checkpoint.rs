@@ -66,7 +66,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
 // §16.9.3: SampledWatch::site, the assertion that clocks a $past nested in a $past operand.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x31";
 
 #[derive(Default)]
 struct Session {
