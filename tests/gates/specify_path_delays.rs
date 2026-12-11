@@ -990,3 +990,61 @@ endmodule
         &["117 bit3=1", "118 bit4=1", "119 scalar=1"],
     );
 }
+
+/// §30.7, §32.4.4 (#1941): an INTERCONNECT (wire) delay is inertial like the path
+/// delay beside it. A pulse narrower than the wire delay is filtered at the
+/// receiving port, which keeps its value; a wider one arrives after the
+/// delay. The return to the old value was dropped as "no change", so the
+/// receiver took the pulse's leading value for good. A scalar port with a
+/// fanout of two wire delays and a vector port, through `$sdf_annotate` and
+/// `--sdf` alike.
+#[test]
+fn interconnect_delay_rejects_pulses_narrower_than_the_wire() {
+    let src = r#"`timescale 1ps/1ps
+module wbuf(input a, output y);
+  assign y = a;
+  specify (a => y) = 0; endspecify
+endmodule
+module vbuf(input [1:0] a, output [1:0] y);
+  assign y = a;
+  specify (a => y) = 0; endspecify
+endmodule
+module t;
+  reg s = 0;
+  reg [1:0] v = 0;
+  wire n, y0, y1;
+  wire [1:0] nv, yv;
+  wbuf d(.a(s), .y(n)), r0(.a(n), .y(y0)), r1(.a(n), .y(y1));
+  vbuf dv(.a(v), .y(nv)), rv(.a(nv), .y(yv));
+  initial begin
+    $sdf_annotate("d.sdf", t);
+    #100 s = 1; v = 1;
+    #40 s = 0; v = 0;
+    #100 s = 1; v = 1;
+    #80 s = 0; v = 0;
+    #100 v = 2'b01;
+    #20 v = 2'b11;
+    #20 v = 2'b10;
+    #20 v = 2'b00;
+    #200 $finish;
+  end
+  always @(r0.a) if ($time > 0) $display("%0d ps r0=%b", $time, r0.a);
+  always @(r1.a) if ($time > 0) $display("%0d ps r1=%b", $time, r1.a);
+  always @(rv.a) if ($time > 0) $display("%0d ps rv=%b", $time, rv.a);
+endmodule
+"#;
+    let sdf = r#"(DELAYFILE (DESIGN "t") (TIMESCALE 1ps)
+      (CELL (CELLTYPE "t") (INSTANCE)
+        (DELAY (ABSOLUTE (INTERCONNECT d.y r0.a (50)) (INTERCONNECT d.y r1.a (100))
+                         (INTERCONNECT dv.y rv.a (50))))))"#;
+    let want = ["290 r0=1", "290 rv=01", "370 r0=0", "370 rv=00"];
+    let out = run("interconnect_pulses", src, &[("d.sdf", sdf)], &[]);
+    check("$sdf_annotate", &out, &want);
+    let out = run(
+        "interconnect_pulses_cli",
+        &src.replace("    $sdf_annotate(\"d.sdf\", t);\n", ""),
+        &[("d.sdf", sdf)],
+        &["--sdf", "d.sdf"],
+    );
+    check("--sdf", &out, &want);
+}
