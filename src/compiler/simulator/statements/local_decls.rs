@@ -1467,7 +1467,12 @@ impl Simulator {
                                     name: tn, ..
                                 } = data_type
                                 {
-                                    self.module.array_elem_class.insert(name.clone(), tn.name.name.clone());
+                                    // Class elements only — see the
+                                    // associative branch below: a typedef of
+                                    // an aggregate is not a handle type.
+                                    if self.type_or_typedef_names_class(&tn.name.name) {
+                                        self.module.array_elem_class.insert(name.clone(), tn.name.name.clone());
+                                    }
                                 }
                             }
                         }
@@ -1630,8 +1635,18 @@ impl Simulator {
                         if let crate::ast::types::DataType::TypeReference { name: tn, .. } =
                             data_type
                         {
-                            self.module.array_elem_class.entry(name.clone())
-                                .or_insert_with(|| tn.name.name.clone());
+                            // Only a CLASS element belongs here. Recording a
+                            // typedef of a packed aggregate (`typedef es_t
+                            // em_t [int];` → local `em_t m;`) made
+                            // `coll_elem_is_class_handle` read the array as a
+                            // handle collection, so an absent element took the
+                            // null-handle 0 instead of the element type's
+                            // 4-state default (x) — the part-select create
+                            // path then 0-filled the whole element.
+                            if self.type_or_typedef_names_class(&tn.name.name) {
+                                self.module.array_elem_class.entry(name.clone())
+                                    .or_insert_with(|| tn.name.name.clone());
+                            }
                         }
                         // A `string m[...]` (string-VALUED assoc): mark the
                         // name so its elements render as quoted strings under

@@ -4066,6 +4066,38 @@ impl Simulator {
         ))
     }
 
+    /// §7.8.6 / §10.4: the rename the lvalue's ROOT bare name carried in the
+    /// SCHEDULING frame, when it is a collection local or formal (`bagel` →
+    /// `@bagel#7`). Indices are already frozen to literals by
+    /// `freeze_lvalue_indices`, so the root is the only name the commit has to
+    /// re-resolve.
+    pub(super) fn nba_local_rename_for_lvalue(
+        &self,
+        lvalue: &Expression,
+    ) -> Option<(String, String)> {
+        let mut e = lvalue;
+        loop {
+            match &e.kind {
+                ExprKind::Index { expr, .. }
+                | ExprKind::RangeSelect { expr, .. }
+                | ExprKind::MemberAccess { expr, .. } => e = expr,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.len() != 1 {
+            return None;
+        }
+        let bare = h.path[0].name.name.as_str();
+        let mapped = self.dyn_name_lookup_innermost(bare)?;
+        if mapped == bare {
+            return None;
+        }
+        Some((bare.to_string(), mapped.to_string()))
+    }
+
     pub(super) fn freeze_lvalue_indices(&mut self, e: &Expression) -> Expression {
         let lit = |v: i64, span| {
             Expression::new(
@@ -4620,6 +4652,7 @@ impl Simulator {
                 static_slice: Some((dst as u32, src as u32, len as u32)),
                 this_handle: None,
                 class_context: None,
+                local_rename: None,
             },
             delay,
         );
@@ -5131,6 +5164,16 @@ impl Simulator {
                 } else {
                     false
                 };
+                // §7.8.6 / §10.4: a collection local's storage rename, so
+                // `bagel[32][15:8] <= v` in a task commits to the task's own
+                // associative table rather than resolving to nothing (write
+                // dropped) or to a same-named module variable.
+                let pushed_dyn = if let Some((bare, mapped)) = entry.local_rename.clone() {
+                    self.local_dyn.push(vec![(bare, mapped)]);
+                    true
+                } else {
+                    false
+                };
                 let value = if let Some((dst, src, len)) = entry.static_slice {
                     let mut stored = self.eval_expr(&lhs);
                     stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
@@ -5146,6 +5189,9 @@ impl Simulator {
                     self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
                 } else {
                     self.assign_value(&lhs, &value);
+                }
+                if pushed_dyn {
+                    self.local_dyn.pop();
                 }
                 if pushed_root {
                     self.pop_local_frame();
