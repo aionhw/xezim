@@ -1880,18 +1880,21 @@ impl Simulator {
             ((1u64 << width) - 1) << dst.lo
         };
         let changed = ((base_v ^ new_v) | (base_x ^ new_x)) & mask;
+        if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
+            // §28.16 inertial delay: a range back at its current value must
+            // still reach the pending update, to cancel it.
+            if self.forced_signals.is_empty() || !self.forced_signals.contains_key(&id) {
+                let mut range = Value::new(width as u32);
+                range.set_inline_bits((new_v & mask) >> dst.lo, (new_x & mask) >> dst.lo);
+                self.schedule_delayed_slice(id, dst.lo, width as u32, &range, self.sdf_delays[id]);
+            }
+            return false;
+        }
         if changed == 0 {
             return false;
         }
         // §10.6.2: a forced net keeps its forced value against its gate driver.
         if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
-            return false;
-        }
-        if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
-            let mut value = self.signal_table[id].clone();
-            value.set_inline_bits(new_v, new_x);
-            value.is_signed = self.signal_signed[id];
-            self.schedule_delayed(id, value);
             return false;
         }
         self.signal_table[id].set_inline_bits(new_v, new_x);
