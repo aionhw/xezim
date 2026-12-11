@@ -4465,4 +4465,74 @@ impl Simulator {
             _ => {}
         }
     }
+
+    /// `Insn::AssertImm` (#1920): an immediate `assert`/`assume`/`cover`
+    /// whose predicate the bytecode compiler already evaluated into a
+    /// register. Mirrors the interpreter's `StatementKind::Assertion` arm
+    /// exactly — the §20.12 control state, the §16.5 site tally and the
+    /// §16.3 default `$error` on failure — minus the predicate evaluation.
+    /// Out of line so the executors' hot loops stay as they are without
+    /// assertions (the `cov_count` precedent).
+    #[inline(never)]
+    pub(super) fn vm_assert_imm(&mut self, pred: &Value, data: &super::bytecode::AssertImmData) {
+        use crate::ast::stmt::{AssertionKind, StatementKind};
+        let StatementKind::Assertion(a) = &data.stmt.kind else {
+            return;
+        };
+        let passed = pred.is_true();
+        // §20.12: an assertion that is off is not evaluated. The predicate
+        // was computed by pure register insns (the compiler gates on that),
+        // so only the tally and the report are skipped. The named-block
+        // chain (§21.2.1.7) names the scope the control identity and the
+        // failure report print, exactly as the interpreter's `%m` would.
+        let mut pushed = 0usize;
+        if self.assert_ctl_on || !passed {
+            for n in data.scope.iter() {
+                self.m_scope_stack.push(n.to_string());
+                pushed += 1;
+            }
+        }
+        let ctl = if self.assert_ctl_on {
+            let st = self.assert_ctl_state(&self.imm_assert_ident(a));
+            if !st.enabled() {
+                for _ in 0..pushed {
+                    self.m_scope_stack.pop();
+                }
+                return;
+            }
+            st
+        } else {
+            Default::default()
+        };
+        // Track per-site tallies for end-of-sim summary + JSON DB.
+        let kind_tag: u8 = match a.kind {
+            AssertionKind::Assert => 0,
+            AssertionKind::Assume => 1,
+            AssertionKind::Cover => 2,
+        };
+        let src = self.current_src_file();
+        let stat_key = Self::assert_stat_key(a.span.start as usize, src);
+        self.note_assert_label(stat_key, data.label.as_deref());
+        let entry = self.assertion_stats.entry(stat_key).or_insert_with(|| {
+            super::sva_state::AssertionStat {
+                kind: kind_tag,
+                loc: Some((src, a.span.start as usize)),
+                pass_count: 0,
+                fail_count: 0,
+            }
+        });
+        if passed {
+            entry.pass_count += 1;
+        } else {
+            entry.fail_count += 1;
+        }
+        if !passed && kind_tag != 2 && ctl.fail_action() {
+            // §16.3: with no `else` clause a failure calls `$error` (a cover
+            // has no failure action).
+            self.emit_severity_text("Error", ASSERT_DEFAULT_ERROR);
+        }
+        for _ in 0..pushed {
+            self.m_scope_stack.pop();
+        }
+    }
 }

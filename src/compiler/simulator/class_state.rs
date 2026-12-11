@@ -733,12 +733,15 @@ impl VTableSlot {
 pub(super) const VM_REG_CHUNK_CAP: usize = 512;
 
 /// Opaque frame token returned by `VmRegStack::push_frame` and passed back to
-/// `pop_frame`, `parent_get`, and `parent_set`.
+/// `pop_frame`, `parent_get`, and `parent_set`. `swapped` marks the
+/// `push_vec_frame` handoff that exchanged buffers with the callee's vec
+/// instead of copying (see there).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct VmFrameToken {
     pub(super) fp: usize,
     pub(super) len: usize,
     pub(super) switched: bool,
+    pub(super) swapped: bool,
 }
 
 /// Contiguous, reusable register stack across nested compiled calls (`fp`, `len`
@@ -803,6 +806,20 @@ impl VmRegStack {
         self.len = new_len;
     }
 
+    /// Drop the window length back to `len` after a callee that resized it in
+    /// place (the edge-block / fast-delay interpreter paths run their insns
+    /// in the current window). Only the LENGTH moves: the buffer contents
+    /// past it stay, so the next resize up (the same block's next fire) sees
+    /// the same stale registers it always did. Without this, a left-behind
+    /// length makes `push_vec_frame` refuse its O(1) swap and clone a whole
+    /// process-FSM frame per wake.
+    #[inline]
+    pub(super) fn restore_len(&mut self, len: usize) {
+        if len < self.len {
+            self.len = len;
+        }
+    }
+
     #[inline]
     pub(super) fn split_at_mut(&mut self, mid: usize) -> (&mut [Value], &mut [Value]) {
         self.buf[self.fp..self.fp + self.len].split_at_mut(mid)
@@ -829,6 +846,7 @@ impl VmRegStack {
             fp: self.fp,
             len: self.len,
             switched: false,
+            swapped: false,
         };
         let new_fp = self.fp + self.len;
         let end = new_fp + num_regs;
@@ -906,12 +924,34 @@ impl VmRegStack {
 
     #[inline]
     pub(super) fn push_vec_frame(&mut self, vec: &mut Vec<Value>) -> Option<VmFrameToken> {
-        if self.fp == 0 && self.len == 0 && self.saved_chunks.is_empty() {
+        if self.fp == 0 && self.saved_chunks.is_empty() {
+            // Swap-based handoff: the callee's registers become the window
+            // by exchanging buffers — no per-register copy. The base window
+            // this displaces rides in `vec` and returns at the pop, so a
+            // LIVE base (an edge-block execution that re-entered the
+            // scheduler through a fallback delay) survives the handoff, and
+            // a DEAD one (registers a finished in-place execution left
+            // behind — see `exec_bytecode_interp`) costs nothing either.
+            // The old form required `len == 0`; a length left behind made
+            // every process-FSM wake clone its whole frame in and out
+            // instead, which on a clocked testbench was most of the run.
             let n = vec.len();
+            let displaced = self.len;
             std::mem::swap(&mut self.buf, vec);
             self.len = n;
-            None
+            if displaced == 0 {
+                None
+            } else {
+                Some(VmFrameToken {
+                    fp: 0,
+                    len: displaced,
+                    switched: false,
+                    swapped: true,
+                })
+            }
         } else {
+            // Genuinely nested (a frame above the base): the window cannot
+            // be exchanged, so copy the callee's registers in and back out.
             let saved = self.push_frame(vec.len());
             self.buf[self.fp..self.fp + self.len].clone_from_slice(vec.as_slice());
             Some(saved)
@@ -925,6 +965,13 @@ impl VmRegStack {
                 std::mem::swap(&mut self.buf, vec);
                 self.fp = 0;
                 self.len = 0;
+            }
+            Some(s) if s.swapped => {
+                // Buffer exchange (see `push_vec_frame`): swap back and
+                // reinstate the displaced base window's length.
+                std::mem::swap(&mut self.buf, vec);
+                self.fp = 0;
+                self.len = s.len;
             }
             Some(s) => {
                 let copy_n = self.len.min(vec.len());

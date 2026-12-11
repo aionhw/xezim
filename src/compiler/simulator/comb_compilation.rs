@@ -3915,6 +3915,7 @@ impl Simulator {
                                 | I::LoadDynElem(..)
                                 | I::QueuePop(..)
                                 | I::StoreDynElem(..)
+                                | I::AssertImm(..)
                         )
                 }) {
                     continue;
@@ -5603,6 +5604,7 @@ impl Simulator {
                         ins,
                         RIns::StmtFallback(..)
                             | RIns::CovHit(..)
+                            | RIns::AssertImm(..)
                             | RIns::EvalExprFallback(..)
                             | RIns::LoadDynElem(..)
                             | RIns::QueuePop(..)

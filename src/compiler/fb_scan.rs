@@ -649,8 +649,21 @@ impl FbScan<'_> {
             | StatementKind::Forever { .. }
             | StatementKind::ForeverTail { .. }
             | StatementKind::DisableFork => self.refuse("fb_suspends"),
-            StatementKind::Assertion(_)
-            | StatementKind::ProceduralContinuous(_)
+            // #1920: an immediate assertion's predicate (and its action
+            // blocks, when it has them) read the same locals the
+            // surrounding statements do — the lowered form evaluates the
+            // predicate in a register and a fallback form carries them to
+            // the interpreter, so the site no longer refuses the fragment.
+            StatementKind::Assertion(a) => {
+                self.expr(&a.expr);
+                if let Some(ac) = &a.action {
+                    self.stmt(ac);
+                }
+                if let Some(ea) = &a.else_action {
+                    self.stmt(ea);
+                }
+            }
+            StatementKind::ProceduralContinuous(_)
             | StatementKind::Typedef(_)
             | StatementKind::Coverpoint { .. }
             | StatementKind::Cross { .. }

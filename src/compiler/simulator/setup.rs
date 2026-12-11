@@ -1544,6 +1544,174 @@ impl Simulator {
                 .all(|st| Self::count_timing_controls(st) == 0 && self.stmt_is_plain_stimulus(st))
     }
 
+    /// Bare names of task enables in `stmt`, at any statement nesting: a
+    /// `StatementKind::Expr` over a plain single-segment identifier call —
+    /// the `run(...);` shape. Method and scoped spellings are skipped: their
+    /// targets are not in the module task table under a bare name, and a
+    /// call inside an expression is a function, never a task.
+    fn collect_task_enable_names(stmt: &Statement, out: &mut Vec<String>) {
+        match &stmt.kind {
+            StatementKind::Expr(e) => {
+                if let ExprKind::Call { func, .. } = &e.kind
+                    && let ExprKind::Ident(h) = &func.kind
+                    && h.path.len() == 1
+                {
+                    out.push(h.path[0].name.name.clone());
+                }
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts
+                    .iter()
+                    .for_each(|s| Self::collect_task_enable_names(s, out));
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::collect_task_enable_names(then_stmt, out);
+                if let Some(e) = else_stmt {
+                    Self::collect_task_enable_names(e, out);
+                }
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .for_each(|it| Self::collect_task_enable_names(&it.stmt, out)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => {
+                Self::collect_task_enable_names(body, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// §9.2.2.1: the task-called form of the delay loop that
+    /// `stmts_end_in_delay_loop` admits — the block enables a task whose
+    /// body HOLDS a delay loop (a loop of the `stmt_is_delay_loop` shape:
+    /// at least one `#` wait in the loop body, no `@`, plain-stimulus
+    /// statements only). A testbench's timed stimulus lives in a `run()`
+    /// task far more often than in a trailing `forever`, and on the AST
+    /// path that shape pays the interpreter's per-write name resolution
+    /// for every stimulus assignment — the compiled-path baseline of
+    /// #1920 ran the same loop several times slower than its FSM form.
+    /// The loop requirement is what keeps this the task form of the delay
+    /// LOOP: a one-shot timed task (`#5; x = 1;`, `#2; count++;`) is not
+    /// stimulus and stays on the AST path, where `disable` can stop it
+    /// (§9.6.2) and its call sites share continuation frames (§13.3).
+    /// The callee is looked up by its bare name in the module task table;
+    /// an unknown spelling answers false, keeping those blocks on the AST
+    /// path. The gate only decides whether to TRY compiling:
+    /// `try_register_proc_fsm` still compiles the whole body (the inlined
+    /// task included) and rolls back to the AST process on any construct
+    /// it cannot lower.
+    pub(super) fn stmts_call_delay_task(&self, stmts: &[Statement]) -> bool {
+        let mut callees: Vec<String> = Vec::new();
+        for st in stmts {
+            Self::collect_task_enable_names(st, &mut callees);
+        }
+        for name in &callees {
+            let Some(td) = self.module.tasks.get(name.as_str()) else {
+                continue;
+            };
+            // §13.3.1: the callee must be `automatic` and declare no
+            // `static` local (§6.21): its formals and locals are then
+            // per-call, so the fresh registers an inline gives each call
+            // site are exact. A callee of static lifetime — or with a
+            // `static` local — shares its variables between calls, and two
+            // enabled calls can overlap in time only because the task
+            // delays (the loop this gate requires); the carry analysis
+            // that guards plain inlining is delay-blind, so such a callee
+            // keeps the AST path.
+            if matches!(td.lifetime, Some(crate::ast::types::Lifetime::Automatic))
+                && !td.items.iter().any(Self::stmt_declares_static_local)
+                && td.items.iter().any(|st| self.stmt_holds_delay_loop(st))
+                && td
+                    .items
+                    .iter()
+                    .all(|st| !Self::stmt_contains_event_control(st))
+                && td.items.iter().all(|st| self.stmt_is_plain_stimulus(st))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// §9.2.2.1: `stmt` is, or (through the plain-stimulus nesting
+    /// `stmt_is_plain_stimulus` allows) contains, a loop of the
+    /// `stmt_is_delay_loop` shape — the delay loop a `run()` stimulus
+    /// task holds in its body.
+    fn stmt_holds_delay_loop(&self, stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::For { .. }
+            | StatementKind::While { .. }
+            | StatementKind::DoWhile { .. }
+            | StatementKind::Repeat { .. }
+            | StatementKind::Forever { .. }
+            | StatementKind::Foreach { .. } => self.stmt_is_delay_loop(stmt),
+            StatementKind::SeqBlock { name: None, stmts } => {
+                stmts.iter().any(|s| self.stmt_holds_delay_loop(s))
+            }
+            StatementKind::TimingControl { stmt: body, .. } => self.stmt_holds_delay_loop(body),
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_holds_delay_loop(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_holds_delay_loop(e))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| self.stmt_holds_delay_loop(&it.stmt))
+            }
+            _ => false,
+        }
+    }
+
+    /// §6.21: does `stmt` (at any statement nesting) declare a variable
+    /// with explicit `static` lifetime — storage shared by every call?
+    fn stmt_declares_static_local(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::VarDecl {
+                lifetime: Some(crate::ast::types::Lifetime::Static),
+                ..
+            } => true,
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_declares_static_local)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_declares_static_local(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_declares_static_local(e))
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .any(|it| Self::stmt_declares_static_local(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => Self::stmt_declares_static_local(body),
+            _ => false,
+        }
+    }
+
     /// The structural half of `stmts_end_in_delay_loop`, for a pending
     /// initial whose names are not yet its instance's: it must be
     /// materialized for the full check to see it.
@@ -2774,7 +2942,20 @@ impl Simulator {
                 delayed_nba = true;
                 return false;
             }
-            Self::fallback_system_task(&payload.0).is_none()
+            if Self::fallback_system_task(&payload.0).is_none() {
+                if dbg {
+                    eprintln!(
+                        "[PROC-FSM] scope '{}': UNSUPPORTED fallback reason={} shape={:?} span={}..{}",
+                        scope,
+                        payload.1,
+                        payload.0.kind,
+                        payload.0.span.start,
+                        payload.0.span.end
+                    );
+                }
+                return true;
+            }
+            false
         });
         if unsupported_fallback
             || cb

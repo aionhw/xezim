@@ -3336,6 +3336,12 @@ impl Simulator {
                 }
             }
         }
+        // The false-positive filter `resolve_hier_name` consults before paying
+        // a hash of `pkg_ambiguous_names` for every bare name it resolves.
+        let pkg_ambiguous_filter = pkg_ambiguous_names
+            .iter()
+            .map(|n| crate::compiler::simulator::write_tracking::name_bit(n))
+            .fold(0u64, |acc, bits| acc | bits);
 
         // §26.3: package enum members under their qualified spelling, for
         // the bytecode compiler (see `Simulator::pkg_enum_consts`).
@@ -5404,6 +5410,7 @@ impl Simulator {
             pkg_scope_stack: Vec::new(),
             pending_pkg_scope: None,
             pkg_ambiguous_names,
+            pkg_ambiguous_filter,
             pkg_enum_consts,
             contested_pkg_vars,
             m_scope_stack: Vec::new(),

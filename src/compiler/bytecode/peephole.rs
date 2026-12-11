@@ -22,6 +22,8 @@ impl<'a> BytecodeCompiler<'a> {
         match insn {
             Insn::WaitDelayReg(d) => f(*d),
             Insn::WaitEdge(..) | Insn::CovHit(..) => {}
+            // #1920: reads exactly the predicate register.
+            Insn::AssertImm(p, ..) => f(*p),
             Insn::CmpBranch(_, l, rr, _, _) => {
                 f(*l);
                 f(*rr);
@@ -2275,6 +2277,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::WaitDelayReg(..)
                 | Insn::WaitEdge(..)
                 | Insn::CovHit(..)
+                | Insn::AssertImm(..)
                 | Insn::BranchIfFalse(..)
                 | Insn::BranchUnlessZero(..)
                 | Insn::BranchIfSignalFalse(..)

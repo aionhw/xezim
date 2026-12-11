@@ -2066,7 +2066,11 @@ impl Simulator {
                     // loop ran 8.6x slower on the AST path than as an FSM).
                     let fsm_mode = self.proc_fsm_mode;
                     let timing = stmts.iter().map(Self::count_timing_controls).sum::<usize>();
-                    let admit = timing >= 1
+                    // A task the block enables can carry the waits (the `run()`
+                    // stimulus task), so both the opt-in mode and the default
+                    // arm below count one level into the callee.
+                    let calls_delay_task = self.stmts_call_delay_task(stmts);
+                    let admit = (timing >= 1 || calls_delay_task)
                         && match fsm_mode {
                             1 => true,
                             0 => false,
@@ -2082,12 +2086,19 @@ impl Simulator {
                                 // `forever` after untimed set-up is not such a
                                 // sequence but a free-running loop, the
                                 // `always` form that compiles by default
-                                // (§9.2.2.1).
+                                // (§9.2.2.1) — and so is the task-called form:
+                                // the block enables a delay-only stimulus task
+                                // (`run_clocked()`), which inlines into the FSM
+                                // with its waits.
                                 std::env::var_os("XEZIM_VALUE_TRACE").is_none()
                                     && block_label.is_none()
                                     && ((stmts.iter().any(Self::stmt_contains_event_control)
                                         && stmts.iter().all(|st| self.stmt_is_plain_stimulus(st)))
-                                        || self.stmts_end_in_delay_loop(stmts))
+                                        || self.stmts_end_in_delay_loop(stmts)
+                                        || (calls_delay_task
+                                            && stmts
+                                                .iter()
+                                                .all(|st| self.stmt_is_plain_stimulus(st))))
                             }
                         };
                     if admit {

@@ -4600,6 +4600,37 @@ pub fn lower_two_state(
                 side_effects = true;
                 out.push(TsInsn::Fallback(payload.0.clone()));
             }
+            Insn::AssertImm(_, data) => {
+                // #1920: the site tally and the failure report are
+                // interpreter state, so the two-state executor re-runs the
+                // statement exactly like a StmtFallback — wrapped in the
+                // named-block chain, the same statement a fallback would
+                // have carried (see `push_stmt_fallback`), so its report
+                // names the same scope and the wrap label is lent again.
+                // A predicate that reads register-backed locals cannot be
+                // re-run (the interpreter would not see them), so its block
+                // gates out of the lowering — the same rule a
+                // locals-carrying fallback follows above.
+                if data.reads_local_regs {
+                    gate!("assertion reads local regs");
+                }
+                side_effects = true;
+                let mut body = (*data.stmt).clone();
+                for n in data.scope.iter().rev() {
+                    let sp = body.span;
+                    body = crate::ast::stmt::Statement::new(
+                        crate::ast::stmt::StatementKind::SeqBlock {
+                            name: Some(crate::ast::Identifier {
+                                name: n.to_string(),
+                                span: sp,
+                            }),
+                            stmts: vec![body].into(),
+                        },
+                        sp,
+                    );
+                }
+                out.push(TsInsn::Fallback(std::sync::Arc::new(body)));
+            }
             Insn::InitLocalColl(payload) => {
                 // Declares empty local collection storage; its writes go
                 // through the interpreter's signal paths.

@@ -1615,7 +1615,8 @@ impl Simulator {
                     | Insn::StoreDynElem(..)
                     | Insn::LoadStaticLocal(..)
                     | Insn::StoreStaticLocal(..)
-                    | Insn::CovHit(..) => opaque = true,
+                    | Insn::CovHit(..)
+                    | Insn::AssertImm(..) => opaque = true,
                     // Constant bit/part selects record only the SLICE they
                     // read (see `edge_block_reads_meta`); everything else is
                     // a full-signal read.

@@ -4822,6 +4822,14 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> bool {
+        // §25.9: every form below binds a virtual interface, which needs a
+        // declared interface to name. This ran the package-strip, a
+        // `var_decl_types` hash lookup and the frame/heap alias scans on
+        // EVERY procedural assignment, which is a measurable share of a
+        // plain RTL design's write path.
+        if !self.any_vif_possible() {
+            return false;
+        }
         // §25.9 / §26.3: bind a package-qualified variable through the same
         // storage name used by ordinary package reads and writes.
         if !self.module.packages.is_empty()

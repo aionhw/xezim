@@ -1315,7 +1315,24 @@ impl Simulator {
         Some((bound, modport))
     }
 
+    /// §25.9: whether this design can hold a virtual-interface object at all.
+    ///
+    /// Every virtual-interface form — a `virtual <iface>` variable, a class
+    /// property, a task formal — names a declared interface, so with none
+    /// elaborated no assignment can be a binding and the probes below are
+    /// pure overhead. `elab.interfaces` is the complete registry of interface
+    /// definitions (core registers each `Definition::Interface` there), which
+    /// is what makes the emptiness test a sound gate; `vif_nd_elem_lvalue`
+    /// already relies on it.
+    #[inline]
+    pub(super) fn any_vif_possible(&self) -> bool {
+        !self.module.interfaces.is_empty()
+    }
+
     pub(super) fn bind_vif_member(&mut self, lvalue: &Expression, rvalue: &Expression) -> bool {
+        if !self.any_vif_possible() {
+            return false;
+        }
         let Some((name, _)) = self.vif_member_store(lvalue) else {
             return false;
         };

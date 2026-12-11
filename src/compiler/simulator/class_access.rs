@@ -413,6 +413,29 @@ impl Simulator {
         if self.name_stats_on {
             self.name_stats[1].set(self.name_stats[1].get() + 1);
         }
+        // The two probes below are context-sensitive, so they used to run
+        // AHEAD of the memo and re-pay on every read and write of an ordinary
+        // name: a `local_dyn` frame scan for the first, and a hash of
+        // `pkg_ambiguous_names` (plus, for a contested leaf, `format!`-ing a
+        // qualified name and walking the scope chain) for the second. Both are
+        // provably inert here, and then the memo answers with exactly what the
+        // original order reaches one step later:
+        //   * a multi-segment path takes neither probe (both need one segment);
+        //   * the renamed-local probe has nothing to find with no frame live;
+        //   * the package probe is guarded by `pkg_ambiguous_names`, whose
+        //     members are fixed at construction, so the filter rejects a leaf
+        //     it cannot contain.
+        let probes_inert = hier.path.len() != 1
+            || (self.local_dyn.is_empty()
+                && !crate::compiler::simulator::write_tracking::name_bit_may_be_set(
+                    self.pkg_ambiguous_filter,
+                    hier.path[0].name.name.as_str(),
+                ));
+        if probes_inert {
+            if let Some(cached) = hier.cached_resolved_name.get() {
+                return std::borrow::Cow::Borrowed(cached.as_str());
+            }
+        }
         if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
             if let Some(uq) = self.dyn_name_lookup(&hier.path[0].name.name) {
                 return std::borrow::Cow::Owned(uq.to_string());

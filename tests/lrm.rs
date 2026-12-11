@@ -83,6 +83,8 @@ mod ch36_vpi;
 mod constraint_real_bounds;
 #[path = "lrm/harness.rs"]
 mod harness;
+#[path = "lrm/imm_assert_compiled.rs"]
+mod imm_assert_compiled;
 #[path = "lrm/implicit_static_subroutines_keep_their_variables_when_compiled.rs"]
 mod implicit_static_subroutines_keep_their_variables_when_compiled;
 #[path = "lrm/output_formals_start_at_their_default.rs"]

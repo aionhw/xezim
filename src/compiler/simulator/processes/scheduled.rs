@@ -11,6 +11,13 @@ impl Simulator {
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
                 ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                // `void'($value$plusargs(...))` parses with a Paren around
+                // the call; the wrapper is semantically transparent, and the
+                // fallback runs the same statement the AST path would.
+                ExprKind::Paren(inner) => match &inner.kind {
+                    ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                },
                 _ => None,
             },
             StatementKind::SeqBlock {

@@ -7845,6 +7845,7 @@ impl Simulator {
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
+                            | super::bytecode::Insn::AssertImm(..)
                     )
                 })
             });
@@ -7880,6 +7881,7 @@ impl Simulator {
                         | BcInsn::LoadDynElem(..)
                         | BcInsn::QueuePop(..)
                         | BcInsn::StoreDynElem(..)
+                        | BcInsn::AssertImm(..)
                         | BcInsn::BlockingAssign(..)
                         | BcInsn::BlockingAssignRange(..)
                         | BcInsn::BlockingAssignRangeDyn(..)
