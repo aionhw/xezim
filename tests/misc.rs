@@ -765,3 +765,5 @@ mod sreadmem_strings;
 
 #[path = "misc/timing_scope_issue_regressions.rs"]
 mod timing_scope_issue_regressions;
+#[path = "misc/display_zero_pad_decimal.rs"]
+mod display_zero_pad_decimal;
