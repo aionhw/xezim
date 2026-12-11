@@ -179,6 +179,14 @@ impl Simulator {
             match &entry.item {
                 CombItem::AlwaysBlock { .. } => self.eval_ast_comb_entry(&entry),
                 CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                    if self.always_inactive_any
+                        && entry
+                            .cold
+                            .always_pid
+                            .is_some_and(|p| self.is_always_pid_inactive(p))
+                    {
+                        continue;
+                    }
                     // §13.4: see `enter_private_regs`.
                     let caller_regs = (!self.settling).then(|| self.enter_private_regs());
                     if self.vm_regs.len() < compiled.num_regs as usize {
@@ -201,7 +209,14 @@ impl Simulator {
                     } else {
                         None
                     };
+                    let saved_pid = entry
+                        .cold
+                        .always_pid
+                        .map(|p| std::mem::replace(&mut self.current_pid, p));
                     self.exec_insns(insns);
+                    if let Some(p) = saved_pid {
+                        self.current_pid = p;
+                    }
                     if let Some(prev) = saved_hint {
                         *self.name_resolve_hint.borrow_mut() = prev;
                     }
@@ -230,6 +245,21 @@ impl Simulator {
         pid: usize,
         stmts: &ProcCont,
     ) {
+        if is_intra_nba_pid(pid) && stmts.frame().is_empty() && stmts.next.is_none() {
+            if let Some(intra) = stmts.pending_intra.as_deref() {
+                let saved_hint = self.name_resolve_hint.borrow_mut().take();
+                if intra.remaining_events > 1 && intra.rearm_event.is_some() {
+                    self.rearm_pending_intra_waiter(pid, stmts);
+                } else {
+                    self.exec_pending_intra_write(intra);
+                }
+                Self::recycle_string(
+                    &mut self.hint_string_pool,
+                    self.name_resolve_hint.replace(saved_hint),
+                );
+            }
+            return;
+        }
         // §24.3 / §4.4: a program process woken outside the Reactive region
         // resumes there, after this slot's NBA updates and clocking events.
         if !self.program_pids.is_empty()
@@ -267,10 +297,15 @@ impl Simulator {
         // §9.2 rescan (see waiter_cont_anyedge_wake). Only the edge-BLOCK
         // flag is cleared here.
         let saved_in_edge_block = std::mem::replace(&mut self.in_edge_block, false);
+        let nested = self.proc_depth > 0;
+        let saved_pid = self.current_pid;
 
         self.proc_depth += 1;
         self.run_scheduled_process_inner(pid, stmts);
         self.proc_depth -= 1;
+        if nested {
+            self.current_pid = saved_pid;
+        }
         self.in_edge_block = saved_in_edge_block;
         if self.proc_depth == 0 {
             self.drain_deferred_comb();
@@ -433,6 +468,7 @@ impl Simulator {
                     || self.current_spec.is_some()
                     || !self.spec_scope_stack.is_empty()
                 {
+                    self.sync_parent_frames_to_fork_children();
                     let ctx = self.take_process_context();
                     self.process_contexts.insert(pid, ctx);
                 }
@@ -483,6 +519,7 @@ impl Simulator {
         }
         // The caller's context is MOVED aside (the restore below overwrites
         // every field, so a clone bought nothing) and moved back at the end.
+        self.sync_parent_frames_to_fork_children();
         let mut saved = self.take_process_context();
         let ctx = self.process_contexts.remove(&pid).unwrap_or_default();
         let sibling_baseline = self.fork_baselines.get(&pid).cloned();
@@ -490,6 +527,9 @@ impl Simulator {
         self.restore_process_context(ctx);
         self.run_process_payload(pid, stmts);
         let suspended = self.is_pid_suspended(pid);
+        if suspended {
+            self.sync_parent_frames_to_fork_children();
+        }
         // The process's own context is moved out once; its frames are read
         // for the fork merge below and the whole context is parked in the
         // table only if the process suspended.
@@ -510,7 +550,7 @@ impl Simulator {
         //       copied them into the child's frame and recorded the names in
         //       `fork_signal_captures`. Write the child's changed values back
         //       into `self.signals`, which is what the parent reads from.
-        let child_frames: &[HashMap<String, Value>] = &child_ctx.local_stack;
+        let child_frames: &[LocalFrame] = &child_ctx.local_stack;
         let child_frames_gen: &[u64] = &child_ctx.local_gen_stack;
         // §6.21, §9.3.2: a variable a block of the child declared is the
         // child's own, even when it has the name of a variable in a frame
@@ -523,13 +563,14 @@ impl Simulator {
         let signal_caps = self.fork_signal_captures.get(&pid);
         // Parent-frame keys the child's writes reached, for the wake below.
         let mut written: Vec<String> = Vec::new();
+        let has_nonempty_child_frames = child_frames.iter().any(|f| !f.is_empty());
         // #1778: compute the changed keys against `sibling_baseline` ONCE in a
         // single lockstep pass instead of scanning all inherited locals 3x plus
         // rescanning every sibling's entire baseline on every wakeup.
-        let sparse_diff = baseline.filter(|_| !child_frames.is_empty()).map(|base| {
-            Self::diff_fork_writes(child_frames, child_frames_gen, base, &child_private)
-        });
-        if !child_frames.is_empty() {
+        let sparse_diff = baseline
+            .filter(|_| has_nonempty_child_frames)
+            .map(|base| Self::diff_fork_writes(child_frames, child_frames_gen, base, &child_private));
+        if has_nonempty_child_frames {
             if let Some(parent_pid) = self.process_parents.get(&pid).copied() {
                 // (a) subroutine-frame merge
                 if let Some((ref parent_writes, _)) = sparse_diff {
@@ -605,41 +646,61 @@ impl Simulator {
         // the frame broadcast below never reaches them: hand them the value
         // and make it their baseline, so a later write of the fork-time value
         // by one of them is still a write.
-        if !stored.is_empty() {
-            let others: Vec<usize> = self
-                .fork_signal_captures
-                .iter()
-                .filter(|(p, caps)| **p != pid && stored.iter().any(|(n, _)| caps.contains(n)))
-                .map(|(p, _)| *p)
-                .collect();
+        if !stored.is_empty() && self.fork_signal_captures.len() > 1 {
+            let mut others: Vec<usize> = Vec::new();
+            for (n, _) in &stored {
+                if let Some(pids) = self.fork_signal_capture_pids.get(n) {
+                    for &p in pids {
+                        if p != pid {
+                            others.push(p);
+                        }
+                    }
+                }
+            }
+            if others.len() > 1 {
+                others.sort_unstable();
+                others.dedup();
+            }
             for other_pid in others {
                 let Some(other) = self.process_contexts.get_mut(&other_pid) else {
                     continue;
                 };
                 let top_gen = other.local_gen_stack.last().copied().unwrap_or(0);
                 let top_idx = other.local_stack.len().saturating_sub(1);
-                let Some(top) = other.local_stack.last_mut() else {
+                let Some(top) = other.local_stack.last() else {
                     continue;
                 };
                 let mut touched: Vec<&(String, Value)> = Vec::new();
                 for pair in &stored {
-                    let (n, v) = pair;
+                    let (n, _) = pair;
                     if Self::block_declares(&other.block_scope_saves, top_gen, n) {
                         continue;
                     }
-                    if let Some(slot) = top.get_mut(n) {
-                        *slot = v.clone();
+                    if top.contains_key(n) {
                         touched.push(pair);
                     }
                 }
-                if !touched.is_empty()
-                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
-                {
-                    let frames = Arc::make_mut(base);
-                    if let Some(bf) = frames.get_mut(top_idx) {
-                        for (n, v) in touched {
-                            if let Some(b) = bf.get_mut(n) {
-                                *b = v.clone();
+                if !touched.is_empty() {
+                    let aligned_with_base = self
+                        .fork_baselines
+                        .get(&other_pid)
+                        .and_then(|b| b.get(top_idx))
+                        .is_some_and(|bf| LocalFrame::ptr_eq(&other.local_stack[top_idx], bf));
+                    let top_map = other.local_stack[top_idx].make_mut();
+                    for &(n, v) in &touched {
+                        if let Some(slot) = top_map.get_mut(n) {
+                            *slot = v.clone();
+                        }
+                    }
+                    if let Some(base) = self.fork_baselines.get_mut(&other_pid) {
+                        if aligned_with_base {
+                            Arc::make_mut(base)[top_idx] = other.local_stack[top_idx].clone();
+                        } else if let Some(bf) = Arc::make_mut(base).get_mut(top_idx) {
+                            let bf_map = bf.make_mut();
+                            for (n, v) in touched {
+                                if let Some(b) = bf_map.get_mut(n) {
+                                    *b = v.clone();
+                                }
                             }
                         }
                     }
@@ -684,7 +745,8 @@ impl Simulator {
                 }
                 let other_base_scopes = self.fork_local_scopes.get(&other_pid);
                 let has_other_blocks = !other.block_scope_saves.is_empty();
-                let mut base_updates: Vec<(usize, &str, &Value)> = Vec::new();
+                let mut direct_updates: Vec<(usize, &str, &Value)> = Vec::new();
+                let mut shadow_updates: Vec<(usize, &str, &Value)> = Vec::new();
                 for (i, k, v) in sibling_changes {
                     let Some(&g) = child_frames_gen.get(*i) else {
                         continue;
@@ -706,13 +768,10 @@ impl Simulator {
                     );
                     if my_scope == other_scope
                         && !Self::block_declares(&other.block_scope_saves, g, k)
-                        && let Some(slot) = other.local_stack.get_mut(*i).and_then(|f| f.get_mut(k))
+                        && let Some(slot) = other.local_stack.get(*i).and_then(|f| f.get(k))
                         && slot != v
                     {
-                        *slot = v.clone();
-                        note_store_write(name_bit(k));
-                        written.push(k.clone());
-                        base_updates.push((*i, k.as_str(), v));
+                        direct_updates.push((*i, k.as_str(), v));
                     }
                     // §6.21: where a block of the sibling hides the variable,
                     // deliver to the hidden variable's saved slot when fork-time
@@ -730,18 +789,58 @@ impl Simulator {
                                 .find_map(|b| b.shadowed.iter_mut().find(|(n, _)| n == k))
                             {
                                 slot.1 = v.clone();
-                                base_updates.push((*i, k.as_str(), v));
+                                shadow_updates.push((*i, k.as_str(), v));
                             }
                         }
                     }
                 }
-                if !base_updates.is_empty()
-                    && let Some(base) = self.fork_baselines.get_mut(&other_pid)
-                {
-                    let frames = Arc::make_mut(base);
-                    for (i, k, v) in base_updates {
-                        if let Some(b) = frames.get_mut(i).and_then(|f| f.get_mut(k)) {
-                            *b = v.clone();
+                if !direct_updates.is_empty() || !shadow_updates.is_empty() {
+                    let aligned_frames: Vec<(usize, bool)> = direct_updates
+                        .iter()
+                        .map(|&(fi, _, _)| {
+                            let aligned = !shadow_updates.iter().any(|&(si, _, _)| si == fi)
+                                && self
+                                    .fork_baselines
+                                    .get(&other_pid)
+                                    .and_then(|b| b.get(fi))
+                                    .is_some_and(|bf| {
+                                        LocalFrame::ptr_eq(&other.local_stack[fi], bf)
+                                    });
+                            (fi, aligned)
+                        })
+                        .collect();
+                    for &(i, k, v) in &direct_updates {
+                        if let Some(slot) =
+                            other.local_stack.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                        {
+                            *slot = v.clone();
+                            note_store_write(name_bit(k));
+                            written.push(k.to_string());
+                        }
+                    }
+                    if let Some(base) = self.fork_baselines.get_mut(&other_pid) {
+                        let frames = Arc::make_mut(base);
+                        for &(fi, aligned) in &aligned_frames {
+                            if aligned {
+                                frames[fi] = other.local_stack[fi].clone();
+                            }
+                        }
+                        for (i, k, v) in direct_updates {
+                            if aligned_frames.iter().any(|&(fi, al)| fi == i && al) {
+                                continue;
+                            }
+                            if let Some(b) =
+                                frames.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                            {
+                                *b = v.clone();
+                            }
+                        }
+                        for (i, k, v) in shadow_updates {
+                            if let Some(b) =
+                                frames.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
+                            {
+                                *b = v.clone();
+                            }
                         }
                     }
                 }
@@ -756,7 +855,7 @@ impl Simulator {
         {
             let frames = Arc::make_mut(base);
             for (i, k, v) in sibling_changes {
-                if let Some(b) = frames.get_mut(*i).and_then(|f| f.get_mut(k)) {
+                if let Some(b) = frames.get_mut(*i).and_then(|f| f.make_mut().get_mut(k)) {
                     *b = v.clone();
                 }
             }
@@ -773,7 +872,7 @@ impl Simulator {
         } else {
             self.process_contexts.remove(&pid);
             self.fork_baselines.remove(&pid);
-            self.fork_signal_captures.remove(&pid);
+            self.remove_fork_signal_captures(pid);
         }
         self.restore_process_context(saved);
         self.auto_loop_vars.truncate(saved_auto_len);

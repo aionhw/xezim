@@ -124,6 +124,8 @@ struct Frame {
     start: usize,
     loop_tail_at: Option<usize>,
     repeat_remaining: Option<u64>,
+    pending_intra: Option<Box<PendingIntraWrite>>,
+    foreach_idx: Option<usize>,
 }
 
 /// Number `stmts` in the session: written in full the first time.
@@ -234,6 +236,8 @@ pub(super) fn serialize_cont<S: Serializer>(
             start: c.start,
             loop_tail_at: c.loop_tail_at,
             repeat_remaining: c.repeat_remaining,
+            pending_intra: c.pending_intra.clone(),
+            foreach_idx: c.foreach_idx,
         })?;
     }
     seq.end()
@@ -255,11 +259,25 @@ impl<'de> Deserialize<'de> for ProcCont {
                 StmtsRef::New(list, old) => {
                     let new = map_addresses(&list, &old);
                     lists.push((Some(list), None));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, new));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        f.foreach_idx,
+                        new,
+                    ));
                 }
                 StmtsRef::Seen(n) => {
                     lists.push((None, Some(n)));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, Vec::new()));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        f.foreach_idx,
+                        Vec::new(),
+                    ));
                 }
             }
         }
@@ -268,7 +286,7 @@ impl<'de> Deserialize<'de> for ProcCont {
             let list = match (list, seen) {
                 (Some(mut list), _) => {
                     rewrite_markers(&mut list);
-                    let addrs = std::mem::take(&mut part.3);
+                    let addrs = std::mem::take(&mut part.5);
                     with(|s| s.restored.push((list.clone(), addrs)));
                     list
                 }
@@ -288,6 +306,8 @@ impl<'de> Deserialize<'de> for ProcCont {
                 next: chain.map(Arc::new),
                 loop_tail_at: part.1,
                 repeat_remaining: part.2,
+                pending_intra: part.3,
+                foreach_idx: part.4,
             });
         }
         chain.ok_or_else(|| D::Error::custom("empty continuation"))
@@ -1074,7 +1094,11 @@ impl Simulator {
             Ok(())
         })?;
         self.signals.rebuild_owner_index();
+        self.rebuild_class_metadata_keys();
         self.rebuild_mailbox_put_index();
+        self.rebuild_parent_children();
+        self.event_queue.rebuild_index();
+        self.rebuild_fork_signal_capture_index();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
@@ -1103,6 +1127,7 @@ impl Simulator {
         }
         // Rebuild the derived edge routes and gate queues together after restore.
         self.gate_lane_valid = false;
+        self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
         self.fsm_clobber_cache.clear();
@@ -1112,6 +1137,7 @@ impl Simulator {
         self.prop_owner_index.borrow_mut().clear();
         self.task_frame_eligibility.clear();
         self.task_frame_cache.clear();
+        self.flat_task_frame_cache.clear();
         self.class_task_frame_cache.clear();
         // Serialized callable bodies restore with scope caches disabled.
         // Rebuild private runtime bodies on their next call (§13.3/§13.4);
@@ -1305,6 +1331,8 @@ checkpoint_state!(
     active_union_tag,
     tagged_union_strings,
     adopted_pids,
+    always_inactive_any,
+    always_pid_bits,
     annex_n_seed,
     any_struct_formal_markers,
     armed_fast_skips,
@@ -1397,6 +1425,7 @@ checkpoint_state!(
     compiled_method_plans,
     compiled_method_skip,
     compiled_spec_intern,
+    cond_dirty_scratch,
     cond_progress,
     cond_read_union,
     cond_read_union_dirty,
@@ -1405,6 +1434,7 @@ checkpoint_state!(
     cond_waiter_gate,
     cond_waiter_reads,
     cond_waiter_rechecks,
+    cond_waiter_sig_gate,
     condition_waiters,
     constraint_mode_disabled,
     cross_block_wakeup_count,
@@ -1526,7 +1556,6 @@ checkpoint_state!(
     has_method_cache,
     has_coll_rows,
     has_extra_class_colls,
-    has_extra_fixed_scalar,
     has_modclass,
     heap,
     hint_key_scratch,
@@ -1536,6 +1565,7 @@ checkpoint_state!(
     inst_key_scratch,
     inst_templates,
     instance_event_waiters,
+    intra_cond_next,
     intra_saved,
     intra_saved_next,
     is_static_method_memo,
@@ -1614,6 +1644,7 @@ checkpoint_state!(
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
+    sig_range_deps,
     packed_array_copy_values,
     packed_blocking_fill_collapses,
     par_cal_seq_insns,
@@ -1720,6 +1751,7 @@ checkpoint_state!(
     sampled_watches,
     saw_fatal,
     saw_stop,
+    scope_hint_ids,
     sdf_delays,
     select_store_copies,
     semaphore_get_waiters,
@@ -1832,6 +1864,7 @@ checkpoint_state!(
     var_type_args,
     var_typedef_types,
     vc_saved,
+    vc_saved_next,
     pending_vif_return,
     vif_tokens_stored,
     viface_var_aliases,

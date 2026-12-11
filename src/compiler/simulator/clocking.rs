@@ -29,7 +29,6 @@ impl Simulator {
     /// update of just the selected bits or element. `target` is the net with
     /// the drive's indices frozen when it executed.
     pub(super) fn drive_clocking_select(&mut self, target: &Expression, val: Value, skew: u64) {
-        let span = target.span;
         // §14.16.2: drives of one output that mature together take effect
         // in the order they were issued. A whole drive of the output issued
         // before this one and maturing with it waits in `delayed_updates`,
@@ -52,27 +51,7 @@ impl Simulator {
             }
             self.clocking_select_due.push((when, id));
         }
-        let rvalue = self.make_intra_saved_expr(val, span);
-        let delay = (skew > 0).then(|| {
-            Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
-                    size: Some(64),
-                    signed: false,
-                    base: NumberBase::Decimal,
-                    value: skew.to_string(),
-                    cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
-                span,
-            )
-        });
-        self.exec_statement(&Statement::new(
-            StatementKind::NonblockingAssign {
-                lvalue: target.clone(),
-                delay: delay.map(Box::new),
-                rvalue,
-            },
-            span,
-        ));
+        self.exec_nba_leaf_direct(target, val, skew);
         if let Some(id) = again {
             self.supersede_clocking_drives(id, skew);
         }

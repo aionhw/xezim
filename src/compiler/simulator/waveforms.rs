@@ -525,6 +525,9 @@ impl Simulator {
             expanded_bases.insert(base);
         }
         for name in stored() {
+            if name.starts_with(STATIC_PROXY_PREFIX) || name.starts_with(CB_SAMPLE_PREFIX) {
+                continue;
+            }
             let mut cut = 0usize;
             while let Some(p) = name[cut..].find('.') {
                 let end = cut + p;
@@ -604,7 +607,9 @@ impl Simulator {
                         .is_some_and(|(_, leaf)| !leaf.contains(['.', '[']))
                     && self.module.parameters.contains_key(name))
                 || xezim_core::elaborate::is_delay_stage_net(name)
-                || event_bits::is_edge_alias_net(name))
+                || event_bits::is_edge_alias_net(name)
+                || name.starts_with(STATIC_PROXY_PREFIX)
+                || name.starts_with(CB_SAMPLE_PREFIX))
                 && Self::dump_name_selected(name, filters.as_deref(), depth)
         };
         let mut excluded = |name: &str| -> bool {

@@ -1934,14 +1934,14 @@ impl Simulator {
                 }
             }
             if let Some(r) = string_ret {
-                if self.string_signals.insert(r.to_string()) {
+                if class_metadata!(self.string_signals, insert(r.to_string())) {
                     signals.push(r.to_string());
                 }
             }
         }
         for port in ports.iter() {
             if port_is_string(self, &port.data_type) {
-                if self.string_signals.insert(port.name.name.clone()) {
+                if class_metadata!(self.string_signals, insert(port.name.name.clone())) {
                     signals.push(port.name.name.clone());
                 }
             }
@@ -1951,7 +1951,7 @@ impl Simulator {
         let mut prop_more: Vec<usize> = Vec::new();
         for (i, sp) in props.iter().enumerate() {
             if !self.string_signals.contains(sp) {
-                self.string_signals.insert(sp.clone());
+                class_metadata!(self.string_signals, insert(sp.clone()));
                 if i < 64 {
                     prop_mask |= 1u64 << i;
                 } else {
@@ -1969,7 +1969,7 @@ impl Simulator {
                 if self.class_prop_is_type_param(cd, p).is_some() {
                     if self.class_prop_param_is_string(h, p) {
                         if !self.string_signals.contains(p.as_str())
-                            && self.string_signals.insert(p.to_string())
+                            && class_metadata!(self.string_signals, insert(p.to_string()))
                         {
                             signals.push(p.to_string());
                         }
@@ -1992,20 +1992,20 @@ impl Simulator {
     /// Undo `method_string_frame_begin`.
     pub(super) fn method_string_frame_end(&mut self, f: MethodStringFrame) {
         for n in &f.signals {
-            self.string_signals.remove(n);
+            class_metadata!(self.string_signals, remove(n));
         }
         let mut mask = f.prop_mask;
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            self.string_signals.remove(&f.props[i]);
+            class_metadata!(self.string_signals, remove(&f.props[i]));
         }
         for &i in &f.prop_more {
-            self.string_signals.remove(&f.props[i]);
+            class_metadata!(self.string_signals, remove(&f.props[i]));
         }
         if let Some(removed) = self.string_signals_removed.pop() {
             for n in removed {
-                self.string_signals.insert(n);
+                class_metadata!(self.string_signals, insert(n));
             }
         }
     }
@@ -3052,7 +3052,11 @@ impl Simulator {
                         ..
                     } = &port.data_type
                     {
-                        let type_name = tn.name.name.clone();
+                        let type_name = if Self::is_process_state_type_ref(tn) {
+                            "process::state".to_string()
+                        } else {
+                            tn.name.name.clone()
+                        };
                         // A plain class is a class here; a forward-declared
                         // one is registered as its typedef. Class check
                         // first — see the exec_function_call port loop (a
@@ -3077,7 +3081,10 @@ impl Simulator {
                             if self.var_class_types.get(port.name.name.as_str()) != Some(&type_name)
                             {
                                 self.meta_note(&port.name.name);
-                                self.var_class_types.insert(port.name.name.clone(), type_name.clone());
+                                class_metadata!(
+                                    self.var_class_types,
+                                    insert(port.name.name.clone(), type_name.clone())
+                                );
                             }
                             // A forward-declared placeholder keeps its typedef
                             // alias so width/layout lookups still resolve it the
@@ -3103,7 +3110,10 @@ impl Simulator {
                                 != Some(&type_name)
                             {
                                 self.meta_note(&port.name.name);
-                                self.var_typedef_types.insert(port.name.name.clone(), type_name);
+                                class_metadata!(
+                                    self.var_typedef_types,
+                                    insert(port.name.name.clone(), type_name)
+                                );
                             }
                         } else if let Some(concrete) = self
                             .heap
@@ -3143,7 +3153,10 @@ impl Simulator {
                                     != Some(&concrete)
                                 {
                                     self.meta_note(&port.name.name);
-                                    self.var_class_types.insert(port.name.name.clone(), concrete);
+                                    class_metadata!(
+                                        self.var_class_types,
+                                        insert(port.name.name.clone(), concrete)
+                                    );
                                 }
                             }
                         }
@@ -3229,10 +3242,10 @@ impl Simulator {
                             }
                             if rp.signed {
                                 if !self.signed_signals.contains(rn) {
-                                    self.signed_signals.insert(rn.to_string());
+                                    class_metadata!(self.signed_signals, insert(rn.to_string()));
                                 }
                             } else {
-                                self.signed_signals.remove(rn);
+                                class_metadata!(self.signed_signals, remove(rn));
                             }
                             // §13.4.1: type default — x for 4-state (see
                             // the module-function twin above).
@@ -3275,7 +3288,10 @@ impl Simulator {
                         frame_types.0.insert(rn.to_string(), cn.to_string());
                         if self.var_class_types.get(rn).map(String::as_str) != Some(cn) {
                             self.meta_note(rn);
-                            self.var_class_types.insert(rn.to_string(), cn.to_string());
+                            class_metadata!(
+                                self.var_class_types,
+                                insert(rn.to_string(), cn.to_string())
+                            );
                         }
                     }
                 }
@@ -3590,7 +3606,7 @@ impl Simulator {
                     };
                 if let (Some(f), Some(rn)) = (&method_ret_coll, fn_ret_name) {
                     if let Some(frame) = self.local_stack.last_mut() {
-                        frame.remove(rn);
+                        frame.make_mut().remove(rn);
                     }
                     self.widths.remove(rn);
                     let decl = Statement::new(
@@ -3653,6 +3669,10 @@ impl Simulator {
                 // call-count tier: compiling every task on its first call
                 // paid a whole plan + compile for each of the many tasks a
                 // UVM run calls only a few times.
+                let is_fn_method = matches!(method.kind, ClassMethodKind::Function(_));
+                if is_fn_method {
+                    self.in_function_depth += 1;
+                }
                 let mut ast_string_cleanup = None;
                 let compiled_val = if compiled_methods_enabled() {
                     if !aliased_formals {
@@ -3716,6 +3736,7 @@ impl Simulator {
                         && let Some(aliases) = self.ref_alias_stack.last()
                         && let Some(frame) = self.local_stack.last_mut()
                     {
+                        let frame = frame.make_mut();
                         for (formal, storage) in aliases {
                             if formal == storage {
                                 frame.remove(formal);
@@ -3779,6 +3800,9 @@ impl Simulator {
                     }
                     ast_string_cleanup = Some(string_frame);
                 } // end else: AST interpreter path
+                if is_fn_method {
+                    self.in_function_depth -= 1;
+                }
                 if let Some(prev) = _prev_meth {
                     CUR_METHOD_HASH.store(prev, Ordering::Relaxed);
                 }
@@ -4068,10 +4092,13 @@ impl Simulator {
                         // clobbered).
                         match prior {
                             Some(v) => {
-                                self.module.associative_arrays.insert(param.clone(), v);
+                                class_metadata!(
+                                    self.module.associative_arrays,
+                                    insert(param.clone(), v)
+                                );
                             }
                             None => {
-                                self.module.associative_arrays.remove(&param);
+                                class_metadata!(self.module.associative_arrays, remove(&param));
                             }
                         }
                         continue;

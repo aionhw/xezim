@@ -28,16 +28,13 @@ impl Simulator {
             let count = self.semaphores.get(&handle).copied().unwrap_or(0);
             let next_n = self
                 .semaphore_get_waiters
-                .get(&handle)
-                .and_then(|q| q.front())
+                .front(handle)
                 .map(|w| w.n);
             match next_n {
                 Some(n) if count >= n => {
                     let w = self
                         .semaphore_get_waiters
-                        .get_mut(&handle)
-                        .unwrap()
-                        .pop_front()
+                        .pop_front(handle)
                         .unwrap();
                     *self.semaphores.get_mut(&handle).unwrap() = count - n;
                     if w.cont.is_empty() {
@@ -229,7 +226,7 @@ impl Simulator {
                 self.discard_mailbox_pattern(&waiter.value);
             }
         }
-        self.mailbox_get_waiters.remove(&handle);
+        self.mailbox_get_waiters.remove_handle(handle);
     }
 
     fn mailbox_pattern_token(value: &Value) -> Option<u64> {
@@ -287,10 +284,7 @@ impl Simulator {
                 Some(v) => v,
                 None => break,
             };
-            let waiter = self
-                .mailbox_get_waiters
-                .get_mut(&handle)
-                .and_then(|q| q.pop_front());
+            let waiter = self.mailbox_get_waiters.pop_front(handle);
             let Some(w) = waiter else { break };
             let MailboxGetWaiter {
                 pid,

@@ -52,7 +52,7 @@ impl Simulator {
                 })
                 .collect();
             for (k, v) in ret_layouts {
-                self.module.packed_struct_fields.insert_if_absent(k, || v);
+                class_metadata!(self.module.packed_struct_fields, insert_if_absent(k, || v));
             }
         }
         self.sanitize_class_hierarchy();
@@ -481,7 +481,7 @@ impl Simulator {
         // into the bit-concat path and truncates to one operand's 1024-bit
         // width. LRM §6.16 / §11.4.12.
         for name in self.module.string_signals.iter() {
-            self.string_signals.insert(name.clone());
+            class_metadata!(self.string_signals, insert(name.clone()));
         }
 
         // Register static member collections (`static T m[$]`, `static T
@@ -572,17 +572,17 @@ impl Simulator {
         self.register_struct_member_collections();
         for (name, is_assoc, width, is_str, is_queue, capacity) in static_cols {
             if is_queue {
-                self.module.queue_vars.insert(name.clone());
+                class_metadata!(self.module.queue_vars, insert(name.clone()));
                 if let Some(capacity) = capacity {
-                    self.module.queue_max_sizes.insert(name.clone(), capacity);
+                    class_metadata!(self.module.queue_max_sizes, insert(name.clone(), capacity));
                 }
             }
             if is_assoc {
-                self.module.associative_arrays.entry(name.clone())
+                class_metadata!(self.module.associative_arrays, entry(name.clone()))
                     .or_insert(is_str);
             } else {
-                self.module.dynamic_arrays.insert(name.clone());
-                self.module.arrays.entry(name.clone()).or_insert((0, 63, width));
+                class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+                class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));
                 self.set_queue_size(&name, 0);
             }
         }
@@ -620,7 +620,7 @@ impl Simulator {
             // two-state elements (int/byte/bit...) start at zero. The
             // declared type is on the owning class's property table.
             let default = self.static_class_array_default(&cls, &name, width);
-            self.module.arrays.entry(key.clone()).or_insert((lo, hi, width));
+            class_metadata!(self.module.arrays, entry(key.clone())).or_insert((lo, hi, width));
             for i in lo..=hi {
                 let elem = format!("{}[{}]", key, i);
                 self.widths.insert(elem.clone(), width);
@@ -947,6 +947,7 @@ impl Simulator {
                 v
             };
             for key in cells {
+                self.sync_static_proxy_init(&key, &v);
                 self.class_statics.insert(key, v.clone());
             }
         }
@@ -1713,6 +1714,12 @@ impl Simulator {
                 self.dirty_packed_segs.push(seg);
             }
         }
+        for &(first_id, _, _) in &self.sig_range_deps {
+            if first_id < self.dirty_signals.len() && !self.dirty_signals[first_id] {
+                self.dirty_signals[first_id] = true;
+                self.dirty_list.push(first_id);
+            }
+        }
         self.dirty_any = !self.dirty_list.is_empty()
             || !self.dirty_packed_segs.is_empty()
             || !self.comb_time0_idx.is_empty();
@@ -1941,6 +1948,10 @@ impl Simulator {
         self.m_block_scope = saved_block_scope;
         self.m_block_scope_id = saved_block_scope_id;
         self.m_block_active = saved_block_active;
+        // §16.9.5 (#1717): standalone (not-by-an-assertion) sequence and
+        // property declarations are evaluated as clocked monitors so their
+        // names are real events (`@(seq)`, `seq.triggered`/`.ended`).
+        self.register_sequence_monitors();
         enum InitItem {
             Materialized(super::elaborate::InitialBlock),
             Lazy(super::elaborate::PendingInitial),
@@ -2241,7 +2252,7 @@ impl Simulator {
                 self.process_scope_hint.insert(tmp_pid, ib.scope);
             }
             self.exec_statement(&ib.stmt);
-            if !self.process_parents.values().any(|&p| p == tmp_pid) {
+            if !self.has_direct_children(tmp_pid) {
                 self.process_scope_hint.remove(&tmp_pid);
                 self.process_m_scope.remove(&tmp_pid);
                 self.process_m_label.remove(&tmp_pid);

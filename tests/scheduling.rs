@@ -673,3 +673,5 @@ mod sva_idle_guard_exactness;
 
 #[path = "scheduling/procedural_timing_controls_1717.rs"]
 mod procedural_timing_controls_1717;
+#[path = "scheduling/pending_intra_write_checkpoint.rs"]
+mod pending_intra_write_checkpoint;

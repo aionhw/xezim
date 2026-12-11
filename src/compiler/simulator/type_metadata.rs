@@ -69,7 +69,10 @@ impl Simulator {
                         .contains_key(cn.split('#').next().unwrap_or(cn)));
             if cn_is_class {
                 self.record_local_class_type(name, cn);
-                self.var_class_types.insert(name.to_string(), cn.to_string());
+                class_metadata!(
+                    self.var_class_types,
+                    insert(name.to_string(), cn.to_string())
+                );
                 // A typedef'd local (e.g. `table_q_t rq` where
                 // `table_q_t = shared#(Foo[$])`) resolves to
                 // `cn` but hides the type_args inside the
@@ -79,7 +82,7 @@ impl Simulator {
                 // (§8.25 — otherwise `T` stays unbound).
                 if let crate::ast::types::DataType::TypeReference { name: tref, .. } = data_type {
                     if let Some((_, Some(ta))) = self.resolve_typeref_class_with_type_args(tref) {
-                        self.var_type_args.insert(name.to_string(), ta);
+                        class_metadata!(self.var_type_args, insert(name.to_string(), ta));
                     }
                 }
             } else if self.resolve_type_param_binding(cn).is_some() {
@@ -101,7 +104,10 @@ impl Simulator {
                 // `new()` could not resolve CB, and the return
                 // value came back null to the caller.
                 self.record_local_class_type(name, cn);
-                self.var_class_types.insert(name.to_string(), cn.to_string());
+                class_metadata!(
+                    self.var_class_types,
+                    insert(name.to_string(), cn.to_string())
+                );
             }
         }
         // Record a parameterized local's declared `#(...)` type
@@ -120,17 +126,20 @@ impl Simulator {
                 None
             };
         if let Some(ta) = self.scoped_class_type_args(data_type) {
-            self.var_type_args.insert(name.to_string(), ta);
+            class_metadata!(self.var_type_args, insert(name.to_string(), ta));
         } else if let crate::ast::types::DataType::TypeReference { type_args, .. } = data_type {
             if !type_args.is_empty() {
-                self.var_type_args.insert(name.to_string(), type_args.clone());
+                class_metadata!(
+                    self.var_type_args,
+                    insert(name.to_string(), type_args.clone())
+                );
             } else if let Some(ta) = resolved_ta {
-                self.var_type_args.insert(name.to_string(), ta);
+                class_metadata!(self.var_type_args, insert(name.to_string(), ta));
             } else {
-                self.var_type_args.remove(name);
+                class_metadata!(self.var_type_args, remove(name));
             }
         } else {
-            self.var_type_args.remove(name);
+            class_metadata!(self.var_type_args, remove(name));
         }
         // §15.3/§15.4: record a mailbox/semaphore-typed local so
         // a later separate `name = new(bound)` allocates the right
@@ -139,10 +148,13 @@ impl Simulator {
         // var_class_types) when this decl isn't a container.
         match class_name.and_then(|t| self.builtin_container_kind(t)) {
             Some(k) => {
-                self.var_container_types.insert(name.to_string(), k.to_string());
+                class_metadata!(
+                    self.var_container_types,
+                    insert(name.to_string(), k.to_string())
+                );
             }
             None => {
-                self.var_container_types.remove(name);
+                class_metadata!(self.var_container_types, remove(name));
             }
         }
         // LRM §6.19.6: track typedef-typed locals so
@@ -178,7 +190,7 @@ impl Simulator {
                 || self.module.typedefs.contains_key(&tn)
                 || self.module.typedef_types.contains_key(&tn)
             {
-                self.var_typedef_types.insert(name.to_string(), tn.clone());
+                class_metadata!(self.var_typedef_types, insert(name.to_string(), tn.clone()));
                 // Record the frame-scoped typedef too so a
                 // method-local enum type is resolvable without
                 // the flat `var_class_types`/`var_typedef_types`
@@ -367,18 +379,18 @@ impl Simulator {
         macro_rules! restore {
             ($($field:ident).+, $value:expr) => {
                 if let Some(value) = $value {
-                    self.$($field).+.insert(name.to_owned(), value.clone());
+                    class_metadata!(self.$($field).+, insert(name.to_owned(), value.clone()));
                 } else {
-                    self.$($field).+.remove(name);
+                    class_metadata!(self.$($field).+, remove(name));
                 }
             };
         }
         macro_rules! flag {
             ($field:ident, $on:expr) => {
                 if $on {
-                    self.$field.insert(name.to_owned());
+                    class_metadata!(self.$field, insert(name.to_owned()));
                 } else {
-                    self.$field.remove(name);
+                    class_metadata!(self.$field, remove(name));
                 }
             };
         }
@@ -398,12 +410,12 @@ impl Simulator {
         // Clear the outgoing shape, then install the saved shape.
         macro_rules! replace_members {
             ($field:ident, $old:expr, $new:expr, $insert:ident) => {
-                self.module.$field.remove(name);
+                class_metadata!(self.module.$field, remove(name));
                 for (key, _) in $old {
-                    self.module.$field.remove(key.as_str());
+                    class_metadata!(self.module.$field, remove(key.as_str()));
                 }
                 for (key, value) in $new {
-                    self.module.$field.$insert(key.clone(), value.clone());
+                    class_metadata!(self.module.$field, $insert(key.clone(), value.clone()));
                 }
             };
         }
@@ -745,19 +757,19 @@ impl Simulator {
             }
         }
         if m.1 {
-            self.signed_signals.insert(name.to_string());
+            class_metadata!(self.signed_signals, insert(name.to_string()));
         } else {
-            self.signed_signals.remove(name);
+            class_metadata!(self.signed_signals, remove(name));
         }
         if m.2 {
-            self.real_signals.insert(name.to_string());
+            class_metadata!(self.real_signals, insert(name.to_string()));
         } else {
-            self.real_signals.remove(name);
+            class_metadata!(self.real_signals, remove(name));
         }
         if m.3 {
-            self.string_signals.insert(name.to_string());
+            class_metadata!(self.string_signals, insert(name.to_string()));
         } else {
-            self.string_signals.remove(name);
+            class_metadata!(self.string_signals, remove(name));
         }
     }
 
@@ -900,9 +912,9 @@ impl Simulator {
         let mut v = v.resize(w);
         v.is_signed = self.type_is_signed_concrete(data_type);
         if v.is_signed {
-            self.signed_signals.insert(name.to_string());
+            class_metadata!(self.signed_signals, insert(name.to_string()));
         } else {
-            self.signed_signals.remove(name);
+            class_metadata!(self.signed_signals, remove(name));
         }
         v
     }
@@ -917,6 +929,7 @@ impl Simulator {
     }
 
     pub(super) fn pop_loop_frame(&mut self) {
+        self.sync_parent_frames_to_fork_children();
         if let Some(g) = self.local_gen_stack.last() {
             // §9.3.2: a surviving fork child still owns its capture frame.
             // Keep that generation classified as a process frame after the
@@ -965,7 +978,7 @@ impl Simulator {
         if self.name_stats_on {
             self.name_stats[2].set(self.name_stats[2].get() + 1);
         }
-        self.local_stack.push(f);
+        self.local_stack.push(LocalFrame::from_map(f));
         let fgen = self.next_frame_gen();
         self.local_gen_stack.push(fgen);
         self.local_type_stack.push(types);
@@ -1031,10 +1044,11 @@ impl Simulator {
                 self.task_string_formals.pop();
             }
         }
-        if let Some(mut f) = self.local_stack.pop() {
+        if let Some(f) = self.local_stack.pop() {
             if self.frame_pool.len() < 64 {
-                f.clear();
-                self.frame_pool.push(f);
+                if let Some(m) = f.try_unwrap_or_clear() {
+                    self.frame_pool.push(m);
+                }
             }
         }
     }
@@ -1051,7 +1065,7 @@ impl Simulator {
                 self.task_string_formals.pop();
             }
         }
-        self.local_stack.pop()
+        self.local_stack.pop().map(LocalFrame::into_map)
     }
 
     /// Read a name from the innermost subroutine frame. Routing the frame

@@ -1417,8 +1417,8 @@ impl Simulator {
                         if matches!(mname, "push_back" | "push_front" | "insert")
                             && !self.is_declared_row(&cn)
                         {
-                            self.module.dynamic_arrays.insert(cn.clone());
-                            self.module.arrays.entry(cn.clone())
+                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
+                            class_metadata!(self.module.arrays, entry(cn.clone()))
                                 .or_insert((0, 63, 32));
                         }
                         if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1437,7 +1437,7 @@ impl Simulator {
                             && (self.has_dynamic_array(&cn)
                                 || self.sig_contains_key(&format!("{}.size", cn)))
                         {
-                            self.module.dynamic_arrays.insert(cn.clone());
+                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
                                 return res;
                             }
@@ -1598,10 +1598,7 @@ impl Simulator {
                     // the delivery the parked consumer never resumed and the
                     // schedule deadlocked.
                     if self.mailboxes.contains_key(&handle) {
-                        let waiter = self
-                            .mailbox_get_waiters
-                            .get_mut(&handle)
-                            .and_then(|q| q.pop_front());
+                        let waiter = self.mailbox_get_waiters.pop_front(handle);
                         if let Some(MailboxGetWaiter {
                             pid,
                             lvalue,

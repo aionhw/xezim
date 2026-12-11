@@ -4,6 +4,103 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// §9.4.2 / §6.8 (#1717): the initial value a synthetic computed-edge net
+/// (`__xz_edge_*`) holds at time 0. `posedge ~clk`, `posedge (a & 1'b1)`,
+/// `negedge (sig ? x : y)` etc. are rewritten onto a hidden 1-bit net driven by
+/// a continuous assign; if that net is seeded with `'x` (as `Value::new(1)`
+/// does), the first drive to its real value at t=0 looks like an edge and
+/// fires the always block spuriously. Instead seed it with the RHS evaluated
+/// against the module's declared initial signal values — the value the net
+/// has at time 0 before the constant assign settles. This mirrors how the
+/// packed-struct member aliases are seeded (`#1717`), and how the reference
+/// simulator drives such nets: `logic clk = 0; always @(posedge (~clk))`
+/// must NOT fire at t=0 because `~clk` is already 1 there.
+///
+/// Returns `None` when the expression is not a pure deterministic function of
+/// the module's initial signal values (a call, an index of a non-constant
+/// value, an x/seeded-unknown, a real, …) — the caller then keeps `'x` as the
+/// seed, which is the best it can do (the edge fires once at t=0 rather than
+/// never, and only for expressions the optimizer could not resolve).
+fn seed_computed_edge_value(rhs: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+    use crate::ast::expr::{BinaryOp, ExprKind, NumberLiteral, UnaryOp};
+    use super::value::LogicBit as LB;
+    // Read the declared initial value of a bare identifier.
+    fn signal_init(expr: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+        let ExprKind::Ident(hier) = &expr.kind else { return None; };
+        if hier.path.len() != 1 || !hier.path[0].selects.is_empty() {
+            return None;
+        }
+        let sig = module.signals.get(&hier.path[0].name.name)?;
+        if sig.is_real {
+            return None;
+        }
+        let v = sig.value.to_value();
+        Some(v)
+    }
+    fn ev(e: &Expression, module: &elaborate::ElaboratedModule) -> Option<Value> {
+        use crate::ast::expr::ExprKind::*;
+        match &e.kind {
+            Number(n) => {
+                // A deterministic constant literal; a real or time literal is
+                // not suitable for a 1-bit edge net.
+                let v = match n {
+                    NumberLiteral::Integer { size, base, value, .. } => {
+                        let radix = match base {
+                            crate::ast::expr::NumberBase::Binary => 2,
+                            crate::ast::expr::NumberBase::Octal => 8,
+                            crate::ast::expr::NumberBase::Hex => 16,
+                            crate::ast::expr::NumberBase::Decimal => 10,
+                        };
+                        let w = size.unwrap_or(32);
+                        Value::from_literal_text(value, radix, w)
+                    }
+                    NumberLiteral::UnbasedUnsized('1') => Value::ones(1),
+                    NumberLiteral::UnbasedUnsized('0') => Value::zero(1),
+                    NumberLiteral::UnbasedUnsized('x' | 'X' | 'z' | 'Z' | '?') => return None,
+                    _ => return None,
+                };
+                if v.has_xz() { None } else { Some(v) }
+            }
+            Paren(inner) => ev(inner, module),
+            Ident(_) => signal_init(e, module),
+            Unary { op, operand } => {
+                let v = ev(operand, module)?;
+                match op {
+                    UnaryOp::BitNot => Some(v.bitwise_not()),
+                    UnaryOp::Plus => Some(v),
+                    _ => None,
+                }
+            }
+            Binary { op, left, right } => {
+                let (a, b) = (ev(left, module)?, ev(right, module)?);
+                match op {
+                    BinaryOp::BitAnd => Some(a.bitwise_and(&b)),
+                    BinaryOp::BitOr => Some(a.bitwise_or(&b)),
+                    BinaryOp::BitXor => Some(a.bitwise_xor(&b)),
+                    BinaryOp::BitXnor => Some(a.bitwise_xnor(&b)),
+                    _ => None,
+                }
+            }
+            Conditional { condition, then_expr, else_expr } => {
+                let c = ev(condition, module)?;
+                if c.has_xz() { return None; }
+                let cb = c.to_u64().unwrap_or(0) != 0;
+                ev(if cb { then_expr } else { else_expr }, module)
+            }
+            _ => None,
+        }
+    }
+    // The synthetic net tracks the expression's LSB (§9.4.2: an edge on a
+    // multi-bit expression tracks its LSB). Truncate the seeded value to one
+    // deterministic bit.
+    let v = ev(rhs, module)?;
+    if v.is_real || v.has_xz() { return None; }
+    Some(Value::from_u64(
+        u64::from(v.get_bit(0) == LB::One),
+        1,
+    ))
+}
+
 fn trace_array_storage(name: &str, cells: usize, width: u32) -> xezim_core::oom_trace::Scope {
     let scope = xezim_core::oom_trace::scope("array storage", "", "", name);
     xezim_core::oom_trace::checkpoint(
@@ -2303,6 +2400,15 @@ impl Simulator {
         }
     }
 
+    /// Whether `tn` names the built-in §9.7 `process::state` / `std::process::state` enum.
+    pub(super) fn is_process_state_type_ref(tn: &crate::ast::types::TypeName) -> bool {
+        tn.name.name == "state"
+            && ((tn.scopes.len() == 1 && tn.scopes[0].name.name == "process")
+                || (tn.scopes.len() == 2
+                    && tn.scopes[0].name.name == "std"
+                    && tn.scopes[1].name.name == "process"))
+    }
+
     pub fn new(module: ElaboratedModule, max_time: u64) -> Self {
         Self::new_for_sdf(module, max_time, false)
     }
@@ -3121,6 +3227,8 @@ impl Simulator {
                 );
             }
             for (nm, rhs) in synth {
+                let seed = seed_computed_edge_value(&rhs, &module)
+                    .unwrap_or_else(|| Value::new(1));
                 module
                     .signals
                     .entry(nm.clone())
@@ -3131,7 +3239,7 @@ impl Simulator {
                         is_real: false,
                         is_const: false,
                         direction: None,
-                        value: Value::new(1).into(),
+                        value: seed.into(),
                         type_name: None,
                     });
                 module
@@ -3243,6 +3351,49 @@ impl Simulator {
         let materialize_ms = phase_materialize.elapsed().as_secs_f64() * 1000.0;
         crate::rss_trace("sim::new materialize");
 
+        // §16.9.5 (#1717): a standalone `sequence`/`property` declaration
+        // (one not referenced by an assertion) is still evaluated as a clocked
+        // monitor, and its name is usable as a named event: `@(seq)`, and the
+        // sequence-level `seq.triggered` / `seq.ended` (§16.9.5). Registered
+        // as an event here so `@(seq)` parks (instead of firing at t=0) and
+        // `seq.triggered` resolves to the event machinery; the match is fired
+        // by the SVA monitor (see `register_sequence_monitors`). Only
+        // non-parameterized, unscoped entries can be evaluated standalone.
+        if !module.property_decls.is_empty() {
+            let seq_decls: Vec<(String, bool)> = module
+                .property_decls
+                .keys()
+                .filter(|k| {
+                    !module.property_params.contains_key(k.as_str())
+                        && !k.contains("::")
+                        && !k.contains('.')
+                })
+                .map(|k| (k.clone(), module.parameters.contains_key(k.as_str())))
+                .collect();
+            for (k, is_param) in seq_decls {
+                module.events.insert(k.clone());
+                // A declared parameter of the same name owns that slot; a
+                // sequence can then only be reached unbacked (triggered still
+                // resolves through `event_triggered_time`).
+                if !is_param && !module.signals.contains_key(k.as_str()) {
+                    let ksn = xezim_core::shared_names::SharedName::from(k.as_str());
+                    module.signals.insert(
+                        ksn.clone(),
+                        super::elaborate::Signal {
+                            name: ksn,
+                            width: 1,
+                            is_signed: false,
+                            is_real: false,
+                            is_const: false,
+                            direction: None,
+                            value: Value::zero(1).into(),
+                            type_name: Some("event".into()),
+                        },
+                    );
+                }
+            }
+        }
+
         // Collect just *names* from the two source maps and sort them
         // for deterministic id assignment. We avoid an intermediate
         // `Vec<(name, Value, …)>` because cloning each Value into that
@@ -3337,6 +3488,26 @@ impl Simulator {
             }
         }
 
+        // §9.7: register built-in `process::state` / `std::process::state`
+        // enum members so enum reflection (`.name()`, `.num()`, `.first()`,
+        // `.last()`, `.next()`, `.prev()`), casts, and `%p` resolve natively.
+        {
+            let proc_state_members = vec![
+                ("FINISHED".to_string(), 0u64),
+                ("RUNNING".to_string(), 1u64),
+                ("WAITING".to_string(), 2u64),
+                ("SUSPENDED".to_string(), 3u64),
+                ("KILLED".to_string(), 4u64),
+            ];
+            for k in ["process::state", "std::process::state"] {
+                module
+                    .enum_members
+                    .entry(k.to_string())
+                    .or_insert_with(|| proc_state_members.clone());
+                module.typedefs.insert_if_absent(k.to_string(), 32);
+            }
+        }
+
         // §26.3: package enum members under their qualified spelling, for
         // the bytecode compiler (see `Simulator::pkg_enum_consts`).
         let pkg_enum_consts: HashMap<String, (u64, u32)> = module
@@ -3405,8 +3576,15 @@ impl Simulator {
             }
             id_to_name.push(arc_name);
             if let Some(sig) = sig {
+                let is_proc_state = matches!(
+                    module.var_decl_types.get(name),
+                    Some(DataType::TypeReference { name: tr, .. }) if Self::is_process_state_type_ref(tr)
+                );
                 let mut val = sig.value.to_value();
-                if sig.is_signed {
+                if is_proc_state && val.has_xz() {
+                    val = Value::zero(sig.width.max(32));
+                }
+                if sig.is_signed || is_proc_state {
                     val.is_signed = true;
                 }
                 if sig.is_real {
@@ -3445,10 +3623,19 @@ impl Simulator {
                 );
                 signal_table.push(val);
                 signal_widths_vec.push(sig.width);
-                signal_signed_vec.push(sig.is_signed);
+                signal_signed_vec.push(sig.is_signed || is_proc_state);
                 signal_real_vec.push(sig.is_real);
                 if let Some(ref tn) = sig.type_name {
-                    signal_type_names.insert(id, tn.to_string());
+                    signal_type_names.insert(
+                        id,
+                        if is_proc_state {
+                            "process::state".to_string()
+                        } else {
+                            tn.to_string()
+                        },
+                    );
+                } else if is_proc_state {
+                    signal_type_names.insert(id, "process::state".to_string());
                 }
             } else if let Some(val) = module.parameters.get(name) {
                 sim_dbg_eprintln!(
@@ -3509,6 +3696,44 @@ impl Simulator {
                 signal_widths_vec.push(width);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
+            }
+        }
+        // Register hidden proxy signals for non-parameterized class static
+        // properties so `always_comb` / `always @*` / continuous assignments
+        // reading them (directly or through a static function) re-fire on writes.
+        {
+            let mut class_keys: Vec<&String> = module.classes.keys().collect();
+            class_keys.sort();
+            for cn in class_keys {
+                let cd = &module.classes[cn];
+                if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                    continue;
+                }
+                let mut props: Vec<&String> = cd.static_properties.iter().collect();
+                props.sort();
+                for prop in props {
+                    if cd.static_collections.iter().any(|(n, ..)| n == prop)
+                        || cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
+                    {
+                        continue;
+                    }
+                    let proxy = format!("{}{}::{}", STATIC_PROXY_PREFIX, cn, prop);
+                    if signal_name_to_id.contains_key(proxy.as_str()) {
+                        continue;
+                    }
+                    let sig_meta = cd.properties.get(prop);
+                    let width = sig_meta.map(|s| s.width.max(1)).unwrap_or(32);
+                    let is_signed = sig_meta.is_some_and(|s| s.is_signed);
+                    let is_real = sig_meta.is_some_and(|s| s.is_real);
+                    let id = signal_table.len();
+                    let arc_name: Arc<str> = Arc::from(proxy.as_str());
+                    signal_name_to_id.insert(arc_name.clone(), id);
+                    id_to_name.push(arc_name);
+                    signal_table.push(Value::new(width));
+                    signal_widths_vec.push(width);
+                    signal_signed_vec.push(is_signed);
+                    signal_real_vec.push(is_real);
+                }
             }
         }
         // §10.11 alias unification: repoint each aliased name at the
@@ -5048,6 +5273,9 @@ impl Simulator {
             typedef_layouts_by_width: None,
             class_prop_dim_cache: std::cell::RefCell::new(HashMap::default()),
             sva_sites: Vec::new(),
+            seq_monitor_names: std::collections::HashMap::new(),
+            seq_monitor_fired: Vec::new(),
+            seq_monitor_wake: false,
             sva_lv: Vec::new(),
             sva_lv_types: Vec::new(),
             sva_proc_pending: Vec::new(),
@@ -5095,14 +5323,14 @@ impl Simulator {
             clocking_hist_slot: None,
             clocking_inouts: HashMap::default(),
             clocking_vis: HashMap::default(),
-            deferred_clocking_conts: Vec::new(),
-            deferred_clocking_guarded: Vec::new(),
+            deferred_clocking_conts: PidVec::default(),
+            deferred_clocking_guarded: PidIndexedVec::default(),
             pending_reactive: Vec::new(),
             program_pids: HashSet::default(),
             program_pid_scope: HashMap::default(),
             program_initial_pids: HashSet::default(),
             program_initials_live: HashMap::default(),
-            reactive_conts: Vec::new(),
+            reactive_conts: PidVec::default(),
             in_reactive_drain: false,
             class_assoc_defaults: HashMap::default(),
             mixed_packed_vars: HashSet::default(),
@@ -5164,6 +5392,7 @@ impl Simulator {
             packed_seg_deps: Vec::new(),
             packed_seg_dirty: Vec::new(),
             dirty_packed_segs: Vec::new(),
+            sig_range_deps: Vec::new(),
             udp_runtime: Vec::new(),
             has_udp: false,
             timing_checks: Vec::new(),
@@ -5202,8 +5431,8 @@ impl Simulator {
             class_gc_coll_elems: 0,
             class_gc_released: 0,
             class_gc_runs: 0,
+            class_metadata_keys: Default::default(),
             has_extra_class_colls: false,
-            has_extra_fixed_scalar: false,
             virtual_iface_bindings: Default::default(),
             static_vif_bindings: HashMap::default(),
             static_vif_names: HashSet::default(),
@@ -5356,8 +5585,9 @@ impl Simulator {
             class_has_method_memo: std::cell::RefCell::new(HashMap::default()),
             is_static_method_memo: std::cell::RefCell::new(HashMap::default()),
             cg_this: None,
-            join_waiters: Vec::new(),
+            join_waiters: PidIndexedVec::default(),
             process_parents: HashMap::default(),
+            parent_children: HashMap::default(),
             finished_process_children: HashMap::default(),
             adopted_pids: HashSet::default(),
             process_contexts: HashMap::default(),
@@ -5535,6 +5765,8 @@ impl Simulator {
             event_queue: TimingWheel::new(),
             next_pid: 0,
             current_pid: 0,
+            always_pid_bits: Vec::new(),
+            always_inactive_any: false,
             frame_gen: 0,
             dollar_bound: Vec::new(),
             break_flag: false,
@@ -5566,6 +5798,7 @@ impl Simulator {
             named_block_frames: HashMap::default(),
             fork_spawn_cont: HashMap::default(),
             fork_spawn_prune_at: 1024,
+            sync_named_block_children: Vec::new(),
             pending_block_disable: HashMap::default(),
             disable_labels: HashMap::default(),
             fork_block_children: HashMap::default(),
@@ -5587,14 +5820,17 @@ impl Simulator {
             slice_arg_seq: 0,
             t0_delay_deferred: HashSet::default(),
             suspended_loop_frames: HashMap::default(),
+            scope_hint_ids: HashMap::default(),
             process_loop_bytecode: HashMap::default(),
             process_cond_bytecode: HashMap::default(),
-            killed_pids: HashSet::default(),
+            killed_pids: PidBitSet::default(),
             growth_trace_next: 0,
-            finished_pids: HashSet::default(),
+            finished_pids: PidBitSet::default(),
             suspended_pids: HashSet::default(),
             suspended_proc_info: HashMap::default(),
-            await_waiters: Vec::new(),
+            in_function_depth: 0,
+            self_suspend_pending: false,
+            await_waiters: PidIndexedVec::default(),
             auto_loop_vars: Vec::new(),
             ref_binding_stack: Vec::new(),
             ref_alias_stack: Vec::new(),
@@ -5692,9 +5928,11 @@ impl Simulator {
             cond_waiter_reads: HashMap::default(),
             cond_waiter_conditions: HashMap::default(),
             cond_waiter_gate: HashMap::default(),
+            cond_waiter_sig_gate: HashMap::default(),
+            cond_dirty_scratch: Vec::new(),
             cond_repass_recheck: HashMap::default(),
             inactive_queue: PidVec::default(),
-            nba_region_waiters: Vec::new(),
+            nba_region_waiters: PidVec::default(),
             cond_progress: 0,
             cond_waiter_rechecks: 0,
             vm_direct_calls: 0,
@@ -5703,7 +5941,7 @@ impl Simulator {
             local_meta_reapplies: 0,
             local_meta_swaps: 0,
             local_meta_scans: 0,
-            mailbox_get_waiters: HashMap::default(),
+            mailbox_get_waiters: WaiterQueueMap::default(),
             fork_baselines: HashMap::default(),
             fork_collection_captures: HashMap::default(),
             fork_capture_refs: HashMap::default(),
@@ -5712,10 +5950,13 @@ impl Simulator {
             fork_local_scopes: HashMap::default(),
             deferred_collection_cleanup: HashSet::default(),
             fork_signal_captures: HashMap::default(),
-            semaphore_get_waiters: HashMap::default(),
+            fork_signal_capture_pids: HashMap::default(),
+            semaphore_get_waiters: WaiterQueueMap::default(),
             intra_saved: HashMap::default(),
             intra_saved_next: 0,
+            intra_cond_next: 0,
             vc_saved: HashMap::default(),
+            vc_saved_next: 0,
             event_triggered_time: EventStampStore::default(),
             event_waiters: Default::default(),
             // The index is told of a write where the dirty-driven edge scan
@@ -6071,6 +6312,7 @@ impl Simulator {
             share_task_frames,
             task_frame_eligibility: HashMap::default(),
             task_frame_cache: HashMap::default(),
+            flat_task_frame_cache: HashMap::default(),
             class_task_frame_cache: HashMap::default(),
             forever_sens_cache: HashMap::default(),
             exec_cache_pids: HashSet::default(),

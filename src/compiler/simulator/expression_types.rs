@@ -335,7 +335,7 @@ impl Simulator {
                 };
                 if matches!(
                     m.as_deref(),
-                    Some("next") | Some("prev") | Some("first") | Some("last")
+                    Some("next") | Some("prev") | Some("first") | Some("last") | Some("status")
                 ) {
                     let receiver: Option<Expression> = match &func.kind {
                         ExprKind::MemberAccess { expr: recv, .. } => Some((**recv).clone()),
@@ -346,6 +346,31 @@ impl Simulator {
                         _ => None,
                     };
                     if let Some(r) = receiver {
+                        if m.as_deref() == Some("status") {
+                            let is_proc = self
+                                .get_expr_type_name(&r)
+                                .is_some_and(|t| t == "process" || t == "std::process")
+                                || matches!(
+                                    &r.kind,
+                                    ExprKind::Call { func: rf, args: ra }
+                                        if ra.is_empty()
+                                            && matches!(
+                                                &rf.kind,
+                                                ExprKind::Ident(h)
+                                                    if (h.path.len() == 2
+                                                        && h.path[0].name.name == "process"
+                                                        && h.path[1].name.name == "self")
+                                                        || (h.path.len() == 3
+                                                            && h.path[0].name.name == "std"
+                                                            && h.path[1].name.name == "process"
+                                                            && h.path[2].name.name == "self")
+                                            )
+                                );
+                            if is_proc {
+                                return Some("process::state".to_string());
+                            }
+                            return None;
+                        }
                         return self.get_expr_type_name(&r);
                     }
                 }

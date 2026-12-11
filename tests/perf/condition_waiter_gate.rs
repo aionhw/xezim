@@ -353,3 +353,163 @@ fn virtual_interface_formals_do_not_recheck_waiters() {
     // waiter was re-checked twice per step (~10050).
     assert!(rechecks <= 1000, "condition_waiter_rechecks={rechecks}");
 }
+
+/// Fifty idle `wait(idle_sig == 1 && vif.idle_flag == 1)` waiters over 200
+/// clock cycles, alongside active waiters on RTL signals, virtual-interface
+/// signals, unpacked-array elements, and packed-struct fields. Output verified
+/// byte-for-byte against reference simulator.
+const SIGNAL_GATE_DESIGN: &str = r#"
+`timescale 1ns/1ns
+interface bus_if;
+  logic ready;
+  logic [7:0] data;
+  logic idle_flag;
+endinterface
+
+class driver;
+  virtual bus_if vif;
+  int woke_vif;
+  function new(virtual bus_if v);
+    this.vif = v;
+  endfunction
+  task automatic watch();
+    fork
+      begin
+        wait (vif.ready && vif.data == 8'hA5);
+        woke_vif = $time;
+      end
+    join_none
+  endtask
+  task automatic watch_idle();
+    fork
+      begin
+        wait (vif.idle_flag === 1'b1);
+        woke_vif = -1;
+      end
+    join_none
+  endtask
+endclass
+
+module top;
+  logic clk = 0;
+  logic rst_n = 0;
+  logic idle_sig = 0;
+  logic [7:0] cnt = 0;
+  logic [7:0] mem [0:3];
+  typedef struct packed { logic [3:0] a; logic [3:0] b; } pair_t;
+  pair_t s = 0;
+  bus_if bif();
+  driver d;
+  driver idle[$];
+  int woke_rst = 0, woke_cnt = 0, woke_mem = 0, woke_struct = 0;
+
+  always #5 clk = ~clk;
+  always @(posedge clk) begin
+    if (rst_n) cnt <= cnt + 1;
+  end
+
+  initial begin
+    bif.ready = 0;
+    bif.data = 0;
+    bif.idle_flag = 0;
+    mem[0] = 0;
+    mem[1] = 0;
+    d = new(bif);
+    for (int i = 0; i < 25; i++) begin
+      automatic driver x = new(bif);
+      idle.push_back(x);
+      x.watch_idle();
+      fork
+        begin wait (idle_sig === 1'b1 && mem[1] == 8'hFF); end
+      join_none
+    end
+    d.watch();
+    fork
+      begin wait (rst_n === 1'b1); woke_rst = $time; end
+      begin wait (cnt == 8'd5); woke_cnt = $time; end
+      begin wait (mem[0] == 8'h5A); woke_mem = $time; end
+      begin wait (s.b == 4'h7); woke_struct = $time; end
+    join_none
+
+    #20 rst_n = 1;
+    #0 $display("T|t=%0t rst=%0d", $time, woke_rst);
+    repeat (10) @(posedge clk);
+    $display("T|t=%0t cnt=%0d", $time, woke_cnt);
+    #3 mem[0] = 8'h5A;
+    #0 $display("T|t=%0t mem=%0d", $time, woke_mem);
+    #2 s.b = 4'h7;
+    #0 $display("T|t=%0t struct=%0d", $time, woke_struct);
+    #1 bif.data = 8'hA5;
+    #2 bif.ready = 1;
+    #0 $display("T|t=%0t vif=%0d", $time, d.woke_vif);
+    repeat (200) @(posedge clk);
+    $display("T|end cnt=%0d idle0=%0d", cnt, idle[0].woke_vif);
+    $finish;
+  end
+endmodule
+"#;
+
+const SIGNAL_GATE_EXPECTED: &str = "\
+T|t=20 rst=20
+T|t=115 cnt=65
+T|t=118 mem=118
+T|t=120 struct=120
+T|t=123 vif=123
+T|end cnt=209 idle0=0";
+
+#[test]
+fn signal_and_vif_waits_recheck_only_on_watched_signal_writes() {
+    let (lines, rechecks) = run(SIGNAL_GATE_DESIGN);
+    assert_eq!(lines, expected(SIGNAL_GATE_EXPECTED));
+    // Ungated, the 50 idle waiters re-checked on every clock edge (>20,000).
+    assert!(rechecks <= 1000, "condition_waiter_rechecks={rechecks}");
+}
+
+#[test]
+fn signal_gated_waiters_stay_gated_across_checkpoint_restore() {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "xezim_cond_sig_ckpt_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temporary directory");
+    let sv_path = dir.join("design.sv");
+    let ckpt_path = dir.join("state.ckpt");
+    std::fs::write(&sv_path, SIGNAL_GATE_DESIGN).expect("write design");
+    let save_arg = format!("50ns,{}", ckpt_path.display());
+
+    let run_with = |extra: &[&str]| -> (Vec<String>, u64) {
+        let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .args(["--simulate", "-s", "top", sv_path.to_str().unwrap(), "--no-cache"])
+            .args(extra)
+            .env("XEZIM_PROFILE_TIMING", "1")
+            .output()
+            .expect("run xezim");
+        let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "simulation failed:\n{text}");
+        let lines = text
+            .lines()
+            .filter(|l| l.starts_with("T|"))
+            .map(str::to_string)
+            .collect();
+        let rechecks = text
+            .lines()
+            .find_map(|l| l.strip_prefix("[PROF] condition_waiter_rechecks="))
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or_else(|| panic!("missing condition_waiter_rechecks:\n{text}"));
+        (lines, rechecks)
+    };
+
+    let (saved_lines, _) = run_with(&["--save-at", &save_arg]);
+    assert_eq!(saved_lines, expected(SIGNAL_GATE_EXPECTED));
+    let (restored_lines, restored_rechecks) = run_with(&["--restore", ckpt_path.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restored_lines, expected(SIGNAL_GATE_EXPECTED)[1..]);
+    assert!(
+        restored_rechecks <= 1000,
+        "restored condition_waiter_rechecks={restored_rechecks}"
+    );
+}

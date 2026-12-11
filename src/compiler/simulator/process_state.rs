@@ -133,6 +133,368 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PidVec<T> {
     }
 }
 
+/// Compact 1-bit-per-PID set replacing `HashSet<usize>` for `finished_pids`
+/// and `killed_pids` (~125 KB per 1M PIDs vs ~32 MB for a HashSet, while
+/// keeping exact permanent membership semantics for `status()`, `kill()`, and
+/// stall/lifetime queries).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PidBitSet {
+    pub(super) words: Vec<u64>,
+    len: usize,
+}
+
+impl PidBitSet {
+    #[inline]
+    pub(crate) fn contains(&self, pid: &usize) -> bool {
+        let p = *pid;
+        let word = p >> 6;
+        let mask = 1u64 << (p & 63);
+        self.words.get(word).is_some_and(|w| (*w & mask) != 0)
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, pid: usize) -> bool {
+        let word = pid >> 6;
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        let mask = 1u64 << (pid & 63);
+        let slot = &mut self.words[word];
+        if (*slot & mask) != 0 {
+            return false;
+        }
+        *slot |= mask;
+        self.len += 1;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn remove(&mut self, pid: &usize) -> bool {
+        let p = *pid;
+        let word = p >> 6;
+        let mask = 1u64 << (p & 63);
+        if let Some(slot) = self.words.get_mut(word) {
+            if (*slot & mask) != 0 {
+                *slot &= !mask;
+                self.len -= 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.words.iter().enumerate().flat_map(|(wi, &w)| {
+            PidBitWordIter {
+                base: wi << 6,
+                word: w,
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+struct PidBitWordIter {
+    base: usize,
+    word: u64,
+}
+
+#[cfg(test)]
+impl Iterator for PidBitWordIter {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        if self.word == 0 {
+            return None;
+        }
+        let tz = self.word.trailing_zeros() as usize;
+        self.word &= self.word - 1;
+        Some(self.base + tz)
+    }
+}
+
+/// Process id accessor for waiter records indexed by pid.
+pub(crate) trait WaiterPid {
+    fn waiter_pid(&self) -> usize;
+}
+
+impl WaiterPid for JoinWaiter {
+    #[inline]
+    fn waiter_pid(&self) -> usize {
+        self.parent_pid
+    }
+}
+
+impl WaiterPid for AwaitWaiter {
+    #[inline]
+    fn waiter_pid(&self) -> usize {
+        self.waiter_pid
+    }
+}
+
+impl WaiterPid for (EventWaiter, Rc<Expression>) {
+    #[inline]
+    fn waiter_pid(&self) -> usize {
+        self.0.pid
+    }
+}
+
+impl WaiterPid for MailboxGetWaiter {
+    #[inline]
+    fn waiter_pid(&self) -> usize {
+        self.pid
+    }
+}
+
+impl WaiterPid for SemGetWaiter {
+    #[inline]
+    fn waiter_pid(&self) -> usize {
+        self.pid
+    }
+}
+
+/// A list of `T: WaiterPid` entries maintaining an O(1) per-pid count index.
+#[derive(Debug)]
+pub(crate) struct PidIndexedVec<T> {
+    pub(super) items: Vec<T>,
+    counts: HashMap<usize, u32>,
+}
+
+impl<T> Default for PidIndexedVec<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            counts: HashMap::default(),
+        }
+    }
+}
+
+impl<T: WaiterPid> PidIndexedVec<T> {
+    pub(crate) fn push(&mut self, entry: T) {
+        *self.counts.entry(entry.waiter_pid()).or_insert(0) += 1;
+        self.items.push(entry);
+    }
+
+    #[inline]
+    pub(crate) fn contains_pid(&self, pid: usize) -> bool {
+        !self.items.is_empty() && self.counts.contains_key(&pid)
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) -> T {
+        let entry = self.items.remove(index);
+        PidVec::<()>::forget(&mut self.counts, entry.waiter_pid());
+        entry
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let counts = &mut self.counts;
+        self.items.retain(|entry| {
+            let k = keep(entry);
+            if !k {
+                PidVec::<()>::forget(counts, entry.waiter_pid());
+            }
+            k
+        });
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, T> {
+        self.items.iter()
+    }
+
+    /// Only fields other than `waiter_pid` may be modified through `iter_mut`.
+    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, T> {
+        self.items.iter_mut()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl<T> std::ops::Index<usize> for PidIndexedVec<T> {
+    type Output = T;
+    fn index(&self, index: usize) -> &T {
+        &self.items[index]
+    }
+}
+
+impl<T> IntoIterator for PidIndexedVec<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PidIndexedVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for PidIndexedVec<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.items.serialize(s)
+    }
+}
+
+impl<'de, T: WaiterPid + serde::Deserialize<'de>> serde::Deserialize<'de> for PidIndexedVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut v = Self::default();
+        for entry in Vec::<T>::deserialize(d)? {
+            v.push(entry);
+        }
+        Ok(v)
+    }
+}
+
+/// Keyed waiter queues (`handle -> VecDeque<W>`) maintaining an O(1) per-pid
+/// count index across all handles. Serializes transparently as the underlying
+/// map.
+#[derive(Debug)]
+pub(crate) struct WaiterQueueMap<W> {
+    queues: HashMap<usize, VecDeque<W>>,
+    counts: HashMap<usize, u32>,
+}
+
+impl<W> Default for WaiterQueueMap<W> {
+    fn default() -> Self {
+        Self {
+            queues: HashMap::default(),
+            counts: HashMap::default(),
+        }
+    }
+}
+
+impl<W: WaiterPid> WaiterQueueMap<W> {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn contains_pid(&self, pid: usize) -> bool {
+        !self.counts.is_empty() && self.counts.contains_key(&pid)
+    }
+
+    pub(crate) fn push_back(&mut self, handle: usize, w: W) {
+        *self.counts.entry(w.waiter_pid()).or_insert(0) += 1;
+        self.queues.entry(handle).or_default().push_back(w);
+    }
+
+    pub(crate) fn pop_front(&mut self, handle: usize) -> Option<W> {
+        let q = self.queues.get_mut(&handle)?;
+        let w = q.pop_front()?;
+        PidVec::<()>::forget(&mut self.counts, w.waiter_pid());
+        if q.is_empty() {
+            self.queues.remove(&handle);
+        }
+        Some(w)
+    }
+
+    pub(crate) fn front(&self, handle: usize) -> Option<&W> {
+        self.queues.get(&handle).and_then(|q| q.front())
+    }
+
+    pub(crate) fn remove(&mut self, handle: &usize) -> Option<VecDeque<W>> {
+        self.remove_handle(*handle)
+    }
+
+    pub(crate) fn remove_handle(&mut self, handle: usize) -> Option<VecDeque<W>> {
+        let removed = self.queues.remove(&handle)?;
+        for w in &removed {
+            PidVec::<()>::forget(&mut self.counts, w.waiter_pid());
+        }
+        Some(removed)
+    }
+
+    pub(crate) fn take_first_of_pid(&mut self, pid: usize) -> Option<W> {
+        if !self.contains_pid(pid) {
+            return None;
+        }
+        let mut empty_handle = None;
+        let mut taken = None;
+        for (&handle, q) in self.queues.iter_mut() {
+            if let Some(idx) = q.iter().position(|w| w.waiter_pid() == pid) {
+                if let Some(w) = q.remove(idx) {
+                    PidVec::<()>::forget(&mut self.counts, w.waiter_pid());
+                    taken = Some(w);
+                    if q.is_empty() {
+                        empty_handle = Some(handle);
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(h) = empty_handle {
+            self.queues.remove(&h);
+        }
+        taken
+    }
+
+    pub(crate) fn retain_all(&mut self, mut keep: impl FnMut(&W) -> bool) {
+        let counts = &mut self.counts;
+        self.queues.retain(|_, q| {
+            q.retain(|w| {
+                let k = keep(w);
+                if !k {
+                    PidVec::<()>::forget(counts, w.waiter_pid());
+                }
+                k
+            });
+            !q.is_empty()
+        });
+    }
+}
+
+impl<'a, W> IntoIterator for &'a WaiterQueueMap<W> {
+    type Item = (&'a usize, &'a VecDeque<W>);
+    type IntoIter = std::collections::hash_map::Iter<'a, usize, VecDeque<W>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.queues.iter()
+    }
+}
+
+impl<W: serde::Serialize> serde::Serialize for WaiterQueueMap<W> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.queues.serialize(s)
+    }
+}
+
+impl<'de, W: WaiterPid + serde::Deserialize<'de>> serde::Deserialize<'de> for WaiterQueueMap<W> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut map = Self::default();
+        let raw = HashMap::<usize, VecDeque<W>>::deserialize(d)?;
+        for (handle, q) in raw {
+            for w in q {
+                map.push_back(handle, w);
+            }
+        }
+        Ok(map)
+    }
+}
+
 /// A suspended process's remaining work: a shared statement list plus a cursor,
 /// chained to whatever runs after that list is exhausted.
 ///
@@ -158,6 +520,29 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for PidVec<T> {
 /// which spend ~98% of the loop on this path. It is a TRADE, not a free win —
 /// `Arc::from` per splice costs a tight `forever` re-splicing a large block
 /// (+9% on the `cont_post_100` synthetic).
+/// §9.4.5 RHS captured when an intra-assignment timing control executes.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum PendingIntraRhs {
+    Value(Value),
+    Expr {
+        expr: Expression,
+        release: Option<Statement>,
+    },
+}
+
+/// §9.4.5 deferred write carried directly by `ProcCont` instead of
+/// synthesizing `$__xz_intra_saved` AST nodes and cloned timing statements.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct PendingIntraWrite {
+    pub(super) target: Expression,
+    pub(super) rhs: PendingIntraRhs,
+    pub(super) is_nba: bool,
+    pub(super) rhs_is_string: bool,
+    pub(super) remaining_events: u64,
+    pub(super) rearm_event: Option<Box<crate::ast::stmt::EventControl>>,
+    pub(super) span: crate::ast::Span,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ProcCont {
     pub(super) stmts: Arc<[Statement]>,
@@ -184,6 +569,12 @@ pub(super) struct ProcCont {
     /// Remaining iterations of a suspended repeat at loop_tail_at. The body
     /// frame stays immutable and shared instead of being cloned per iteration.
     pub(super) repeat_remaining: Option<u64>,
+    /// Deferred intra-assignment write to perform when this continuation resumes.
+    pub(super) pending_intra: Option<Box<PendingIntraWrite>>,
+    /// Next iteration index of a suspended `ForeachTail` frame. Keeping the
+    /// cursor here avoids re-cloning `ForeachTailData` (its `keys: Vec<String>`
+    /// and tail `Arc<[Statement]>`) on every iteration (#1719).
+    pub(super) foreach_idx: Option<usize>,
 }
 
 /// Defense in depth for the chain length: the derived drop for a linked list
@@ -211,6 +602,8 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
+            foreach_idx: None,
         }
     }
 
@@ -222,6 +615,8 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
+            foreach_idx: None,
         }
     }
 
@@ -236,7 +631,31 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
+            foreach_idx: None,
         }
+    }
+
+    /// A standalone continuation carrying only a deferred intra-assignment
+    /// write (used for nonblocking intra-assignment event controls).
+    pub(super) fn from_pending_intra(intra: PendingIntraWrite) -> Self {
+        let mut cont = Self::empty();
+        cont.pending_intra = Some(Box::new(intra));
+        cont
+    }
+
+    /// Attach a deferred intra-assignment write ahead of resuming at
+    /// `resume_at` of this frame (or `next` when at the end of the frame).
+    pub(super) fn with_pending_intra(&self, resume_at: usize, intra: PendingIntraWrite) -> Self {
+        let mut base = if resume_at < self.stmts.len() {
+            self.resume_at(resume_at)
+        } else if let Some(next) = &self.next {
+            (**next).clone()
+        } else {
+            Self::empty()
+        };
+        base.pending_intra = Some(Box::new(intra));
+        base
     }
 
     /// Resume at `idx` of THIS frame, keeping the rest of the chain. This is the
@@ -250,6 +669,8 @@ impl ProcCont {
             next: self.next.clone(),
             loop_tail_at: self.loop_tail_at,
             repeat_remaining: self.repeat_remaining,
+            pending_intra: None,
+            foreach_idx: self.foreach_idx,
         }
     }
 
@@ -277,6 +698,8 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
+            foreach_idx: None,
         }
     }
 
@@ -304,6 +727,8 @@ impl ProcCont {
                 next: None,
                 loop_tail_at: None,
                 repeat_remaining: None,
+                pending_intra: None,
+                foreach_idx: None,
             };
         }
         self.pushed(vec![body.clone()], resume_at)
@@ -337,6 +762,8 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            pending_intra: None,
+            foreach_idx: None,
         }
     }
 
@@ -360,7 +787,7 @@ impl ProcCont {
 
     /// Nothing left here or behind.
     pub(super) fn is_exhausted(&self) -> bool {
-        self.start >= self.stmts.len() && self.next.is_none()
+        self.start >= self.stmts.len() && self.next.is_none() && self.pending_intra.is_none()
     }
 
     /// Statements still owed across the whole chain. Walks the chain — keep it
@@ -456,6 +883,25 @@ pub(super) struct PerTickAccum {
     pub(super) t_late: u64,
 }
 
+/// Per-pid location index in `TimingWheel` so `remove_pid` and
+/// `pending_stmts_for` inspect only the slot(s)/overflow timestamps where a pid
+/// actually lives rather than scanning all `WHEEL_SIZE` slots.
+#[derive(Clone, Debug)]
+enum PidSlotEntry {
+    OneWheel {
+        slot: u16,
+        count: u32,
+    },
+    OneOverflow {
+        time: u64,
+        count: u32,
+    },
+    Multi {
+        slots: Vec<(u16, u32)>,
+        overflow_times: Vec<(u64, u32)>,
+    },
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct TimingWheel {
     pub(super) wheel: Vec<EventList>, // circular array of WHEEL_SIZE slots
@@ -485,6 +931,11 @@ pub(super) struct TimingWheel {
     /// high-water pid and trades memory for nothing. Do not re-litigate without
     /// a benchmark that shows this map is hot.
     pid_counts: HashMap<usize, u32>,
+    /// Derived pid -> wheel-slot / overflow-timestamp index (rebuilt on
+    /// checkpoint restore via `rebuild_index`). Zero allocation in the
+    /// single-slot case.
+    #[serde(skip)]
+    pid_slots: HashMap<usize, PidSlotEntry>,
     /// Entries `schedule_front` put at the head of `front_time`'s slot and
     /// not yet popped; `last_pop_front` says whether the latest `pop_front`
     /// returned one. A clock generator's FIFO rank counts only the events
@@ -512,6 +963,7 @@ impl TimingWheel {
             next_cache: std::cell::Cell::new(None),
             current_time: 0,
             pid_counts: HashMap::default(),
+            pid_slots: HashMap::default(),
             front_time: 0,
             front_pending: 0,
             last_pop_front: false,
@@ -568,6 +1020,180 @@ impl TimingWheel {
         self.next_cache.set(None);
     }
 
+    #[inline]
+    fn record_wheel_slot(&mut self, pid: usize, slot: u16) {
+        Self::record_wheel_slot_in(&mut self.pid_slots, pid, slot);
+    }
+
+    #[inline]
+    fn record_overflow_time(&mut self, pid: usize, time: u64) {
+        Self::record_overflow_time_in(&mut self.pid_slots, pid, time);
+    }
+
+    #[cold]
+    fn promote_to_multi_wheel(entry: &mut PidSlotEntry, slot: u16) {
+        match entry {
+            PidSlotEntry::OneWheel { slot: s, count } => {
+                *entry = PidSlotEntry::Multi {
+                    slots: vec![(*s, *count), (slot, 1)],
+                    overflow_times: Vec::new(),
+                };
+            }
+            PidSlotEntry::OneOverflow { time, count } => {
+                *entry = PidSlotEntry::Multi {
+                    slots: vec![(slot, 1)],
+                    overflow_times: vec![(*time, *count)],
+                };
+            }
+            PidSlotEntry::Multi { slots, .. } => {
+                if let Some((_, c)) = slots.iter_mut().find(|(s, _)| *s == slot) {
+                    *c += 1;
+                } else {
+                    slots.push((slot, 1));
+                }
+            }
+        }
+    }
+
+    #[cold]
+    fn promote_to_multi_overflow(entry: &mut PidSlotEntry, time: u64) {
+        match entry {
+            PidSlotEntry::OneWheel { slot, count } => {
+                *entry = PidSlotEntry::Multi {
+                    slots: vec![(*slot, *count)],
+                    overflow_times: vec![(time, 1)],
+                };
+            }
+            PidSlotEntry::OneOverflow { time: t, count } => {
+                *entry = PidSlotEntry::Multi {
+                    slots: Vec::new(),
+                    overflow_times: vec![(*t, *count), (time, 1)],
+                };
+            }
+            PidSlotEntry::Multi { overflow_times, .. } => {
+                if let Some((_, c)) = overflow_times.iter_mut().find(|(t, _)| *t == time) {
+                    *c += 1;
+                } else {
+                    overflow_times.push((time, 1));
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn unrecord_wheel_slot(&mut self, pid: usize, slot: u16) {
+        let remove = match self.pid_slots.get_mut(&pid) {
+            None => false,
+            Some(PidSlotEntry::OneWheel { slot: s, count }) if *s == slot => {
+                *count = count.saturating_sub(1);
+                *count == 0
+            }
+            Some(PidSlotEntry::Multi {
+                slots,
+                overflow_times,
+            }) => {
+                if let Some(pos) = slots.iter().position(|(s, _)| *s == slot) {
+                    slots[pos].1 -= 1;
+                    if slots[pos].1 == 0 {
+                        slots.swap_remove(pos);
+                    }
+                }
+                slots.is_empty() && overflow_times.is_empty()
+            }
+            _ => false,
+        };
+        if remove {
+            self.pid_slots.remove(&pid);
+        }
+    }
+
+    fn migrate_overflow_to_wheel(&mut self, pid: usize, time: u64, slot: u16) {
+        match self.pid_slots.get_mut(&pid) {
+            Some(entry @ PidSlotEntry::OneOverflow { .. }) => {
+                let (t, count) = match *entry {
+                    PidSlotEntry::OneOverflow { time: ot, count } => (ot, count),
+                    _ => unreachable!(),
+                };
+                if t == time && count == 1 {
+                    *entry = PidSlotEntry::OneWheel { slot, count: 1 };
+                } else {
+                    Self::promote_to_multi_wheel(entry, slot);
+                    if let PidSlotEntry::Multi { overflow_times, .. } = entry {
+                        if let Some(pos) = overflow_times.iter().position(|(ot, _)| *ot == time) {
+                            overflow_times[pos].1 -= 1;
+                            if overflow_times[pos].1 == 0 {
+                                overflow_times.swap_remove(pos);
+                            }
+                        }
+                    }
+                }
+            }
+            Some(PidSlotEntry::Multi {
+                slots,
+                overflow_times,
+            }) => {
+                if let Some(pos) = overflow_times.iter().position(|(ot, _)| *ot == time) {
+                    overflow_times[pos].1 -= 1;
+                    if overflow_times[pos].1 == 0 {
+                        overflow_times.swap_remove(pos);
+                    }
+                }
+                if let Some((_, c)) = slots.iter_mut().find(|(s, _)| *s == slot) {
+                    *c += 1;
+                } else {
+                    slots.push((slot, 1));
+                }
+            }
+            _ => self.record_wheel_slot(pid, slot),
+        }
+    }
+
+    /// Rebuild `pid_slots` from `wheel` and `overflow` after checkpoint restore.
+    pub(super) fn rebuild_index(&mut self) {
+        self.pid_slots.clear();
+        let pid_slots = &mut self.pid_slots;
+        for (slot, events) in self.wheel.iter().enumerate() {
+            for &(pid, _) in events {
+                Self::record_wheel_slot_in(pid_slots, pid, slot as u16);
+            }
+        }
+        for (&t, list) in &self.overflow {
+            for &(pid, _) in list {
+                Self::record_overflow_time_in(pid_slots, pid, t);
+            }
+        }
+    }
+
+    #[inline]
+    fn record_wheel_slot_in(pid_slots: &mut HashMap<usize, PidSlotEntry>, pid: usize, slot: u16) {
+        match pid_slots.get_mut(&pid) {
+            None => {
+                pid_slots.insert(pid, PidSlotEntry::OneWheel { slot, count: 1 });
+            }
+            Some(PidSlotEntry::OneWheel { slot: s, count }) if *s == slot => {
+                *count += 1;
+            }
+            Some(entry) => {
+                Self::promote_to_multi_wheel(entry, slot);
+            }
+        }
+    }
+
+    #[inline]
+    fn record_overflow_time_in(pid_slots: &mut HashMap<usize, PidSlotEntry>, pid: usize, time: u64) {
+        match pid_slots.get_mut(&pid) {
+            None => {
+                pid_slots.insert(pid, PidSlotEntry::OneOverflow { time, count: 1 });
+            }
+            Some(PidSlotEntry::OneOverflow { time: t, count }) if *t == time => {
+                *count += 1;
+            }
+            Some(entry) => {
+                Self::promote_to_multi_overflow(entry, time);
+            }
+        }
+    }
+
     /// Schedule an event at the given time.
     pub(super) fn schedule(&mut self, time: u64, pid: usize, stmts: ProcCont) {
         sim_dbg_eprintln!("[DEBUG] scheduling process {} at time {}", pid, time);
@@ -577,11 +1203,13 @@ impl TimingWheel {
             let s = Self::slot(time);
             self.wheel[s].push_back((pid, stmts));
             self.bitmap_set(s);
+            self.record_wheel_slot(pid, s as u16);
         } else {
             self.overflow
                 .entry(time)
                 .or_default()
                 .push_back((pid, stmts));
+            self.record_overflow_time(pid, time);
         }
     }
 
@@ -605,11 +1233,13 @@ impl TimingWheel {
             let s = Self::slot(time);
             self.wheel[s].push_front((pid, stmts));
             self.bitmap_set(s);
+            self.record_wheel_slot(pid, s as u16);
         } else {
             self.overflow
                 .entry(time)
                 .or_default()
                 .push_front((pid, stmts));
+            self.record_overflow_time(pid, time);
         }
     }
 
@@ -623,11 +1253,13 @@ impl TimingWheel {
                 let s = Self::slot(time);
                 self.wheel[s].push_front((pid, stmts));
                 self.bitmap_set(s);
+                self.record_wheel_slot(pid, s as u16);
             } else {
                 self.overflow
                     .entry(time)
                     .or_default()
                     .push_front((pid, stmts));
+                self.record_overflow_time(pid, time);
             }
         }
     }
@@ -755,6 +1387,9 @@ impl TimingWheel {
             for t in to_move {
                 if let Some(events) = self.overflow.remove(&t) {
                     let s = Self::slot(t);
+                    for &(pid, _) in &events {
+                        self.migrate_overflow_to_wheel(pid, t, s as u16);
+                    }
                     self.wheel[s].extend(events);
                     self.bitmap_set(s);
                 }
@@ -792,6 +1427,7 @@ impl TimingWheel {
         self.last_pop_front = false;
         if let Some((pid, _)) = event.as_ref() {
             self.decrement_pid_count(*pid);
+            self.unrecord_wheel_slot(*pid, s as u16);
             if self.front_pending > 0 && self.front_time == time {
                 self.front_pending -= 1;
                 self.last_pop_front = true;
@@ -819,9 +1455,10 @@ impl TimingWheel {
         if !events.is_empty() {
             // Only clear bitmap if slot is truly empty
             self.bitmap_clear(s);
-            // Decrement pid_counts for each removed event.
+            // Decrement pid_counts and pid_slots for each removed event.
             for (p, _) in &events {
                 self.decrement_pid_count(*p);
+                self.unrecord_wheel_slot(*p, s as u16);
             }
         }
         events
@@ -861,87 +1498,144 @@ impl TimingWheel {
     }
 
     pub(super) fn pending_stmts_for(&self, pid: usize) -> Option<&ProcCont> {
-        if !self.has_pid(pid) {
-            return None;
-        }
-        for slot in &self.wheel {
-            for (p, s) in slot {
-                if *p == pid {
-                    return Some(s);
+        let entry = self.pid_slots.get(&pid)?;
+        match entry {
+            PidSlotEntry::OneWheel { slot, .. } => {
+                for (p, s) in &self.wheel[*slot as usize] {
+                    if *p == pid {
+                        return Some(s);
+                    }
                 }
             }
-        }
-        for list in self.overflow.values() {
-            for (p, s) in list {
-                if *p == pid {
-                    return Some(s);
+            PidSlotEntry::OneOverflow { time, .. } => {
+                if let Some(list) = self.overflow.get(time) {
+                    for (p, s) in list {
+                        if *p == pid {
+                            return Some(s);
+                        }
+                    }
+                }
+            }
+            PidSlotEntry::Multi {
+                slots,
+                overflow_times,
+            } => {
+                for &(slot, _) in slots {
+                    for (p, s) in &self.wheel[slot as usize] {
+                        if *p == pid {
+                            return Some(s);
+                        }
+                    }
+                }
+                for &(time, _) in overflow_times {
+                    if let Some(list) = self.overflow.get(&time) {
+                        for (p, s) in list {
+                            if *p == pid {
+                                return Some(s);
+                            }
+                        }
+                    }
                 }
             }
         }
         None
     }
 
+    fn strip_pid_from_deque(
+        dq: &mut EventList,
+        pid: usize,
+        abs_time: u64,
+        found: &mut Option<(u64, ProcCont)>,
+    ) {
+        let orig_len = dq.len();
+        for _ in 0..orig_len {
+            let (p, stmts) = dq.pop_front().unwrap();
+            if p == pid {
+                if found.as_ref().is_none_or(|(t, _)| abs_time < *t) {
+                    *found = Some((abs_time, stmts));
+                }
+            } else {
+                dq.push_back((p, stmts));
+            }
+        }
+    }
+
+    fn remove_pid_in_wheel_slot(
+        &mut self,
+        slot: usize,
+        pid: usize,
+        cur_slot: usize,
+        found: &mut Option<(u64, ProcCont)>,
+    ) {
+        let emptied = {
+            let dq = &mut self.wheel[slot];
+            if dq.is_empty() {
+                return;
+            }
+            let delta = ((slot + WHEEL_SIZE - cur_slot) % WHEEL_SIZE) as u64;
+            let abs_time = self.current_time + delta;
+            Self::strip_pid_from_deque(dq, pid, abs_time, found);
+            if dq.is_empty() {
+                if dq.capacity() > SLOT_KEEP_CAPACITY {
+                    *dq = EventList::new();
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if emptied {
+            self.bitmap_clear(slot);
+        }
+    }
+
+    fn remove_pid_in_overflow_time(
+        &mut self,
+        t: u64,
+        pid: usize,
+        found: &mut Option<(u64, ProcCont)>,
+    ) {
+        if let Some(dq) = self.overflow.get_mut(&t) {
+            Self::strip_pid_from_deque(dq, pid, t, found);
+            if dq.is_empty() {
+                self.overflow.remove(&t);
+            }
+        }
+    }
+
     /// §9.7: remove ALL events for `pid` from both the wheel and overflow.
     /// Returns the earliest (scheduled_time, continuation) if found.
     /// Used by `process::suspend()` and `process::kill()` to desensitize a
     /// process from its delay.
+    ///
+    /// Uses `pid_slots` to visit only the occupied wheel slot(s) and overflow
+    /// timestamp(s) instead of scanning all `WHEEL_SIZE` (4,096) slots.
     pub(super) fn remove_pid(&mut self, pid: usize) -> Option<(u64, ProcCont)> {
-        if !self.pid_counts.contains_key(&pid) {
-            return None;
-        }
+        let entry = self.pid_slots.remove(&pid)?;
+        self.pid_counts.remove(&pid);
         self.next_cache.set(None);
         let mut found: Option<(u64, ProcCont)> = None;
         let cur_slot = Self::slot(self.current_time);
 
-        // 1) Scan the timing wheel: extract matching entries, keep the rest.
-        for s in 0..WHEEL_SIZE {
-            let v = std::mem::take(&mut self.wheel[s]);
-            if v.is_empty() {
-                continue;
+        match entry {
+            PidSlotEntry::OneWheel { slot, .. } => {
+                self.remove_pid_in_wheel_slot(slot as usize, pid, cur_slot, &mut found);
             }
-            let delta = ((s + WHEEL_SIZE - cur_slot) % WHEEL_SIZE) as u64;
-            let abs_time = self.current_time + delta;
-            let mut kept = VecDeque::new();
-            for (p, stmts) in v {
-                if p == pid {
-                    // Capture the earliest match.
-                    if found.is_none() || abs_time < found.as_ref().unwrap().0 {
-                        found = Some((abs_time, stmts));
-                    }
-                } else {
-                    kept.push_back((p, stmts));
+            PidSlotEntry::OneOverflow { time, .. } => {
+                self.remove_pid_in_overflow_time(time, pid, &mut found);
+            }
+            PidSlotEntry::Multi {
+                slots,
+                overflow_times,
+            } => {
+                for (slot, _) in slots {
+                    self.remove_pid_in_wheel_slot(slot as usize, pid, cur_slot, &mut found);
+                }
+                for (t, _) in overflow_times {
+                    self.remove_pid_in_overflow_time(t, pid, &mut found);
                 }
             }
-            if kept.is_empty() {
-                self.bitmap_clear(s);
-            } else {
-                self.wheel[s] = kept;
-            }
         }
-
-        // 2) Scan overflow (BTreeMap is time-sorted, so first match is earliest).
-        if found.is_none() {
-            let times: Vec<u64> = self.overflow.keys().copied().collect();
-            for t in times {
-                if let Some(v) = self.overflow.get_mut(&t) {
-                    if let Some(idx) = v.iter().position(|(p, _)| *p == pid) {
-                        let stmts = v.remove(idx).expect("matching event disappeared").1;
-                        found = Some((t, stmts));
-                        if v.is_empty() {
-                            self.overflow.remove(&t);
-                        }
-                        break;
-                    }
-                }
-            }
-        } else {
-            // Also clean overflow of any remaining entries for this pid.
-            for (_, v) in self.overflow.iter_mut() {
-                v.retain(|(p, _)| *p != pid);
-            }
-            self.overflow.retain(|_, v| !v.is_empty());
-        }
-        self.pid_counts.remove(&pid);
         found
     }
 }
@@ -1044,10 +1738,68 @@ pub(super) struct ClockingTick {
 /// (`begin_formal_dyn` / `commit_formal_dyn`).
 pub(super) type FormalDynSetup = (usize, Vec<(String, String)>, Vec<(String, String)>);
 
+/// Copy-on-write local variable frame (`Arc<HashMap<String, Value>>`).
+/// Sharing frames across `fork` children and their `fork_baselines` avoids
+/// double deep-cloning every enclosing call frame at fork creation and lets
+/// `diff_fork_writes` / `merge_fork_writes` skip unmodified frames in O(1) via
+/// `LocalFrame::ptr_eq`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(in crate::compiler::simulator) struct LocalFrame(pub(super) Arc<HashMap<String, Value>>);
+
+impl LocalFrame {
+    #[inline]
+    pub(in crate::compiler::simulator) fn from_map(map: HashMap<String, Value>) -> Self {
+        Self(Arc::new(map))
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn make_mut(&mut self) -> &mut HashMap<String, Value> {
+        Arc::make_mut(&mut self.0)
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn ptr_eq(a: &Self, b: &Self) -> bool {
+        Arc::ptr_eq(&a.0, &b.0)
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn into_map(self) -> HashMap<String, Value> {
+        Arc::try_unwrap(self.0).unwrap_or_else(|arc| (*arc).clone())
+    }
+
+    #[inline]
+    pub(in crate::compiler::simulator) fn try_unwrap_or_clear(
+        self,
+    ) -> Option<HashMap<String, Value>> {
+        Arc::try_unwrap(self.0).ok().map(|mut m| {
+            m.clear();
+            m
+        })
+    }
+}
+
+impl std::ops::Deref for LocalFrame {
+    type Target = HashMap<String, Value>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a LocalFrame {
+    type Item = (&'a String, &'a Value);
+    type IntoIter = std::collections::hash_map::Iter<'a, String, Value>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct ProcessContext {
     pub(super) this_stack: Vec<Option<usize>>,
-    pub(super) local_stack: Vec<HashMap<String, Value>>,
+    pub(super) local_stack: Vec<LocalFrame>,
     /// Open block scopes of blocking `begin…end` blocks that declare
     /// variables (§6.21), innermost last; see `BlockScopeSave`. Rides process
     /// suspension like `local_stack`, since the block ends after a resume.

@@ -146,8 +146,70 @@ impl Simulator {
     /// event control (the pre-parse markers), so executing it suspends.
     pub(in crate::compiler::simulator) fn intra_timing_suspends(rvalue: &Expression) -> bool {
         Self::intra_delay_marker(rvalue).is_some()
+            || Self::intra_event_list_marker(rvalue)
             || matches!(&rvalue.kind, ExprKind::SystemCall { name, args }
                 if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4)
+    }
+
+    /// True when `rvalue` is the multi-term / `iff` intra-assignment event
+    /// marker (`$__xz_intra_evl`).
+    pub(in crate::compiler::simulator) fn intra_event_list_marker(rvalue: &Expression) -> bool {
+        matches!(&rvalue.kind, ExprKind::SystemCall { name, .. }
+            if name == crate::intra_delay::INTRA_EVENT_LIST_MARKER)
+    }
+
+    /// §9.4.5 (#1717): decode a multi-term / `iff` intra-assignment event
+    /// control — `$__xz_intra_evl(count, n_terms, iff_flag, edge1, sig1, ...,
+    /// [iff], rhs)`, the list-marker form the pre-pass emits for
+    /// `lhs = @(posedge a or negedge b) rhs` and `lhs = @(posedge clk iff en)
+    /// rhs` — into the repeat count, the ordered event terms (each with the
+    /// shared `iff`), and the RHS. The caller builds `repeat`-count chained
+    /// waits from the terms exactly as it does for the single-term marker.
+    pub(in crate::compiler::simulator) fn intra_event_list<'a>(
+        &mut self,
+        rvalue: &'a Expression,
+    ) -> Option<(u64, Vec<EventExpr>, &'a Expression)> {
+        let ExprKind::SystemCall { name, args } = &rvalue.kind else {
+            return None;
+        };
+        if name != crate::intra_delay::INTRA_EVENT_LIST_MARKER || args.len() < 4 {
+            return None;
+        }
+        let n_terms = self.eval_expr(&args[1]).to_u64().unwrap_or(0) as usize;
+        let iff_flag = self.eval_expr(&args[2]).to_u64().unwrap_or(0) != 0;
+        let base = 3usize;
+        if args.len() < base + n_terms * 2 + usize::from(iff_flag) + 1 {
+            return None;
+        }
+        let mut terms = Vec::with_capacity(n_terms);
+        for t in 0..n_terms {
+            let edge_code = self.eval_expr(&args[base + t * 2]).to_u64().unwrap_or(0);
+            let edge = match edge_code {
+                1 => Some(Edge::Posedge),
+                2 => Some(Edge::Negedge),
+                _ => None,
+            };
+            terms.push(EventExpr {
+                edge,
+                expr: args[base + t * 2 + 1].clone(),
+                iff: None,
+                span: args[base + t * 2 + 1].span,
+            });
+        }
+        let mut iff = base + n_terms * 2;
+        if iff_flag {
+            for t in terms.iter_mut() {
+                t.iff = Some(args[iff].clone());
+            }
+            iff += 1;
+        }
+        let nv = self.eval_expr(&args[0]);
+        let n = if nv.has_xz() {
+            0
+        } else {
+            nv.to_i64().unwrap_or(0).max(0) as u64
+        };
+        Some((n, terms, &args[iff]))
     }
 
     pub(in crate::compiler::simulator) fn intra_delay_marker(
@@ -304,6 +366,24 @@ impl Simulator {
         rhs: &Expression,
         span: crate::ast::Span,
     ) -> (Expression, Option<Statement>) {
+        match self.capture_pending_intra_rhs(lvalue, rhs, span) {
+            PendingIntraRhs::Value(val) => (self.make_intra_saved_expr(val, span), None),
+            PendingIntraRhs::Expr { expr, release } => (expr, release),
+        }
+    }
+
+    /// §9.4.5: capture the right-hand side of an intra-assignment timing
+    /// control when the statement runs, returning a `PendingIntraRhs::Value`
+    /// for all scalar/packed/handle/real/string targets (zero `intra_saved`
+    /// map insertion, zero `idx.to_string()`, zero `$__xz_intra_saved` AST
+    /// synthesis) or `PendingIntraRhs::Expr` for unpacked aggregate patterns
+    /// and collection snapshots.
+    pub(in crate::compiler::simulator) fn capture_pending_intra_rhs(
+        &mut self,
+        lvalue: &Expression,
+        rhs: &Expression,
+        span: crate::ast::Span,
+    ) -> PendingIntraRhs {
         // §9.4.5: capture a computed receiver once before the array
         // probes. Leaf lookup can then use the held handle after the call.
         let rhs = Self::unparen(rhs);
@@ -327,39 +407,264 @@ impl Simulator {
             if matches!(&selected.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].name.name.starts_with("__xz_cond_aggregate_"))
             {
-                return (selected, None);
+                return PendingIntraRhs::Expr {
+                    expr: selected,
+                    release: None,
+                };
             }
-            return self.capture_intra_rhs(lvalue, &selected, span);
+            return self.capture_pending_intra_rhs(lvalue, &selected, span);
         }
-        if let Some(snapshot) = self.delayed_struct_collections_snapshot(inner, span) {
-            return snapshot;
+        if let Some((expr, release)) = self.delayed_struct_collections_snapshot(inner, span) {
+            return PendingIntraRhs::Expr { expr, release };
         }
         if let Some(values) = self.capture_array_rhs(lvalue, inner) {
-            return (self.saved_array_pattern(values, span), None);
+            return PendingIntraRhs::Expr {
+                expr: self.saved_array_pattern(values, span),
+                release: None,
+            };
         }
         // §9.4.5, §7.6: any other unpacked array (a whole multidimensional
         // array, a subarray or slice of one, an array of unpacked structs, a
         // class property's row) is read element by element now. It was
         // captured as one scalar, so the delayed store wrote zeros.
-        if let Some(snapshot) = self.delayed_struct_queue_snapshot(inner, span) {
-            return snapshot;
+        if let Some((expr, release)) = self.delayed_struct_queue_snapshot(inner, span) {
+            return PendingIntraRhs::Expr { expr, release };
         }
-        if let Some(snapshot) = self.unpacked_array_snapshot(inner, span) {
-            return snapshot;
+        if let Some((expr, release)) = self.unpacked_array_snapshot(inner, span) {
+            return PendingIntraRhs::Expr { expr, release };
         }
         if matches!(inner.kind, ExprKind::AssignmentPattern(_)) {
             // A packed target shapes the pattern now; its value is the one
             // evaluation of the items (a second would repeat their calls).
             if let Some(v) = self.eval_pattern_for_lvalue(lvalue, inner) {
-                return (self.make_intra_saved_expr(v, span), None);
+                return PendingIntraRhs::Value(v);
             }
             let mut slots = Vec::new();
             let shape = self.intra_target_shape(lvalue);
             let captured = self.capture_intra_pattern(inner, &mut slots, shape.as_ref());
-            return (captured, Some(Self::intra_release_stmt(&slots, span)));
+            return PendingIntraRhs::Expr {
+                expr: captured,
+                release: Some(Self::intra_release_stmt(&slots, span)),
+            };
         }
-        let val = self.eval_target_rhs(lvalue, rhs);
-        (self.make_intra_saved_expr(val, span), None)
+        PendingIntraRhs::Value(self.eval_target_rhs(lvalue, rhs))
+    }
+
+    pub(in crate::compiler::simulator) fn alloc_intra_cond_pid(&mut self) -> usize {
+        let off = self.intra_cond_next;
+        self.intra_cond_next = self.intra_cond_next.wrapping_add(1);
+        INTRA_NBA_PID - 1 - (off as usize & 0x3FFF_FFFF)
+    }
+
+    /// Execute a deferred §9.4.5 intra-assignment write stored in a `ProcCont`.
+    pub(in crate::compiler::simulator) fn exec_pending_intra_write(
+        &mut self,
+        intra: &PendingIntraWrite,
+    ) {
+        if intra.is_nba {
+            match &intra.rhs {
+                PendingIntraRhs::Value(val) => {
+                    let val = self.fill_into_real_target(&intra.target, val.clone());
+                    self.exec_nba_value_assign(
+                        &intra.target,
+                        &intra.target,
+                        val,
+                        Some(0),
+                        None,
+                        intra.rhs_is_string,
+                    );
+                }
+                PendingIntraRhs::Expr { expr, release } => {
+                    let dummy = Statement::new(
+                        StatementKind::NonblockingAssign {
+                            lvalue: intra.target.clone(),
+                            delay: None,
+                            rvalue: expr.clone(),
+                        },
+                        intra.span,
+                    );
+                    self.exec_nonblocking_assign_parts(
+                        &dummy,
+                        &intra.target,
+                        None,
+                        expr,
+                        Some(0),
+                    );
+                    if let Some(release) = release
+                        && let StatementKind::Expr(e) = &release.kind
+                        && let ExprKind::SystemCall { name, args } = &e.kind
+                    {
+                        self.exec_system_task(name, args);
+                    }
+                }
+            }
+            return;
+        }
+        match &intra.rhs {
+            PendingIntraRhs::Value(val) => {
+                self.exec_pending_intra_blocking_value(
+                    &intra.target,
+                    val.clone(),
+                    intra.rhs_is_string,
+                );
+            }
+            PendingIntraRhs::Expr { expr, release } => {
+                let dummy = Statement::new(
+                    StatementKind::BlockingAssign {
+                        lvalue: intra.target.clone(),
+                        rvalue: expr.clone(),
+                    },
+                    intra.span,
+                );
+                self.exec_stmt_blocking_assign_body(&dummy, &intra.target, expr);
+                if let Some(release) = release
+                    && let StatementKind::Expr(e) = &release.kind
+                    && let ExprKind::SystemCall { name, args } = &e.kind
+                {
+                    self.exec_system_task(name, args);
+                }
+            }
+        }
+    }
+
+    pub(in crate::compiler::simulator) fn exec_pending_intra_blocking_value(
+        &mut self,
+        lvalue: &Expression,
+        val: Value,
+        rhs_is_string: bool,
+    ) {
+        if Self::lvalue_has_incdec_index(lvalue)
+            && let Some(new_lhs) = self.rewrite_lvalue_index_side_effects(lvalue)
+        {
+            self.exec_pending_intra_blocking_value(&new_lhs, val, rhs_is_string);
+            return;
+        }
+        let whole = matches!(lvalue.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_));
+        if self.has_indexed_scopes()
+            && whole
+            && let Some(l) = self.inst_array_member_canon(lvalue)
+        {
+            self.exec_pending_intra_blocking_value(&l, val, rhs_is_string);
+            return;
+        }
+        if whole && let Some(l) = self.vif_aggregate_canon(lvalue) {
+            self.exec_pending_intra_blocking_value(&l, val, rhs_is_string);
+            return;
+        }
+        if !self.active_union_tag.is_empty() || !self.tagged_union_strings.is_empty() {
+            if let Some((Some(lname), _, _)) = self.tagged_union_dt_of_expr(lvalue) {
+                class_metadata!(self.active_union_tag, remove(&lname));
+                class_metadata!(self.tagged_union_strings, remove(&lname));
+            } else if let ExprKind::Ident(lh) = &lvalue.kind
+                && lh.path.len() == 1
+                && lh.path[0].selects.is_empty()
+            {
+                let lname = self.resolve_hier_name(lh);
+                class_metadata!(self.active_union_tag, remove(&*lname));
+            }
+        }
+        let val = self.fill_into_real_target(lvalue, val);
+        let val = if !val.is_real && !rhs_is_string && self.lvalue_is_string_target(lvalue) {
+            val.sv_string_strip_nul()
+        } else {
+            val
+        };
+        self.assign_value(lvalue, &val);
+        self.settle_after_proc_write();
+    }
+
+    /// Decode either intra-assignment event marker (`INTRA_EVENT_LIST_MARKER` or
+    /// `INTRA_EVENT_MARKER`) into `(repeat_count, event_control, rhs_expr)`.
+    pub(in crate::compiler::simulator) fn intra_event_parts<'e>(
+        &mut self,
+        rvalue: &'e Expression,
+        span: crate::ast::Span,
+    ) -> Option<(u64, crate::ast::stmt::EventControl, &'e Expression)> {
+        if let Some((n, terms, rhs)) = self.intra_event_list(rvalue) {
+            return Some((
+                n as u64,
+                crate::ast::stmt::EventControl::EventExpr(terms),
+                rhs,
+            ));
+        }
+        if let ExprKind::SystemCall { name, args } = &rvalue.kind
+            && name == crate::intra_delay::INTRA_EVENT_MARKER
+            && args.len() == 4
+        {
+            // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as if there is
+            // no repeat construct (signed i64, never zero-extending negative
+            // 32-bit values to ~4.29B).
+            let nv = self.eval_expr(&args[0]);
+            let n_val = if nv.has_xz() {
+                0
+            } else {
+                nv.to_i64().unwrap_or(0)
+            };
+            let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
+            let edge = match edge_code {
+                1 => Some(Edge::Posedge),
+                2 => Some(Edge::Negedge),
+                _ => None,
+            };
+            let event = crate::ast::stmt::EventControl::EventExpr(vec![
+                crate::ast::stmt::EventExpr {
+                    edge,
+                    expr: args[2].clone(),
+                    iff: None,
+                    span,
+                },
+            ]);
+            return Some((n_val.max(0) as u64, event, &args[3]));
+        }
+        None
+    }
+
+    /// Re-park a `ProcCont` carrying a multi-event `PendingIntraWrite` that
+    /// woke on a single-shot waiter (instance event, condition waiter, NBA
+    /// region waiter, or due-now clocking event) with `remaining_events > 1`.
+    pub(in crate::compiler::simulator) fn rearm_pending_intra_waiter(
+        &mut self,
+        pid: usize,
+        pc: &ProcCont,
+    ) {
+        let mut next_pc = pc.clone();
+        let Some(intra) = next_pc.pending_intra.as_deref_mut() else {
+            return;
+        };
+        let Some(event) = intra.rearm_event.take() else {
+            self.exec_pending_intra_write(intra);
+            return;
+        };
+        let next_count = intra.remaining_events.saturating_sub(1);
+        intra.remaining_events = next_count;
+        let span = intra.span;
+        let park_pid = if is_intra_nba_pid(pid) {
+            INTRA_NBA_PID
+        } else {
+            pid
+        };
+        if next_count == 0 {
+            let done = next_pc.pending_intra.take();
+            if let Some(done) = done {
+                self.exec_pending_intra_write(&done);
+            }
+            if !is_intra_nba_pid(pid) {
+                self.run_process_stmts(pid, &next_pc);
+            }
+            return;
+        }
+        let null_body = Statement::new(StatementKind::Null, span);
+        if let Err(unparked) =
+            self.park_event_control_cont(park_pid, &event, next_count, &null_body, span, next_pc)
+            && let Some(done) = unparked.pending_intra.as_deref()
+        {
+            self.exec_pending_intra_write(done);
+            if !is_intra_nba_pid(pid) {
+                let mut rest = unparked;
+                rest.pending_intra = None;
+                self.run_process_stmts(pid, &rest);
+            }
+        }
     }
 
     /// §7.2.1 and §9.4.5: a struct is sampled with its collection
@@ -851,8 +1156,8 @@ impl Simulator {
                 size: None,
                 signed: false,
                 base: NumberBase::Decimal,
-                value: idx.to_string(),
-                cached_val: crate::ast::cache::LiteralCache::new(None),
+                value: String::new(),
+                cached_val: crate::ast::cache::LiteralCache::new(Some((idx, 0u64, 64u32))),
             }),
             span,
         )
@@ -873,16 +1178,7 @@ impl Simulator {
         Expression::new(
             ExprKind::SystemCall {
                 name: INTRA_SAVED_MARKER.to_string(),
-                args: vec![Expression::new(
-                    ExprKind::Number(NumberLiteral::Integer {
-                        size: None,
-                        signed: false,
-                        base: NumberBase::Decimal,
-                        value: idx.to_string(),
-                        cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }),
-                    span,
-                )],
+                args: vec![Self::intra_slot_literal(idx, span)],
             },
             span,
         )

@@ -4117,7 +4117,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -4174,7 +4174,7 @@ impl Simulator {
             if self.module.classes.contains_key(&cn) {
                 let rn = pre.fn_ret_name.clone();
                 self.record_local_class_type(&rn, &cn);
-                self.var_class_types.insert(rn, cn);
+                class_metadata!(self.var_class_types, insert(rn, cn));
             }
         }
         let _prev_comp = if SAMPLER_READY.load(Ordering::Relaxed) {
@@ -4243,6 +4243,7 @@ impl Simulator {
             if !outs.is_empty()
                 && let Some(fr) = self.local_stack.last_mut()
             {
+                let fr = fr.make_mut();
                 for (n, v) in outs {
                     fr.insert(n, v);
                 }
@@ -4281,7 +4282,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -4932,7 +4933,9 @@ impl Simulator {
         {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5193,7 +5196,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -5204,7 +5207,9 @@ impl Simulator {
         };
         let saved_return = self.return_flag;
         self.return_flag = false;
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5241,7 +5246,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -5267,31 +5272,6 @@ impl Simulator {
             result.is_signed = entry.result_signed;
         }
         Some(result)
-    }
-
-    /// class-perf P3: direct VM->VM dispatch for `CallMethod` — run a
-    /// compiled callee's block in place, seeding its registers from the
-    /// CALLER's argument registers instead of materializing sized-hex
-    /// constant Expressions and re-entering the interpreter's binding
-    /// loop. `None` = not eligible (guards below); the caller then runs
-    /// the historic interpreter path, byte-identical.
-    ///
-    /// Guards, each mirroring an `exec_method_call` behavior the fast path
-    /// cannot reproduce: constructor-time binding (ctor stack), process /
-    /// mailbox / semaphore / randomize built-in interception, static
-    /// methods (exec_static_method dispatch), parameterized defining
-    /// classes (spec-static seeding), arity mismatch (default-formal
-    /// binding via normalize_call_args), real actuals (real->int
-    /// coercion in the binding loop), and the tier threshold (the same
-    /// counter `try_run_compiled_method` bumps).
-    pub(super) fn vm_try_direct_call(
-        &mut self,
-        handle: usize,
-        method: &str,
-        arg_base: usize,
-        n: usize,
-    ) -> Option<Value> {
-        self.vm_try_direct_call_from(handle, None, method, None, arg_base, n)
     }
 
     fn is_pure_literal_default_expr(e: &Expression) -> bool {
@@ -5784,7 +5764,9 @@ impl Simulator {
         if (entry.is_void_result || entry.is_class_result) && (entry.result_reg as usize) < num_regs {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -6147,7 +6129,7 @@ impl Simulator {
                     span,
                 );
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(name, v);
+                    fr.make_mut().insert(name, v);
                     if i < 64 {
                         temps.temps |= 1 << i;
                         temps.strings |= u64::from(is_string) << i;
@@ -6187,6 +6169,7 @@ impl Simulator {
                 format!("\u{0}vmarg{i}")
             };
             let picked = self.local_stack.last_mut().and_then(|fr| {
+                let fr = fr.make_mut();
                 fr.remove(&name)
                     .or_else(|| (i >= 64).then(|| fr.remove(&format!("\u{0}vmstr{i}")))?)
             });
@@ -6633,6 +6616,11 @@ impl Simulator {
         let owners = self.prop_owners(class_name);
         {
             if let Some((_, cd)) = owners.get(prop) {
+                if let Some(DataType::TypeReference { name, .. }) = cd.property_types.get(prop)
+                    && Self::is_process_state_type_ref(name)
+                {
+                    return Some("process::state".to_string());
+                }
                 if let Some(sig) = cd.properties.get(prop) {
                     if let Some(t) = &sig.type_name {
                         if self.module.classes.contains_key(t.as_str())
@@ -6740,7 +6728,10 @@ impl Simulator {
             }
         }
         let mut best: Option<(usize, String)> = None;
-        for members in self.module.enum_members.values() {
+        for (k, members) in &self.module.enum_members {
+            if k == "process::state" || k == "std::process::state" {
+                continue;
+            }
             for (n, v) in members {
                 if *v == value {
                     let sz = members.len();

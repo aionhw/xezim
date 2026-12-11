@@ -54,6 +54,29 @@ impl Simulator {
                     NumberBase::Decimal => 10,
                 };
                 let mut v = Value::from_literal_text(value, r, w);
+                // §5.7.1/§27.4: a NEGATIVE literal whose TEXT carries the minus
+                // sign (spelled `-2`, as `genvar_const_expr` substitutes a
+                // negative genvar into a generate body) carries a sign `..1`
+                // MSB. Mirror the cached fast-path's inline-storage
+                // convention — width-`w` signed bits held sign-extended in the
+                // 64-bit inline word (`genvar_const_expr` caches `(value as
+                // u64, 0, 32)` = the 64-bit two's-complement already) — so a
+                // widen in an unsigned expression context (a delay's 64-bit
+                // tick arithmetic) keeps the sign instead of zero-extending
+                // `-2` to 4294967294 (`-2 + 5` must be 3, not 4294967299).
+                if *signed
+                    && value.starts_with('-')
+                    && w > 0
+                    && w <= 64
+                {
+                    if let Some((vb, xz)) = v.inline_bits()
+                        && (vb >> (w - 1)) & 1 == 1
+                        && (xz >> (w - 1)) & 1 == 0
+                        && w < 64
+                    {
+                        v = Value::from_inline(vb | (u64::MAX << w as u32), xz, w);
+                    }
+                }
                 // Cache inline values (width <= 64)
                 if w <= 64 {
                     if let Some((vb, xz)) = v.inline_bits() {
@@ -288,6 +311,7 @@ impl Simulator {
         };
         let mut saved = Vec::with_capacity(binds.len());
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, v) in binds {
                 saved.push((n.clone(), f.insert(n.clone(), v.clone())));
             }
@@ -298,6 +322,7 @@ impl Simulator {
     pub(super) fn pop_pattern_bindings(&mut self, st: (bool, Vec<(String, Option<Value>)>)) {
         let (pushed, saved) = st;
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, prev) in saved {
                 match prev {
                     Some(v) => {
@@ -373,22 +398,47 @@ impl Simulator {
     pub(super) fn exec_fork_block_decls<'a>(
         &mut self,
         stmts: &'a [Statement],
-    ) -> (Vec<&'a Statement>, usize) {
+    ) -> (Vec<&'a Statement>, usize, bool) {
         let saved_auto_len = self.auto_loop_vars.len();
+        let fork_has_scope = if !self.local_stack.is_empty() && Self::stmts_declare_vars(stmts) {
+            if let Some(sv) = self.block_scope_enter(stmts) {
+                self.block_scope_saves.push(sv);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let mut processes = Vec::with_capacity(stmts.len());
         for s in stmts {
-            if let StatementKind::VarDecl { declarators, .. }
-            | StatementKind::ParamDecl { declarators, .. } = &s.kind
-            {
-                self.exec_statement(s);
-                for d in declarators {
-                    self.auto_loop_vars.push(d.name.name.clone());
+            match &s.kind {
+                StatementKind::VarDecl {
+                    lifetime,
+                    declarators,
+                    ..
+                } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty()
+                        && !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
                 }
-            } else {
-                processes.push(s);
+                StatementKind::ParamDecl { declarators, .. } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty() {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
+                }
+                _ => processes.push(s),
             }
         }
-        (processes, saved_auto_len)
+        (processes, saved_auto_len, fork_has_scope)
     }
 
     /// Collapse a canonical full-dimension packed fill into one write.
@@ -672,9 +722,12 @@ impl Simulator {
         let snap = Self::RET_STRUCT_SNAP;
         if name != snap {
             let w = self.array_bounds_opt(name).map_or(32, |t| t.2);
-            self.module.arrays.insert(snap.to_string(), (0, -1, w));
-            self.module.dynamic_arrays.insert(snap.to_string());
-            self.module.var_decl_types.insert(snap.to_string(), DataType::Struct(su.clone()));
+            class_metadata!(self.module.arrays, insert(snap.to_string(), (0, -1, w)));
+            class_metadata!(self.module.dynamic_arrays, insert(snap.to_string()));
+            class_metadata!(
+                self.module.var_decl_types,
+                insert(snap.to_string(), DataType::Struct(su.clone()))
+            );
             for (pos, i) in idx.iter().enumerate() {
                 self.copy_unpacked_struct(&format!("{snap}[{pos}]"), &format!("{name}[{i}]"), su);
             }
@@ -904,13 +957,13 @@ impl Simulator {
             // source was a fixed array with another declared range (§7.6).
             // The return side channel supplies size and leaves; collection
             // consumers also need its type and storage classification.
-            self.module.arrays.insert(name.clone(), (0, -1, width));
-            self.module.dynamic_arrays.insert(name.clone());
-            self.module.var_decl_types.insert(name.clone(), data_type);
+            class_metadata!(self.module.arrays, insert(name.clone(), (0, -1, width)));
+            class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
+            class_metadata!(self.module.var_decl_types, insert(name.clone(), data_type));
         } else if name == Self::RET_ASSOC_SNAP {
             // §21.2.1.7: the element type of a returned associative array
             // (an enum prints its labels, a string is quoted).
-            self.module.var_decl_types.insert(name.clone(), data_type);
+            class_metadata!(self.module.var_decl_types, insert(name.clone(), data_type));
         }
         Some(name)
     }
@@ -2139,10 +2192,10 @@ impl Simulator {
                     .and_then(|rn| self.active_union_tag.get(rn).cloned());
                 match src_tag {
                     Some(tag) => {
-                        self.active_union_tag.insert(lname.clone(), tag);
+                        class_metadata!(self.active_union_tag, insert(lname.clone(), tag));
                     }
                     None => {
-                        self.active_union_tag.remove(&lname);
+                        class_metadata!(self.active_union_tag, remove(&lname));
                     }
                 }
                 let src_str = rname
@@ -2150,10 +2203,10 @@ impl Simulator {
                     .and_then(|rn| self.tagged_union_strings.get(rn).cloned());
                 match src_str {
                     Some(s) => {
-                        self.tagged_union_strings.insert(lname, s);
+                        class_metadata!(self.tagged_union_strings, insert(lname, s));
                     }
                     None => {
-                        self.tagged_union_strings.remove(&lname);
+                        class_metadata!(self.tagged_union_strings, remove(&lname));
                     }
                 }
             } else if let ExprKind::Ident(lh) = &lvalue.kind {
@@ -2170,10 +2223,10 @@ impl Simulator {
                     };
                     match src_tag {
                         Some(tag) => {
-                            self.active_union_tag.insert(lname.to_string(), tag);
+                            class_metadata!(self.active_union_tag, insert(lname.to_string(), tag));
                         }
                         None => {
-                            self.active_union_tag.remove(&*lname);
+                            class_metadata!(self.active_union_tag, remove(&*lname));
                         }
                     }
                 }
@@ -2478,7 +2531,7 @@ impl Simulator {
                     return;
                 }
                 if !self.has_dynamic_array(&row) {
-                    self.module.dynamic_arrays.insert(row.clone());
+                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
                 }
                 self.fill_sized_new(&row, n_expr, src_expr);
                 self.settle_after_proc_write();
@@ -3518,10 +3571,13 @@ impl Simulator {
                         // via `array_bounds_opt`; don't re-insert its owned
                         // name into the global tables.
                         if !self.has_dynamic_array(&*lname) {
-                            self.module.dynamic_arrays.insert(lname.to_string());
+                            class_metadata!(
+                                self.module.dynamic_arrays,
+                                insert(lname.to_string())
+                            );
                         }
                         if !self.has_array_entry(&*lname) {
-                            self.module.arrays.entry(lname.to_string())
+                            class_metadata!(self.module.arrays, entry(lname.to_string()))
                                 .or_insert((0, 63, w));
                         }
                         // A STRUCT-element array keeps each member in its
@@ -3563,13 +3619,13 @@ impl Simulator {
             && let Some((tag_name, v, str_payload)) = self.eval_tagged_rhs(&su, rvalue)
         {
             if let Some(lname) = lname_opt {
-                self.active_union_tag.insert(lname.clone(), tag_name);
+                class_metadata!(self.active_union_tag, insert(lname.clone(), tag_name));
                 match str_payload {
                     Some(s) => {
-                        self.tagged_union_strings.insert(lname, s);
+                        class_metadata!(self.tagged_union_strings, insert(lname, s));
                     }
                     None => {
-                        self.tagged_union_strings.remove(&lname);
+                        class_metadata!(self.tagged_union_strings, remove(&lname));
                     }
                 }
             }
@@ -3581,7 +3637,7 @@ impl Simulator {
             if let ExprKind::Ident(lh) = &lvalue.kind {
                 let lname = self.resolve_hier_name(lh);
                 let (tag_name, inner_expr) = Self::extract_tag_and_inner(tag, inner);
-                self.active_union_tag.insert(lname.to_string(), tag_name);
+                class_metadata!(self.active_union_tag, insert(lname.to_string(), tag_name));
                 if let Some(inner_expr) = inner_expr {
                     let v = self.eval_expr(inner_expr);
                     self.set_local_or_signal(&lname, v);
@@ -3650,10 +3706,14 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(lh.path[0].name.name.as_str()));
                 if !is_ref_aliased
+                    && self
+                        .local_stack
+                        .last()
+                        .is_some_and(|f| f.contains_key(&*lname))
                     && let Some(slot) = self
                         .local_stack
                         .last_mut()
-                        .and_then(|f| f.get_mut(&*lname))
+                        .and_then(|f| f.make_mut().get_mut(&*lname))
                 {
                     *slot = sval;
                     // §13.4.2: this direct frame write still updates the
@@ -4534,6 +4594,7 @@ impl Simulator {
                                     self.local_stack
                                         .last_mut()
                                         .unwrap()
+                                        .make_mut()
                                         .insert(lhs_name.to_string(), cur);
                                 } else {
                                     self.set_signal_value_by_name(&lhs_name, cur);

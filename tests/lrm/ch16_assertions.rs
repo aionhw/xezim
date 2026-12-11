@@ -997,3 +997,78 @@ fn c16_assertions_more() {
         ],
     );
 }
+
+// §16.9.5 (#1717): standalone sequence declarations are evaluated as clocked
+// monitors; their names behave like named events (`@(seq)`, `seq.triggered`).
+#[test]
+fn c16_9_5_standalone_sequence_events() {
+    check(
+        "16.9.5_standalone_sequence_events",
+        include_str!("sv/c16seq.sv"),
+        "c16seq",
+        Order::Exact,
+        &[
+            "T|s_a|fire t=9",
+            "T|s_a|fire t=15",
+            "T|s_a|fire t=21",
+            "T|s_ab|wait t=27",
+            "T|done",
+        ],
+        &["T|never|fire"],
+    );
+}
+
+// §16.5.1 (#1717): a standalone sequence sample is taken in the Preponed
+// region, so a body signal driven in the Active region of the same slot as
+// the clock edge is ignored (`@(sa)` matches on the preponed high sample at
+// t=10 even though the live value is already low).
+#[test]
+fn c16_5_1_sequence_preponed_sample() {
+    check(
+        "16.5.1_sequence_preponed_sample",
+        include_str!("sv/c16seq_preponed.sv"),
+        "c16sp",
+        Order::Exact,
+        &[
+            "T|prep|sa t=6 clk=1 a=1",
+            "T|prep|sa t=10 clk=1 a=0",
+            "T|prep|sa t=14 clk=1 a=1",
+            "T|done",
+        ],
+        &[],
+    );
+}
+
+// §16.5 (#1717): an assertion whose body is a *referenced* sequence/property
+// carries that declaration's clock inside the body (`sa` is `@(posedge clk) a`),
+// which the parser cannot peel. The clock must be recovered so the assertion
+// routes to a clocked site. Exercised in the bare sequence-as-body form and in
+// a declared property that wraps the sequence (the latter was previously
+// silently dropped). Each fires a pass on a true preponed sample and a fail on
+// a false one. Byte-for-byte identical to Questa.
+#[test]
+fn c16_5_6_referenced_property_clock_recovery() {
+    check(
+        "16.5.6_referenced_property_clock_recovery",
+        include_str!("sv/c16spr.sv"),
+        "c16spr",
+        Order::Exact,
+        &[
+            "T|A|P t=5",
+            "T|C|P t=5",
+            "T|A|F t=15",
+            "T|C|F t=15",
+            "T|A|P t=25",
+            "T|C|P t=25",
+            "T|A|F t=35",
+            "T|C|F t=35",
+            "T|A|F t=45",
+            "T|C|F t=45",
+            "T|A|F t=55",
+            "T|C|F t=55",
+            "T|done",
+        ],
+        &[],
+    );
+}
+

@@ -738,6 +738,9 @@ impl Serialize for super::ProcCont {
         let mut frame = Some(self);
         while let Some(cont) = frame {
             seq.serialize_element(&cont.stmts)?;
+            if let Some(intra) = &cont.pending_intra {
+                seq.serialize_element(intra)?;
+            }
             frame = cont.next.as_deref();
         }
         seq.end()

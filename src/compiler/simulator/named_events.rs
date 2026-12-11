@@ -137,7 +137,9 @@ impl Simulator {
         if Self::decode_event_handle_value(v).is_none() {
             return false;
         }
-        self.local_stack[idx].insert(name.to_string(), Self::encode_event_handle_value(canon));
+        self.local_stack[idx]
+            .make_mut()
+            .insert(name.to_string(), Self::encode_event_handle_value(canon));
         true
     }
 
@@ -1458,8 +1460,8 @@ impl Simulator {
         iff: Option<Expression>,
     ) -> Expression {
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         let num = |v: u64| {
@@ -1499,8 +1501,8 @@ impl Simulator {
             expr
         };
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         Expression::new(
