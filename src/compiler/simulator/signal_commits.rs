@@ -120,10 +120,15 @@ impl Simulator {
     ) -> bool {
         let id = signal_id as usize;
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
+            // §28.16 inertial delay, as for a delayed continuous assignment.
             if self.signal_table[id].get_bit_code(0) != new_bit {
                 let mut value = self.signal_table[id].clone();
                 value.set_scalar_code(new_bit);
-                self.schedule_delayed(id, value);
+                if !self.delayed_update_pending_is(id, &value) {
+                    self.schedule_delayed(id, value);
+                }
+            } else {
+                self.cancel_delayed(id);
             }
             return false;
         }
@@ -211,18 +216,16 @@ impl Simulator {
 
     pub(super) fn fused_bit_commit(&mut self, dst: BitRef, new_bit: u8, sdf_any: bool) -> bool {
         let id = dst.sig_id as usize;
-        // Late (runtime $sdf_annotate) SDF delay on a fused destination:
-        // route the whole-signal updated value through schedule_delayed
-        // instead of writing the bit immediately. Build-time (CLI --sdf)
-        // annotation never fuses a delayed destination, so on that path
-        // sdf_delays is either empty (no SDF at all — the hoisted bool) or
-        // zero for every fused dst (one Vec index).
+        // Late (runtime $sdf_annotate or vpi_put_delays) delay on a fused
+        // destination: the bit joins the net's pending update instead of
+        // being written now. Build-time (CLI --sdf) annotation never fuses a
+        // delayed destination, so on that path sdf_delays is either empty
+        // (no SDF at all — the hoisted bool) or zero for every fused dst (one
+        // Vec index).
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
-            if self.signal_table[id].get_bit_code(dst.bit as usize) != new_bit {
-                let mut v = self.signal_table[id].clone();
-                v.set_bit_code(dst.bit as usize, new_bit);
-                self.schedule_delayed(id, v);
-            }
+            let mut bit = Value::new(1);
+            bit.set_bit_code(0, new_bit);
+            self.schedule_delayed_slice(id, dst.bit, 1, &bit, self.sdf_delays[id]);
             return false;
         }
         if self.signal_table[id].set_bit_code(dst.bit as usize, new_bit) {

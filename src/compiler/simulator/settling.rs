@@ -2984,19 +2984,24 @@ impl Simulator {
                                 // §10.7 fit to the destination net type (2-state X/Z
                                 // drop, real<->int, sign/X-extend, net signedness).
                                 let resized = self.fit_value_to_signal(*dst_id, &src_val);
-                                if self.signal_table[*dst_id] != resized {
-                                    let delay = self.sdf_delays.get(*dst_id).copied().unwrap_or(0);
-                                    if delay > 0 && self.time > 0 {
+                                let delay = self.sdf_delays.get(*dst_id).copied().unwrap_or(0);
+                                if delay > 0 && self.time > 0 {
+                                    // §28.16 inertial delay: a value back at the net's
+                                    // own cancels the pending update; one already
+                                    // pending keeps its time.
+                                    if self.signal_table[*dst_id] == resized {
+                                        self.cancel_delayed(*dst_id);
+                                    } else if !self.delayed_update_pending_is(*dst_id, &resized) {
                                         self.schedule_delayed(*dst_id, resized);
-                                    } else {
-                                        write_sig!(self, *dst_id, resized);
-                                        self.table_modified = true;
-                                        if capture_churn {
-                                            churn.push((*dst_id, eidx));
-                                        }
-                                        note_toggle!(*dst_id);
-                                        trigger_deps!(*dst_id, eidx, u64::MAX);
                                     }
+                                } else if self.signal_table[*dst_id] != resized {
+                                    write_sig!(self, *dst_id, resized);
+                                    self.table_modified = true;
+                                    if capture_churn {
+                                        churn.push((*dst_id, eidx));
+                                    }
+                                    note_toggle!(*dst_id);
+                                    trigger_deps!(*dst_id, eidx, u64::MAX);
                                 }
                             }
                             n_dc += 1;
