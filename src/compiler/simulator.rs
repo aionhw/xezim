@@ -260,7 +260,8 @@ thread_local! {}
 // element type folds every select label against its own declared dimension; a collection local
 // hides a same-named class property; and a nonblocking part-select write to a collection local
 // commits through the rename its storage carried in the scheduling frame.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a2;
+// §21.2.1.3: a zero-filled `%0Nd` is formatted by the interpreter, which pads with zeros.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a4;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
