@@ -3206,28 +3206,30 @@ pub struct Simulator {
     t0_delay_deferred: HashSet<usize>,
     /// Prepared frames for loops that suspend once per iteration.
     suspended_loop_frames: HashMap<usize, HashMap<(usize, usize), Arc<[Statement]>>>,
-    /// Bytecode cached for non-suspending process loops after their enclosing
-    /// local frame is known. Stored behind `Arc` so execution borrows via a
-    /// refcount bump instead of removing and re-inserting the `HashMap` entry
-    /// on every iteration (#1719).
+    /// Interned IDs for `process_scope_hint` strings (`0` = empty/no scope),
+    /// letting scope-shared execution caches use compact `Copy` keys without
+    /// allocating on lookup.
+    scope_hint_ids: HashMap<String, u32>,
+    /// Bytecode cached for non-suspending process loops, keyed by
+    /// `(scope_id, locals_sig, span.start, span.end)` so sibling/fork processes
+    /// sharing a scope reuse one compiled `Arc<CompiledBlock>` (#1719).
     process_loop_bytecode:
-        HashMap<(usize, usize, usize), Option<Arc<super::bytecode::CompiledBlock>>>,
-    /// Processes owning an entry in the four per-process execution caches
-    /// (`process_loop_bytecode`, `process_cond_bytecode`, `forever_cont_cache`,
-    /// `forever_sens_cache`), so releasing one that owns none skips the scan.
+        HashMap<(u32, u64, usize, usize), Option<Arc<super::bytecode::CompiledBlock>>>,
+    /// Processes owning an entry in the per-process execution caches
+    /// (`forever_cont_cache`, `forever_sens_cache`), so releasing one that owns
+    /// none skips the scan.
     exec_cache_pids: HashSet<usize>,
     /// Bytecode cached for the CONDITION of a per-cycle self-check `if` whose
     /// statement as a whole cannot compile (e.g. its fail branch touches a
-    /// name-keyed initial-scope variable). The condition — typically a wide
-    /// compare against an inlinable helper call — is the hot part; the chosen
-    /// branch still executes through the AST path.
+    /// name-keyed initial-scope variable). Keyed by `(scope_id, span.start,
+    /// span.end)` so fork children in the same scope share one block (#1719).
     /// The u8 is the SELF-AUDIT countdown: the first activations evaluate the
     /// condition through BOTH the bytecode and the AST and compare; any
     /// disagreement permanently pins the span to the AST (None). Only
     /// side-effect-free conditions are cached, so the double evaluation is
     /// unobservable.
     process_cond_bytecode: HashMap<
-        (usize, usize, usize),
+        (u32, usize, usize),
         Option<(Arc<super::bytecode::CompiledBlock>, super::bytecode::RegId, u8)>,
     >,
     /// SV-2023: PIDs killed by `disable fork` — skip dispatch on these.
@@ -4755,6 +4757,10 @@ pub struct Simulator {
     #[allow(clippy::type_complexity)]
     task_frame_cache:
         HashMap<(usize, usize, usize), (std::rc::Rc<TaskDeclaration>, Option<Arc<[Statement]>>)>,
+    /// Shared immutable bodies for flat blocking tasks (`!needs_frame`, keyed
+    /// by declaration pointer). Keeps `task_frame_cache` scoped to
+    /// fork/nested-block sites while avoiding per-call `td.items.to_vec()` clones.
+    flat_task_frame_cache: HashMap<usize, Arc<[Statement]>>,
     /// See `class_task_body_frame`.
     #[allow(clippy::type_complexity)]
     class_task_frame_cache:

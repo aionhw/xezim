@@ -3400,7 +3400,19 @@ impl Simulator {
             }
         };
         if !needs_frame {
-            return None;
+            // Flat blocking task: share one immutable `Arc<[Statement]>` per
+            // declaration (`task_frame_eligibility` retains `td`, so the
+            // declaration address stays valid; `ScopePop`'s span is unused).
+            if let Some(frame) = self.flat_task_frame_cache.get(&declaration) {
+                return Some(Arc::clone(frame));
+            }
+            let mut cont: Vec<Statement> = Vec::with_capacity(td.items.len() + 1);
+            crate::ast::cache::with_fresh_scope_caches(|| cont.extend_from_slice(&td.items));
+            cont.push(Statement::new(StatementKind::ScopePop, call_span));
+            let frame: Arc<[Statement]> = Arc::from(cont);
+            self.flat_task_frame_cache
+                .insert(declaration, Arc::clone(&frame));
+            return Some(frame);
         }
         let key = (declaration, call_span.start as usize, call_span.end as usize);
         if let Some((_, frame)) = self.task_frame_cache.get(&key) {

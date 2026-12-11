@@ -424,91 +424,72 @@ impl Simulator {
             //   `c.m;`                  -> MemberAccess{expr:Ident([c]), member:m}
             //   `c.m;` (flattened)      -> Ident([c, m])
             if let StatementKind::Expr(e) = &stmt.kind {
-                let rewritten: Option<Expression> = match &e.kind {
+                let is_call: bool = match &e.kind {
                     // Bare name: free task or method on current `this`.
                     ExprKind::Ident(h) if h.path.len() == 1 => {
-                        let nm = h.path[0].name.name.clone();
-                        let is_free_task = self.module.tasks.contains_key(&nm);
-                        let is_this_method = self
-                            .this_stack
-                            .last()
-                            .copied()
-                            .flatten()
-                            .and_then(|hh| {
-                                self.heap
-                                    .get(hh)
-                                    .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.to_string())
-                            })
-                            .is_some_and(|cls| self.class_has_method(&cls, &nm));
-                        if is_free_task || is_this_method {
-                            Some(Expression::new(
-                                ExprKind::Call {
-                                    func: Box::new(e.clone()),
-                                    args: vec![],
-                                },
-                                e.span,
-                            ))
-                        } else {
-                            None
-                        }
+                        let nm = &h.path[0].name.name;
+                        self.module.tasks.contains_key(nm)
+                            || self
+                                .this_stack
+                                .last()
+                                .copied()
+                                .flatten()
+                                .and_then(|hh| {
+                                    self.heap
+                                        .get(hh)
+                                        .and_then(|o| o.as_ref())
+                                        .map(|inst| inst.class_name.to_string())
+                                })
+                                .is_some_and(|cls| self.class_has_method(&cls, nm))
                     }
                     // `obj.method;` via member-access dot syntax.
-                    ExprKind::MemberAccess { expr: recv, member } => {
-                        let recv_ok = self
-                            .eval_handle_expr(recv)
-                            .and_then(|hh| {
-                                self.heap
-                                    .get(hh)
-                                    .and_then(|o| o.as_ref())
-                                    .map(|inst| inst.class_name.to_string())
-                            })
-                            .is_some_and(|cls| self.class_has_method(&cls, &member.name));
-                        if recv_ok {
-                            Some(Expression::new(
-                                ExprKind::Call {
-                                    func: Box::new(e.clone()),
-                                    args: vec![],
-                                },
-                                e.span,
-                            ))
-                        } else {
-                            None
-                        }
-                    }
+                    ExprKind::MemberAccess { expr: recv, member } => self
+                        .eval_handle_expr(recv)
+                        .and_then(|hh| {
+                            self.heap
+                                .get(hh)
+                                .and_then(|o| o.as_ref())
+                                .map(|inst| inst.class_name.to_string())
+                        })
+                        .is_some_and(|cls| self.class_has_method(&cls, &member.name)),
                     // `obj.method;` via flattened 2-segment ident.
                     ExprKind::Ident(h) if h.path.len() == 2 => {
-                        let vn = h.path[0].name.name.clone();
-                        let mn = h.path[1].name.name.clone();
-                        let recv_ok = self
-                            .eval_ident_handle(&vn)
+                        let vn = &h.path[0].name.name;
+                        let mn = &h.path[1].name.name;
+                        self.eval_ident_handle(vn)
                             .and_then(|hh| {
                                 self.heap
                                     .get(hh)
                                     .and_then(|o| o.as_ref())
                                     .map(|inst| inst.class_name.to_string())
                             })
-                            .is_some_and(|cls| self.class_has_method(&cls, &mn));
-                        if recv_ok {
-                            Some(Expression::new(
-                                ExprKind::Call {
-                                    func: Box::new(e.clone()),
-                                    args: vec![],
-                                },
-                                e.span,
-                            ))
-                        } else {
-                            None
-                        }
+                            .is_some_and(|cls| self.class_has_method(&cls, mn))
                     }
-                    _ => None,
+                    _ => false,
                 };
-                if let Some(call) = rewritten {
-                    let call_stmt = Statement::new(StatementKind::Expr(call), stmt.span);
-                    let cont = vec![call_stmt];
+                if is_call {
+                    let call_key = (stmt as *const Statement as usize, 14u8);
+                    let frame = if let Some((_, f)) = self.blocking_cont_cache.get(&call_key) {
+                        Arc::clone(f)
+                    } else {
+                        let call = Expression::new(
+                            ExprKind::Call {
+                                func: Box::new(e.clone()),
+                                args: vec![],
+                            },
+                            e.span,
+                        );
+                        let f: Arc<[Statement]> = Arc::from(vec![Statement::new(
+                            StatementKind::Expr(call),
+                            stmt.span,
+                        )]);
+                        self.blocking_cont_cache
+                            .insert(call_key, (Arc::clone(&pc.stmts), Arc::clone(&f)));
+                        f
+                    };
                     // Chain the caller's tail instead of copying it onto the end of
-                    // the spliced body (ProcCont::pushed).
-                    self.run_process_stmts(pid, &pc.pushed(cont, pc.start + i + 1));
+                    // the spliced body (ProcCont::pushed_frame).
+                    self.run_process_stmts(pid, &pc.pushed_frame(frame, pc.start + i + 1));
                     return;
                 }
             }
@@ -573,31 +554,7 @@ impl Simulator {
                                     self.push_instance_task_context(&mut cleanup);
                                     self.enter_free_task_scope(&td, &mut cleanup);
                                     self.task_cleanup.push(cleanup);
-                                    let frame = if self.share_task_frames {
-                                        self.task_body_frame(&td, stmt.span)
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(frame) = frame {
-                                        self.run_process_stmts(
-                                            pid,
-                                            &pc.pushed_frame(frame, pc.start + i + 1),
-                                        );
-                                    } else {
-                                        // Preserve first-call lifetimes and checkpoint numbering.
-                                        let mut cont: Vec<Statement> =
-                                            crate::ast::cache::with_fresh_scope_caches(|| {
-                                                td.items.to_vec()
-                                            });
-                                        cont.push(Statement::new(
-                                            StatementKind::ScopePop,
-                                            stmt.span,
-                                        ));
-                                        self.run_process_stmts(
-                                            pid,
-                                            &pc.pushed(cont, pc.start + i + 1),
-                                        );
-                                    }
+                                    self.run_inlined_task_body(pid, pc, i, &td, stmt.span);
                                     return;
                                 }
                             }
@@ -623,10 +580,7 @@ impl Simulator {
                             // bare free-task arm above (Stage 1).
                             self.push_instance_task_context(&mut cleanup);
                             self.task_cleanup.push(cleanup);
-                            let mut cont: Vec<Statement> =
-                                crate::ast::cache::with_fresh_scope_caches(|| td.items.to_vec());
-                            cont.push(Statement::new(StatementKind::ScopePop, stmt.span));
-                            self.run_process_stmts(pid, &pc.pushed(cont, pc.start + i + 1));
+                            self.run_inlined_task_body(pid, pc, i, &td, stmt.span);
                             return;
                         }
                     }
@@ -659,31 +613,7 @@ impl Simulator {
                                     self.push_instance_task_context(&mut cleanup);
                                     self.enter_free_task_scope(&td, &mut cleanup);
                                     self.task_cleanup.push(cleanup);
-                                    let frame = if self.share_task_frames {
-                                        self.task_body_frame(&td, stmt.span)
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(frame) = frame {
-                                        self.run_process_stmts(
-                                            pid,
-                                            &pc.pushed_frame(frame, pc.start + i + 1),
-                                        );
-                                    } else {
-                                        // Preserve first-call lifetimes and checkpoint numbering.
-                                        let mut cont: Vec<Statement> =
-                                            crate::ast::cache::with_fresh_scope_caches(|| {
-                                                td.items.to_vec()
-                                            });
-                                        cont.push(Statement::new(
-                                            StatementKind::ScopePop,
-                                            stmt.span,
-                                        ));
-                                        self.run_process_stmts(
-                                            pid,
-                                            &pc.pushed(cont, pc.start + i + 1),
-                                        );
-                                    }
+                                    self.run_inlined_task_body(pid, pc, i, &td, stmt.span);
                                     return;
                                 }
                             }
@@ -1645,7 +1575,14 @@ impl Simulator {
                         if let Some(e) = elem_expr
                             && let Some(key) = self.expr_instance_event_elem(e)
                         {
-                            self.park_instance_event_key_wait(pid, key, pc, body, pc.start + i + 1);
+                            self.park_instance_event_key_wait(
+                                pid,
+                                key,
+                                pc,
+                                body,
+                                pc.start + i + 1,
+                                true,
+                            );
                             return;
                         }
                         if let Some(fname) = self.event_control_field_name(event)
@@ -1660,6 +1597,7 @@ impl Simulator {
                                     pc,
                                     body,
                                     pc.start + i + 1,
+                                    true,
                                 );
                                 return;
                             }
@@ -1687,6 +1625,7 @@ impl Simulator {
                                     pc,
                                     body,
                                     pc.start + i + 1,
+                                    true,
                                 );
                                 return;
                             }
@@ -1724,12 +1663,15 @@ impl Simulator {
                                     },
                                     stmt.span,
                                 );
+                                // `&gated` is stack-allocated; do not key
+                                // `blocking_cont_cache` on its address.
                                 self.park_instance_event_key_wait(
                                     pid,
                                     key,
                                     pc,
                                     &gated,
                                     pc.start + i + 1,
+                                    false,
                                 );
                                 return;
                             }
@@ -1781,7 +1723,14 @@ impl Simulator {
                             }
                         };
                         if let Some(key) = static_ev {
-                            self.park_instance_event_key_wait(pid, key, pc, body, pc.start + i + 1);
+                            self.park_instance_event_key_wait(
+                                pid,
+                                key,
+                                pc,
+                                body,
+                                pc.start + i + 1,
+                                true,
+                            );
                             return;
                         }
                         // `@prop` / `@(h.prop)` on a NON-event class property:
@@ -1822,7 +1771,8 @@ impl Simulator {
                         // (§15.5.4). Resolving here fixes both, and keeps the
                         // delta-yield fallback for genuine non-event locals.
                         if let Some(canon) = self.event_control_event_key(event) {
-                            if self.park_canon_event_wait(pid, canon, pc, body, pc.start + i + 1) {
+                            if self.park_canon_event_wait(pid, canon, pc, body, pc.start + i + 1, true)
+                            {
                                 return;
                             }
                         }
@@ -2455,22 +2405,35 @@ impl Simulator {
             // do...while body spins synchronously.
             if let StatementKind::DoWhile { condition, body } = &stmt.kind {
                 if self.stmt_is_blocking(body) {
-                    let body_stmts = Self::spliced_body(body);
-                    let mut cont: Vec<Statement> = body_stmts;
-                    cont.push(Statement::new(
-                        StatementKind::While {
-                            condition: condition.clone(),
-                            body: body.clone(),
-                        },
-                        stmt.span,
-                    ));
+                    let do_key = (stmt as *const Statement as usize, 13u8);
+                    let frame = if let Some((_, f)) = self.blocking_cont_cache.get(&do_key) {
+                        Arc::clone(f)
+                    } else {
+                        let mut prepared = Self::spliced_body(body);
+                        prepared.push(Statement::new(
+                            StatementKind::While {
+                                condition: condition.clone(),
+                                body: body.clone(),
+                            },
+                            stmt.span,
+                        ));
+                        let f: Arc<[Statement]> = Arc::from(prepared);
+                        let tail_ptr = &f[f.len() - 1] as *const Statement as usize;
+                        self.blocking_cont_cache
+                            .insert(do_key, (Arc::clone(&pc.stmts), Arc::clone(&f)));
+                        // Pre-seed the trailing `While` (`kind = 7u8`) so
+                        // iterations 2+ reuse this exact same immutable frame.
+                        self.blocking_cont_cache
+                            .insert((tail_ptr, 7u8), (Arc::clone(&f), Arc::clone(&f)));
+                        f
+                    };
                     // Chain the caller's tail instead of copying it onto the end of
-                    // the spliced body (ProcCont::pushed). The appended `While`
+                    // the spliced body (ProcCont::pushed_frame). The appended `While`
                     // is this frame's genuine re-entry tail.
-                    let tail_idx = cont.len() - 1;
+                    let tail_idx = frame.len() - 1;
                     self.run_process_stmts(
                         pid,
-                        &pc.pushed_with_tail(cont, pc.start + i + 1, tail_idx),
+                        &pc.pushed_frame_with_tail(frame, pc.start + i + 1, tail_idx),
                     );
                     return;
                 }
@@ -2598,6 +2561,7 @@ impl Simulator {
                         fe_auto_len,
                         live_size_name,
                     } = ft.as_ref();
+                    let cur_idx = pc.foreach_idx.unwrap_or(*idx);
                     // A `return` from an inlined task body propagates to the
                     // task's ScopePop (handled by the top-of-loop return_flag
                     // skip). Just exit this foreach without consuming flags.
@@ -2630,9 +2594,9 @@ impl Simulator {
                         // advanced, so the loop never exhausted: it ran to max
                         // simulation time with no diagnostic at all. Clamping to
                         // the entry count makes ForeachTail provably terminate.
-                        *idx as u64 >= self.get_queue_size(ln).min(keys.len() as u64)
+                        cur_idx as u64 >= self.get_queue_size(ln).min(keys.len() as u64)
                     } else {
-                        *idx >= keys.len()
+                        cur_idx >= keys.len()
                     };
                     if exhausted {
                         // loop exhausted — restore automatic-loop-var scope
@@ -2640,14 +2604,14 @@ impl Simulator {
                         i += 1;
                         continue;
                     }
-                    // advance the loop variable to keys[idx]
+                    // advance the loop variable to keys[cur_idx]
                     if let Some(vn) = loop_var {
                         // For a live-size collection, synthesize the index key
-                        // from `idx` (the frozen keys may be stale).
+                        // from `cur_idx` (the frozen keys may be stale).
                         let key_str = if live_size_name.is_some() {
-                            idx.to_string()
+                            cur_idx.to_string()
                         } else {
-                            keys[*idx].clone()
+                            keys[cur_idx].clone()
                         };
                         let kv = if *is_str {
                             Self::name_key_value(&key_str)
@@ -2677,25 +2641,11 @@ impl Simulator {
                         .get(&(body_id, 8u8))
                         .map(|(_, f)| f.clone())
                         .unwrap_or_else(|| self.spliced_body_frame(&pc.stmts, body));
-                    let tail = pc.pushed(
-                        vec![Statement::new(
-                            StatementKind::ForeachTail(Box::new(
-                                crate::ast::stmt::ForeachTailData {
-                                    loop_var: loop_var.clone(),
-                                    var_scope: var_scope.clone(),
-                                    body: body.clone(),
-                                    keys: keys.clone(),
-                                    is_str: *is_str,
-                                    key_type: *key_type,
-                                    idx: idx + 1,
-                                    fe_auto_len: *fe_auto_len,
-                                    live_size_name: live_size_name.clone(),
-                                },
-                            )),
-                            stmt.span,
-                        )],
-                        pc.start + i + 1,
-                    );
+                    // Keep the immutable `wrap_frame` (and its `keys` vector +
+                    // marker) shared in `Arc` across all iterations; only the
+                    // cursor (`foreach_idx`) advances on `ProcCont` (#1719).
+                    let mut tail = pc.resume_at(pc.start + i);
+                    tail.foreach_idx = Some(cur_idx + 1);
                     let cont = tail.pushed_frame(body_frame, 0);
                     self.continue_stmts_or_trampoline(pid, cont);
                     return;
@@ -2833,7 +2783,8 @@ impl Simulator {
                                     ..Default::default()
                                 });
                             }
-                            let tail = pc.pushed_frame(wrap_frame, pc.start + i + 1);
+                            let mut tail = pc.pushed_frame(wrap_frame, pc.start + i + 1);
+                            tail.foreach_idx = Some(1);
                             let cont = tail.pushed_frame(body_frame, 0);
                             self.continue_stmts_or_trampoline(pid, cont);
                             return;
@@ -3016,6 +2967,47 @@ impl Simulator {
         }
     }
 
+    /// Execute an inlined blocking task body (`td.items` + `ScopePop`),
+    /// sharing immutable `Arc<[Statement]>` frames via `task_body_frame` when
+    /// `self.share_task_frames` is enabled.
+    fn run_inlined_task_body(
+        &mut self,
+        pid: usize,
+        pc: &ProcCont,
+        stmt_idx: usize,
+        td: &std::rc::Rc<crate::ast::decl::TaskDeclaration>,
+        call_span: crate::ast::Span,
+    ) {
+        let frame = if self.share_task_frames {
+            self.task_body_frame(td, call_span)
+        } else {
+            None
+        };
+        if let Some(frame) = frame {
+            self.run_process_stmts(pid, &pc.pushed_frame(frame, pc.start + stmt_idx + 1));
+        } else {
+            // Preserve first-call lifetimes and checkpoint numbering.
+            let mut cont: Vec<Statement> =
+                crate::ast::cache::with_fresh_scope_caches(|| td.items.to_vec());
+            cont.push(Statement::new(StatementKind::ScopePop, call_span));
+            self.run_process_stmts(pid, &pc.pushed(cont, pc.start + stmt_idx + 1));
+        }
+    }
+
+    fn pushed_event_body(
+        &mut self,
+        pc: &ProcCont,
+        body: &Statement,
+        next: usize,
+        cache_body: bool,
+    ) -> ProcCont {
+        if cache_body {
+            self.pushed_body_cached(pc, body, next)
+        } else {
+            pc.pushed_body(body, next)
+        }
+    }
+
     fn park_canon_event_wait(
         &mut self,
         pid: usize,
@@ -3023,10 +3015,11 @@ impl Simulator {
         pc: &ProcCont,
         body: &Statement,
         next: usize,
+        cache_body: bool,
     ) -> bool {
         if let Some(id) = Self::parse_instance_event_obj_id(&canon) {
             if id != Self::EVENT_OBJ_NULL_ID {
-                let cont = pc.pushed_body(body, next);
+                let cont = self.pushed_event_body(pc, body, next, cache_body);
                 self.instance_event_waiters.push(InstanceEventWaiter {
                     key: InstanceEventKeys::One((0, canon)),
                     pid,
@@ -3038,7 +3031,7 @@ impl Simulator {
         }
         if let Some(slot) = Self::parse_instance_event_slot_key(&canon) {
             if self.event_obj_ids.get(&slot) != Some(&Self::EVENT_OBJ_NULL_ID) {
-                let cont = pc.pushed_body(body, next);
+                let cont = self.pushed_event_body(pc, body, next, cache_body);
                 self.instance_event_waiters.push(InstanceEventWaiter {
                     key: InstanceEventKeys::One(slot),
                     pid,
@@ -3049,7 +3042,7 @@ impl Simulator {
             return false;
         }
         if canon.starts_with("\u{3}ev#") {
-            let cont = pc.pushed_body(body, next);
+            let cont = self.pushed_event_body(pc, body, next, cache_body);
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::One((0, canon)),
                 pid,
@@ -3058,7 +3051,7 @@ impl Simulator {
             return true;
         }
         if self.signal_name_to_id.contains_key(canon.as_str()) {
-            let cont = pc.pushed_body(body, next);
+            let cont = self.pushed_event_body(pc, body, next, cache_body);
             let sens = vec![Sensitivity {
                 signal_name: canon,
                 edge: EdgeKind::AnyEdge,
@@ -3072,7 +3065,7 @@ impl Simulator {
         if (!canon.contains('.') || self.module.events.contains(canon.as_str()))
             && canon != Self::EVENT_NULL_KEY
         {
-            let cont = pc.pushed_body(body, next);
+            let cont = self.pushed_event_body(pc, body, next, cache_body);
             self.instance_event_waiters.push(InstanceEventWaiter {
                 key: InstanceEventKeys::One(self.unbacked_event_key(&canon)),
                 pid,
@@ -3090,6 +3083,7 @@ impl Simulator {
         pc: &ProcCont,
         body: &Statement,
         next: usize,
+        cache_body: bool,
     ) {
         if let Some(aliased) = self
             .event_aliases
@@ -3098,12 +3092,12 @@ impl Simulator {
         {
             if aliased == Self::EVENT_NULL_KEY
                 || Self::parse_instance_event_obj_id(&aliased) == Some(Self::EVENT_OBJ_NULL_ID)
-                || self.park_canon_event_wait(pid, aliased, pc, body, next)
+                || self.park_canon_event_wait(pid, aliased, pc, body, next, cache_body)
             {
                 return;
             }
         }
-        let cont = pc.pushed_body(body, next);
+        let cont = self.pushed_event_body(pc, body, next, cache_body);
         self.instance_event_waiters.push(InstanceEventWaiter {
             key: InstanceEventKeys::One(key),
             pid,

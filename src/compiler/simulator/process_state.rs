@@ -541,6 +541,10 @@ pub(super) struct ProcCont {
     /// Remaining iterations of a suspended repeat at loop_tail_at. The body
     /// frame stays immutable and shared instead of being cloned per iteration.
     pub(super) repeat_remaining: Option<u64>,
+    /// Next iteration index of a suspended `ForeachTail` frame. Keeping the
+    /// cursor here avoids re-cloning `ForeachTailData` (its `keys: Vec<String>`
+    /// and tail `Arc<[Statement]>`) on every iteration (#1719).
+    pub(super) foreach_idx: Option<usize>,
 }
 
 /// Defense in depth for the chain length: the derived drop for a linked list
@@ -568,6 +572,7 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            foreach_idx: None,
         }
     }
 
@@ -579,6 +584,7 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            foreach_idx: None,
         }
     }
 
@@ -593,6 +599,7 @@ impl ProcCont {
             next: None,
             loop_tail_at: None,
             repeat_remaining: None,
+            foreach_idx: None,
         }
     }
 
@@ -607,6 +614,7 @@ impl ProcCont {
             next: self.next.clone(),
             loop_tail_at: self.loop_tail_at,
             repeat_remaining: self.repeat_remaining,
+            foreach_idx: self.foreach_idx,
         }
     }
 
@@ -634,6 +642,7 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            foreach_idx: None,
         }
     }
 
@@ -661,6 +670,7 @@ impl ProcCont {
                 next: None,
                 loop_tail_at: None,
                 repeat_remaining: None,
+                foreach_idx: None,
             };
         }
         self.pushed(vec![body.clone()], resume_at)
@@ -694,6 +704,7 @@ impl ProcCont {
             next,
             loop_tail_at: None,
             repeat_remaining: None,
+            foreach_idx: None,
         }
     }
 

@@ -657,6 +657,9 @@ impl Simulator {
                 trace.trace(frame)?;
             }
         }
+        for frame in self.flat_task_frame_cache.values() {
+            trace.trace(frame)?;
+        }
         for (name, value) in self
             .signals
             .map_entries()

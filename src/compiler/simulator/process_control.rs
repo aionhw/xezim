@@ -682,8 +682,9 @@ impl Simulator {
         if !self.exec_cache_pids.remove(&pid) {
             return;
         }
-        self.process_loop_bytecode.retain(|&(p, _, _), _| p != pid);
-        self.process_cond_bytecode.retain(|&(p, _, _), _| p != pid);
+        // `process_loop_bytecode` and `process_cond_bytecode` are keyed by
+        // static scope rather than `pid`, so they need no per-process retain
+        // scan on exit.
         self.forever_cont_cache.retain(|&(p, _, _, _, _), _| p != pid);
         self.forever_sens_cache.retain(|&(p, _), _| p != pid);
     }

@@ -124,6 +124,7 @@ struct Frame {
     start: usize,
     loop_tail_at: Option<usize>,
     repeat_remaining: Option<u64>,
+    foreach_idx: Option<usize>,
 }
 
 /// Number `stmts` in the session: written in full the first time.
@@ -234,6 +235,7 @@ pub(super) fn serialize_cont<S: Serializer>(
             start: c.start,
             loop_tail_at: c.loop_tail_at,
             repeat_remaining: c.repeat_remaining,
+            foreach_idx: c.foreach_idx,
         })?;
     }
     seq.end()
@@ -255,11 +257,23 @@ impl<'de> Deserialize<'de> for ProcCont {
                 StmtsRef::New(list, old) => {
                     let new = map_addresses(&list, &old);
                     lists.push((Some(list), None));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, new));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.foreach_idx,
+                        new,
+                    ));
                 }
                 StmtsRef::Seen(n) => {
                     lists.push((None, Some(n)));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, Vec::new()));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.foreach_idx,
+                        Vec::new(),
+                    ));
                 }
             }
         }
@@ -268,7 +282,7 @@ impl<'de> Deserialize<'de> for ProcCont {
             let list = match (list, seen) {
                 (Some(mut list), _) => {
                     rewrite_markers(&mut list);
-                    let addrs = std::mem::take(&mut part.3);
+                    let addrs = std::mem::take(&mut part.4);
                     with(|s| s.restored.push((list.clone(), addrs)));
                     list
                 }
@@ -288,6 +302,7 @@ impl<'de> Deserialize<'de> for ProcCont {
                 next: chain.map(Arc::new),
                 loop_tail_at: part.1,
                 repeat_remaining: part.2,
+                foreach_idx: part.3,
             });
         }
         chain.ok_or_else(|| D::Error::custom("empty continuation"))
@@ -1115,6 +1130,7 @@ impl Simulator {
         self.prop_owner_index.borrow_mut().clear();
         self.task_frame_eligibility.clear();
         self.task_frame_cache.clear();
+        self.flat_task_frame_cache.clear();
         self.class_task_frame_cache.clear();
         // Serialized callable bodies restore with scope caches disabled.
         // Rebuild private runtime bodies on their next call (§13.3/§13.4);
@@ -1726,6 +1742,7 @@ checkpoint_state!(
     sampled_watches,
     saw_fatal,
     saw_stop,
+    scope_hint_ids,
     sdf_delays,
     select_store_copies,
     semaphore_get_waiters,

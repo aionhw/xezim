@@ -122,3 +122,87 @@ endmodule
         "deep-call-frame 400-fork CoW scenario took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn foreach_pkg_dowhile_and_shared_loop_bytecode_scale_fast_and_exact() {
+    let src = r#"
+package pk;
+  int pkg_acc = 0;
+  task automatic add_delayed(int v);
+    #1;
+    pkg_acc += v;
+  endtask
+endpackage
+
+module top;
+  int q[$];
+  int sum = 0;
+  int flat_sum = 0;
+  int dw_cnt = 0;
+  int pl_cnt = 0;
+  int fork_loop_sum = 0;
+
+  task automatic flat_add(int v);
+    #1;
+    flat_sum += v;
+  endtask
+
+  task automatic parenless_inc();
+    #1;
+    pl_cnt++;
+  endtask
+
+  initial begin
+    for (int i = 0; i < 600; i++) q.push_back(i);
+
+    foreach (q[idx]) begin
+      #1;
+      sum += q[idx];
+    end
+
+    repeat (25) begin
+      pk::add_delayed(2);
+      flat_add(3);
+      parenless_inc;
+    end
+
+    do begin
+      #1;
+      dw_cnt++;
+    end while (dw_cnt < 10);
+
+    for (int f = 0; f < 250; f++) begin
+      fork
+        begin
+          int local_acc = 0;
+          for (int k = 0; k < 20; k++) local_acc += k;
+          if (local_acc == 190) fork_loop_sum += local_acc;
+          #1;
+        end
+      join
+    end
+
+    $display("T|sum=%0d pkg=%0d flat=%0d pl=%0d dw=%0d fl=%0d",
+             sum, pk::pkg_acc, flat_sum, pl_cnt, dw_cnt, fork_loop_sum);
+    $finish;
+  end
+endmodule
+"#;
+    let start = Instant::now();
+    let sim = simulate(src, 10000).expect("simulation failed");
+    let elapsed = start.elapsed();
+    let lines: Vec<_> = sim
+        .output
+        .iter()
+        .map(|o| o.message.clone())
+        .filter(|m| m.starts_with("T|"))
+        .collect();
+    assert_eq!(
+        lines,
+        vec!["T|sum=179700 pkg=50 flat=75 pl=25 dw=10 fl=47500"]
+    );
+    assert!(
+        elapsed.as_secs() < 10,
+        "D.7+E.8 scaling scenario took too long: {elapsed:?}"
+    );
+}
