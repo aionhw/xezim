@@ -113,6 +113,7 @@ pub enum Opcode {
     ForeachKeys,
     ForeachNext,
     CmpBranchConst,
+    AssertImm,
 }
 
 impl Opcode {
@@ -198,6 +199,7 @@ impl Opcode {
             Insn::RealToInt(_) => Self::RealToInt,
             Insn::Pow(_, _, _) => Self::Pow,
             Insn::Nop | Insn::CovHit(_) => Self::Nop,
+            Insn::AssertImm(..) => Self::AssertImm,
             Insn::LoadSignalRange(_, _, _, _) => Self::LoadSignalRange,
             Insn::LoadSignalRangeDyn(_, _, _, _) => Self::LoadSignalRangeDyn,
             Insn::LoadSignalBit(_, _, _) => Self::LoadSignalBit,
@@ -252,12 +254,12 @@ impl Opcode {
     }
 }
 
-pub const NUM_OPCODES: usize = 104;
+pub const NUM_OPCODES: usize = 105;
 
 /// Sizes the opcode-census arrays, which are indexed by `Opcode as usize`. A
 /// stale value panics at run time under `XEZIM_OPCODE_CENSUS=1`, so pin it to
 /// the last discriminant at compile time instead.
-const _: () = assert!(NUM_OPCODES == Opcode::CmpBranchConst as usize + 1);
+const _: () = assert!(NUM_OPCODES == Opcode::AssertImm as usize + 1);
 
 /// Dispatch table - proof of concept.
 #[derive(Debug, Clone)]

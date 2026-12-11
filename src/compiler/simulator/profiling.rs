@@ -4740,6 +4740,7 @@ impl Simulator {
             Insn::WaitDelayReg(..) => "WaitDly",
             Insn::WaitEdge(..) => "WaitEdge",
             Insn::CovHit(..) => "CovHit",
+            Insn::AssertImm(..) => "AssertImm",
             Insn::CaseLut(..) => "CaseLut",
             Insn::CaseJump(..) => "CaseJump",
             Insn::CaseMaskJump(..) => "CaseMaskJump",
