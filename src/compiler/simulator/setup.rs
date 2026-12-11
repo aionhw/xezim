@@ -1791,22 +1791,50 @@ impl Simulator {
     }
 
     fn leading_event(stmt: &Statement) -> Option<&EventControl> {
+        // §9.2.2.4: block-item declarations (`int x;` / `localparam` / typedef)
+        // before the leading event control do not disqualify it — the event
+        // control is found past the declarations.
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         match &stmt.kind {
             StatementKind::TimingControl {
                 control: TimingControl::Event(event),
                 ..
             } => Some(event),
-            StatementKind::SeqBlock { stmts, .. } => stmts.first().and_then(Self::leading_event),
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().find(|s| !is_block_decl(s)).and_then(Self::leading_event)
+            }
             _ => None,
         }
     }
 
     fn early_event_head<'a>(&self, mut stmt: &'a Statement) -> Option<&'a EventControl> {
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         loop {
             match &stmt.kind {
                 StatementKind::SeqBlock { stmts, .. } => {
-                    let (first, rest) = stmts.split_first()?;
-                    if rest.iter().any(|s| self.stmt_needs_process_context(s, 0)) {
+                    let first = match stmts.iter().find(|s| !is_block_decl(s)) {
+                        Some(f) => f,
+                        None => return None,
+                    };
+                    let rest_non_decl = stmts
+                        .iter()
+                        .skip_while(|s| is_block_decl(s))
+                        .nth(1);
+                    if rest_non_decl.is_some_and(|s| self.stmt_needs_process_context(s, 0)) {
                         return None;
                     }
                     stmt = first;
@@ -2385,12 +2413,16 @@ impl Simulator {
                     ),
                     None => (body, None),
                 };
+                let pid = self.next_pid;
+                self.next_pid += 1;
+                self.mark_always_block_pid(pid);
                 Arc::make_mut(&mut self.edge_blocks).push(EdgeSensitiveBlock {
                     resolved_sensitivities: resolved,
                     stmt,
                     lazy,
                     kind: ab.kind,
                     scope: ab.scope,
+                    pid,
                 });
                 return None;
             }
@@ -2602,6 +2634,41 @@ impl Simulator {
         Some(ab)
     }
 
+    fn stmt_contains_proc_suspend(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::Expr(e) => Self::expr_is_proc_suspend(e),
+            StatementKind::TimingControl { stmt: inner, .. } => {
+                Self::stmt_contains_proc_suspend(inner)
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_contains_proc_suspend)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_contains_proc_suspend(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_contains_proc_suspend(e))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| Self::stmt_contains_proc_suspend(&it.stmt))
+            }
+            StatementKind::RandCase { items } => items
+                .iter()
+                .any(|(_, s)| Self::stmt_contains_proc_suspend(s)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. } => Self::stmt_contains_proc_suspend(body),
+            _ => false,
+        }
+    }
+
     /// Roadmap 11-12: compile an `always` body (waits included) into a
     /// process FSM. Returns true when the whole tree compiled with no
     /// fallback and at least one wait point; the pid is scheduled with the
@@ -2614,6 +2681,9 @@ impl Simulator {
         is_always: bool,
         origin: &'static str,
     ) -> bool {
+        if Self::stmt_contains_proc_suspend(stmt) {
+            return false;
+        }
         use super::bytecode::{BytecodeCompiler, Insn};
         let scope_hint = if scope.is_empty() {
             None

@@ -3853,7 +3853,11 @@ impl Simulator {
         if !store && depth > 0 && self.fb_frame_depths.last() == Some(&(depth - 1)) {
             return;
         }
-        let Some(copy) = self.local_stack.last_mut().and_then(|f| f.get_mut(name)) else {
+        let Some(copy) = self
+            .local_stack
+            .last_mut()
+            .and_then(|f| f.make_mut().get_mut(name))
+        else {
             return;
         };
         if !store {

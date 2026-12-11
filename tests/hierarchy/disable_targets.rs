@@ -211,3 +211,50 @@ endmodule
 "#;
     assert_eq!(t_lines(src), ["T|after 1", "T|x=0"]);
 }
+
+/// §9.6.2 (#1718 · §19): `disable worker_blk.blk` terminates the named block
+/// in EVERY concurrent activation of the automatic task, not just the first
+/// one the owner scan happens to find.
+#[test]
+fn a_disable_of_a_block_in_an_automatic_task_kills_every_concurrent_activation() {
+    let src = r#"
+module top;
+  bit blk_done[2];
+  task automatic worker_blk(input int idx);
+    begin : blk
+      #2 $display("T|worker_blk %0d enters blk", idx);
+      #8 blk_done[idx] = 1;
+    end
+  endtask
+  initial #1 worker_blk(0);
+  initial #2 worker_blk(1);
+  initial #3 disable worker_blk.blk;
+  initial #20 $display("T|blk_done={%0d, %0d}", blk_done[1], blk_done[0]);
+endmodule
+"#;
+    assert_eq!(t_lines(src), ["T|blk_done={0, 0}"]);
+}
+
+/// §9.6.2 (#1718 · §19): a `disable proc_a` executed by one concurrent
+/// activation of `proc_a` terminates that calling activation as well as the
+/// other one; the caller resumes after the task-enabling statement.
+#[test]
+fn a_self_disable_among_concurrent_activations_also_stops_the_caller() {
+    let src = r#"
+module top;
+  bit self_after_disable[2];
+  task automatic proc_a(input int idx);
+    #5 $display("T|proc_a %0d running", idx);
+    #5 disable proc_a;
+    self_after_disable[idx] = 1;
+  endtask
+  initial proc_a(0);
+  initial #1 proc_a(1);
+  initial #30 $display("T|self_after_disable={%0d, %0d}", self_after_disable[1], self_after_disable[0]);
+endmodule
+"#;
+    assert_eq!(
+        t_lines(src),
+        ["T|proc_a 0 running", "T|proc_a 1 running", "T|self_after_disable={0, 0}"]
+    );
+}

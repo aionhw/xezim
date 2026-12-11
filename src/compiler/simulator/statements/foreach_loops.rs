@@ -1055,6 +1055,7 @@ impl Simulator {
                     // `.size` shadow) fall through to the key-scan.
                     let keys: Vec<String>;
                     let is_str;
+                    let mut past_end_sentinel: Option<i64> = None;
                     if let Some((lo, hi, _)) =
                         self.array_bounds_opt(&an).filter(|&(lo, hi, _)| {
                             hi >= lo
@@ -1070,6 +1071,16 @@ impl Simulator {
                             .map(|k| if desc { hi - k } else { lo + k }.to_string())
                             .collect();
                         is_str = false;
+                        // §12.7.3 + §9.3.2 (reference-verified): a delayed
+                        // forked child reading the loop index sees the
+                        // one-past-end loop-exit value (3 from `int arr[3]`
+                        // or `int arr[5:4]`), not the last visited index —
+                        // matching how a `for`-init variable's step
+                        // overshoots its bound. Leave that sentinel in the
+                        // loop frame (before restore unwinds it) so
+                        // `sync_parent_frames_to_fork_children` pushes it into
+                        // parked children.
+                        past_end_sentinel = Some(if desc { lo - 1 } else { hi + 1 });
                     } else if let Some(sz) = self.seq_size_opt(&an) {
                         keys = (0..sz).map(|i| i.to_string()).collect();
                         is_str = false;
@@ -1125,6 +1136,17 @@ impl Simulator {
                             break;
                         }
                         self.continue_flag = false;
+                    }
+                    // Leave the loop-index past-end sentinel in the loop frame
+                    // so a parked fork child reading the index (reference-
+                    // verified §9.3.2 live-enclosing semantics) sees the
+                    // loop-exit value rather than the last visited index.
+                    if let (Some(n), Some(sentinel)) =
+                        (vars.first().and_then(|v| v.as_ref()), past_end_sentinel)
+                    {
+                        let mut sv = Self::signed_loop_val(sentinel);
+                        sv.is_signed = ks_sign;
+                        self.set_loop_var_aliased(var_scope.as_deref(), &n.name, sv);
                     }
                 }
                 self.auto_loop_vars.truncate(fe_auto_len);
@@ -1814,6 +1836,23 @@ impl Simulator {
                         }
                         self.continue_flag = false;
                         idx += 1;
+                    }
+                    // §12.7.3 + §9.3.2 (reference-verified): a delayed
+                    // forked child reading the loop index sees the
+                    // one-past-end loop-exit value (3 from `int arr[3]`
+                    // or `int arr[5:4]`), not the last visited index —
+                    // exactly as a `for`-init variable's step overshoots
+                    // its bound. Leave that sentinel in the loop frame
+                    // (before `restore_loop_vars` unwinds it) so
+                    // `sync_parent_frames_to_fork_children` pushes it into
+                    // parked children.
+                    if !self.finished && !self.break_flag && !self.return_flag {
+                        let sentinel = if descending { lo - 1 } else { hi + 1 };
+                        self.set_loop_var_aliased(
+                            var_scope.as_deref(),
+                            &var.name,
+                            Self::signed_loop_val(sentinel),
+                        );
                     }
                 } else if self.string_signals.contains(&*name) {
                     // foreach over a string iterates its characters

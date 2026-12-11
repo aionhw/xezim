@@ -929,6 +929,7 @@ impl Simulator {
     }
 
     pub(super) fn pop_loop_frame(&mut self) {
+        self.sync_parent_frames_to_fork_children();
         if let Some(g) = self.local_gen_stack.last() {
             // §9.3.2: a surviving fork child still owns its capture frame.
             // Keep that generation classified as a process frame after the
@@ -977,7 +978,7 @@ impl Simulator {
         if self.name_stats_on {
             self.name_stats[2].set(self.name_stats[2].get() + 1);
         }
-        self.local_stack.push(f);
+        self.local_stack.push(LocalFrame::from_map(f));
         let fgen = self.next_frame_gen();
         self.local_gen_stack.push(fgen);
         self.local_type_stack.push(types);
@@ -1043,10 +1044,11 @@ impl Simulator {
                 self.task_string_formals.pop();
             }
         }
-        if let Some(mut f) = self.local_stack.pop() {
+        if let Some(f) = self.local_stack.pop() {
             if self.frame_pool.len() < 64 {
-                f.clear();
-                self.frame_pool.push(f);
+                if let Some(m) = f.try_unwrap_or_clear() {
+                    self.frame_pool.push(m);
+                }
             }
         }
     }
@@ -1063,7 +1065,7 @@ impl Simulator {
                 self.task_string_formals.pop();
             }
         }
-        self.local_stack.pop()
+        self.local_stack.pop().map(LocalFrame::into_map)
     }
 
     /// Read a name from the innermost subroutine frame. Routing the frame

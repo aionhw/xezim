@@ -65,11 +65,10 @@ impl Simulator {
                 } else if !self.killed_pids.contains(&pid) && self.is_process_top_label(pid, &x) {
                     // The process's top-level block holds everything it forked.
                     let mut kids: Vec<usize> = self
-                        .process_parents
-                        .iter()
-                        .filter(|&(_, &p)| p == pid)
-                        .map(|(&c, _)| c)
-                        .collect();
+                        .parent_children
+                        .get(&pid)
+                        .cloned()
+                        .unwrap_or_default();
                     kids.sort_unstable();
                     for k in kids {
                         self.proc_kill(k);
@@ -145,11 +144,12 @@ impl Simulator {
 
     /// Direct fork children of `pid` that were spawned inside named block `x`.
     pub(super) fn children_forked_in(&self, pid: usize, x: &str) -> Vec<usize> {
-        let mut kids: Vec<usize> = self
-            .process_parents
+        let Some(direct) = self.parent_children.get(&pid) else {
+            return Vec::new();
+        };
+        let mut kids: Vec<usize> = direct
             .iter()
-            .filter(|&(_, &p)| p == pid)
-            .map(|(&c, _)| c)
+            .copied()
             .filter(|c| {
                 self.fork_spawn_cont
                     .get(c)
@@ -234,7 +234,7 @@ impl Simulator {
         let mut all = self.fork_block_children.remove(&key).unwrap_or_default();
         all.retain(|pid| {
             !self.killed_pids.contains(pid) && (!self.finished_pids.contains(pid)
-                || self.process_parents.values().any(|parent| parent == pid))
+                || self.has_direct_children(*pid))
         });
         all.extend(children.iter().copied());
         self.fork_block_children.insert(key, all);
@@ -315,14 +315,73 @@ impl Simulator {
             return Some(pid);
         }
         // `top.blk`: the top module's own block, registered by its label.
-        let rest = match target.path.split_first() {
-            Some((head, rest)) if !rest.is_empty() && head.name.name == self.module.name => rest,
-            _ => &target.path[target.path.len().saturating_sub(1)..],
-        };
+        let rest = target.path.split_first().map_or(&target.path[..], |(head, rest)| {
+            if head.name.name == self.module.name { rest } else { &target.path[..] }
+        });
         match rest {
             [only] => self.disable_labels.get(&only.name.name).copied(),
             _ => None,
         }
+    }
+
+    /// §9.6.2: resolve the OWNING process pid of a multi-segment nested-block
+    /// disable path like `p2.outer.inner`, `l[1].lab.sub` or `u.g2.deep.nest`
+    /// — i.e. the pid whose process contains the nested block. Probes prefixes
+    /// of the path (longest-first) against `disable_labels`, which maps each
+    /// process's TOP-LEVEL block label (optionally scope-qualified, e.g.
+    /// `l[1].lab`, `g1.blk`, `u.g2`) to its pid. The longest registered prefix
+    /// is the owner. This is separate from `disable_label_pid`, which must NOT
+    /// return an owner pid for a nested path (doing so would make
+    /// `disable p2.outer.inner` kill p2's whole process).
+    pub(super) fn disable_label_head_pid(
+        &self,
+        head: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<usize> {
+        let mut segs: Vec<String> = Vec::with_capacity(head.path.len());
+        for seg in &head.path {
+            let mut s = seg.name.name.clone();
+            for sel in &seg.selects {
+                use std::fmt::Write as _;
+                let idx = Self::try_const_u64(sel)?;
+                let _ = write!(s, "[{idx}]");
+            }
+            segs.push(s);
+        }
+
+        let mut root_anchored = head.root.is_some();
+        let mut slice: &[String] = &segs;
+        if slice.first().is_some_and(|s| s == "$root") {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.len() > 1 && slice[0] == self.module.name {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.is_empty() {
+            return None;
+        }
+
+        for k in (1..=slice.len()).rev() {
+            let prefix = slice[..k].join(".");
+            if !root_anchored {
+                let mut scope = self
+                    .process_scope_hint
+                    .get(&self.current_pid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                while !scope.is_empty() {
+                    if let Some(&pid) = self.disable_labels.get(&format!("{scope}.{prefix}")) {
+                        return Some(pid);
+                    }
+                    scope = scope.rfind('.').map_or("", |i| &scope[..i]);
+                }
+            }
+            if let Some(&pid) = self.disable_labels.get(&prefix) {
+                return Some(pid);
+            }
+        }
+        None
     }
 
     /// §9.6.2: register a process's top-level block label for `disable`,
@@ -380,8 +439,11 @@ impl Simulator {
     /// path names its process (`disable lab.sub`).
     pub(super) fn disable_remote_block_of(&mut self, x: &str, only: Option<usize>) {
         let me = self.current_pid;
-        let mut owner: Option<usize> = None;
-        let mut task_owner = false;
+        // §9.6.2: `disable worker_blk.blk` must terminate the block in EVERY
+        // concurrent activation of `worker_blk`, not just the first one found
+        // (§#19). Collect all matching owners, teardown each.
+        let mut owners: Vec<(usize, bool)> = Vec::new(); // (pid, is_task_owner)
+        let mut seen_owner: HashSet<usize> = HashSet::default();
         let mut c = me;
         let mut steps = 0;
         while let Some(&a) = self.process_parents.get(&c) {
@@ -398,12 +460,13 @@ impl Simulator {
                 .get(&c)
                 .is_some_and(|sp| self.cont_has_named_block(sp, x))
             {
-                owner = Some(a);
+                owners.push((a, false));
+                seen_owner.insert(a);
                 break;
             }
             if self.active_task_pids.get(x).is_some_and(|s| s.contains(&a)) {
-                owner = Some(a);
-                task_owner = true;
+                owners.push((a, true));
+                seen_owner.insert(a);
                 break;
             }
             c = a;
@@ -412,7 +475,7 @@ impl Simulator {
                 break;
             }
         }
-        if owner.is_none() && !self.named_block_frames.is_empty() {
+        if owners.is_empty() && !self.named_block_frames.is_empty() {
             let mut cands: Vec<usize> = self.join_waiters.iter().map(|w| w.parent_pid).collect();
             cands.extend(self.event_waiters.iter().map(|w| w.pid));
             cands.extend(self.condition_waiters.iter().map(|(p, _)| *p));
@@ -427,53 +490,92 @@ impl Simulator {
             );
             cands.sort_unstable();
             cands.dedup();
-            owner = cands.into_iter().find(|&p| {
-                p != me
+            for p in cands {
+                if p != me
                     && only.is_none_or(|o| o == p)
                     && !self.killed_pids.contains(&p)
+                    && !seen_owner.contains(&p)
                     && self
                         .parked_cont_of(p)
                         .is_some_and(|pc| self.cont_has_named_block(pc, x))
-            });
+                {
+                    owners.push((p, false));
+                    seen_owner.insert(p);
+                }
+            }
         }
-        let Some(a) = owner else {
-            return;
-        };
-        let parked_inside = self
-            .parked_cont_of(a)
-            .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
-        if !parked_inside {
+        if owners.is_empty() {
             return;
         }
-        let kids: Vec<usize> = if task_owner {
-            let mut v: Vec<usize> = self
-                .process_parents
-                .iter()
-                .filter(|&(_, &p)| p == a)
-                .map(|(&c, _)| c)
-                .collect();
-            v.sort_unstable();
-            v
-        } else {
-            self.children_forked_in(a, x)
-        };
         let mut doomed: HashSet<usize> = HashSet::default();
-        for &k in &kids {
-            doomed.insert(k);
-            doomed.extend(self.collect_fork_descendants(k));
+        for &(a, task_owner) in &owners {
+            let parked_inside = self
+                .parked_cont_of(a)
+                .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
+            if !parked_inside {
+                continue;
+            }
+            let kids: Vec<usize> = if task_owner {
+                let mut v: Vec<usize> = self
+                    .parent_children
+                    .get(&a)
+                    .cloned()
+                    .unwrap_or_default();
+                v.sort_unstable();
+                v
+            } else {
+                self.children_forked_in(a, x)
+            };
+            for &k in &kids {
+                doomed.insert(k);
+                doomed.extend(self.collect_fork_descendants(k));
+            }
+            let Some(cont) = self.take_parked_cont(a) else {
+                continue;
+            };
+            for k in kids {
+                self.proc_kill(k);
+            }
+            self.pending_block_disable.insert(a, x.to_string());
+            self.event_queue.schedule(self.time, a, cont);
         }
-        let Some(cont) = self.take_parked_cont(a) else {
-            return;
-        };
-        for k in kids {
-            self.proc_kill(k);
-        }
-        self.pending_block_disable.insert(a, x.to_string());
-        self.event_queue.schedule(self.time, a, cont);
         if doomed.contains(&me) {
             self.disable_target = Some(x.to_string());
             self.break_flag = true;
         }
+    }
+
+    /// §9.6.2: `disable <task>` on an independent CALLER currently executing
+    /// the task must unwind the task invocation and resume the caller after
+    /// the task-enabling statement, and terminate the fork children the task
+    /// spawned -- not kill the whole caller process. Kill `pid`'s fork
+    /// descendants, then unpark `pid` and post a block-disable (`name`) so its
+    /// task frame unwinds when it next runs and control resumes after the
+    /// call.
+    pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str, qualified: bool) {
+        // A path-qualified task target (`disable g_a.t`) cannot be matched to
+        // one specific activation when a same-named task (g_b.t) runs nested
+        // inside it — the frames only record the leaf task name. The precise
+        // caller-resume unwind could pop the WRONG (inner) activation and
+        // leave the outer one running. Fall back to terminating the whole
+        // executing process, which still terminates all activity of the task.
+        if qualified {
+            self.proc_kill(pid);
+            return;
+        }
+        let mut kids: Vec<usize> = self.collect_fork_descendants(pid).into_iter().collect();
+        kids.sort_unstable();
+        for &k in &kids {
+            self.proc_kill(k);
+        }
+        let Some(cont) = self.take_parked_cont(pid) else {
+            // Not parkable (already scheduled as the curent runner): fall back
+            // to killing it so the disable still takes effect.
+            self.proc_kill(pid);
+            return;
+        };
+        self.pending_block_disable.insert(pid, name.to_string());
+        self.event_queue.schedule(self.time, pid, cont);
     }
 
     /// Check if a statement contains @(event) waits.
@@ -497,25 +599,51 @@ impl Simulator {
         }
     }
 
+    /// §9.7: structurally check if `expr` is a zero-arg `<recv>.<method>()`
+    /// (or parenless `<recv>.<method>`) call on a handle.
+    fn expr_is_proc_method_call(expr: &Expression, method: &str) -> bool {
+        let mut cur = expr;
+        while let ExprKind::Paren(inner) = &cur.kind {
+            cur = inner;
+        }
+        let callee = match &cur.kind {
+            ExprKind::Call { func, args } => {
+                if !args.is_empty() {
+                    return false;
+                }
+                func.as_ref()
+            }
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            _ => return false,
+        };
+        // MemberAccess form: `<recv>.<method>()`
+        if let ExprKind::MemberAccess { member, .. } = &callee.kind {
+            return member.name.as_str() == method;
+        }
+        // Flattened Ident form: `<a.b...>.<method>()` parses as Ident([..., method])
+        if let ExprKind::Ident(hier) = &callee.kind {
+            return hier.path.len() >= 2
+                && hier
+                    .path
+                    .last()
+                    .is_some_and(|seg| seg.name.name == method && seg.selects.is_empty());
+        }
+        false
+    }
+
     /// §9.7: structurally check if `expr` is a `handle.await()` call on a
     /// process handle (no `&mut self` needed — a static shape check). Used by
     /// `stmt_is_blocking` so that a `forever { h.await(); ... }` body is
     /// detected as blocking and routed through `run_process_stmts`, where the
     /// await is intercepted and the process parks in `await_waiters`.
     pub(super) fn expr_is_proc_await(expr: &Expression) -> bool {
-        if let ExprKind::Call { func, args } = &expr.kind {
-            if args.is_empty() {
-                // MemberAccess form: `job.await()`
-                if let ExprKind::MemberAccess { member, .. } = &func.kind {
-                    return member.name.as_str() == "await";
-                }
-                // Flattened Ident form: `job.await` parses as Ident([job, await])
-                if let ExprKind::Ident(hier) = &func.kind {
-                    return hier.path.len() == 2 && hier.path[1].name.name == "await";
-                }
-            }
-        }
-        false
+        Self::expr_is_proc_method_call(expr, "await")
+    }
+
+    /// §9.7: structurally check if `expr` is a `.suspend()` call, so blocks/tasks
+    /// containing self-suspend decompose through `run_process_stmts`.
+    pub(super) fn expr_is_proc_suspend(expr: &Expression) -> bool {
+        Self::expr_is_proc_method_call(expr, "suspend")
     }
 
     /// Every name a block of `stmt` declares (any depth), once per
@@ -2104,6 +2232,19 @@ impl Simulator {
         })
     }
 
+    /// Does a block directly declare any `automatic` variables?
+    pub(super) fn stmts_declare_automatic_vars(stmts: &[Statement]) -> bool {
+        stmts.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl {
+                    lifetime: Some(crate::ast::types::Lifetime::Automatic),
+                    ..
+                }
+            )
+        })
+    }
+
     /// The statements a blocking loop or branch body splices into the process
     /// stream: an unnamed `begin…end` body's own statements, unless it
     /// declares variables. Named bodies retain their scope and disable
@@ -2301,6 +2442,7 @@ impl Simulator {
         {
             return;
         }
+        self.sync_parent_frames_to_fork_children();
         if let Some((depth, len)) = sv.static_mark {
             if self.static_local_syncs.len() == depth {
                 let added = self
@@ -2341,6 +2483,7 @@ impl Simulator {
             for d in declarators {
                 let nm = d.name.name.as_str();
                 if let Some(frame) = self.local_stack.last_mut() {
+                    let frame = frame.make_mut();
                     frame.remove(nm);
                     if !(plain && d.dimensions.is_empty()) {
                         let marker = format!("{}.", nm);
@@ -2363,6 +2506,7 @@ impl Simulator {
             }
         }
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (k, v) in sv.shadowed.drain(..) {
                 frame.insert(k, v);
             }
@@ -2464,7 +2608,10 @@ impl Simulator {
         let StatementKind::SeqBlock { stmts, .. } = &body.kind else {
             return None;
         };
-        if self.local_stack.is_empty() || !Self::stmts_declare_vars(stmts) {
+        if self.local_stack.is_empty()
+            || !Self::stmts_declare_vars(stmts)
+            || self.statement_needs_task_frame(body)
+        {
             return None;
         }
         for s in stmts {
@@ -2715,7 +2862,7 @@ impl Simulator {
                 // as blocking so exec_forever_sched routes it through
                 // run_process_stmts, where the await is intercepted and the
                 // process parks in await_waiters instead of busy-spinning.
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
                 if self.expr_calls_dpi_task(e) {
@@ -2802,7 +2949,7 @@ impl Simulator {
                 .iter()
                 .any(|it| self.stmt_needs_process_context(&it.stmt, depth)),
             StatementKind::Expr(e) => {
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
                 // A call whose name matches the built-in blocking task
@@ -3253,7 +3400,19 @@ impl Simulator {
             }
         };
         if !needs_frame {
-            return None;
+            // Flat blocking task: share one immutable `Arc<[Statement]>` per
+            // declaration (`task_frame_eligibility` retains `td`, so the
+            // declaration address stays valid; `ScopePop`'s span is unused).
+            if let Some(frame) = self.flat_task_frame_cache.get(&declaration) {
+                return Some(Arc::clone(frame));
+            }
+            let mut cont: Vec<Statement> = Vec::with_capacity(td.items.len() + 1);
+            crate::ast::cache::with_fresh_scope_caches(|| cont.extend_from_slice(&td.items));
+            cont.push(Statement::new(StatementKind::ScopePop, call_span));
+            let frame: Arc<[Statement]> = Arc::from(cont);
+            self.flat_task_frame_cache
+                .insert(declaration, Arc::clone(&frame));
+            return Some(frame);
         }
         let key = (declaration, call_span.start as usize, call_span.end as usize);
         if let Some((_, frame)) = self.task_frame_cache.get(&key) {
@@ -3340,15 +3499,16 @@ impl Simulator {
         idx: usize,
     ) {
         let resume_at = pc.start + idx + 1;
-        // §9.6.2, §21.2.1.7: a NAMED body (`always begin : ab`, `forever
-        // begin : it`) is a block entered again on every iteration. Run it as
-        // the block statement, so the process loop gives it a named frame:
-        // `%m` names it, and `disable ab` ends the iteration. Flattening it
-        // into the loop dropped the name.
-        if let StatementKind::SeqBlock {
-            name: Some(_),
-            stmts,
-        } = &body.kind
+        // §9.6.2, §21.2.1.7, §6.21: a NAMED body (`always begin : ab`, `forever
+        // begin : it`) or an unnamed body that declares variables (`forever
+        // begin uvm_phase phase; ... end`) opens a fresh block scope on every
+        // iteration. Run blocking bodies as the `SeqBlock` statement so
+        // `block_scope_enter`/`block_scope_exit` give each iteration a distinct
+        // `scope_gen` (without which `sync_parent_frames_to_fork_children` cannot
+        // distinguish the parent's next-iteration declaration from a parked fork
+        // child's captured iteration variable).
+        if let StatementKind::SeqBlock { name, stmts } = &body.kind
+            && (name.is_some() || Self::stmts_declare_vars(stmts))
             && self.stmts_have_blocking(stmts)
         {
             let cont = self.forever_cont(pid, body, std::slice::from_ref(body), 0, 4, body);
@@ -3363,7 +3523,9 @@ impl Simulator {
             return;
         }
         let body_stmts: &[Statement] = match &body.kind {
-            StatementKind::SeqBlock { stmts, .. } => stmts.as_slice(),
+            StatementKind::SeqBlock { stmts, name: None } if !Self::stmts_declare_vars(stmts) => {
+                stmts.as_slice()
+            }
             _ => std::slice::from_ref(body),
         };
         for (i, s) in body_stmts.iter().enumerate() {
@@ -3914,6 +4076,38 @@ impl Simulator {
             Value::from_u64(handle as u64, 64),
             Some(class),
         ))
+    }
+
+    /// §7.8.6 / §10.4: the rename the lvalue's ROOT bare name carried in the
+    /// SCHEDULING frame, when it is a collection local or formal (`bagel` →
+    /// `@bagel#7`). Indices are already frozen to literals by
+    /// `freeze_lvalue_indices`, so the root is the only name the commit has to
+    /// re-resolve.
+    pub(super) fn nba_local_rename_for_lvalue(
+        &self,
+        lvalue: &Expression,
+    ) -> Option<(String, String)> {
+        let mut e = lvalue;
+        loop {
+            match &e.kind {
+                ExprKind::Index { expr, .. }
+                | ExprKind::RangeSelect { expr, .. }
+                | ExprKind::MemberAccess { expr, .. } => e = expr,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.len() != 1 {
+            return None;
+        }
+        let bare = h.path[0].name.name.as_str();
+        let mapped = self.dyn_name_lookup_innermost(bare)?;
+        if mapped == bare {
+            return None;
+        }
+        Some((bare.to_string(), mapped.to_string()))
     }
 
     pub(super) fn freeze_lvalue_indices(&mut self, e: &Expression) -> Expression {
@@ -4470,6 +4664,7 @@ impl Simulator {
                 static_slice: Some((dst as u32, src as u32, len as u32)),
                 this_handle: None,
                 class_context: None,
+                local_rename: None,
             },
             delay,
         );
@@ -4981,6 +5176,16 @@ impl Simulator {
                 } else {
                     false
                 };
+                // §7.8.6 / §10.4: a collection local's storage rename, so
+                // `bagel[32][15:8] <= v` in a task commits to the task's own
+                // associative table rather than resolving to nothing (write
+                // dropped) or to a same-named module variable.
+                let pushed_dyn = if let Some((bare, mapped)) = entry.local_rename.clone() {
+                    self.local_dyn.push(vec![(bare, mapped)]);
+                    true
+                } else {
+                    false
+                };
                 let value = if let Some((dst, src, len)) = entry.static_slice {
                     let mut stored = self.eval_expr(&lhs);
                     stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
@@ -4996,6 +5201,9 @@ impl Simulator {
                     self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
                 } else {
                     self.assign_value(&lhs, &value);
+                }
+                if pushed_dyn {
+                    self.local_dyn.pop();
                 }
                 if pushed_root {
                     self.pop_local_frame();

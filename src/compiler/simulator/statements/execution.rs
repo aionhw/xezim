@@ -19,6 +19,7 @@ impl Simulator {
             || self.break_flag
             || self.continue_flag
             || self.return_flag
+            || self.self_suspend_pending
         {
             return;
         }
@@ -247,6 +248,21 @@ impl Simulator {
                 if shadow_frame {
                     self.push_loop_frame();
                 }
+                let for_scope_pushed = if !shadow_frame
+                    && !fv_names.is_empty()
+                    && !self.local_stack.is_empty()
+                {
+                    let scope_gen = self.next_frame_gen();
+                    self.block_scope_saves.push(BlockScopeSave {
+                        scope_gen,
+                        frame_gen: self.local_gen_stack.last().copied().unwrap_or(0),
+                        declared_names: fv_names.clone(),
+                        ..Default::default()
+                    });
+                    true
+                } else {
+                    false
+                };
                 // Init-declared loop vars are automatic. With the frame push
                 // above they always live in a local frame, never in the bare
                 // signal table, so a fork in the body captures the
@@ -270,7 +286,7 @@ impl Simulator {
                             // shadowing the field's stale value made the second
                             // `for (int hart...)` never iterate).
                             if let Some(frame) = self.local_stack.last_mut() {
-                                frame.insert(name.name.clone(), rv);
+                                frame.make_mut().insert(name.name.clone(), rv);
                                 if let Some(aliases) = self
                                     .local_iface_aliases
                                     .last_mut()
@@ -345,8 +361,10 @@ impl Simulator {
                         self.exec_expr_stmt(s);
                     }
                     for nm in &signed_loop_vars {
-                        if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(v) = frame.get_mut(nm) {
+                        if let Some(frame) = self.local_stack.last_mut()
+                            && frame.contains_key(nm)
+                        {
+                            if let Some(v) = frame.make_mut().get_mut(nm) {
                                 v.is_signed = true;
                                 continue;
                             }
@@ -357,6 +375,10 @@ impl Simulator {
                     }
                 }
                 self.loop_scope_close(body, body_scope);
+                if for_scope_pushed {
+                    self.sync_parent_frames_to_fork_children();
+                    self.block_scope_saves.pop();
+                }
                 if shadow_frame {
                     self.pop_loop_frame();
                 }
@@ -580,6 +602,12 @@ impl Simulator {
                             .any(|d| self.signal_name_to_id.contains_key(d.name.name.as_str())),
                         _ => false,
                     });
+                let owns_loop_frame = self.local_stack.last().is_none()
+                    && !shadow_frame
+                    && Self::stmts_declare_automatic_vars(stmts);
+                if owns_loop_frame {
+                    self.push_loop_frame();
+                }
                 // With a call frame, the block's declarations land in it:
                 // open the block's scope so they end with it (§6.21), unless
                 // the loop running this body holds it open.
@@ -605,6 +633,21 @@ impl Simulator {
                 } else {
                     false
                 };
+                // Track fork..join_none children spawned inside this named
+                // block during SYNCHRONOUS exec_statement execution, so a
+                // `disable` of the block can kill them (§9.6.2). The
+                // suspend-aware runner records these in fork_spawn_cont; this
+                // synchronous interpreter does not.
+                if name.is_some() {
+                    self.sync_named_block_children.push(Vec::new());
+                }
+                let scope_pushed = if let Some(mut sv) = scope {
+                    sv.owns_loop_frame = owns_loop_frame;
+                    self.block_scope_saves.push(sv);
+                    true
+                } else {
+                    false
+                };
                 for s in stmts {
                     if self.finished || self.break_flag || self.continue_flag {
                         break;
@@ -617,18 +660,44 @@ impl Simulator {
                 if shadow_frame {
                     self.pop_local_frame();
                 }
-                if let Some(sv) = scope {
+                if scope_pushed
+                    && let Some(sv) = self.block_scope_saves.pop()
+                {
                     self.block_scope_exit(stmts, sv);
+                } else if owns_loop_frame {
+                    self.pop_loop_frame();
                 }
                 self.auto_loop_vars.truncate(seq_auto_len);
                 // A `disable` naming THIS block ends here; execution resumes
                 // after it (§9.6.2).
-                if let (Some(target), Some(n)) = (self.disable_target.as_deref(), name.as_ref()) {
+                let disabled_this_block = if let (Some(target), Some(n)) =
+                    (self.disable_target.as_deref(), name.as_ref())
+                {
                     if Self::block_name_matches(target, &n.name) {
                         self.disable_target = None;
                         self.disable_check_pending = false;
                         self.break_flag = false;
                         self.continue_flag = false;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                // Drop this block's synchronous fork-children tracking. If
+                // the block was disabled, terminate every child (and its
+                // descendants): §9.6.2 says all activities enabled within the
+                // named block are terminated too.
+                if name.is_some()
+                    && let Some(children) = self.sync_named_block_children.pop()
+                    && disabled_this_block
+                {
+                    for &c in &children {
+                        for d in self.collect_fork_descendants(c) {
+                            self.proc_kill(d);
+                        }
+                        self.proc_kill(c);
                     }
                 }
             }
@@ -647,12 +716,13 @@ impl Simulator {
                 // (LRM §9.3.2 automatic-variable semantics).
                 // As in run_process_stmts: fork-block declarations are not
                 // processes; run them here so each child snapshots them.
-                let (spawnable, saved_auto_len) = self.exec_fork_block_decls(stmts);
+                let (spawnable, saved_auto_len, fork_has_scope) =
+                    self.exec_fork_block_decls(stmts);
                 let mut child_set = HashSet::default();
                 for s in spawnable {
                     let pid = self.next_pid;
                     self.next_pid += 1;
-                    self.process_parents.insert(pid, self.current_pid);
+                    self.set_process_parent(pid, self.current_pid);
                     // Same scope-hint inheritance as the run_process_stmts
                     // ParBlock arm — §9.3.2, additive.
                     if let Some(h) = self.process_scope_hint.get(&self.current_pid).cloned() {
@@ -667,6 +737,11 @@ impl Simulator {
                     child_set.insert(pid);
                 }
                 self.auto_loop_vars.truncate(saved_auto_len);
+                if fork_has_scope
+                    && let Some(sv) = self.block_scope_saves.pop()
+                {
+                    self.block_scope_exit(stmts, sv);
+                }
                 if let Some(nm) = block_name {
                     self.register_named_fork(&nm.name, &child_set);
                 }
@@ -702,6 +777,17 @@ impl Simulator {
                             wait_fork: false,
                         });
                         self.break_flag = true; // Suspend current execution
+                    }
+                    // join_none: this process carries on immediately, so the
+                    // children are recorded (when inside a synchronous named
+                    // block) so a later `disable` of that block kills them.
+                    JoinType::JoinNone
+                        if !child_set.is_empty()
+                            && !self.sync_named_block_children.is_empty() =>
+                    {
+                        if let Some(top) = self.sync_named_block_children.last_mut() {
+                            top.extend(child_set.iter().copied());
+                        }
                     }
                     _ => {}
                 }
@@ -1273,7 +1359,7 @@ impl Simulator {
                             self.killed_pids.insert(pid);
                             self.release_killed_process_state(pid);
                             self.vc_cancel_process(pid);
-                            self.process_parents.remove(&pid);
+                            self.remove_process_parent(pid);
                             self.process_contexts.remove(&pid);
                             // §9.6.2: purge the killed pid's future-time
                             // #delay too, or the wheel keeps reporting
@@ -1283,12 +1369,10 @@ impl Simulator {
                         }
                         self.event_waiters.remove_pids(&to_kill);
                         self.instance_event_waiters.remove_pids(to_kill.iter());
-                        for q in self.mailbox_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        for q in self.semaphore_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
+                        self.mailbox_get_waiters
+                            .retain_all(|w| !to_kill.contains(&w.pid));
+                        self.semaphore_get_waiters
+                            .retain_all(|w| !to_kill.contains(&w.pid));
                         self.await_waiters
                             .retain(|w| !to_kill.contains(&w.waiter_pid));
                         self.release_killed_from_join_waiters(&to_kill);
@@ -1302,7 +1386,13 @@ impl Simulator {
                 }
                 // A label naming ANOTHER process's top-level block terminates
                 // that process and all of its fork descendants (§9.6.2, #1718);
-                // the disabling process carries on.
+                // the disabling process carries on. `disable_label_pid` only
+                // resolves directly-registered top-level block labels (e.g.
+                // `p1`, `top.blk`, `g1.blk`), NOT nested blocks inside another
+                // process — so this path is safe. A nested path
+                // (`p2.outer.inner`) resolves to None here and falls through
+                // to `disable_remote_block_of` below (only unwinding the
+                // nested block, leaving p2 alive).
                 if let Some(pid) = self.disable_label_pid(target) {
                     if pid != self.current_pid {
                         self.proc_kill(pid);
@@ -1315,6 +1405,10 @@ impl Simulator {
                 // process is terminated — exact for the common `fork
                 // task_a; task_b; join` + `disable task_b` shape.)
                 if let Some(pids) = self.active_task_pids.get(name).cloned() {
+                    // The disabling process is itself an active activation of
+                    // the task (§#19 self-disable): it must unwind its own
+                    // call too, not just terminate the other activations.
+                    let self_runs_task = pids.contains(&self.current_pid);
                     // An ANCESTOR executing the task (the disabling process was
                     // forked inside it) is unwound out of the call instead —
                     // see `disable_remote_block`.
@@ -1333,32 +1427,37 @@ impl Simulator {
                     if to_kill.is_empty() && handled {
                         return;
                     }
-                    if !to_kill.is_empty() {
+                    if !to_kill.is_empty() || self_runs_task {
+                        // §9.6.2: `disable <task>` terminates the task's
+                        // activity, but the CALLING process RESUMES at the
+                        // statement after the task-enabling statement -- it is
+                        // not itself killed. So for each independent caller,
+                        // kill the fork children it spawned inside the task
+                        // (and their descendants), then unpark it and post a
+                        // block-disable so its task frame's ScopePop unwinds
+                        // and control resumes after the call.
+                        //
+                        // A HIERARCHICALLY-QUALIFIED task name (`disable
+                        // g_a.t`) cannot be matched to one activation when a
+                        // same-named task (g_b.t) is nested inside — the
+                        // frames only carry a dotted name, and the graceful
+                        // unwind can pop the wrong inner frame. For those we
+                        // fall back to terminating the whole executing
+                        // process, which still stops all activity of the call.
+                        let qualified = name.contains('.');
                         for &pid in &to_kill {
-                            self.killed_pids.insert(pid);
-                            self.release_killed_process_state(pid);
-                            self.vc_cancel_process(pid);
-                            self.process_parents.remove(&pid);
-                            self.process_contexts.remove(&pid);
-                            // §9.6.2: purge the killed pid's future-time
-                            // #delay too, or the wheel keeps reporting
-                            // activity and the idle break never fires
-                            // (UVM's run-phase watchdog timer).
-                            self.event_queue.remove_pid(pid);
+                            self.disable_remote_unpark(pid, name, qualified);
                         }
-                        self.event_waiters.remove_pids(&to_kill);
-                        self.instance_event_waiters.remove_pids(to_kill.iter());
-                        for q in self.mailbox_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        for q in self.semaphore_get_waiters.values_mut() {
-                            q.retain(|w| !to_kill.contains(&w.pid));
-                        }
-                        self.release_killed_from_join_waiters(&to_kill);
-                        for set in self.active_task_pids.values_mut() {
-                            for p in &to_kill {
-                                set.remove(p);
-                            }
+                        // Unwind the calling process's OWN activation of the
+                        // task so it resumes after the task-enabling statement
+                        // (§9.6.2). Unambiguous: the disabler IS that
+                        // activation, and the disable originates in its body,
+                        // so the top task frame to unwind is its own — even
+                        // for a qualified name `disable a.t`.
+                        if self_runs_task {
+                            self.disable_target = Some(name.to_string());
+                            self.break_flag = true;
+                            self.disable_check_pending = true;
                         }
                         return;
                     }
@@ -1372,7 +1471,7 @@ impl Simulator {
                     let only = if target.path.len() > 1 {
                         let mut head = target.clone();
                         head.path.pop();
-                        self.disable_label_pid(&head)
+                        self.disable_label_head_pid(&head)
                     } else {
                         None
                     };
@@ -1402,7 +1501,7 @@ impl Simulator {
                     self.killed_pids.insert(pid);
                     self.release_killed_process_state(pid);
                     self.vc_cancel_process(pid);
-                    self.process_parents.remove(&pid);
+                    self.remove_process_parent(pid);
                     self.process_contexts.remove(&pid);
                     // §9.6.2: incl. its future-time #delay (see above).
                     self.event_queue.remove_pid(pid);
@@ -1423,12 +1522,10 @@ impl Simulator {
                     .retain(|(p, _)| !to_kill.contains(p));
                 self.deferred_clocking_guarded
                     .retain(|(w, _)| !to_kill.contains(&w.pid));
-                for q in self.mailbox_get_waiters.values_mut() {
-                    q.retain(|w| !to_kill.contains(&w.pid));
-                }
-                for q in self.semaphore_get_waiters.values_mut() {
-                    q.retain(|w| !to_kill.contains(&w.pid));
-                }
+                self.mailbox_get_waiters
+                    .retain_all(|w| !to_kill.contains(&w.pid));
+                self.semaphore_get_waiters
+                    .retain_all(|w| !to_kill.contains(&w.pid));
                 self.await_waiters
                     .retain(|w| !to_kill.contains(&w.waiter_pid));
                 // A killed process must no longer hold back a join waiter: drop
@@ -2273,6 +2370,7 @@ impl Simulator {
             }
             let frozen = self.freeze_lvalue_indices(lvalue);
             let root_frame = self.nba_root_frame(lvalue);
+            let local_rename = self.nba_local_rename_for_lvalue(lvalue);
             self.enqueue_context_nba(
                 NbaEntry {
                     elements: Some(elements),
@@ -2284,6 +2382,7 @@ impl Simulator {
                     this_handle: self.this_stack.last().copied().flatten(),
                     class_context: self.class_context_stack.last().cloned().flatten(),
                     root_frame,
+                    local_rename,
                 },
                 d,
             );
@@ -2619,6 +2718,7 @@ impl Simulator {
                     this_handle: None,
                     class_context: None,
                     root_frame: self.nba_root_frame(lvalue),
+                    local_rename: None,
                 },
                 d,
             );
@@ -2642,6 +2742,7 @@ impl Simulator {
                     this_handle: None,
                     class_context: None,
                     root_frame: None,
+                    local_rename: None,
                 });
             } else if let Some(id) = id_opt {
                 self.nba_fast_index.insert(id, self.nba_fast.len());
@@ -2676,6 +2777,7 @@ impl Simulator {
                     this_handle,
                     class_context,
                     root_frame: self.nba_root_frame(lvalue),
+                    local_rename: self.nba_local_rename_for_lvalue(lvalue),
                 });
             }
         } else if let Some(id) = self.resolve_nba_target(lvalue) {
@@ -2703,6 +2805,7 @@ impl Simulator {
                     this_handle,
                     class_context,
                     root_frame: self.nba_root_frame(lvalue),
+                    local_rename: self.nba_local_rename_for_lvalue(lvalue),
                 },
                 d,
             );

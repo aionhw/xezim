@@ -2400,6 +2400,15 @@ impl Simulator {
         }
     }
 
+    /// Whether `tn` names the built-in §9.7 `process::state` / `std::process::state` enum.
+    pub(super) fn is_process_state_type_ref(tn: &crate::ast::types::TypeName) -> bool {
+        tn.name.name == "state"
+            && ((tn.scopes.len() == 1 && tn.scopes[0].name.name == "process")
+                || (tn.scopes.len() == 2
+                    && tn.scopes[0].name.name == "std"
+                    && tn.scopes[1].name.name == "process"))
+    }
+
     pub fn new(module: ElaboratedModule, max_time: u64) -> Self {
         Self::new_for_sdf(module, max_time, false)
     }
@@ -3479,6 +3488,26 @@ impl Simulator {
             }
         }
 
+        // §9.7: register built-in `process::state` / `std::process::state`
+        // enum members so enum reflection (`.name()`, `.num()`, `.first()`,
+        // `.last()`, `.next()`, `.prev()`), casts, and `%p` resolve natively.
+        {
+            let proc_state_members = vec![
+                ("FINISHED".to_string(), 0u64),
+                ("RUNNING".to_string(), 1u64),
+                ("WAITING".to_string(), 2u64),
+                ("SUSPENDED".to_string(), 3u64),
+                ("KILLED".to_string(), 4u64),
+            ];
+            for k in ["process::state", "std::process::state"] {
+                module
+                    .enum_members
+                    .entry(k.to_string())
+                    .or_insert_with(|| proc_state_members.clone());
+                module.typedefs.insert_if_absent(k.to_string(), 32);
+            }
+        }
+
         // §26.3: package enum members under their qualified spelling, for
         // the bytecode compiler (see `Simulator::pkg_enum_consts`).
         let pkg_enum_consts: HashMap<String, (u64, u32)> = module
@@ -3547,8 +3576,15 @@ impl Simulator {
             }
             id_to_name.push(arc_name);
             if let Some(sig) = sig {
+                let is_proc_state = matches!(
+                    module.var_decl_types.get(name),
+                    Some(DataType::TypeReference { name: tr, .. }) if Self::is_process_state_type_ref(tr)
+                );
                 let mut val = sig.value.to_value();
-                if sig.is_signed {
+                if is_proc_state && val.has_xz() {
+                    val = Value::zero(sig.width.max(32));
+                }
+                if sig.is_signed || is_proc_state {
                     val.is_signed = true;
                 }
                 if sig.is_real {
@@ -3587,10 +3623,19 @@ impl Simulator {
                 );
                 signal_table.push(val);
                 signal_widths_vec.push(sig.width);
-                signal_signed_vec.push(sig.is_signed);
+                signal_signed_vec.push(sig.is_signed || is_proc_state);
                 signal_real_vec.push(sig.is_real);
                 if let Some(ref tn) = sig.type_name {
-                    signal_type_names.insert(id, tn.to_string());
+                    signal_type_names.insert(
+                        id,
+                        if is_proc_state {
+                            "process::state".to_string()
+                        } else {
+                            tn.to_string()
+                        },
+                    );
+                } else if is_proc_state {
+                    signal_type_names.insert(id, "process::state".to_string());
                 }
             } else if let Some(val) = module.parameters.get(name) {
                 sim_dbg_eprintln!(
@@ -3651,6 +3696,44 @@ impl Simulator {
                 signal_widths_vec.push(width);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
+            }
+        }
+        // Register hidden proxy signals for non-parameterized class static
+        // properties so `always_comb` / `always @*` / continuous assignments
+        // reading them (directly or through a static function) re-fire on writes.
+        {
+            let mut class_keys: Vec<&String> = module.classes.keys().collect();
+            class_keys.sort();
+            for cn in class_keys {
+                let cd = &module.classes[cn];
+                if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                    continue;
+                }
+                let mut props: Vec<&String> = cd.static_properties.iter().collect();
+                props.sort();
+                for prop in props {
+                    if cd.static_collections.iter().any(|(n, ..)| n == prop)
+                        || cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
+                    {
+                        continue;
+                    }
+                    let proxy = format!("{}{}::{}", STATIC_PROXY_PREFIX, cn, prop);
+                    if signal_name_to_id.contains_key(proxy.as_str()) {
+                        continue;
+                    }
+                    let sig_meta = cd.properties.get(prop);
+                    let width = sig_meta.map(|s| s.width.max(1)).unwrap_or(32);
+                    let is_signed = sig_meta.is_some_and(|s| s.is_signed);
+                    let is_real = sig_meta.is_some_and(|s| s.is_real);
+                    let id = signal_table.len();
+                    let arc_name: Arc<str> = Arc::from(proxy.as_str());
+                    signal_name_to_id.insert(arc_name.clone(), id);
+                    id_to_name.push(arc_name);
+                    signal_table.push(Value::new(width));
+                    signal_widths_vec.push(width);
+                    signal_signed_vec.push(is_signed);
+                    signal_real_vec.push(is_real);
+                }
             }
         }
         // §10.11 alias unification: repoint each aliased name at the
@@ -5240,14 +5323,14 @@ impl Simulator {
             clocking_hist_slot: None,
             clocking_inouts: HashMap::default(),
             clocking_vis: HashMap::default(),
-            deferred_clocking_conts: Vec::new(),
-            deferred_clocking_guarded: Vec::new(),
+            deferred_clocking_conts: PidVec::default(),
+            deferred_clocking_guarded: PidIndexedVec::default(),
             pending_reactive: Vec::new(),
             program_pids: HashSet::default(),
             program_pid_scope: HashMap::default(),
             program_initial_pids: HashSet::default(),
             program_initials_live: HashMap::default(),
-            reactive_conts: Vec::new(),
+            reactive_conts: PidVec::default(),
             in_reactive_drain: false,
             class_assoc_defaults: HashMap::default(),
             mixed_packed_vars: HashSet::default(),
@@ -5309,6 +5392,7 @@ impl Simulator {
             packed_seg_deps: Vec::new(),
             packed_seg_dirty: Vec::new(),
             dirty_packed_segs: Vec::new(),
+            sig_range_deps: Vec::new(),
             udp_runtime: Vec::new(),
             has_udp: false,
             timing_checks: Vec::new(),
@@ -5501,8 +5585,9 @@ impl Simulator {
             class_has_method_memo: std::cell::RefCell::new(HashMap::default()),
             is_static_method_memo: std::cell::RefCell::new(HashMap::default()),
             cg_this: None,
-            join_waiters: Vec::new(),
+            join_waiters: PidIndexedVec::default(),
             process_parents: HashMap::default(),
+            parent_children: HashMap::default(),
             finished_process_children: HashMap::default(),
             adopted_pids: HashSet::default(),
             process_contexts: HashMap::default(),
@@ -5680,6 +5765,8 @@ impl Simulator {
             event_queue: TimingWheel::new(),
             next_pid: 0,
             current_pid: 0,
+            always_pid_bits: Vec::new(),
+            always_inactive_any: false,
             frame_gen: 0,
             dollar_bound: Vec::new(),
             break_flag: false,
@@ -5711,6 +5798,7 @@ impl Simulator {
             named_block_frames: HashMap::default(),
             fork_spawn_cont: HashMap::default(),
             fork_spawn_prune_at: 1024,
+            sync_named_block_children: Vec::new(),
             pending_block_disable: HashMap::default(),
             disable_labels: HashMap::default(),
             fork_block_children: HashMap::default(),
@@ -5732,14 +5820,17 @@ impl Simulator {
             slice_arg_seq: 0,
             t0_delay_deferred: HashSet::default(),
             suspended_loop_frames: HashMap::default(),
+            scope_hint_ids: HashMap::default(),
             process_loop_bytecode: HashMap::default(),
             process_cond_bytecode: HashMap::default(),
-            killed_pids: HashSet::default(),
+            killed_pids: PidBitSet::default(),
             growth_trace_next: 0,
-            finished_pids: HashSet::default(),
+            finished_pids: PidBitSet::default(),
             suspended_pids: HashSet::default(),
             suspended_proc_info: HashMap::default(),
-            await_waiters: Vec::new(),
+            in_function_depth: 0,
+            self_suspend_pending: false,
+            await_waiters: PidIndexedVec::default(),
             auto_loop_vars: Vec::new(),
             ref_binding_stack: Vec::new(),
             ref_alias_stack: Vec::new(),
@@ -5841,7 +5932,7 @@ impl Simulator {
             cond_dirty_scratch: Vec::new(),
             cond_repass_recheck: HashMap::default(),
             inactive_queue: PidVec::default(),
-            nba_region_waiters: Vec::new(),
+            nba_region_waiters: PidVec::default(),
             cond_progress: 0,
             cond_waiter_rechecks: 0,
             vm_direct_calls: 0,
@@ -5850,7 +5941,7 @@ impl Simulator {
             local_meta_reapplies: 0,
             local_meta_swaps: 0,
             local_meta_scans: 0,
-            mailbox_get_waiters: HashMap::default(),
+            mailbox_get_waiters: WaiterQueueMap::default(),
             fork_baselines: HashMap::default(),
             fork_collection_captures: HashMap::default(),
             fork_capture_refs: HashMap::default(),
@@ -5859,7 +5950,8 @@ impl Simulator {
             fork_local_scopes: HashMap::default(),
             deferred_collection_cleanup: HashSet::default(),
             fork_signal_captures: HashMap::default(),
-            semaphore_get_waiters: HashMap::default(),
+            fork_signal_capture_pids: HashMap::default(),
+            semaphore_get_waiters: WaiterQueueMap::default(),
             intra_saved: HashMap::default(),
             intra_saved_next: 0,
             intra_cond_next: 0,
@@ -6220,6 +6312,7 @@ impl Simulator {
             share_task_frames,
             task_frame_eligibility: HashMap::default(),
             task_frame_cache: HashMap::default(),
+            flat_task_frame_cache: HashMap::default(),
             class_task_frame_cache: HashMap::default(),
             forever_sens_cache: HashMap::default(),
             exec_cache_pids: HashSet::default(),

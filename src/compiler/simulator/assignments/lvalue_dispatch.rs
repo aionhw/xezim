@@ -3,6 +3,43 @@
 use super::*;
 
 impl Simulator {
+    /// Peel `base[k][i0][i1]...` — an associative-array access with one or
+    /// more packed-dimension selects written AFTER the key — into the storage
+    /// name, the KEY expression, and the packed-dimension index expressions
+    /// innermost first. `pretzel[1][1]` of `pretzel_map_t pretzel` peels to
+    /// `("pretzel", key 1, mids [1])`; the plain `m[k]` form peels to
+    /// `("m", key k, [])`. None when nothing was indexed or the peeled base
+    /// is not an associative array. The two-level form was all the write arms
+    /// used to resolve, so `pretzel[1][1][3:2] = v` (element
+    /// `bit [2:0][3:0][7:0]`) matched no arm and the write was dropped.
+    pub(in crate::compiler::simulator) fn assoc_select_chain<'a>(
+        &mut self,
+        expr: &'a Expression,
+    ) -> Option<(String, &'a Expression, Vec<&'a Expression>)> {
+        let mut idxs: Vec<&Expression> = Vec::new();
+        let mut cur = expr;
+        while let ExprKind::Index { expr: inner, index } = &cur.kind {
+            idxs.push(index.as_ref());
+            cur = inner;
+        }
+        if idxs.is_empty() {
+            return None;
+        }
+        idxs.reverse();
+        let key = idxs.remove(0);
+        let base = match &cur.kind {
+            ExprKind::Ident(h) => {
+                let n = self.resolve_hier_name(h).into_owned();
+                self.instance_assoc_member(&n).unwrap_or(n)
+            }
+            _ => self.expr_assoc_name(cur)?,
+        };
+        if !self.is_associative_array(&base) {
+            return None;
+        }
+        Some((base, key, idxs))
+    }
+
     pub(in crate::compiler::simulator) fn assign_value_inner(
         &mut self,
         lhs: &Expression,
@@ -129,7 +166,7 @@ impl Simulator {
                 {
                     if let Some(full) = self.ref_alias_read(&storage) {
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 *slot = full;
                             }
                         }
@@ -543,7 +580,7 @@ impl Simulator {
                     {
                         let fname = fname.to_string();
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 let fitted = if !slot.is_real && !val.is_real && slot.width > 0 {
                                     val.resize_for_assign(slot.width)
                                 } else if !slot.is_real && val.is_real {
@@ -598,7 +635,7 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(key, fitted);
+                    frame.make_mut().insert(key, fitted);
                 }
                 if let Some((storage, v)) = through {
                     self.ref_alias_write(&storage, &v);
@@ -764,7 +801,7 @@ impl Simulator {
                                     val.clone()
                                 }
                             };
-                            self.local_stack[last_idx].insert(joined, fitted);
+                            self.local_stack[last_idx].make_mut().insert(joined, fitted);
                             return true;
                         }
                     }
@@ -868,7 +905,9 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(name.clone(), fitted.clone());
+                            self.local_stack[last_idx]
+                                .make_mut()
+                                .insert(name.clone(), fitted.clone());
                             // §6.21: write a `static` subroutine local through
                             // to its live shared cell so other simultaneous
                             // activations (recursive phase re-entry / method)
@@ -1418,45 +1457,103 @@ impl Simulator {
                 // associative-array element of such a type, selects elements
                 // of its first dimension; neither has the signal tables the
                 // branches below read its geometry from.
+                let assoc_chain = self.assoc_select_chain(expr);
+                let chain_mids: Vec<&Expression> = assoc_chain
+                    .as_ref()
+                    .map(|(_, _, mids)| mids.clone())
+                    .unwrap_or_default();
                 let extra_dims = (!self.no_class_objects())
                     .then(|| self.class_prop_receiver(expr))
                     .flatten()
                     .and_then(|(h, p)| self.class_prop_packed_dims(h, &p))
+                    .filter(|d| d.len() > 1)
                     .or_else(|| {
-                        let ExprKind::Index { expr: root, .. } = &expr.kind else {
-                            return None;
+                        // `m[k][i0][i1]...`: an associative array whose element
+                        // is a multi-dim packed type. The innermost index is
+                        // the key, the ones after it index the element's
+                        // packed dimensions. Only the two-level `m[k][a:b]`
+                        // form was recognised, so `pretzel[1][1][3:2] = v`
+                        // (element `bit [2:0][3:0][7:0]`) folded nothing and
+                        // the write was dropped.
+                        let (base, _, _) = assoc_chain.as_ref()?;
+                        let leaf: String = match base.split_once('#') {
+                            Some((h, rest)) if h.parse::<usize>().is_ok() => {
+                                rest.split('[').next().unwrap_or(rest).to_string()
+                            }
+                            Some((h, _)) => h
+                                .strip_prefix('@')
+                                .unwrap_or(h)
+                                .split('[')
+                                .next()
+                                .unwrap_or(h)
+                                .to_string(),
+                            None => base
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or(base)
+                                .split('[')
+                                .next()
+                                .unwrap_or(base)
+                                .to_string(),
                         };
-                        let ExprKind::Ident(h) = &root.kind else {
-                            return None;
+                        let dims = self
+                            .module
+                            .packed_full_dims
+                            .get(&**base)
+                            .or_else(|| self.module.packed_full_dims.get(&leaf))
+                            .map(|d| d.to_vec())
+                            .or_else(|| self.assoc_elem_packed_dims(base))?;
+                        (dims.len() > chain_mids.len()).then_some(dims)
+                    });
+                let mut physical: Option<(i64, i64)> = None;
+                if let Some(dims) = extra_dims.as_ref() {
+                    // Flat bit range of `name[k][i0]...[i(n-1)][a:b]`: every
+                    // index contributes its normalized label times its
+                    // dimension's element size; the outermost select covers
+                    // (high-low+1) elements of ITS dimension.
+                    let sizes: Vec<i64> =
+                        dims.iter().map(|(l, r)| (l - r).abs() + 1).collect();
+                    let stride_at = |t: usize| -> i64 {
+                        sizes
+                            .get(t + 1..)
+                            .map(|s| s.iter().product::<i64>())
+                            .unwrap_or(1)
+                            .max(1)
+                    };
+                    let label_at = |i: i64, t: usize| -> i64 {
+                        let (dl, dr) = dims[t];
+                        if dl >= dr {
+                            i - dl.min(dr)
+                        } else {
+                            dl.max(dr) - i
+                        }
+                    };
+                    let mut base_bit: i64 = 0;
+                    let mut bad_mid = false;
+                    for (t, ix) in chain_mids.iter().enumerate() {
+                        let v = self.eval_expr(ix);
+                        let Some(lab) = v.to_i64().filter(|_| !v.has_xz()) else {
+                            bad_mid = true;
+                            break;
                         };
-                        let name = self.resolve_hier_name(h);
-                        self.is_associative_array(&name)
-                            .then(|| {
-                                self.module
-                                    .packed_full_dims
-                                    .get(&*name)
-                                    .map(|d| d.to_vec())
-                            })
-                            .flatten()
-                    })
-                    .filter(|d| d.len() > 1);
-                let physical = extra_dims.as_ref().map(|dims| {
-                    let (dl, dr) = dims[0];
-                    let stride: i64 = dims[1..].iter().map(|(l, r)| (l - r).abs() + 1).product();
+                        base_bit += label_at(lab, t) * stride_at(t);
+                    }
+                    if bad_mid {
+                        return false;
+                    }
+                    let t = chain_mids.len().min(dims.len() - 1);
                     let (a, b) = match kind {
                         RangeKind::Constant => (li, ri),
                         RangeKind::IndexedUp => (li, li + ri - 1),
                         RangeKind::IndexedDown => (li, li - ri + 1),
                     };
-                    let bit = |i: i64| {
-                        if dl >= dr {
-                            (i - dr) * stride
-                        } else {
-                            (dr - i) * stride
-                        }
-                    };
-                    (bit(a).min(bit(b)), bit(a).max(bit(b)) + stride - 1)
-                });
+                    let st = stride_at(t);
+                    let bit = |i: i64| label_at(i, t) * st;
+                    physical = Some((
+                        base_bit + bit(a).min(bit(b)),
+                        base_bit + bit(a).max(bit(b)) + st - 1,
+                    ));
+                }
                 let class_dim = if physical.is_none() {
                     self.class_prop_select_dim(expr)
                 } else {
@@ -1681,11 +1778,20 @@ impl Simulator {
                     && !matches!(&array_expr.kind, ExprKind::Ident(h)
                         if self.bare_packed_prop_hidden_by_this(h))
                 {
-                    let is_struct_aa_key = self.assoc_struct_key_type_for_expr(array_expr).is_some();
+                    // For `m[k][i0][i1]` the KEY is the innermost index, not
+                    // the outermost the destructure above names; the plain
+                    // two-level form keeps using `index`.
+                    let chain_base = assoc_chain.as_ref().map(|(b, _, _)| b.clone());
+                    let key_expr: &Expression = assoc_chain
+                        .as_ref()
+                        .map(|(_, k, _)| *k)
+                        .unwrap_or(index);
+                    let is_struct_aa_key = chain_base.is_none()
+                        && self.assoc_struct_key_type_for_expr(array_expr).is_some();
                     let index_value = if is_struct_aa_key {
                         Value::zero(1)
                     } else {
-                        self.eval_expr(index)
+                        self.eval_expr(key_expr)
                     };
                     if !is_struct_aa_key && index_value.has_xz() && !index_value.is_real {
                         return false;
@@ -1698,13 +1804,15 @@ impl Simulator {
                     let element_name = self.class_nd_elem_name(array_expr, index).or_else(|| {
                         // A module-scope or block-local array is not an
                         // object member: resolve the plain name too.
-                        let base = self.expr_assoc_name(array_expr).or_else(|| {
-                            let ExprKind::Ident(h) = &array_expr.kind else {
-                                return None;
-                            };
-                            let n = self.resolve_hier_name(h).into_owned();
-                            let n = self.instance_assoc_member(&n).unwrap_or(n);
-                            self.is_associative_array(&n).then_some(n)
+                        let base = chain_base.clone().or_else(|| {
+                            self.expr_assoc_name(array_expr).or_else(|| {
+                                let ExprKind::Ident(h) = &array_expr.kind else {
+                                    return None;
+                                };
+                                let n = self.resolve_hier_name(h).into_owned();
+                                let n = self.instance_assoc_member(&n).unwrap_or(n);
+                                self.is_associative_array(&n).then_some(n)
+                            })
                         })?;
                         if self.is_associative_array(&base) {
                             let key = self.assoc_key_str(&base, &index_value);
@@ -1715,16 +1823,20 @@ impl Simulator {
                         Some(format!("{}[{}]", base, index))
                     });
                     if let Some(element_name) = element_name {
-                        let base_assoc = self.expr_assoc_name(array_expr).or_else(|| {
-                            let ExprKind::Ident(h) = &array_expr.kind else {
-                                return None;
-                            };
-                            let n = self.resolve_hier_name(h).into_owned();
-                            let n = self.instance_assoc_member(&n).unwrap_or(n);
-                            self.is_associative_array(&n).then_some(n)
+                        let base_assoc = chain_base.clone().or_else(|| {
+                            self.expr_assoc_name(array_expr).or_else(|| {
+                                let ExprKind::Ident(h) = &array_expr.kind else {
+                                    return None;
+                                };
+                                let n = self.resolve_hier_name(h).into_owned();
+                                let n = self.instance_assoc_member(&n).unwrap_or(n);
+                                self.is_associative_array(&n).then_some(n)
+                            })
                         });
                         if let Some(an) = base_assoc.filter(|n| self.is_associative_array(n)) {
-                            let Some(key) = self.eval_assoc_key(&an, index) else {
+                            // The KEY expression, which for `m[k][i0]` is the
+                            // innermost index rather than the outer select.
+                            let Some(key) = self.eval_assoc_key(&an, key_expr) else {
                                 self.warn_invalid_assoc_index(&an);
                                 return false;
                             };
@@ -2156,7 +2268,7 @@ impl Simulator {
                         if !self.local_stack.is_empty() {
                             let two_state = self.name_is_two_state(&bare);
                             let last_idx = self.local_stack.len() - 1;
-                            if let Some(cur) = self.local_stack[last_idx].get_mut(&bare) {
+                            if let Some(cur) = self.local_stack[last_idx].make_mut().get_mut(&bare) {
                                 // The local takes the bits in place.
                                 let coerced;
                                 let val = if two_state && val.has_xz() {
@@ -2900,7 +3012,7 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(flat, fitted);
+                            self.local_stack[last_idx].make_mut().insert(flat, fitted);
                             return true;
                         }
                     }

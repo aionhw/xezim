@@ -56,6 +56,16 @@ pub(super) struct NbaEntry {
     /// With the root's declared class, which selects a property a derived
     /// class redeclares (§8.14), when one is known.
     pub(super) root_frame: Option<(String, Value, Option<String>)>,
+    /// §7.8.6 / §10.4: the storage name a COLLECTION local's bare name had in
+    /// the frame that scheduled the NBA (`bagel` → `@bagel#7`).
+    ///
+    /// The commit runs `assign_value` after that frame's `local_dyn` entry is
+    /// gone, so `bagel[32][15:8] <= 8'h11` inside a task resolved `bagel` to
+    /// nothing (or to a same-named module variable) and the write was dropped,
+    /// while the blocking form in the same task worked. Re-pushing the binding
+    /// for the apply resolves the associative store, exactly as `root_frame`
+    /// pins an object-handle root.
+    pub(super) local_rename: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -183,6 +193,8 @@ pub(super) struct EdgeSensitiveBlock {
     /// Preferred over sensitivity-derived scopes (a port-connected clock's
     /// sensitivity collapses to the PARENT's signal and yields none).
     pub(super) scope: String,
+    /// Unique §9.7 process id assigned to this `always` block.
+    pub(super) pid: usize,
 }
 
 /// A child-module always block of the `@(...) body` shape, kept as its
@@ -662,6 +674,11 @@ pub(super) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
 /// bound to an expression (`__xz_cbop.sum.0`), and the unresolvable net name
 /// the clockvar itself is registered under. Unreachable from SV source.
 pub(super) const CB_OPERAND_PREFIX: &str = "__xz_cbop.";
+
+/// Hidden per-class-static proxy signals so combinational and event readers
+/// of `Class::static_prop` (or static methods reading statics) re-trigger on
+/// writes to that static cell.
+pub(super) const STATIC_PROXY_PREFIX: &str = "__xz_static.";
 
 /// IEEE 1800-2023 §14.4: `#1step` in the clocking skew maps. An input with no
 /// declared skew samples with 1step too (§14.3 default), so the default-input

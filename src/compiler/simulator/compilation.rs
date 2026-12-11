@@ -947,6 +947,7 @@ impl Simulator {
                 v
             };
             for key in cells {
+                self.sync_static_proxy_init(&key, &v);
                 self.class_statics.insert(key, v.clone());
             }
         }
@@ -1713,6 +1714,12 @@ impl Simulator {
                 self.dirty_packed_segs.push(seg);
             }
         }
+        for &(first_id, _, _) in &self.sig_range_deps {
+            if first_id < self.dirty_signals.len() && !self.dirty_signals[first_id] {
+                self.dirty_signals[first_id] = true;
+                self.dirty_list.push(first_id);
+            }
+        }
         self.dirty_any = !self.dirty_list.is_empty()
             || !self.dirty_packed_segs.is_empty()
             || !self.comb_time0_idx.is_empty();
@@ -2245,7 +2252,7 @@ impl Simulator {
                 self.process_scope_hint.insert(tmp_pid, ib.scope);
             }
             self.exec_statement(&ib.stmt);
-            if !self.process_parents.values().any(|&p| p == tmp_pid) {
+            if !self.has_direct_children(tmp_pid) {
                 self.process_scope_hint.remove(&tmp_pid);
                 self.process_m_scope.remove(&tmp_pid);
                 self.process_m_label.remove(&tmp_pid);

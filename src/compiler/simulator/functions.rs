@@ -542,7 +542,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 // A class name can also key the typedef WIDTH table, so the
                 // class check must run FIRST — otherwise a class-typed formal
                 // lands in the typedef maps and `class_of_var` misses it
@@ -707,7 +711,11 @@ impl Simulator {
         // an implicit `function C f(); ... f = new();` returns null because
         // the `new` falls through to a context-free eval that yields 0.
         if let DataType::TypeReference { name: tn, .. } = &fd.return_type {
-            let type_name = tn.name.name.clone();
+            let type_name = if Self::is_process_state_type_ref(tn) {
+                "process::state".to_string()
+            } else {
+                tn.name.name.clone()
+            };
             // Class check first — see the port loop above (a class name can
             // also key the typedef width table).
             if self.module.classes.contains_key(&type_name) {
@@ -838,7 +846,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 if self.module.classes.contains_key(&type_name) {
                     self.record_local_class_type(&port.name.name, &type_name);
                     self.note_formal_type_args(&port.name.name, type_args);
@@ -899,7 +911,7 @@ impl Simulator {
             // The scalar return variable seeded above gives way to the
             // collection (an element write `f[i] = v` must not bit-select it).
             if let Some(frame) = self.local_stack.last_mut() {
-                frame.remove(&ret_name);
+                frame.make_mut().remove(&ret_name);
             }
             self.widths.remove(&ret_name);
             let decl = Statement::new(
@@ -952,6 +964,7 @@ impl Simulator {
         // result over as `return_value` and the epilogue below runs
         // unchanged, exactly as after an interpreted `return`.
         // Register-backed formals cannot expose writes during a recursive call.
+        self.in_function_depth += 1;
         let compiled = if !has_live_outputs && compiled_methods_enabled() {
             if !aliased_formals {
                 self.try_run_compiled_free_function(fd, pkg_scope.as_deref())
@@ -996,6 +1009,7 @@ impl Simulator {
                 && let Some(aliases) = self.ref_alias_stack.last()
                 && let Some(frame) = self.local_stack.last_mut()
             {
+                let frame = frame.make_mut();
                 for (formal, storage) in aliases {
                     if formal == storage {
                         frame.remove(formal);
@@ -1010,6 +1024,7 @@ impl Simulator {
                 }
             }
         }
+        self.in_function_depth -= 1;
         if ret_coll.is_some() && self.return_value.is_none() {
             // Hand the return variable's elements over as `return f;` does
             // (evaluating the bare name would call the function again).
@@ -4139,6 +4154,7 @@ impl Simulator {
         // `ref_formal_redirect_hier`). Drop its frame copy instead, so plain
         // resolution reaches the actual's storage for reads and writes.
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (formal, storage) in &alias_map {
                 if formal == storage {
                     frame.remove(formal);

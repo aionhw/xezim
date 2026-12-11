@@ -1598,10 +1598,7 @@ impl Simulator {
                     // the delivery the parked consumer never resumed and the
                     // schedule deadlocked.
                     if self.mailboxes.contains_key(&handle) {
-                        let waiter = self
-                            .mailbox_get_waiters
-                            .get_mut(&handle)
-                            .and_then(|q| q.pop_front());
+                        let waiter = self.mailbox_get_waiters.pop_front(handle);
                         if let Some(MailboxGetWaiter {
                             pid,
                             lvalue,

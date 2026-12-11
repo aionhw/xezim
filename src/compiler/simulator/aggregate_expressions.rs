@@ -939,7 +939,7 @@ impl Simulator {
         if first > last {
             return Some(false);
         }
-        let changed = self.local_stack.last_mut()?.get_mut(name)?.copy_bits_from(
+        let changed = self.local_stack.last_mut()?.make_mut().get_mut(name)?.copy_bits_from(
             first as usize,
             &v,
             (first - lo) as usize,
@@ -2552,10 +2552,14 @@ impl Simulator {
                     VarStore::Frame
                         if self.packed_local_static_key(&access.storage).is_none() =>
                     {
-                        if let Some(cur) = self
+                        if self
                             .local_stack
-                            .last_mut()
-                            .and_then(|f| f.get_mut(&access.storage))
+                            .last()
+                            .is_some_and(|f| f.contains_key(&access.storage))
+                            && let Some(cur) = self
+                                .local_stack
+                                .last_mut()
+                                .and_then(|f| f.make_mut().get_mut(&access.storage))
                         {
                             if dst.checked_add(w)? > cur.width {
                                 return None;

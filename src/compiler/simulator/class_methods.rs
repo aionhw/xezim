@@ -3052,7 +3052,11 @@ impl Simulator {
                         ..
                     } = &port.data_type
                     {
-                        let type_name = tn.name.name.clone();
+                        let type_name = if Self::is_process_state_type_ref(tn) {
+                            "process::state".to_string()
+                        } else {
+                            tn.name.name.clone()
+                        };
                         // A plain class is a class here; a forward-declared
                         // one is registered as its typedef. Class check
                         // first — see the exec_function_call port loop (a
@@ -3602,7 +3606,7 @@ impl Simulator {
                     };
                 if let (Some(f), Some(rn)) = (&method_ret_coll, fn_ret_name) {
                     if let Some(frame) = self.local_stack.last_mut() {
-                        frame.remove(rn);
+                        frame.make_mut().remove(rn);
                     }
                     self.widths.remove(rn);
                     let decl = Statement::new(
@@ -3665,6 +3669,10 @@ impl Simulator {
                 // call-count tier: compiling every task on its first call
                 // paid a whole plan + compile for each of the many tasks a
                 // UVM run calls only a few times.
+                let is_fn_method = matches!(method.kind, ClassMethodKind::Function(_));
+                if is_fn_method {
+                    self.in_function_depth += 1;
+                }
                 let mut ast_string_cleanup = None;
                 let compiled_val = if compiled_methods_enabled() {
                     if !aliased_formals {
@@ -3728,6 +3736,7 @@ impl Simulator {
                         && let Some(aliases) = self.ref_alias_stack.last()
                         && let Some(frame) = self.local_stack.last_mut()
                     {
+                        let frame = frame.make_mut();
                         for (formal, storage) in aliases {
                             if formal == storage {
                                 frame.remove(formal);
@@ -3791,6 +3800,9 @@ impl Simulator {
                     }
                     ast_string_cleanup = Some(string_frame);
                 } // end else: AST interpreter path
+                if is_fn_method {
+                    self.in_function_depth -= 1;
+                }
                 if let Some(prev) = _prev_meth {
                     CUR_METHOD_HASH.store(prev, Ordering::Relaxed);
                 }

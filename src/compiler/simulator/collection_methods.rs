@@ -2810,6 +2810,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = sim.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -2895,6 +2896,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -3325,6 +3327,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -3368,6 +3371,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -3828,6 +3832,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -3872,6 +3877,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -4230,6 +4236,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = elem.clone();
                 } else {
@@ -4288,6 +4295,7 @@ impl Simulator {
             };
             if Self::cond_expr_is_effect_free(filter, false) {
                 if let Some(f) = self.local_stack.last_mut() {
+                    let f = f.make_mut();
                     f.insert(it.to_string(), dummy.clone());
                     if idx_arg.is_some() || !has_idx_field {
                         f.insert(it_index_key.clone(), Value::zero(32));
@@ -4329,6 +4337,7 @@ impl Simulator {
         self.item_alias = saved_alias;
         self.locator_iter = saved_iter;
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }

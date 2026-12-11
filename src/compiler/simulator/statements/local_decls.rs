@@ -239,14 +239,20 @@ impl Simulator {
         // read-modify-write ORs into it, so an x seed poisoned the
         // whole register write). A class handle defaults to null either
         // way.
-        let two_state = !plain_class
-            && match tp_concrete.as_deref().filter(|_| tp_width.is_some()) {
-                Some(c) => self.concrete_type_two_state(c),
-                None => super::elaborate::is_type_two_state_resolved(
-                    data_type,
-                    &self.module.typedef_types,
-                ),
-            };
+        let is_proc_state = matches!(
+            data_type,
+            crate::ast::types::DataType::TypeReference { name, .. }
+                if Self::is_process_state_type_ref(name)
+        );
+        let two_state = is_proc_state
+            || (!plain_class
+                && match tp_concrete.as_deref().filter(|_| tp_width.is_some()) {
+                    Some(c) => self.concrete_type_two_state(c),
+                    None => super::elaborate::is_type_two_state_resolved(
+                        data_type,
+                        &self.module.typedef_types,
+                    ),
+                });
         // LRM §8.4: an uninitialized class handle defaults to
         // `null`. Treat class-handle types and `chandle` as
         // two-state-zero so `if (h == null)` works without an
@@ -299,11 +305,12 @@ impl Simulator {
         let is_real_type = self.dt_is_real(data_type);
         // §6.11.3: the declared signedness every declarator's value and
         // later reads carry.
-        let decl_signed = !plain_class
-            && match tp_scoped.as_deref() {
-                Some(c) => self.concrete_type_signed(c) == Some(true),
-                None => self.type_is_signed_concrete(data_type),
-            };
+        let decl_signed = is_proc_state
+            || (!plain_class
+                && match tp_scoped.as_deref() {
+                    Some(c) => self.concrete_type_signed(c) == Some(true),
+                    None => self.type_is_signed_concrete(data_type),
+                });
         // §25.9 / IEEE 1800-2023 Table 6-7: a virtual-interface handle
         // defaults to `null`, also when its type is a typedef alias
         // (`vif_t v;`) or an explicit `virtual bus_if v` declaration.
@@ -565,6 +572,7 @@ impl Simulator {
                     // The `<base>.` marker, as `unpacked_struct_leaf_keys`.
                     self.any_struct_formal_markers = true;
                     if let Some(frame) = self.local_stack.last_mut() {
+                        let frame = frame.make_mut();
                         frame.insert(format!("{}.", base), Value::new(0));
                         for (k, dv, _) in leaves {
                             frame.insert(k, dv);
@@ -580,9 +588,14 @@ impl Simulator {
             // container's x instead of the packed members, so
             // `return s;` from a struct-returning function
             // yielded x even though every member was set.
-            self.local_stack
-                .last_mut()
-                .map(|frame| frame.remove(&d.name.name));
+            if self
+                .local_stack
+                .last()
+                .is_some_and(|f| f.contains_key(&d.name.name))
+                && let Some(frame) = self.local_stack.last_mut()
+            {
+                frame.make_mut().remove(&d.name.name);
+            }
             // Record the declared type so type-directed
             // consumers (`%s` string-member detection, `%p`)
             // can resolve `p.member` through the typedef.
@@ -608,7 +621,7 @@ impl Simulator {
                 self.init_unpacked_struct_local(d, data_type, &init_expr);
             }
         } else if let Some(frame) = self.local_stack.last_mut().filter(|_| in_frame) {
-            frame.insert(d.name.name.clone(), v);
+            frame.make_mut().insert(d.name.name.clone(), v);
             if d.dimensions.is_empty() && !plain && self.is_virtual_iface_type(data_type) {
                 if let Some(aliases) = self.local_vif_frame_mut() {
                     aliases.bindings.insert(d.name.name.clone(), String::new());
@@ -649,17 +662,11 @@ impl Simulator {
                     }
                 }
             }
-            // §6.21/§9.3.2: an explicitly `automatic` block
-            // local is a fresh variable per block entry, and a
-            // fork child must capture ITS entry's value. With
-            // no call frame it lives in the shared signal map,
-            // so record it for `inherit_fork_child_context` to
-            // copy by value at spawn time — exactly like a
-            // for-init loop variable. The enclosing SeqBlock
-            // pops it on scope exit.
-            if matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
-                self.auto_loop_vars.push(d.name.name.clone());
-            }
+            // Fork-block `automatic` declarations in frameless blocks are
+            // registered directly by `exec_fork_block_decls`. `SeqBlock`
+            // `automatic` locals live in a `local_stack` loop frame so
+            // enclosing automatics stay shared with fork children.
+            let _ = lifetime;
         }
         // §6.8/§25.9/§7.3.2: a virtual-interface or tagged-union
         // local's initializer is the assignment `name = init` — the
@@ -1532,10 +1539,15 @@ impl Simulator {
                                     name: tn, ..
                                 } = data_type
                                 {
-                                    class_metadata!(
-                                        self.module.array_elem_class,
-                                        insert(name.clone(), tn.name.name.clone())
-                                    );
+                                    // Class elements only — see the
+                                    // associative branch below: a typedef of
+                                    // an aggregate is not a handle type.
+                                    if self.type_or_typedef_names_class(&tn.name.name) {
+                                        class_metadata!(
+                                            self.module.array_elem_class,
+                                            insert(name.clone(), tn.name.name.clone())
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -1713,8 +1725,18 @@ impl Simulator {
                         if let crate::ast::types::DataType::TypeReference { name: tn, .. } =
                             data_type
                         {
-                            class_metadata!(self.module.array_elem_class, entry(name.clone()))
-                                .or_insert_with(|| tn.name.name.clone());
+                            // Only a CLASS element belongs here. Recording a
+                            // typedef of a packed aggregate (`typedef es_t
+                            // em_t [int];` → local `em_t m;`) made
+                            // `coll_elem_is_class_handle` read the array as a
+                            // handle collection, so an absent element took the
+                            // null-handle 0 instead of the element type's
+                            // 4-state default (x) — the part-select create
+                            // path then 0-filled the whole element.
+                            if self.type_or_typedef_names_class(&tn.name.name) {
+                                class_metadata!(self.module.array_elem_class, entry(name.clone()))
+                                    .or_insert_with(|| tn.name.name.clone());
+                            }
                         }
                         // A `string m[...]` (string-VALUED assoc): mark the
                         // name so its elements render as quoted strings under
@@ -2272,7 +2294,11 @@ impl Simulator {
                 if let (false, crate::ast::types::DataType::TypeReference { name, .. }) =
                     (class_ref == Some(false), data_type)
                 {
-                    let tn = name.name.name.clone();
+                    let tn = if Self::is_process_state_type_ref(name) {
+                        "process::state".to_string()
+                    } else {
+                        name.name.name.clone()
+                    };
                     // A local declared with a class TYPE PARAMETER
                     // (`T e;` in a parameterized class) isn't in the
                     // flat typedef/enum tables under `T`. Resolve the
@@ -2345,7 +2371,7 @@ impl Simulator {
                 };
                 if let Some(pv) = self.static_local_vars.get(&key).cloned() {
                     if let Some(l) = self.local_stack.last_mut() {
-                        l.insert(nm.clone(), pv);
+                        l.make_mut().insert(nm.clone(), pv);
                     }
                 } else {
                     let cur = self
@@ -2443,7 +2469,7 @@ impl Simulator {
                 }
                 self.record_frame_string_kind(&d.name.name, is_string);
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(d.name.name.clone(), v);
+                    frame.make_mut().insert(d.name.name.clone(), v);
                 } else {
                     self.sig_insert(d.name.name.clone(), v);
                 }

@@ -119,10 +119,106 @@ impl Simulator {
         })
     }
 
+    /// §7.4.1, §7.8.6: every packed dimension of an associative array's ELEMENT
+    /// type, outermost first, folding in the dimensions written on the typedef
+    /// references that lead to it — `typedef bit [3:0][7:0] m_t [int];` gives
+    /// `[(3,0),(7,0)]`, and an element reached through an intermediate typedef
+    /// (`typedef bit [7:4] noodle_t; typedef noodle_t m_t [int];`) gives
+    /// `[(7,4)]`.
+    ///
+    /// `elaborate::packed_full_dims_chained` cannot serve here: it reports
+    /// `None` for a LONE dimension, because it models packed ARRAYs rather than
+    /// vectors — and a lone dimension is exactly what a part-select past the
+    /// associative key indexes. The elaborator's `packed_full_dims` map covers
+    /// the shapes it happened to record; this resolves the rest from the
+    /// declared type.
+    pub(super) fn assoc_elem_packed_dims(&self, name: &str) -> Option<Vec<(i64, i64)>> {
+        use crate::ast::types::PackedDimension;
+        let dim_range = |d: &PackedDimension| -> Option<(i64, i64)> {
+            let PackedDimension::Range { left, right, .. } = d else {
+                return None;
+            };
+            let l =
+                super::elaborate::const_eval_i64_with_params(left, Some(&self.module.parameters))?;
+            let r =
+                super::elaborate::const_eval_i64_with_params(right, Some(&self.module.parameters))?;
+            Some((l, r))
+        };
+        let mut out: Vec<(i64, i64)> = Vec::new();
+        let mut cur: &DataType = self.assoc_elem_decl_type(name)?;
+        for _ in 0..32 {
+            match cur {
+                DataType::TypeReference {
+                    name: tn,
+                    dimensions,
+                    ..
+                } => {
+                    for d in dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    cur = if tn.has_scope() {
+                        super::elaborate::lookup_scoped_type(tn, &self.module.typedef_types)?
+                    } else {
+                        self.module.typedef_types.get(&tn.name.name)?
+                    };
+                }
+                DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } => {
+                    for d in dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    break;
+                }
+                // §6.19: an enum is a vector of its base type, the enum's own
+                // packed dims outside it; an omitted base is `int`.
+                DataType::Enum(e) => {
+                    for d in &e.dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    match e.base_type.as_deref() {
+                        Some(b) => cur = b,
+                        None => {
+                            out.push((31, 0));
+                            break;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// Declared signedness of an associative array's integral elements.
     pub(super) fn assoc_elem_signed(&self, name: &str) -> Option<bool> {
         self.assoc_elem_decl_type(name)
             .map(|dt| super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types))
+    }
+
+    /// Whether a collection's recorded element type names a class handle:
+    /// the class itself, or a typedef whose chain ends at one (§8.4). A
+    /// typedef of an aggregate (`typedef es_t em_t [int];`) is NOT a handle
+    /// type, but the local-declaration walk used to record any `TypeReference`
+    /// element in `array_elem_class`, so the element name alone could not be
+    /// trusted — resolve it.
+    pub(super) fn type_or_typedef_names_class(&self, name: &str) -> bool {
+        let mut cur = name.to_string();
+        for _ in 0..16 {
+            if self.module.classes.contains_key(cur.as_str()) {
+                return true;
+            }
+            match self.module.typedef_types.get(cur.as_str()) {
+                Some(DataType::TypeReference { name: tn, .. }) => {
+                    let next = tn.name.name.clone();
+                    if next == cur {
+                        return false;
+                    }
+                    cur = next;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Whether the elements of collection `name` are class handles
@@ -131,10 +227,19 @@ impl Simulator {
     pub(super) fn coll_elem_is_class_handle(&self, name: &str) -> bool {
         let leaf = name.rsplit('.').next().unwrap_or(name);
         let root = name.split('[').next().unwrap_or(name);
-        if [name, leaf, root]
-            .iter()
-            .any(|n| self.module.array_elem_class.contains_key(*n))
-        {
+        // The recorded element name must actually BE a class: a local
+        // declared through a typedef of a packed aggregate (`typedef es_t
+        // em_t [int];` → `em_t m;`) recorded the typedef name under its
+        // storage key, and the bare `contains_key` read the array as a
+        // handle collection — absent elements then took the null-handle 0
+        // from `coll_missing_elem_value` instead of the element type's
+        // 4-state default (x), silently 0-filling part-select creates.
+        if [name, leaf, root].iter().any(|n| {
+            self.module
+                .array_elem_class
+                .get(*n)
+                .is_some_and(|c| self.type_or_typedef_names_class(c))
+        }) {
             return true;
         }
         let dt = self
@@ -3672,7 +3777,7 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(name.to_string(), fitted);
+                    frame.make_mut().insert(name.to_string(), fitted);
                 }
                 // §13.5.2: an aliased leaf of a `ref` struct formal.
                 if let Some((storage, v)) = through {
@@ -4509,9 +4614,9 @@ impl Simulator {
     /// local frame, so slicing a member into it through `set_signal_value_by_name`
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
-        if let Some(frame) = self.local_stack.last_mut() {
-            if frame.contains_key(name) {
-                frame.insert(name.to_string(), v);
+        if self.local_stack.last().is_some_and(|f| f.contains_key(name)) {
+            if let Some(frame) = self.local_stack.last_mut() {
+                frame.make_mut().insert(name.to_string(), v);
                 return;
             }
         }
@@ -4897,7 +5002,7 @@ impl Simulator {
 
     pub(super) fn set_loop_var(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            frame.insert(name.to_string(), v);
+            frame.make_mut().insert(name.to_string(), v);
             if let Some(aliases) = self
                 .local_iface_aliases
                 .last_mut()
@@ -4962,6 +5067,7 @@ impl Simulator {
     }
 
     pub(super) fn restore_loop_vars(&mut self, saved: &[LoopVarSnapshot]) {
+        self.sync_parent_frames_to_fork_children();
         for (n, _cur, _had_frame, prior_td, was_trusted, prior_ps, _, _) in saved {
             self.meta_note(n);
             match prior_td {
@@ -5011,6 +5117,7 @@ impl Simulator {
         for (n, cur, had_frame, _, _, _, _, prior_vif) in saved {
             if *had_frame {
                 if let Some(m) = self.local_stack.last_mut() {
+                    let m = m.make_mut();
                     match cur {
                         Some(v) => {
                             m.insert(n.clone(), v.clone());

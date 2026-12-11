@@ -388,6 +388,7 @@ impl Simulator {
                 this_handle: None,
                 class_context: None,
                 root_frame: None,
+                local_rename: None,
             },
             delay,
         );

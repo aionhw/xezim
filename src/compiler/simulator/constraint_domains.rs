@@ -860,7 +860,8 @@ impl Simulator {
                 };
                 let changed = self.class_statics.get(&key) != Some(&val);
                 if changed {
-                    self.class_statics.insert(key, val);
+                    self.class_statics.insert(key.clone(), val.clone());
+                    self.notify_static_proxy_write(&key, &val);
                 }
                 return changed;
             }
@@ -3307,7 +3308,7 @@ impl Simulator {
                     let mut suffix = String::new();
                     if single_var {
                         if let Some(top) = self.local_stack.last_mut() {
-                            if let Some(slot) = top.get_mut(var0) {
+                            if let Some(slot) = top.make_mut().get_mut(var0) {
                                 *slot = Self::signed_loop_val(idx[0]);
                             }
                         }
@@ -6291,7 +6292,11 @@ impl Simulator {
         let mut idx: Vec<i64> = dims.iter().map(|d| d.0).collect();
         // The enclosing loop's indices stay visible (`a[i][j*2+1]` in a loop
         // nested in `foreach (a[i])`): the frame extends the current one.
-        let outer = self.local_stack.last().cloned().unwrap_or_default();
+        let outer = self
+            .local_stack
+            .last()
+            .map(|f| (**f).clone())
+            .unwrap_or_default();
         loop {
             let mut frame = outer.clone();
             for (k, v) in vars.iter().enumerate() {

@@ -161,7 +161,7 @@ fn declined_children_release_metadata_after_native_stack_unwinds() {
     sim.dpi_export_depth = 1;
     sim.release_killed_process_state(pid);
     sim.killed_pids.insert(pid);
-    sim.process_parents.remove(&pid);
+    sim.remove_process_parent(pid);
     sim.reset_stall_window();
     assert!(sim.process_origin.contains_key(&pid));
     sim.dpi_export_depth = 0;
@@ -239,13 +239,13 @@ fn retirement_sweep_preserves_live_children_and_clears_request() {
     )
     .unwrap();
     let live = *sim.process_parents.keys().next().unwrap();
-    let ended = *sim.finished_pids.iter().next().unwrap();
+    let ended = sim.finished_pids.iter().next().unwrap();
     // Exercise an actual native-guard decline; ordinary window deferrals
     // no longer request a sweep. Recreate the child's pre-retirement link.
     sim.dpi_export_depth = 1;
-    sim.process_parents.insert(ended, 0);
+    sim.set_process_parent(ended, 0);
     sim.release_killed_process_state(ended);
-    sim.process_parents.remove(&ended);
+    sim.remove_process_parent(ended);
     assert!(sim.retired_fork_sweep_needed);
     sim.reset_stall_window();
     assert!(sim.retired_fork_sweep_needed);
@@ -301,7 +301,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     let mut sim = crate::simulate("module top; initial #1000000; endmodule", 1).unwrap();
     let span = sim.process_origin.values().next().unwrap().0;
     let add_child = |sim: &mut super::Simulator, pid| {
-        sim.process_parents.insert(pid, 0);
+        sim.set_process_parent(pid, 0);
         sim.process_origin
             .insert(pid, (span, super::FORK_CHILD_ORIGIN));
         sim.process_scope_hint.insert(pid, "top".into());
@@ -313,7 +313,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         add_child(&mut sim, pid);
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         sim.reset_stall_window();
     }
     assert!(sim.retired_fork_pids.is_empty());
@@ -357,7 +357,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         }
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         assert!(!sim.retired_fork_sweep_needed);
         assert_eq!(sim.retired_fork_pids.len(), 1);
         if sim.proc_depth != 0 {
@@ -451,4 +451,34 @@ fn intra_timing_avoids_intra_saved_and_virtual_pid_bloat() {
     assert_eq!(sig("r_obj_ev"), Some(3005));
     assert_eq!(sig("r_prop_vc"), Some(3006));
     assert_eq!(sig("r_rep_zero"), Some(3007));
+}
+
+#[test]
+fn pid_bit_set_tracks_and_compacts_one_bit_per_pid() {
+    let mut set = super::PidBitSet::default();
+    assert!(set.is_empty());
+    assert_eq!(set.len(), 0);
+    assert!(!set.contains(&0));
+
+    for pid in (0..10_000).step_by(3) {
+        assert!(set.insert(pid));
+        assert!(!set.insert(pid));
+    }
+    let expected_len = (0..10_000).step_by(3).count();
+    assert_eq!(set.len(), expected_len);
+    assert!(!set.is_empty());
+    // 1 bit per PID: 10,000 PIDs occupy ceil(10_000 / 64) = 157 u64 words (~1.25 KB).
+    assert_eq!(set.words.len(), (9999 >> 6) + 1);
+
+    for pid in 0..10_000 {
+        assert_eq!(set.contains(&pid), pid % 3 == 0);
+    }
+    let collected: Vec<usize> = set.iter().collect();
+    let expected: Vec<usize> = (0..10_000).step_by(3).collect();
+    assert_eq!(collected, expected);
+
+    assert!(set.remove(&9999));
+    assert!(!set.remove(&9999));
+    assert!(!set.contains(&9999));
+    assert_eq!(set.len(), expected_len - 1);
 }

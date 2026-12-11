@@ -65,7 +65,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x2f";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
 
 #[derive(Default)]
 struct Session {
@@ -125,6 +125,7 @@ struct Frame {
     loop_tail_at: Option<usize>,
     repeat_remaining: Option<u64>,
     pending_intra: Option<Box<PendingIntraWrite>>,
+    foreach_idx: Option<usize>,
 }
 
 /// Number `stmts` in the session: written in full the first time.
@@ -236,6 +237,7 @@ pub(super) fn serialize_cont<S: Serializer>(
             loop_tail_at: c.loop_tail_at,
             repeat_remaining: c.repeat_remaining,
             pending_intra: c.pending_intra.clone(),
+            foreach_idx: c.foreach_idx,
         })?;
     }
     seq.end()
@@ -262,6 +264,7 @@ impl<'de> Deserialize<'de> for ProcCont {
                         f.loop_tail_at,
                         f.repeat_remaining,
                         f.pending_intra,
+                        f.foreach_idx,
                         new,
                     ));
                 }
@@ -272,6 +275,7 @@ impl<'de> Deserialize<'de> for ProcCont {
                         f.loop_tail_at,
                         f.repeat_remaining,
                         f.pending_intra,
+                        f.foreach_idx,
                         Vec::new(),
                     ));
                 }
@@ -282,7 +286,7 @@ impl<'de> Deserialize<'de> for ProcCont {
             let list = match (list, seen) {
                 (Some(mut list), _) => {
                     rewrite_markers(&mut list);
-                    let addrs = std::mem::take(&mut part.4);
+                    let addrs = std::mem::take(&mut part.5);
                     with(|s| s.restored.push((list.clone(), addrs)));
                     list
                 }
@@ -303,6 +307,7 @@ impl<'de> Deserialize<'de> for ProcCont {
                 loop_tail_at: part.1,
                 repeat_remaining: part.2,
                 pending_intra: part.3,
+                foreach_idx: part.4,
             });
         }
         chain.ok_or_else(|| D::Error::custom("empty continuation"))
@@ -1091,6 +1096,9 @@ impl Simulator {
         self.signals.rebuild_owner_index();
         self.rebuild_class_metadata_keys();
         self.rebuild_mailbox_put_index();
+        self.rebuild_parent_children();
+        self.event_queue.rebuild_index();
+        self.rebuild_fork_signal_capture_index();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
@@ -1129,6 +1137,7 @@ impl Simulator {
         self.prop_owner_index.borrow_mut().clear();
         self.task_frame_eligibility.clear();
         self.task_frame_cache.clear();
+        self.flat_task_frame_cache.clear();
         self.class_task_frame_cache.clear();
         // Serialized callable bodies restore with scope caches disabled.
         // Rebuild private runtime bodies on their next call (§13.3/§13.4);
@@ -1322,6 +1331,8 @@ checkpoint_state!(
     active_union_tag,
     tagged_union_strings,
     adopted_pids,
+    always_inactive_any,
+    always_pid_bits,
     annex_n_seed,
     any_struct_formal_markers,
     armed_fast_skips,
@@ -1633,6 +1644,7 @@ checkpoint_state!(
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
+    sig_range_deps,
     packed_array_copy_values,
     packed_blocking_fill_collapses,
     par_cal_seq_insns,
@@ -1739,6 +1751,7 @@ checkpoint_state!(
     sampled_watches,
     saw_fatal,
     saw_stop,
+    scope_hint_ids,
     sdf_delays,
     select_store_copies,
     semaphore_get_waiters,

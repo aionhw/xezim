@@ -1973,6 +1973,7 @@ impl Simulator {
             };
             self.this_stack.pop();
             self.class_context_stack.pop();
+            self.sync_static_proxy_init(&spec_key, &v);
             self.class_statics.insert(spec_key.clone(), v);
         }
         self.current_spec = Some((base.to_string(), sig.to_string()));
@@ -4808,6 +4809,7 @@ impl Simulator {
                 }
                 _ => self.fit_static_cell(&key, prop, init),
             };
+            self.sync_static_proxy_init(&key, &init);
             self.class_statics.insert(key.clone(), init);
         }
         self.class_statics.get(&key).cloned()
@@ -5000,6 +5002,17 @@ impl Simulator {
             .last()
             .is_some_and(|l| l.contains_key(name))
         {
+            return false;
+        }
+        // §8.4: a COLLECTION local or formal of the current frame (assoc
+        // array, queue, dynamic or fixed array — the `local_dyn` rename
+        // frames) hides the property just as a scalar local does. It was
+        // invisible here, so a method-local `em_t other;` in a class with a
+        // same-named property made `other[k][l:r] = v` look like a write to a
+        // "hidden packed property"; the write arm then matched neither the
+        // property (the assoc store check in `instance_assoc_member` said it
+        // was the local) nor the local, and the write was dropped.
+        if self.dyn_name_lookup_innermost(name).is_some() {
             return false;
         }
         let mut cur = self
