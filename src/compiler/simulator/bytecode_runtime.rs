@@ -2181,13 +2181,23 @@ impl Simulator {
             ),
             None => return false,
         };
-        if self.vm_regs.len() < num_regs {
+        // The block runs in the CURRENT register window, resized up to its
+        // register count. Restore the window length afterwards: a length
+        // left behind makes the next `push_vec_frame` (a process-FSM wake)
+        // refuse its O(1) buffer swap and clone the whole FSM frame in and
+        // out instead — on a clocked design that is one clone per wake per
+        // edge-block register. The buffer CONTENTS past the restored length
+        // stay, so a later fire of the same block still sees its own stale
+        // registers exactly as before.
+        let saved_len = self.vm_regs.len();
+        if saved_len < num_regs {
             self.vm_regs.resize(num_regs, Value::zero(1));
         }
         let insns = unsafe { std::slice::from_raw_parts(insns_ptr, insns_len) };
         if self.trace_comb_paths {
             let at = self.prof_insns_executed;
             self.exec_insns(insns);
+            self.vm_regs.restore_len(saved_len);
             if block_idx >= self.edge_path_counts.len() {
                 self.edge_path_counts.resize(block_idx + 1, [0; 2]);
             }
@@ -2196,6 +2206,7 @@ impl Simulator {
             return true;
         }
         self.exec_insns(insns);
+        self.vm_regs.restore_len(saved_len);
         true
     }
 
