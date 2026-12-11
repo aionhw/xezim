@@ -280,6 +280,8 @@ mod sva_multiclock_delay_then_clock;
 mod sva_time0_default_samples;
 #[path = "scheduling/task_body_delay_scaling.rs"]
 mod task_body_delay_scaling;
+#[path = "scheduling/task_delay_stimulus_fsm.rs"]
+mod task_delay_stimulus_fsm;
 #[path = "scheduling/time0_process_order.rs"]
 mod time0_process_order;
 #[path = "scheduling/timing_check_delayed_nets_singlelimit.rs"]
