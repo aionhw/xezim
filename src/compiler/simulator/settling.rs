@@ -1001,6 +1001,17 @@ impl Simulator {
                     })
                 {
                     if let Some(id) = lhs_id {
+                        // §10.3.3: a delayed continuous assignment must still
+                        // normalize real<->integral like the immediate path
+                        // (a `real` target driven by an int, or an int target
+                        // driven by a real) before the value is scheduled.
+                        let val = if self.signal_real[id] {
+                            self.fit_value_to_signal(id, &val)
+                        } else if val.is_real {
+                            Self::real_to_int(val.to_f64(), self.signal_widths[id])
+                        } else {
+                            val
+                        };
                         if self.signal_table[id] != val {
                             if !self.delayed_update_pending_is(id, &val) {
                                 self.schedule_delayed_transition(id, val, delay, delay_target,
@@ -1112,7 +1123,17 @@ impl Simulator {
             .or_else(|| self.drive_select_bits(lhs).map(|(id, lo, width, _)| (id, lo, width)));
         if let Some((id, lo, width)) = slice {
             let value = value.resize(width);
-            let fall_off = runtime.or(target.and_then(|t| t.select_delays));
+            let fall_off = runtime
+                .or(target.and_then(|t| t.select_delays))
+                .or_else(|| {
+                    // §10.3.3: a concatenation or packed-struct member
+                    // reaches here without a select_delays target; fall and
+                    // turn-off delays were recorded per constituent net in
+                    // `comb_compilation` and apply per slice.
+                    let f = self.gate_fall_delay_by_id.get(&id).copied();
+                    let o = self.gate_off_delay_by_id.get(&id).copied();
+                    (f.or(o)).map(|_| (f, o))
+                });
             let delay = if let Some((fall, off)) = fall_off {
                 let old = self.signal_table[id]
                     .range_select((lo + width - 1) as usize, lo as usize);

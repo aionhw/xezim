@@ -2063,16 +2063,21 @@ impl Simulator {
             // the per-driver maps consulted by `schedule_delayed_with_delay`,
             // the one point where both the target and the new value are
             // known. Whole-net targets only, including widened overlapping
-            // selects, like the gate form (§28.16).
-            if ca.delay_exprs().is_none() && has_transition_delay && wids.len() == 1 && lhs_is_bare_ident {
-                if let Some(f) = ca.delay_fall() {
-                    if f != explicit_delay {
-                        self.gate_fall_delay_by_id.insert(wids[0], f);
+            // selects, like the gate form (§28.16). §10.3.3: a concatenation
+            // or packed-struct-member LHS is also driven as a unit, so its
+            // constituent nets take the same per-driver transition delays
+            // (each concat element, and the member's container).
+            if ca.delay_exprs().is_none() && has_transition_delay
+                && (lhs_is_bare_ident || !select_target)
+            {
+                let f = ca.delay_fall().filter(|&f| f != explicit_delay);
+                let t = ca.delay_off().filter(|&t| t != explicit_delay);
+                for &id in &wids {
+                    if let Some(f) = f {
+                        self.gate_fall_delay_by_id.insert(id, f);
                     }
-                }
-                if let Some(t) = ca.delay_off() {
-                    if t != explicit_delay {
-                        self.gate_off_delay_by_id.insert(wids[0], t);
+                    if let Some(t) = t {
+                        self.gate_off_delay_by_id.insert(id, t);
                     }
                 }
             }
