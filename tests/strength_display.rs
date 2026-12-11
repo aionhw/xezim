@@ -107,3 +107,25 @@ endmodule
         "strong driver must win over pull (+ weak), got:\n{out}"
     );
 }
+
+#[test]
+fn aliased_member_reports_group_strength() {
+    // §10.11: every member of an alias group names ONE net, so %v on a
+    // non-canonical member must report the group's continuous-assign drive
+    // strength (stored under the canonical), not fall back to a "strong"
+    // reading. Byte-for-byte vs reference simulators.
+    let src = r#"module top;
+  wire a, b, c;
+  alias a = b = c;
+  assign (pull1, strong0) a = 1'b1;
+  initial begin
+    #1 $display("T a=%v b=%v c=%v", a, b, c);
+  end
+endmodule
+"#;
+    let out = xezim(src, "alias");
+    assert!(
+        out.lines().any(|l| l.trim_end().contains("T a=Pu1 b=Pu1 c=Pu1")),
+        "every aliased member must %v as Pu1 (group pull/strong drive), got:\n{out}"
+    );
+}
