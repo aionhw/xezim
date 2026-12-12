@@ -916,6 +916,8 @@ mod typename_typedef_packed_dims;
 mod imported_constant_dimension_type_collision;
 #[path = "types/param_named_dimension_assign.rs"]
 mod param_named_dimension_assign;
+#[path = "types/packed_param_part_select_elements.rs"]
+mod packed_param_part_select_elements;
 
 #[path = "types/class_scope_type_param_member_typedef.rs"]
 mod class_scope_type_param_member_typedef;
