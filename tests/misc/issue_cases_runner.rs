@@ -861,3 +861,27 @@ fn assoc_part_select_create_mwe_1907() {
     assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{:#?}", msgs);
 }
 
+/// Issue #1940: an array of instances hands a 2-D port actual to every
+/// element instead of the one slice that belongs to it (§23.3.2, §23.3.3.5),
+/// through two independent defects. The shape scans behind the splitter did
+/// not resolve a TypeReference, so every typedef-declared shape looked
+/// shapeless: a packed dimension list inherited through a typedef
+/// (`goop_t [0:3][0:3]`, `slab_t`, `flat_t` with the dims inside the typedef,
+/// enum and struct bases, unpacked dims from `un_arr_t`, a typedef'd row
+/// formal `un_row_t`); and a non-ANSI port list (§23.2.2.1) yielded no formal
+/// widths at all, so the split was gated off whatever the actual looked like.
+/// The reporter's 21-check MWE, run verbatim: the bug banks (packed and
+/// unpacked actuals, every instance-range form, parent locals, a 3-D actual),
+/// the root-cause isolation banks, the enum/struct/typedef cousin families,
+/// and the controls that must keep working — the ANSI + unpacked shape, the
+/// explicit `logic [7:0][0:3][0:3]` spelling, a generate loop, single
+/// instances, and the $bits/$dimensions geometry (§7.4, #1940).
+#[test]
+fn issue_1940_instance_array_typedef_shapes() {
+    let msgs = outputs(
+        include_str!("../issue_cases/instance_array_typedef_shapes_1940.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{:#?}", msgs);
+}
