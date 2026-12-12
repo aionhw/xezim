@@ -814,6 +814,7 @@ impl Simulator {
                             // A static collection's initializer ran above,
                             // element by element, into its store.
                             && !cd.static_collections.iter().any(|(n, ..)| n == *p)
+                            && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == *p)
                             && (Self::expr_contains_call(e)
                                 // bare `= new` (no parens) parses as an Ident,
                                 // not a Call — `static C inst = new;` must
@@ -1691,6 +1692,13 @@ impl Simulator {
         }
         pre_inits.extend(std::mem::take(&mut self.module.static_init_blocks));
         self.exec_pre_time0_init_blocks(pre_inits, false);
+        // §10.5/§8.9: class static property initializers (call-based, `= new`,
+        // and plain expressions like `static int sc = pk::p2 + 1;`) must run
+        // AFTER the package/module non-constant decl inits, exactly once at
+        // time 0. The lazy read path would otherwise evaluate the initializer
+        // on first use — re-evaluating against a later-mutated package var.
+        // Run them here, once, after the package values are final.
+        self.exec_class_static_property_inits();
         // §16.5.1: a sampled-value function's default sampled values are the
         // values before time 0 — declaration initializers, else type
         // defaults — so take them before the time-0 settle drives any net or
@@ -2221,6 +2229,275 @@ impl Simulator {
             }
         }
         all_blocking(s)
+    }
+
+    /// Is `expr` a compile-time constant (only literals, parameters and
+    /// operators on those)? A plain (non-call, non-`= new`) class static with a
+    /// constant initializer is already seeded correctly by the elaborator's
+    /// const-folded default (`bit [7:0] s8 = '1` -> `ff`, `string nm = "q"` ->
+    /// `q`), so seeding it again at time 0 would be both redundant and wrong (a
+    /// 1-bit fill value, or a string re-padded out to the 1024-bit max string
+    /// width). Only non-constant plain statics — ones that reference a
+    /// package/module STATIC VARIABLE whose runtime value the elaborator cannot
+    /// see — need the eager time-0 seed here.
+    fn class_static_init_is_plain_const(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+            | ExprKind::Dollar
+            | ExprKind::This => true,
+            ExprKind::Ident(h) => {
+                // A parameter / localparam reference is constant. Build both
+                // the bare head and the full qualified spelling and consult
+                // `module.parameters`. Anything else (`pk::p2` where `p2` is a
+                // package STATIC VARIABLE, a class static read, an enum-of-
+                // variable) is runtime state and must be seeded eagerly.
+                let names: Vec<String> =
+                    h.path.iter().map(|p| p.name.name.clone()).collect();
+                let head = names[0].clone();
+                let qual = names.join("::");
+                self.module.parameters.contains_key(&head)
+                    || self.module.parameters.contains_key(&qual)
+            }
+            ExprKind::Unary { operand, .. } => {
+                self.class_static_init_is_plain_const(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.class_static_init_is_plain_const(left)
+                    && self.class_static_init_is_plain_const(right)
+            }
+            ExprKind::Paren(inner) => self.class_static_init_is_plain_const(inner),
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.class_static_init_is_plain_const(condition)
+                    && self.class_static_init_is_plain_const(then_expr)
+                    && self.class_static_init_is_plain_const(else_expr)
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                self.class_static_init_is_plain_const(expr)
+            }
+            ExprKind::Index { expr, index } => {
+                self.class_static_init_is_plain_const(expr)
+                    && self.class_static_init_is_plain_const(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                self.class_static_init_is_plain_const(expr)
+                    && self.class_static_init_is_plain_const(left)
+                    && self.class_static_init_is_plain_const(right)
+            }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().all(|p| self.class_static_init_is_plain_const(p))
+            }
+            ExprKind::Replication { count, exprs } => {
+                self.class_static_init_is_plain_const(count)
+                    && exprs
+                        .iter()
+                        .all(|p| self.class_static_init_is_plain_const(p))
+            }
+            // Calls, system calls, patterns, etc. -> not a constant.
+            _ => false,
+        }
+    }
+
+    /// Execute class static property initializers once at time 0, AFTER the
+    /// package/module non-constant declaration initializers have run (§10.5,
+    /// §8.9). Covers call-based initializers (`static bit _ = register(NAME)`),
+    /// `= new` constructions, and plain expressions that previously relied on a
+    /// lazy read path (`static int sc = pk::p2 + 1;`). Running them lazily
+    /// re-evaluated the initializer on first use — against a later-mutated
+    /// package var — and never matched the reference's at-time-0 seed. Each
+    /// declaring class's static context is pushed (no `this`).
+    fn exec_class_static_property_inits(&mut self) {
+        let static_call_inits: Vec<(String, String, Expression)> = self
+            .module
+            .classes
+            .iter()
+            // §6.8 / §8.9: a module class's compatibility alias is the
+            // same type as its instance-qualified entry, not a second
+            // declaration whose initializer may execute again.
+            .filter(|(cn, cd)| {
+                cd.declaring_module.is_none()
+                    || *cn == &cd.name
+                    || !self.module.classes.get(&cd.name).is_some_and(|canonical| {
+                        // Cached designs reconstruct separate Arcs for
+                        // aliases; declaration identity survives that.
+                        canonical.name == cd.name
+                            && canonical.declaring_module == cd.declaring_module
+                    })
+            })
+            .flat_map(|(cn, cd)| {
+                cd.property_inits
+                    .iter()
+                    .filter(|(p, e)| {
+                        cd.static_properties.contains(*p)
+                            // A static collection's / fixed-array initializer
+                            // runs separately, element by element, into its
+                            // store.
+                            && !cd.static_collections.iter().any(|(n, ..)| n == *p)
+                            && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == *p)
+                            // §10.5: seed PLAIN (non-call, non-`= new`)
+                            // statics only — the call/`= new` initializers
+                            // have already run in `compile()` before the
+                            // spec/process stages. A plain initializer such as
+                            // `static int sc = pk::p2 + 1;` must be seeded here
+                            // AFTER the package/module decl inits (its runtime
+                            // value), because the lazy read path re-evaluated
+                            // it on first use against a later-mutated package
+                            // var, and the elaborator's const-folded default
+                            // cannot see a package STATIC's runtime value.
+                            // CONSTANT plain statics are left to the
+                            // elaborator's const-folded default / lazy read,
+                            // which already hold the correct value.
+                            && !Self::expr_contains_call(e)
+                            && !matches!(&e.kind, ExprKind::Ident(h)
+                                if h.path.len() == 1 && h.path[0].name.name == "new")
+                            && !self.class_static_init_is_plain_const(e)
+                    })
+                    .map(|(p, e)| (cn.clone(), p.clone(), e.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // §6.8 / §8.9: a package class is listed under `pkg::C` and `C`.
+        // Its initializer runs once, and every spelling's cell holds the
+        // result. Keyed by declaration (name, property, initializer span) so
+        // cached designs, which rebuild separate Arcs, dedupe too.
+        let decl_of =
+            |classes: &HashMap<String, Arc<crate::compiler::elaborate::ElaboratedClass>>,
+             cn: &String,
+             prop: &String,
+             init: &Expression| {
+                let name = classes
+                    .get(cn)
+                    .map_or_else(|| cn.clone(), |cd| cd.name.clone());
+                (
+                    name,
+                    prop.clone(),
+                    init.span.start as usize,
+                    init.span.end as usize,
+                )
+            };
+        let mut spellings: HashMap<(String, String, usize, usize), Vec<String>> =
+            HashMap::default();
+        for (cn, prop, init) in &static_call_inits {
+            spellings
+                .entry(decl_of(&self.module.classes, cn, prop, init))
+                .or_default()
+                .push(cn.clone());
+        }
+        for (cn, prop, init) in static_call_inits {
+            let decl = decl_of(&self.module.classes, &cn, &prop, &init);
+            let Some(names) = spellings.remove(&decl) else {
+                continue;
+            };
+            // Run under the class's own name when it is registered: other
+            // static cells the initializer writes (`m_policy_names[...]` in
+            // uvm_reg_field) are read through that spelling.
+            let cn = if names.contains(&decl.0) { decl.0 } else { cn };
+            // A parameterized class's static initializers must NOT run here
+            // with no active specialization (`current_spec` is None at
+            // startup). Doing so collapses every value specialization
+            // (e.g. `special_comp#(1)` and `#(2)`) onto ONE bare-typedef
+            // typeid, because the class-local typedef
+            // `typedef special_comp#(N) special_comp_type;` cannot resolve
+            // its value parameter `N` without a spec. Instead, these run
+            // per-specialization via `ensure_spec_statics`, triggered when
+            // each specialization is first instantiated (see
+            // `instantiate_class_with_type_args`).
+            if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            // A STATIC mailbox/semaphore with `= new()` (e.g. class
+            // `static mailbox m_box = new();`) must be allocated as a
+            // real container — eval_expr of bare new() doesn't create one, so
+            // try_put/get silently fail.
+            let cont_kind = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|cd| cd.properties.get(&prop))
+                .and_then(|s| s.type_name.as_deref())
+                .and_then(|t| self.builtin_container_kind(t));
+            let (is_new, ctor_args): (bool, Vec<Expression>) = match &init.kind {
+                ExprKind::Call { func, args }
+                    if matches!(&func.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].name.name == "new") =>
+                {
+                    (true, args.clone())
+                }
+                ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => {
+                    (true, Vec::new())
+                }
+                _ => (false, Vec::new()),
+            };
+            // Seed before evaluating: a constructor or initializer function
+            // can read this static while it still holds its default. Unseeded,
+            // the lazy read ran the initializer again (a second constructor
+            // call, whose own read of the handle saw x).
+            let seed = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|cd| cd.properties.get(&prop))
+                .map(|p| p.value.to_value())
+                .unwrap_or_else(|| Value::zero(32));
+            // Only seed statics that are NOT already materialized. A static
+            // already seeded by an earlier mechanism (e.g. `ensure_spec_statics`
+            // constructing a parameterized class's `inst`, whose constructor
+            // incremented a shared `ledger::calls`) must keep that value; an
+            // unconditional overwrite here would reset constructor side effects
+            // back to the elaborator's default (0).
+            let fresh: Vec<String> = names
+                .iter()
+                .flat_map(|n| {
+                    std::iter::once(format!("{}::{}", n, prop))
+                        .chain(self.static_prop_key(n, &prop))
+                })
+                .filter(|key| !self.class_statics.contains_key(key))
+                .collect();
+            for key in &fresh {
+                self.class_statics.insert(key.clone(), seed.clone());
+            }
+            let v = if let (Some(kind), true) = (cont_kind, is_new) {
+                // §15.3.1/§15.4.1: the constructor argument is the initial
+                // key count / the bound — allocating a zero-key semaphore
+                // made the first `get()` block forever.
+                let ch = self.alloc_builtin_container(kind, &ctor_args);
+                Value::from_u64(ch as u64, 32)
+            } else if is_new {
+                // A CLASS-typed static with `= new(...)`/`= new` constructs
+                // the shared instance once at startup (§8.9) — eval_expr of a
+                // bare `new` has no receiver class and yielded 0 (null).
+                self.class_context_stack.push(Some(cn.clone()));
+                self.this_stack.push(None);
+                let v = self
+                    .construct_static_property(&cn, &prop, &ctor_args)
+                    .unwrap_or_else(|| Value::zero(32));
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                v
+            } else {
+                self.class_context_stack.push(Some(cn.clone()));
+                self.this_stack.push(None);
+                let v = self.eval_expr(&init);
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                // A plain runtime initializer (`static int sc = pk::p2 + 1`)
+                // is stored at the width `eval_expr` produced. Constant-typed
+                // statics (which `resize`ping here would corrupt, e.g. a string
+                // re-padded to the 1024-bit max width) are excluded above by
+                // class_static_init_is_plain_const.
+                v
+            };
+            for key in fresh {
+                self.class_statics.insert(key, v.clone());
+            }
+        }
     }
 
     /// Execute static and synthesized declaration initializer blocks before

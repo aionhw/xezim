@@ -1538,6 +1538,8 @@ mod class_scope_const_bits;
 mod class_scope_port_pkg_var;
 #[path = "classes/class_struct_array_property_members.rs"]
 mod class_struct_array_property_members;
+#[path = "classes/class_static_package_ordering.rs"]
+mod class_static_package_ordering;
 #[path = "classes/class_static_struct_fill.rs"]
 mod class_static_struct_fill;
 #[path = "classes/class_struct_formal_width.rs"]
