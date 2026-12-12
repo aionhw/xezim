@@ -273,3 +273,96 @@ fn caller_locals_queues_and_local_qualifier() {
     ];
     assert_eq!(got, want);
 }
+
+/// §18.7: an unpacked-struct argument or local of the calling method is a
+/// caller-scope name, so `it.a == rw.addr` reads its member. Such a struct
+/// has no frame entry of its own (its member leaves are the storage), so it
+/// was taken for an unknown name, left for the solver, and read 0 in the
+/// object's scope: a class method's argument, one typed by a type parameter,
+/// a `ref` argument, a module function's argument and a function local all
+/// constrained `a` to 0. A packed struct and an initial-block local were
+/// right.
+const UNPACKED_STRUCT_CALLER: &str = r#"
+typedef struct { bit [63:0] addr; bit [7:0] len; } uop_t;
+typedef struct packed { bit [63:0] addr; } pop_t;
+class item;
+  rand bit [31:0] a;
+  rand bit [7:0] b;
+  rand bit [7:0] arr[2];
+endclass
+class c;
+  function void arg(uop_t rw, item it);
+    void'(it.randomize() with { it.a == rw.addr; b inside {[rw.len:rw.len]}; });
+    $display("class arg: %h %0d", it.a, it.b);
+  endfunction
+  function void ref_arg(ref uop_t rw, input item it);
+    void'(it.randomize() with { a == rw.addr; });
+    $display("ref arg: %h", it.a);
+  endfunction
+  function void local_var(item it);
+    uop_t l;
+    l.addr = 'h42; l.len = 3;
+    void'(it.randomize() with { it.a == l.addr; if (l.len == 3) it.b == 9; else it.b == 1; });
+    $display("function local: %h %0d", it.a, it.b);
+  endfunction
+  function void each(uop_t rw, item it);
+    void'(it.randomize() with { foreach (it.arr[i]) it.arr[i] == rw.len + i; });
+    $display("foreach: %0d %0d", it.arr[0], it.arr[1]);
+  endfunction
+  function void packed_arg(pop_t rw, item it);
+    void'(it.randomize() with { it.a == rw.addr; });
+    $display("packed arg: %h", it.a);
+  endfunction
+endclass
+class tp #(type T = int);
+  function void arg(T rw, item it);
+    void'(it.randomize() with { it.a == rw.addr; });
+    $display("type-param arg: %h", it.a);
+  endfunction
+endclass
+module top;
+  function automatic void mod_arg(uop_t rw, item it);
+    void'(it.randomize() with { it.a == rw.addr; });
+    $display("module function arg: %h", it.a);
+  endfunction
+  initial begin
+    c o = new;
+    tp #(uop_t) t = new;
+    item it = new;
+    uop_t u;
+    pop_t p;
+    u.addr = 'h555eef10; u.len = 5; p.addr = 'h555eef10;
+    o.arg(u, it);
+    o.ref_arg(u, it);
+    o.local_var(it);
+    o.each(u, it);
+    o.packed_arg(p, it);
+    t.arg(u, it);
+    mod_arg(u, it);
+    begin
+      uop_t q = u;
+      void'(it.randomize() with { it.a == q.addr; });
+      $display("initial block local: %h", it.a);
+    end
+  end
+endmodule
+"#;
+
+#[test]
+fn unpacked_struct_argument_and_local_of_caller() {
+    let got: Vec<String> = lines(UNPACKED_STRUCT_CALLER)
+        .into_iter()
+        .filter(|l| l.contains(": "))
+        .collect();
+    let want = [
+        "class arg: 555eef10 5",
+        "ref arg: 555eef10",
+        "function local: 00000042 9",
+        "foreach: 5 6",
+        "packed arg: 555eef10",
+        "type-param arg: 555eef10",
+        "module function arg: 555eef10",
+        "initial block local: 555eef10",
+    ];
+    assert_eq!(got, want);
+}
