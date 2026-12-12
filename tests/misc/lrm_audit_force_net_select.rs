@@ -111,3 +111,84 @@ endmodule
         ],
     );
 }
+
+/// §10.6.2, §7.2.1: a member of a packed-struct net is a run of the net's
+/// bits, forced like a part-select. Its force holds while the child's
+/// continuous assignments to the members change on every clock, and its
+/// release hands the member back to them. It used to be a plain write that
+/// the next driver change overwrote, and a release left the forced value.
+#[test]
+fn force_packed_struct_net_member_holds_against_driver_changes() {
+    const SRC: &str = r#"
+package fm_p; typedef struct packed { logic a; logic b; } s_t; endpackage
+module fm_drv(input clk, output fm_p::s_t o);
+  logic q = 0;
+  always_ff @(posedge clk) q <= ~q;
+  assign o.a = q; assign o.b = ~q;
+endmodule
+module fm_top;
+  logic clk = 0; always #5 clk = ~clk;
+  wire fm_p::s_t w;
+  fm_drv u(.clk, .o(w));
+  initial begin
+    #7 force w.a = 1'b1;
+    repeat (3) #5 $display("T|f|w=%b", w);
+    release w.a;
+    #1 $display("T|r|w=%b", w);
+    $finish;
+  end
+endmodule
+"#;
+    let sim = simulate(SRC, 1000).expect("sim");
+    assert_eq!(
+        t_lines(&sim),
+        ["T|f|w=10", "T|f|w=11", "T|f|w=11", "T|r|w=01"],
+    );
+}
+
+/// §10.6.2: nested members, an expression right-hand side that keeps
+/// tracking, a member of an interface net, a release of one of two member
+/// forces and a whole-net force over member forces.
+#[test]
+fn force_packed_struct_net_member_shapes() {
+    const SRC: &str = r#"
+package fs_p;
+  typedef struct packed { logic [2:0] v; logic e; } h_t;
+  typedef struct packed { logic a; h_t hdr; logic [3:0] d; } s_t;
+endpackage
+interface fs_ifc; wire fs_p::s_t w; endinterface
+module fs_top;
+  logic [8:0] src = 9'h0f0;
+  logic [3:0] x = 4'h3;
+  wire fs_p::s_t w;
+  assign w = src;
+  fs_ifc i();
+  assign i.w = src;
+  initial begin
+    #1 force w.hdr.v = 3'b101;
+    force w.d = x;
+    force i.w.a = 1'b1;
+    #1 $display("T|m1|w=%h i.w=%h", w, i.w);
+    x = 4'h9; src = 9'h10f;
+    #1 $display("T|m2|w=%h i.w=%h", w, i.w);
+    release w.d;
+    #1 $display("T|m3|w=%h", w);
+    force w = 9'h000;
+    #1 $display("T|m4|w=%h", w);
+    release w; release i.w.a;
+    #1 $display("T|m5|w=%h i.w=%h", w, i.w);
+  end
+endmodule
+"#;
+    let sim = simulate(SRC, 1000).expect("sim");
+    assert_eq!(
+        t_lines(&sim),
+        [
+            "T|m1|w=0b3 i.w=1f0",
+            "T|m2|w=1a9 i.w=10f",
+            "T|m3|w=1af",
+            "T|m4|w=000",
+            "T|m5|w=10f i.w=10f",
+        ],
+    );
+}
