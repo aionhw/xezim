@@ -1805,6 +1805,33 @@ impl Simulator {
         })
     }
 
+    /// §14.13, §7.2, §9.4.2: an event on a member of a packed-struct
+    /// clockvar (`@(cb.s.v)`, `@(vif.cb.s.v)`) is an event on the member's
+    /// sampled value. The clockvar followed by member names is no
+    /// `<block>.<clockvar>` path, so it armed on a signal that does not
+    /// exist and the wait returned at once. Arm on the clockvar's hidden
+    /// sample mirror, which moves only at the clocking event, and compare
+    /// the member's value (`value_of`), so a change of another member does
+    /// not wake the wait.
+    fn clocking_member_event_sens(
+        &self,
+        segs: &[&str],
+        edge: EdgeKind,
+        iff: &Option<Rc<Expression>>,
+        expr: &Expression,
+    ) -> Option<Sensitivity> {
+        let (cb, k) = self.clocking_member_split(segs)?;
+        let hidden = Self::clocking_mirror_name(&self.module, &cb, segs[k]);
+        self.signal_name_to_id
+            .contains_key(hidden.as_str())
+            .then(|| Sensitivity {
+                signal_name: hidden,
+                edge,
+                iff: iff.clone(),
+                value_of: Some(Rc::new(expr.clone())),
+            })
+    }
+
     pub(super) fn collect_expr_reads(
         expr: &Expression,
         module: &ElaboratedModule,
@@ -1843,6 +1870,21 @@ impl Simulator {
                         &cb,
                         &segs[segs.len() - 1],
                     ));
+                    return;
+                }
+            }
+            // §14.13, §7.2: a member of a packed-struct clockvar (`cb.s.v`)
+            // depends on the clockvar's sample mirror too.
+            for k in (1..segs.len().saturating_sub(1)).rev() {
+                let cb = segs[..k].join(".");
+                let declares = module.clocking_blocks.get(&cb).is_some_and(|cd| {
+                    cd.signals.iter().any(|s| {
+                        s.name.name == segs[k]
+                            || s.name.name.rsplit('.').next() == Some(segs[k].as_str())
+                    })
+                });
+                if declares {
+                    reads.insert(Self::clocking_mirror_name(module, &cb, &segs[k]));
                     return;
                 }
             }
@@ -3854,7 +3896,10 @@ impl Simulator {
                     return false;
                 };
                 if !Self::event_expr_needs_value_wait(e) || self.event_member_of_class_handle(e) {
-                    return false;
+                    // §14.13, §7.2: a member of a packed-struct clockvar
+                    // (`@(cb.s.v)`) watches the clockvar's whole sample
+                    // mirror; only a value waiter compares the member.
+                    return name.starts_with(CB_SAMPLE_PREFIX);
                 }
                 return s.edge != EdgeKind::AnyEdge
                     || self.narrow_event_mask(e, sid, scope).is_none();
@@ -4370,6 +4415,12 @@ impl Simulator {
                                 }
                             }
                         }
+                        if let Some(s) =
+                            self.clocking_member_event_sens(&csegs, edge, &iff, &ee.expr)
+                        {
+                            out.push(s);
+                            continue;
+                        }
                         // §15.5.3: `@(ev.triggered)` blocks until the event
                         // fires — the wakeable signal is the EVENT, not a
                         // "triggered" leaf. Without the strip the sensitivity
@@ -4542,6 +4593,12 @@ impl Simulator {
                                         });
                                         continue;
                                     }
+                                }
+                                if let Some(s) =
+                                    self.clocking_member_event_sens(&refs, edge, &iff, &ee.expr)
+                                {
+                                    out.push(s);
+                                    continue;
                                 }
                             }
                         }
