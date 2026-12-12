@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A part-select of a multi-dimensional packed parameter in a constant expression selects elements, not bits: `Q[7:0]` of a `logic [255:0][2:0]` localparam is 24 bits, where a localparam or a parameter override (`.P(Q[7:0])`) set from it got the low 8 bits. This covers `+:`/`-:`, ascending and non-zero-based ranges, arrays of packed structs, the second select of `M[i][a:b]` and package parameters (§7.4.6, §11.5.1)
 - An implicit `.name` port connection, and each port a `.*` fills, on an instance inside a generate block (`if`, `case` or `for`, nested too) connects the block's own net of that name, or an enclosing block's, where it connected the module's same-named net, or nothing when only the block declared it; the block's net read z and the module's net took every block's driver (§23.3.2.3, §23.3.2.4, §23.9, core#ISSUE)
 - A localparam in a generate block that is given an assignment pattern (`localparam logic [3:0][2:0] D = '{3'd3, 3'd2, 3'd1, 3'd0};`, a packed vector, a packed struct or an array of packed structs) has the pattern's value, as in the module body; it read 0, in place and through a child's parameter override (§6.20.2, §10.9.1, §27.5)
 - A package or `$unit` enum member that concatenates a typed parameter (`A = {16'h6e5d, F0}` with `parameter logic [15:0] F0`) reads the parameter at its declared width; it read it as 32 bits, so the enum was rejected as too large for its base type (§6.20.2, §11.4.12, §6.19)
