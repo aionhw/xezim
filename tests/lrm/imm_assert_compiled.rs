@@ -145,3 +145,48 @@ fn immediate_assertions_compile_and_match_ast_semantics() {
         assert!(db.contains(kind), "{kind} site missing:\n{db}");
     }
 }
+
+const INST_FN_SV: &str = r#"
+module leaf;
+  function automatic void bump(input int v);
+    assert (v != 3);
+  endfunction
+endmodule
+
+module top;
+  leaf u0 ();
+  leaf u1 ();
+  initial begin
+    for (int i = 0; i < 4; i++) begin
+      u0.bump(i);
+      u1.bump(i + 1);
+    end
+  end
+endmodule
+"#;
+
+/// A function of another instance whose body is only a bare assert would
+/// inline into its caller and run in the caller's scope. The assertion keeps
+/// the function's own call instead, so each failure report names the
+/// instance that declares the function (§21.2.1.7).
+#[test]
+fn immediate_assertion_in_another_instances_function_names_that_instance() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("imm_assert_compiled_inst");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sv = dir.join("t.sv");
+    std::fs::write(&sv, INST_FN_SV).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .arg("--no-cache")
+        .arg(&sv)
+        .output()
+        .unwrap();
+    let txt = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for scope in ["Scope: top.u0.bump", "Scope: top.u1.bump"] {
+        let hits = txt.lines().filter(|l| l.trim_end().ends_with(scope)).count();
+        assert_eq!(hits, 1, "{scope}:\n{txt}");
+    }
+}
