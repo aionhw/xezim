@@ -4070,7 +4070,42 @@ impl Simulator {
                     e.span,
                 )
             }
-            // §10.4.2: a MEMBER of an indexed element (`arr[t].hi <= v`) needs
+            // §10.4.2 [#1872 P1 item 8]: a CONCATENATION lvalue (`{a[i], b[j]}`)
+            // must freeze every element's indices now, not at NBA-apply time —
+            // the catch-all previously cloned the whole concat unfrozen, so a
+            // loop variable incremented after scheduling retargeted the split
+            // writes during the NBA region (`i=0;j=1; {a[i],b[j]} <= 8'hAB;`
+            // then `i=2;j=3;` wrote a[2]/b[3] and left a[0]/b[1] = x).
+            ExprKind::Concatenation(items) => Expression::new(
+                ExprKind::Concatenation(
+                    items.iter().map(|it| self.freeze_lvalue_indices(it)).collect(),
+                ),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a parenthesized lvalue recurses into
+            // the inner expression so its indices freeze too.
+            ExprKind::Paren(inner) => Expression::new(
+                ExprKind::Paren(Box::new(self.freeze_lvalue_indices(inner))),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a path segment's `selects` are a rare
+            // in-lvalue form (`.name[i]`), but the catch-all previously cloned
+            // them unfrozen. Freeze each embedded index here too.
+            ExprKind::Ident(h) => {
+                if h.path.iter().all(|seg| seg.selects.is_empty()) {
+                    e.clone()
+                } else {
+                    let mut nh = h.clone();
+                    for seg in &mut nh.path {
+                        seg.selects = seg
+                            .selects
+                            .iter()
+                            .map(|s| freezable(self, s).unwrap_or_else(|| s.clone()))
+                            .collect();
+                    }
+                    Expression::new(ExprKind::Ident(nh), e.span)
+                }
+            }
             // its element index captured NOW too — the catch-all cloned the
             // lvalue unfrozen, so a loop-variable index was stale (or gone) by
             // the NBA region and every such write was silently dropped.
