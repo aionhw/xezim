@@ -45,6 +45,8 @@ mod assoc_of_queue_enumeration;
 mod bits_builtin_type_in_instance;
 #[path = "types/bits_of_signal_in_const_expr.rs"]
 mod bits_of_signal_in_const_expr;
+#[path = "types/bits_of_struct_port_member_selects.rs"]
+mod bits_of_struct_port_member_selects;
 #[path = "types/bits_of_type_operands.rs"]
 mod bits_of_type_operands;
 #[path = "types/bits_of_type_param_expr.rs"]
