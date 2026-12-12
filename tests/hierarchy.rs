@@ -613,3 +613,5 @@ mod non_ansi_shared_inout_net_316;
 mod sibling_wildcard_import_enum_318;
 #[path = "hierarchy/nested_generate_scope_read_sensitivity.rs"]
 mod nested_generate_scope_read_sensitivity;
+#[path = "hierarchy/generate_implicit_port_connections.rs"]
+mod generate_implicit_port_connections;
