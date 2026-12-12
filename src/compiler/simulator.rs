@@ -4727,8 +4727,12 @@ pub struct Simulator {
     settle_inject_sum: Vec<u64>,
     /// A `return <virtual interface>` left this bound instance name for the next assignment.
     pending_vif_return: Option<String>,
-    /// Static lvalue widths of bare-leaf identifiers, per identifier span (see infer_lhs_width).
-    lhs_leaf_width_cache: HashMap<(usize, usize), u32>,
+    /// Static lvalue widths of bare-leaf identifiers, per identifier span AND
+    /// resolved hierarchical name (see infer_lhs_width). The name discriminator
+    /// stops a cross-file span collision from returning one file's width for
+    /// another's same-offset identifier (#1872 P1 item 4): each source parses
+    /// in its own 0-based byte space, so unrelated nodes can share spans.
+    lhs_leaf_width_cache: HashMap<(usize, usize, String), u32>,
     /// See `blocking_cont_frame`. Keyed by `(node_addr, kind)` and retains
     /// the owning `Arc<[Statement]>` alongside the prepared continuation frame
     /// so the AST node address stays valid and cannot be recycled, while all
