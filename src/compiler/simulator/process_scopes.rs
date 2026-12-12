@@ -4602,16 +4602,18 @@ impl Simulator {
         }
         self.enqueue_context_nba(
             NbaEntry {
-                elements: None,
-                root_frame: None,
-                lhs: key.is_none().then(|| root.into_owned()),
                 value,
                 resolved_id: None,
-                static_key: key,
-                static_slice: Some((dst as u32, src as u32, len as u32)),
-                this_handle: None,
-                class_context: None,
-                local_rename: None,
+                slow: Some(Box::new(NbaSlow {
+                    elements: None,
+                    root_frame: None,
+                    lhs: key.is_none().then(|| root.into_owned()),
+                    static_key: key,
+                    static_slice: Some((dst as u32, src as u32, len as u32)),
+                    this_handle: None,
+                    class_context: None,
+                    local_rename: None,
+                })),
             },
             delay,
         );
@@ -4727,24 +4729,32 @@ impl Simulator {
             let mut ids = Vec::new();
             for entry in &queue[self.nba_queue_noted..] {
                 // The signal walk evaluates the lvalue's indices, which the
-                // queued entry froze to constants.
-                let Some(lhs) = &entry.lhs else { continue };
-                if entry.static_key.is_some() || !Self::cond_expr_is_effect_free(lhs, false) {
+                // queued entry froze to constants. Fast whole-signal entries
+                // carry no lvalue.
+                let (Some(slow), Some(lhs)) = (
+                    entry.slow.as_ref(),
+                    entry.slow.as_ref().and_then(|s| s.lhs.as_ref()),
+                ) else {
+                    continue;
+                };
+                if slow.static_key.is_some()
+                    || !Self::cond_expr_is_effect_free(lhs, false)
+                {
                     continue;
                 }
                 // The scheduling `this`, for a property naming a virtual
                 // interface (see NbaEntry::this_handle).
-                if let Some(h) = entry.this_handle {
+                if let Some(h) = slow.this_handle {
                     self.this_stack.push(Some(h));
                 }
-                if let Some(ref cls) = entry.class_context {
+                if let Some(ref cls) = slow.class_context {
                     self.class_context_stack.push(Some(cls.clone()));
                 }
                 self.partial_nba_signal_ids(lhs, &mut ids);
-                if entry.class_context.is_some() {
+                if slow.class_context.is_some() {
                     self.class_context_stack.pop();
                 }
-                if entry.this_handle.is_some() {
+                if slow.this_handle.is_some() {
                     self.this_stack.pop();
                 }
             }
@@ -5105,16 +5115,9 @@ impl Simulator {
                     let (_, entry) = std::mem::replace(
                         &mut matured_partial[pi],
                         (u64::MAX, NbaEntry {
-                            elements: None,
-                            lhs: None,
                             value: Value::zero(1),
                             resolved_id: None,
-                            static_key: None,
-                            static_slice: None,
-                            this_handle: None,
-                            class_context: None,
-                            root_frame: None,
-                            local_rename: None,
+                            slow: None,
                         }),
                     );
                     pi += 1;
@@ -5172,11 +5175,19 @@ impl Simulator {
     /// writes and context-captured partials in schedule order (#1872 P1
     /// item 6) instead of committing whole-drains first.
     fn drain_nba_entry(&mut self, entry: NbaEntry) {
+        // Whole-signal fast NBA: commit directly, no AST/context work.
+        if entry.slow.is_none() {
+            if let Some(id) = entry.resolved_id {
+                self.apply_queued_whole_nba(id, entry.value);
+            }
+            return;
+        }
+        let slow = entry.slow.unwrap();
         // A `static` subroutine local commits to the key captured when the
         // NBA was SCHEDULED; re-resolving here would consult whichever call
         // frame is current in the NBA region (see NbaEntry::static_key).
-        if let Some(key) = entry.static_key {
-            if let Some((dst, src, len)) = entry.static_slice {
+        if let Some(key) = slow.static_key {
+            if let Some((dst, src, len)) = slow.static_slice {
                 if let Some(stored) = self.static_local_vars.get_mut(&key) {
                     stored.copy_bits_from(
                         dst as usize,
@@ -5190,21 +5201,21 @@ impl Simulator {
             }
             return;
         }
-        if let Some(lhs) = entry.lhs {
+        if let Some(lhs) = slow.lhs {
             // Re-establish the scheduling context so a class-property
             // target resolves (see NbaEntry::this_handle), and the
             // object the target's root NAMED when it was scheduled
             // (see NbaEntry::root_frame).
-            if let Some(h) = entry.this_handle {
+            if let Some(h) = slow.this_handle {
                 self.this_stack.push(Some(h));
             }
-            if let Some(ref cls) = entry.class_context {
+            if let Some(ref cls) = slow.class_context {
                 self.class_context_stack.push(Some(cls.clone()));
             }
             // The frame declares the root's class (its declared one, else
             // the object's own), so a member write resolves without
             // whichever call frame the event loop still holds (#613).
-            let pushed_root = if let Some((name, val, declared)) = entry.root_frame {
+            let pushed_root = if let Some((name, val, declared)) = slow.root_frame {
                 let class = declared.or_else(|| {
                     val.to_u64()
                         .and_then(|h| self.heap.get(h as usize))
@@ -5226,20 +5237,20 @@ impl Simulator {
             // `bagel[32][15:8] <= v` in a task commits to the task's own
             // associative table rather than resolving to nothing (write
             // dropped) or to a same-named module variable.
-            let pushed_dyn = if let Some((bare, mapped)) = entry.local_rename.clone() {
+            let pushed_dyn = if let Some((bare, mapped)) = slow.local_rename.clone() {
                 self.local_dyn.push(vec![(bare, mapped)]);
                 true
             } else {
                 false
             };
-            let value = if let Some((dst, src, len)) = entry.static_slice {
+            let value = if let Some((dst, src, len)) = slow.static_slice {
                 let mut stored = self.eval_expr(&lhs);
                 stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
                 stored
             } else {
                 entry.value
             };
-            if let Some(elements) = entry.elements {
+            if let Some(elements) = slow.elements {
                 let rhs = self.saved_array_pattern(elements, lhs.span);
                 let stmt = Statement::new(StatementKind::BlockingAssign {
                     lvalue: lhs.clone(), rvalue: rhs.clone(),
@@ -5254,10 +5265,10 @@ impl Simulator {
             if pushed_root {
                 self.pop_local_frame();
             }
-            if entry.class_context.is_some() {
+            if slow.class_context.is_some() {
                 self.class_context_stack.pop();
             }
-            if entry.this_handle.is_some() {
+            if slow.this_handle.is_some() {
                 self.this_stack.pop();
             }
         } else if let Some(id) = entry.resolved_id {

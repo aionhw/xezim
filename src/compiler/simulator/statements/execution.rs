@@ -308,16 +308,18 @@ impl Simulator {
                     let local_rename = self.nba_local_rename_for_lvalue(lvalue);
                     self.enqueue_context_nba(
                         NbaEntry {
-                            elements: Some(elements),
-                            lhs: Some(frozen),
                             value: Value::zero(1),
                             resolved_id: None,
-                            static_key: None,
-                            static_slice: None,
-                            this_handle: self.this_stack.last().copied().flatten(),
-                            class_context: self.class_context_stack.last().cloned().flatten(),
-                            root_frame,
-                            local_rename,
+                            slow: Some(Box::new(NbaSlow {
+                                elements: Some(elements),
+                                lhs: Some(frozen),
+                                static_key: None,
+                                static_slice: None,
+                                this_handle: self.this_stack.last().copied().flatten(),
+                                class_context: self.class_context_stack.last().cloned().flatten(),
+                                root_frame,
+                                local_rename,
+                            })),
                         },
                         d,
                     );
@@ -695,16 +697,18 @@ impl Simulator {
                 if let Some(key) = self.nba_static_key_for_lvalue(lvalue) {
                     self.enqueue_context_nba(
                         NbaEntry {
-                            elements: None,
-                            lhs: None,
                             value: val.resize_for_assign(w),
                             resolved_id: None,
-                            static_key: Some(key),
-                            static_slice: None,
-                            this_handle: None,
-                            class_context: None,
-                            root_frame: self.nba_root_frame(lvalue),
-                            local_rename: None,
+                            slow: Some(Box::new(NbaSlow {
+                                elements: None,
+                                lhs: None,
+                                static_key: Some(key),
+                                static_slice: None,
+                                this_handle: None,
+                                class_context: None,
+                                root_frame: self.nba_root_frame(lvalue),
+                                local_rename: None,
+                            })),
                         },
                         d,
                     );
@@ -721,16 +725,9 @@ impl Simulator {
                         // §4.6 b): a partial update to this signal is already
                         // queued; `nba_fast` would commit this one first.
                         self.nba_queue.push(NbaEntry {
-                            elements: None,
-                            lhs: None,
                             value: val.resize_for_assign(w),
                             resolved_id: Some(id),
-                            static_key: None,
-                            static_slice: None,
-                            this_handle: None,
-                            class_context: None,
-                            root_frame: None,
-                            local_rename: None,
+                            slow: None,
                         });
                     } else if let Some(id) = id_opt {
                         // Track via index map so subsequent partial-NBAs
@@ -767,16 +764,18 @@ impl Simulator {
                         let this_handle = self.this_stack.last().copied().flatten();
                         let class_context = self.class_context_stack.last().cloned().flatten();
                         self.nba_queue.push(NbaEntry {
-                            elements: None,
-                            lhs: Some(frozen),
                             value: qval,
                             resolved_id: None,
-                            static_key,
-                            static_slice: None,
-                            this_handle,
-                            class_context,
-                            root_frame: self.nba_root_frame(lvalue),
-                            local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                            slow: Some(Box::new(NbaSlow {
+                                elements: None,
+                                lhs: Some(frozen),
+                                static_key,
+                                static_slice: None,
+                                this_handle,
+                                class_context,
+                                root_frame: self.nba_root_frame(lvalue),
+                                local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                            })),
                         });
                     }
                 } else if let Some(id) = self.resolve_nba_target(lvalue)
@@ -815,16 +814,18 @@ impl Simulator {
                     let class_context = self.class_context_stack.last().cloned().flatten();
                     self.enqueue_context_nba(
                         NbaEntry {
-                            elements: None,
-                            lhs: Some(frozen),
                             value: qval,
                             resolved_id: None,
-                            static_key,
-                            static_slice: None,
-                            this_handle,
-                            class_context,
-                            root_frame: self.nba_root_frame(lvalue),
-                            local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                            slow: Some(Box::new(NbaSlow {
+                                elements: None,
+                                lhs: Some(frozen),
+                                static_key,
+                                static_slice: None,
+                                this_handle,
+                                class_context,
+                                root_frame: self.nba_root_frame(lvalue),
+                                local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                            })),
                         },
                         d,
                     );

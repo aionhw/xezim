@@ -226,15 +226,19 @@ impl Simulator {
     /// vector: a select of it or the whole of it, outside any class object,
     /// call frame, static local or element list.
     fn nba_entry_writes(&self, e: &NbaEntry, id: usize) -> bool {
-        if e.elements.is_some()
-            || e.static_key.is_some()
-            || e.static_slice.is_some()
-            || e.this_handle.is_some()
-            || e.root_frame.is_some()
+        let s = match &e.slow {
+            None => return e.resolved_id == Some(id),
+            Some(s) => s,
+        };
+        if s.elements.is_some()
+            || s.static_key.is_some()
+            || s.static_slice.is_some()
+            || s.this_handle.is_some()
+            || s.root_frame.is_some()
         {
             return false;
         }
-        match &e.lhs {
+        match &s.lhs {
             None => e.resolved_id == Some(id),
             Some(l) => {
                 let base = Self::select_chain_base(l).unwrap_or(l);
@@ -257,7 +261,10 @@ impl Simulator {
             NbaSlot::Queue(i) => &mut self.nba_queue[i],
             NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].2,
         };
-        let (lhs, resolved) = (entry.lhs.take(), entry.resolved_id);
+        let (lhs, resolved) = (
+            entry.slow.as_mut().and_then(|s| s.lhs.take()),
+            entry.resolved_id,
+        );
         let range = match &lhs {
             None => resolved.and_then(|id| whole(self, id)),
             Some(l) => match &l.kind {
@@ -269,8 +276,16 @@ impl Simulator {
             },
         };
         match slot {
-            NbaSlot::Queue(i) => self.nba_queue[i].lhs = lhs,
-            NbaSlot::Delayed(i) => self.delayed_nba_queue[i].2.lhs = lhs,
+            NbaSlot::Queue(i) => {
+                if let Some(s) = self.nba_queue[i].slow.as_mut() {
+                    s.lhs = lhs;
+                }
+            }
+            NbaSlot::Delayed(i) => {
+                if let Some(s) = self.delayed_nba_queue[i].2.slow.as_mut() {
+                    s.lhs = lhs;
+                }
+            }
             NbaSlot::Fast(_) => {}
         }
         range
@@ -403,16 +418,9 @@ impl Simulator {
         }
         self.enqueue_context_nba(
             NbaEntry {
-                elements: None,
-                lhs: None,
                 value,
                 resolved_id: Some(id),
-                static_key: None,
-                static_slice: None,
-                this_handle: None,
-                class_context: None,
-                root_frame: None,
-                local_rename: None,
+                slow: None,
             },
             delay,
         );

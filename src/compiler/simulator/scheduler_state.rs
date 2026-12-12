@@ -10,11 +10,23 @@ pub struct SimOutput {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct NbaEntry {
+    pub(super) value: Value,
+    pub(super) resolved_id: Option<usize>,
+    /// §10.4.2 / §6.21 / §8.14 / §7.8.6 / §10.10: cold context for a
+    /// partial / selected / collection / class-property or whole-unpacked
+    /// NBA. Boxed so the common whole-signal NBA (only `value` +
+    /// `resolved_id`) stays ~64–80 B instead of ~350 B inline. A fast NBA
+    /// (see `NbaEntry::value`/`resolved_id`) leaves this `None`.
+    pub(super) slow: Option<Box<NbaSlow>>,
+}
+
+/// The cold, rarely-simultaneously-set fields of an `NbaEntry`, boxed behind
+/// it so a hot whole-signal NBA does not carry ~280 B of `Option`s inline.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct NbaSlow {
     /// §10.10: captured elements of a whole unpacked-array assignment.
     pub(super) elements: Option<Vec<Value>>,
     pub(super) lhs: Option<Expression>,
-    pub(super) value: Value,
-    pub(super) resolved_id: Option<usize>,
     /// §6.21: persistent-store key when the target is a `static` subroutine
     /// local, resolved AT SCHEDULE TIME.
     ///
