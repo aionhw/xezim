@@ -57,7 +57,7 @@ use xezim_core::ast::module::PortList;
 use xezim_core::ast::stmt::{ForInit, ProceduralContinuous, Statement, StatementKind};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, IntegerVectorType, Lifetime, PackedDimension,
-    PortDirection, RealType, Signing, SimpleType, StructUnionKind, StructUnionType,
+    PortDirection, RealType, Signing, SimpleType, StructUnionKind, StructUnionType, TypeName,
     UnpackedDimension,
 };
 use xezim_core::elaborate::ElaboratedModule;
@@ -900,28 +900,26 @@ impl<'a> Ck<'a> {
                 data_type: Some(dt),
                 ..
             } => {
+                // §7.4.2, §7.8: `[N]` is a fixed-size dimension when `N`
+                // names a value and an associative one only when it names a
+                // type. The parser cannot tell the two apart, so a bare name
+                // reaches here as an associative key type; a parameter whose
+                // value is not known here (an overridable module parameter,
+                // `p::N`, an imported package parameter) is still a value.
                 if let DataType::TypeReference {
                     name,
                     dimensions,
                     type_args,
                     ..
                 } = dt.as_ref()
-                    && !name.has_scope()
                     && dimensions.is_empty()
                     && type_args.is_empty()
+                    && let Some(len) = self.value_dim_len(name)
                 {
-                    let n = name.name.name.as_str();
-                    let is_known_type =
-                        matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown));
-                    if !is_known_type
-                        && !self.is_class_name(n)
-                        && let Some(v) = self.lookup_const_val(n)
-                    {
-                        return Dim::Fixed {
-                            len: u64::try_from(v).ok(),
-                            desc: Some(false),
-                        };
-                    }
+                    return Dim::Fixed {
+                        len,
+                        desc: Some(false),
+                    };
                 }
                 let kty = self.resolve(dt).flat().into_owned();
                 let key = match kty {
@@ -4598,6 +4596,58 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// The length of an unpacked dimension `[name]` when `name` names a
+    /// value rather than a type (§7.4.2): `Some(None)` for a value whose
+    /// value is not known here, `None` when it is a type or unknown.
+    fn value_dim_len(&self, name: &TypeName) -> Option<Option<u64>> {
+        let n = name.name.name.as_str();
+        if let Some(scope) = name.single_scope() {
+            // §26.3: `p::N`, a parameter of package `p`.
+            self.read_packages.set(true);
+            let p = self.env.packages.get(&scope.name)?;
+            if p.types.contains_key(n) || !p.vars.contains_key(n) {
+                return None;
+            }
+            return Some(match p.consts.get(n) {
+                Some(CVal::Int(v)) => u64::try_from(*v).ok(),
+                _ => None,
+            });
+        }
+        if name.has_scope()
+            || matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown))
+            || self.is_class_name(n)
+        {
+            return None;
+        }
+        if let Some(v) = self.lookup_const_val(n) {
+            return Some(u64::try_from(v).ok());
+        }
+        self.is_value_name(n).then_some(None)
+    }
+
+    /// `n` names a value (a parameter, constant or variable) where it is
+    /// used, not a type.
+    fn is_value_name(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.vars.contains_key(n) {
+                return true;
+            }
+            if s.types.contains_key(n) {
+                return false;
+            }
+            if s.opaque {
+                break;
+            }
+        }
+        if let Some(unit) = self.stack.first()
+            && unit.get().vars.contains_key(n)
+        {
+            return true;
+        }
+        self.elab.parameters.contains_key(n)
+    }
+
     fn lookup_const_val(&self, n: &str) -> Option<i64> {
         for l in self.stack.iter().rev() {
             let s = l.get();
@@ -6501,7 +6551,14 @@ fn declare_package_items(ck: &mut Ck<'_>, items: &[PackageItem]) {
         match it {
             PackageItem::Typedef(td) => ck.declare_typedef(td),
             PackageItem::Nettype(nt) => ck.declare_nettype(nt),
-            PackageItem::Parameter(pd) => ck.declare_param(pd),
+            PackageItem::Parameter(pd) => {
+                // §6.20.4: in a package `parameter` is a synonym for
+                // `localparam`; nothing overrides it, so its value is fixed.
+                let saved = ck.params_fixed;
+                ck.params_fixed = true;
+                ck.declare_param(pd);
+                ck.params_fixed = saved;
+            }
             PackageItem::Import(imp) => ck.declare_import(imp),
             PackageItem::Data(d) => {
                 let t = ck.resolve(&d.data_type);
