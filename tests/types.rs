@@ -129,6 +129,8 @@ mod dollar_lvalue_and_assoc_width;
 mod duplicate_typedef;
 #[path = "types/enum_base_and_packed_members.rs"]
 mod enum_base_and_packed_members;
+#[path = "types/package_enum_concat_param_width.rs"]
+mod package_enum_concat_param_width;
 #[path = "types/enum_cross_cast_assignment.rs"]
 mod enum_cross_cast_assignment;
 #[path = "types/dynamic_aggregate_bits.rs"]
