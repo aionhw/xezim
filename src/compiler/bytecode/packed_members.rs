@@ -1049,6 +1049,9 @@ impl<'a> BytecodeCompiler<'a> {
         &self,
         hier: &HierarchicalIdentifier,
     ) -> Option<&'a [(i64, i64)]> {
+        if self.names_inlined_local(hier) {
+            return None;
+        }
         let raw = Self::hier_raw_cow(hier);
         let m = self.packed_full_dims?;
         // §23.6 / §7.4.1: absolute names use the same top-prefix
