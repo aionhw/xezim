@@ -586,6 +586,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--tee` keeps the transcript of a run that terminates its own process
+  group (`kill(0, SIGTERM)` from a VPI routine): the drain helper is forked
+  with the terminal signals blocked and never unblocks them, where a group
+  termination could kill it in the window between `fork()` and its signal
+  ignores taking effect, leaving the log empty (§21.2, #1950).
+
 - `--compile -o` without a DPI or VPI library or C file no longer keeps
   each net driver's own value in the image; `--vpi-net-drivers` asks for it.
   That staging is a signal and an assignment more per net driver (24% of the
