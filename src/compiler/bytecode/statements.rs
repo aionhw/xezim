@@ -2666,6 +2666,11 @@ impl<'a> BytecodeCompiler<'a> {
                     && a.deferred.is_none()
                     && a.action.is_none()
                     && a.else_action.is_none();
+                // An inlined function or task body runs in the caller's `%m`
+                // scope (§21.2.1.7), so an assertion there stays out of the
+                // inline: the subroutine keeps its own call, whose body
+                // lowers it, and it reports under the scope that declares it.
+                let lowerable = lowerable && self.inlining_stack.is_empty();
                 if lowerable {
                     // The register-backed locals the statement names, when
                     // the fb machinery is live: only the two-state bridge
