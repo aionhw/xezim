@@ -15,6 +15,19 @@ fn c12_4_2_unique_priority_no_violation_report() {
     );
 }
 
+// §12.4: a clocked `if (!r)` with r = x takes the else arm
+#[test]
+fn c12_4_if_not_x_clocked() {
+    check(
+        "12.4_if_not_x_clocked",
+        include_str!("sv/12.4_if_not_x_clocked.sv"),
+        "ifx",
+        Order::Exact,
+        &["T|12.4x|a=11 b=10 p=xxxx", "T|12.4x|a=00 b=01 p=00xx"],
+        &[],
+    );
+}
+
 // §12.4, §12.4.2, §12.5, §12.5.1, §12.5.3, §12.5.4, ...: if/case forms, loops, jump statements, pattern matching
 #[test]
 fn c12_procedural_statements() {
@@ -69,5 +82,18 @@ fn c12_procedural_statements() {
             "T|12.6.2|B=9",
         ],
         &["T|12.7.5d|"],
+    );
+}
+
+// §12.7.5, §12.4: a do-while loop ends when its condition is x
+#[test]
+fn c12_7_5_do_while_x_condition() {
+    check(
+        "12.7.5_do_while_x_condition",
+        include_str!("sv/12.7.5_do_while_x_condition.sv"),
+        "dwx",
+        Order::Exact,
+        &["T|12.7.5x|q=1 m=1", "T|12.7.5x|q=8 m=8"],
+        &[],
     );
 }
