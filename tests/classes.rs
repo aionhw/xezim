@@ -173,6 +173,8 @@ mod randomize_assoc_keys_joint_solve;
 mod randomize_failure_diag;
 #[path = "classes/randomize_signed_struct_members.rs"]
 mod randomize_signed_struct_members;
+#[path = "classes/randomize_scaled_wrapped_relation.rs"]
+mod randomize_scaled_wrapped_relation;
 #[path = "classes/randomize_unsigned_reads_and_products.rs"]
 mod randomize_unsigned_reads_and_products;
 #[path = "classes/static_fixed_array_storage.rs"]
