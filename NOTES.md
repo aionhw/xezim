@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `$bits` in a submodule's localparam of a concatenation of members of a struct-typed port (`$bits({r_i.fips, r_i.bus})`), of a replication of one, of an element or part-select of a packed member (`k_i.key[0]`, `r_i.bus[7:0]`) and of a member of an array element (`r_a[1].bus`) is the width of those bits; it was 0, so a vector sized by it was 2 bits wide and read x (§7.4.5, §7.4.6, §11.4.12, §20.6.2)
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).
