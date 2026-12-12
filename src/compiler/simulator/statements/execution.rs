@@ -205,19 +205,58 @@ impl Simulator {
                             }
                         })
                         .collect();
-                    let mut cont: Vec<Statement> = Vec::new();
-                    for _ in 0..n_val.max(0) {
+                    // §9.4.5 [#1872 P1 item 9]: for `repeat(n>0)` the deferred
+                    // child runs AFTER this process has moved on (at the n-th
+                    // edge, a later time step), so the parent's
+                    // `this`/class/automatic context is gone by then — but the
+                    // deferred NBA still needs it to resolve `this.x` (class
+                    // members) and automatic-name lvalue names. Snapshot the
+                    // parent's context into the child now (mirror of a fork
+                    // child) and propagate the scope hint, so `this.x <=
+                    // @(posedge clk) 77` lands instead of being dropped.
+                    if n_val > 0 {
+                        let mut cont: Vec<Statement> = Vec::new();
+                        for _ in 0..n_val {
+                            cont.push(Statement::new(
+                                StatementKind::TimingControl {
+                                    control: TimingControl::Event(EventControl::EventExpr(
+                                        expr_list.clone(),
+                                    )),
+                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
+                                },
+                                stmt.span,
+                            ));
+                        }
                         cont.push(Statement::new(
-                            StatementKind::TimingControl {
-                                control: TimingControl::Event(EventControl::EventExpr(
-                                    expr_list.clone(),
-                                )),
-                                stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
+                            StatementKind::NonblockingAssign {
+                                lvalue: frozen_lvalue,
+                                delay: None,
+                                rvalue: saved,
                             },
                             stmt.span,
                         ));
+                        cont.extend(release);
+                        let child = self.next_pid;
+                        self.next_pid += 1;
+                        self.process_origin
+                            .insert(child, (stmt.span, "intra-assignment event NBA"));
+                        self.process_contexts
+                            .insert(child, self.snapshot_process_context());
+                        if let Some(h) = self.process_scope_hint.get(&self.current_pid).cloned() {
+                            self.process_scope_hint.insert(child, h);
+                        }
+                        self.event_queue.schedule(self.time, child, cont.into());
+                        return;
                     }
-                    cont.push(Statement::new(
+                    // §9.4.5 [#1872 P1 item 9]: `repeat(<=0@x|z) @(event) rhs`
+                    // acts "as if there is no repeat construct": the value is
+                    // assigned IMMEDIATELY (no event wait), yet the assign
+                    // must stay in FIFO order with later NBAs in this region.
+                    // Posting through a scheduled child reversed the order
+                    // (`b <= repeat(0) @(p) 1; b <= 2;` ended up b=1 — the
+                    // child's late b<=1 clobbered b<=2). Post it in-process
+                    // now so a following `b <= 2` commits after it (b=2).
+                    self.exec_statement(&Statement::new(
                         StatementKind::NonblockingAssign {
                             lvalue: frozen_lvalue,
                             delay: None,
@@ -225,12 +264,9 @@ impl Simulator {
                         },
                         stmt.span,
                     ));
-                    cont.extend(release);
-                    let child = self.next_pid;
-                    self.next_pid += 1;
-                    self.process_origin
-                        .insert(child, (stmt.span, "intra-assignment event NBA"));
-                    self.event_queue.schedule(self.time, child, cont.into());
+                    if let Some(rel) = release {
+                        self.exec_statement(&rel);
+                    }
                     return;
                 }
                 // §10.10 / §10.4.2: capture all array operands now; replace
