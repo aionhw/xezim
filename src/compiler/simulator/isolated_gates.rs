@@ -177,8 +177,10 @@ impl Simulator {
             // `has_udp` forces the serial settle. Present only for exhaustiveness.
             // Timing checks likewise (`has_timing_checks`).
             CombItem::Udp { .. } | CombItem::UdpBatch { .. } | CombItem::TimingCheck { .. } => true,
-            // Serial-only in v1: fall back to the full-simulator path.
-            CombItem::GateRegion { .. }
+            // Serial-only in v1: fall back to the full-simulator path. The fused
+            // net-delay stage schedules delayed updates, so it is serial too.
+            CombItem::NetDelay { .. }
+            | CombItem::GateRegion { .. }
             | CombItem::VectorGate { .. }
             | CombItem::ScatterGate { .. }
             | CombItem::CtlGate { .. }
@@ -343,7 +345,8 @@ impl Simulator {
             // §29 UDPs and timing checks never run on this isolated path
             // (serial forced).
             CombItem::Udp { .. } | CombItem::UdpBatch { .. } | CombItem::TimingCheck { .. } => true,
-            CombItem::GateRegion { .. }
+            CombItem::NetDelay { .. }
+            | CombItem::GateRegion { .. }
             | CombItem::VectorGate { .. }
             | CombItem::ScatterGate { .. }
             | CombItem::CtlGate { .. }

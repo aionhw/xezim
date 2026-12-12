@@ -43,6 +43,26 @@ pub(super) enum CombItem {
         // §10.3.3: expressions are evaluated when the right-hand side changes.
         delay_exprs: Option<Box<[Option<Expression>; 3]>>,
     },
+    /// §28.16 fused VECTOR net delay (issue #1871, P2.2): one node replaces
+    /// the W per-bit `net$netbit{i}` delayed cont-assign stages that the
+    /// vector net-delay lowering elaborates (each an AST-interpreted
+    /// `CombItem::ContAssign` doing `net$netdrv >> i` + its own schedule).
+    /// This single node is dispatched once on `src` change and schedules the
+    /// per-bit `netbit` signals through the same whole-signal inertive
+    /// `schedule_delayed_transition` path the stages used, so per-bit
+    /// rise/fall/turn-off and pulse filtering are preserved by construction.
+    /// The reassembly concat that gathers the netbit signals back into `net`
+    /// remains a normal entry.
+    NetDelay {
+        /// The driver-side whole-net copy (`net$netdrv`) feeding the stages.
+        src: usize,
+        /// The per-bit delayed 1-bit signals (`net$netbit{i}`), lsb-first.
+        dst_bits: Box<[usize]>,
+        /// The net-declaration rise delay (§28.16). Fall / turn-off delays are
+        /// recovered per netbit from `gate_fall_delay_by_id` / `gate_off_…` at
+        /// eval time — the same maps the replaced per-bit stages consulted.
+        rise: u64,
+    },
     /// Fast path: direct signal-to-signal copy (assign b = a) with pre-resolved IDs.
     DirectCopy {
         dst_id: usize,

@@ -1213,6 +1213,230 @@ impl Simulator {
         }
     }
 
+    /// Issue #1871 (P2.2): fuse the per-bit vector net-delay stages that
+    /// §28.16 lowering elaborates into one [`CombItem::NetDelay`] node.
+    /// `net_drivers.rs` emits, for a `wire [W-1:0] #(r,f) bus;` net:
+    ///   - W `assign bus$netbit{i} = bus$netdrv >> i;` delayed 1-bit stages
+    ///     (each compiled to an AST-interpreted `CombItem::ContAssign`), and
+    ///   - one plain `assign bus = {…, bus$netbit{1}, bus$netbit{0}};` concat.
+    /// Every toggle of `bus$netdrv` therefore dispatches all W AST stages.
+    /// This pass rewrites the W stages into a single `NetDelay` entry that
+    /// evals the bits together and schedules changed ones through the SAME
+    /// scheduling senders the stages used (per-bit rise/fall/off and pulse
+    /// filtering preserved by construction). The concat entry is untouched.
+    /// Recognition is strict: exact `bus$netbit<i>` lhs names covering every
+    /// bit of `bus`, `bus$netdrv >> i` shifts, and identical delay triplets —
+    /// so user code that does not match stays on the unchanged per-bit path.
+    pub(super) fn fuse_vector_net_delays(&mut self, entries: &mut Vec<CombEntry>) {
+        struct Stage {
+            idx: usize,
+            bit: u32,
+            net_id: usize,
+            rise: u64,
+            fall: Option<u64>,
+            off: Option<u64>,
+        }
+        let mut drv_stages: std::collections::HashMap<usize, Vec<Stage>> =
+            std::collections::HashMap::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            let CombItem::ContAssign {
+                lhs,
+                rhs,
+                delay,
+                delay_target,
+                delay_exprs,
+            } = &entry.item
+            else {
+                continue;
+            };
+            if delay_target.is_some() || delay_exprs.is_some() {
+                continue; // not a plain integer-delay stage
+            }
+            // lhs must be a bare single-segment `id` of form `net$netbit<bit>`.
+            let ExprKind::Ident(h) = &lhs.kind else {
+                continue;
+            };
+            if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                continue;
+            }
+            let name = h.path[0].name.name.as_str();
+            let Some((net, bit)) = Self::split_netbit(name) else {
+                continue;
+            };
+            // rhs must be `net$netdrv >> bit`.
+            let ExprKind::Binary {
+                op: BinaryOp::ShiftRight,
+                left,
+                right,
+            } = &rhs.kind
+            else {
+                continue;
+            };
+            let ExprKind::Ident(lh) = &left.kind else {
+                continue;
+            };
+            if lh.root.is_some() || lh.path.len() != 1 || !lh.path[0].selects.is_empty() {
+                continue;
+            }
+            let lname = lh.path[0].name.name.as_str();
+            if lname != &format!("{net}$netdrv") {
+                continue;
+            }
+            let Some(rbit) = Self::const_small_int(right) else {
+                continue;
+            };
+            if rbit != bit as i64 {
+                continue;
+            }
+            let Some(&net_id) = self.signal_name_to_id.get(name).or_else(|| {
+                entry
+                    .cold
+                    .scope_hint
+                    .as_ref()
+                    .and_then(|sc| self.signal_name_to_id.get(&format!("{sc}.{name}")))
+            }) else {
+                continue;
+            };
+            let scope = entry.cold.scope_hint.clone();
+            let drv_id = self
+                .signal_name_to_id
+                .get(lname)
+                .or_else(|| {
+                    scope.as_ref().and_then(|sc| {
+                        self.signal_name_to_id.get(&format!("{sc}.{lname}"))
+                    })
+                })
+                .copied();
+            let Some(drv_id) = drv_id else {
+                continue;
+            };
+            if drv_id == net_id {
+                continue;
+            }
+            let fall = self.gate_fall_delay_by_id.get(&net_id).copied();
+            let off = self.gate_off_delay_by_id.get(&net_id).copied();
+            drv_stages.entry(drv_id).or_default().push(Stage {
+                idx,
+                bit,
+                net_id,
+                rise: *delay,
+                fall,
+                off,
+            });
+        }
+        if drv_stages.is_empty() {
+            return;
+        }
+        let mut fused = 0usize;
+        let drv_ids: Vec<usize> = drv_stages.keys().copied().collect();
+        for drv_id in drv_ids {
+            let stages = drv_stages.entry(drv_id).or_default();
+            if stages.len() < 2 {
+                continue; // single-bit nets take the whole-net `$netdrv` path
+            }
+            // Every bit 0..W of the net must appear exactly once (lsb-first)
+            // with one consistent (rise, fall, off) triplet.
+            let w = stages.len() as u32;
+            let mut by_bit: Vec<Option<Stage>> = (0..w as usize).map(|_| None).collect();
+            let mut consistent = true;
+            let mut f0 = None;
+            let mut o0 = None;
+            let mut r0 = None;
+            for s in stages.iter() {
+                if (s.bit as usize) >= w as usize || by_bit[s.bit as usize].is_some() {
+                    consistent = false;
+                    break;
+                }
+                by_bit[s.bit as usize] = Some(Stage {
+                    idx: s.idx,
+                    bit: s.bit,
+                    net_id: s.net_id,
+                    rise: s.rise,
+                    fall: s.fall,
+                    off: s.off,
+                });
+                match r0 {
+                    None => r0 = Some(s.rise),
+                    Some(r) if r != s.rise => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+                match f0 {
+                    None => f0 = s.fall,
+                    Some(f) if Some(f) != s.fall => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+                match o0 {
+                    None => o0 = s.off,
+                    Some(o) if Some(o) != s.off => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !consistent || by_bit.iter().any(|b| b.is_none()) {
+                continue;
+            }
+            // Fuse: entry[stage0.idx] becomes the NetDelay; the rest Noop.
+            let first_idx = stages[0].idx;
+            let dst_bits: Vec<usize> = by_bit.iter().map(|s| s.as_ref().unwrap().net_id).collect();
+            let mut write_ids = dst_bits.clone();
+            write_ids.sort_unstable();
+            write_ids.dedup();
+            let cold = &mut entries[first_idx].cold;
+            cold.write_signal_ids = write_ids;
+            cold.read_signal_ids = vec![drv_id];
+            entries[first_idx].has_unresolved_reads = false;
+            entries[first_idx].item = CombItem::NetDelay {
+                src: drv_id,
+                dst_bits: dst_bits.into_boxed_slice(),
+                rise: r0.unwrap_or(0),
+            };
+            for s in stages.iter() {
+                if s.idx != first_idx {
+                    entries[s.idx].item = CombItem::Noop;
+                    entries[s.idx].cold.write_signal_ids.clear();
+                    entries[s.idx].cold.read_signal_ids.clear();
+                    entries[s.idx].has_unresolved_reads = false;
+                }
+            }
+            fused += 1;
+        }
+        if std::env::var("XEZIM_FUSE_NET_DELAY_STATS").is_ok() {
+            eprintln!("[NETDELAY-FUSE] {fused} vector net-delay groups fused");
+        }
+    }
+
+    /// Split a `net$netbit<i>` name into (`net`, `i`).
+    fn split_netbit(name: &str) -> Option<(&str, u32)> {
+        let marker = "$netbit";
+        let pos = name.find(marker)?;
+        let digit = &name[pos + marker.len()..];
+        if digit.is_empty() || !digit.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let bit: u32 = digit.parse().ok()?;
+        let net = &name[..pos];
+        if net.is_empty() {
+            return None;
+        }
+        Some((net, bit))
+    }
+
+    /// Interpret a small integer constant literal.
+    fn const_small_int(e: &Expression) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Number(NumberLiteral::Integer { value, .. }) => value.parse().ok(),
+            _ => None,
+        }
+    }
+
     pub(super) fn build_comb_entries(&mut self) {
         // Entry indices are about to change — drop stale two-state bodies.
         self.ts_comb.clear();
@@ -6453,6 +6677,7 @@ impl Simulator {
             );
         }
         self.comb_writer_index = None;
+        self.fuse_vector_net_delays(&mut entries);
         self.comb_entries = entries;
         self.rebuild_packed_seg_deps();
         self.write_prepared_comb_cache();

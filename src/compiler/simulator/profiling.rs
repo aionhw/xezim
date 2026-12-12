@@ -1028,6 +1028,7 @@ impl Simulator {
                 CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => {}
                 // §29 UDPs mutate per-instance state — never parallel-safe.
                 // GateRegion: serial-only in v1 (no isolated batch arm yet).
+                // NetDelay schedules delayed updates — never parallel-safe.
                 CombItem::Udp { .. }
                 | CombItem::UdpBatch { .. }
                 | CombItem::TimingCheck { .. }
@@ -1035,7 +1036,8 @@ impl Simulator {
                 | CombItem::VectorGate { .. }
                 | CombItem::ScatterGate { .. }
                 | CombItem::CtlGate { .. }
-                | CombItem::BulkArrayCopy { .. } => {}
+                | CombItem::BulkArrayCopy { .. }
+                | CombItem::NetDelay { .. } => {}
             }
             if e.has_unresolved_reads {
                 unresolved += 1;
@@ -5107,7 +5109,8 @@ impl Simulator {
                     }
                     CombItem::ContAssign { .. }
                     | CombItem::CompiledContAssign { .. }
-                    | CombItem::CtlGate { .. } => {
+                    | CombItem::CtlGate { .. }
+                    | CombItem::NetDelay { .. } => {
                         if let Some(&id) = entry.cold.write_signal_ids.first() {
                             self.name_for_id(id)
                         } else {

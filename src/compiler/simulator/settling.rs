@@ -1167,6 +1167,43 @@ impl Simulator {
         }
     }
 
+    /// §28.16 fused vector net delay (issue #1871, P2.2): evaluates the
+    /// whole per-bit net-delay stage in one dispatch. Reads the driver-side
+    /// copy `src`, and for every bit whose 1-bit delayed signal disagrees
+    /// schedules that signal's transition — through the SAME
+    /// `schedule_delayed_cont_lhs` inertial path the per-bit stages used.
+    /// Bit `k` of `src` lands on `dst_bits[k]` (lsb-first). Every bit runs the
+    /// bare-id whole-signal logic: if the bit already reads the new value the
+    /// pending update (if any) is cancelled — the §PR1943 pulse filter — and
+    /// otherwise the bit is scheduled inertially with the per-transition delay
+    /// from the net's rise/fall/turn-off triplet. Identical by construction to
+    /// the lowered per-bit `ContAssign` stages it replaces.
+    fn eval_net_delay(&mut self, src: usize, dst_bits: &[usize], rise: u64) {
+        let src_val = self.signal_table[src].clone();
+        let mut k = 0usize;
+        for &dst in dst_bits {
+            let nbit = src_val.get_bit(k);
+            let val = match nbit {
+                LogicBit::Zero => Value::zero(1),
+                LogicBit::One => Value::from_u64(1, 1),
+                LogicBit::X => Value::all_x(1),
+                LogicBit::Z => Value::all_z(1),
+            };
+            let val = self.fit_value_to_signal(dst, &val);
+            // Mirror the per-bit stage's bare-id scheduling: whole-signal
+            // inertial, computing the per-transition delay. Passing runtime=None
+            // makes schedule_delayed_transition read the per-driver fall / turn-off
+            // bounds from gate_fall_delay_by_id / gate_off_delay_by_id — exactly the
+            // maps the replaced per-bit stages consulted (§10.3.3 / §28.16).
+            if self.signal_table[dst] == val {
+                self.cancel_delayed(dst);
+            } else if !self.delayed_update_pending_is(dst, &val) {
+                self.schedule_delayed_transition(dst, val, rise, None, None);
+            }
+            k += 1;
+        }
+    }
+
     /// Full `&mut self` eval of one comb entry against `signal_table` (used by
     /// the BSP driver as the fallback for entries the isolated evaluator can't
     /// handle — exotic compiled insns — and for AST entries). Mirrors the
@@ -1178,6 +1215,11 @@ impl Simulator {
             CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => {
                 self.eval_ast_comb_entry(entry);
             }
+            CombItem::NetDelay {
+                src,
+                dst_bits,
+                rise,
+            } => self.eval_net_delay(*src, dst_bits, *rise),
             CombItem::CompiledContAssign { compiled, .. }
             | CombItem::CompiledAlwaysBlock { compiled, .. } => {
                 // Inside a settle the file is already the settle's own; a
@@ -3121,6 +3163,11 @@ impl Simulator {
                                 self.note_comb_ran_in_process(eidx, &entries[eidx]);
                             }
                         }
+                        CombItem::NetDelay {
+                            src,
+                            dst_bits,
+                            rise,
+                        } => self.eval_net_delay(*src, dst_bits, *rise),
                         CombItem::CompiledAlwaysBlock { compiled, .. } => {
                             // §20.3.1, §20.3.3: native statements can also fall
                             // back to the interpreter. Only top needs an override

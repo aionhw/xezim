@@ -891,9 +891,9 @@ impl Simulator {
             let mut map: HashMap<usize, Vec<String>> = HashMap::default();
             for e in self.comb_entries.iter() {
                 let kind = match &e.item {
-                    CombItem::ContAssign { .. } | CombItem::CompiledContAssign { .. } => {
-                        "continuous assign"
-                    }
+                    CombItem::ContAssign { .. }
+                    | CombItem::CompiledContAssign { .. }
+                    | CombItem::NetDelay { .. } => "continuous assign",
                     CombItem::AlwaysBlock { is_always_comb, .. }
                     | CombItem::CompiledAlwaysBlock { is_always_comb, .. } => {
                         if *is_always_comb {

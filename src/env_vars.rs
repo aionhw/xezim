@@ -482,6 +482,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Bytecode: enable Move-into-assign forwarding (0/1)",
     ),
     (
+        "XEZIM_FUSE_NET_DELAY_STATS",
+        "P2.2 diagnose: print per-run count of fused vector net-delay groups (issue #1871)",
+    ),
+    (
         "XEZIM_FUSE_SCRUBS",
         "Bytecode: enable provably-unsigned sign-scrub elision (0/1)",
     ),

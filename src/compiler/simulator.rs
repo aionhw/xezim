@@ -672,7 +672,7 @@ macro_rules! write_sig {
 // expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB098";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB099";
 
 mod aggregate_assignments;
 mod pattern_array_items;
