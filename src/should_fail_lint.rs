@@ -7558,6 +7558,31 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                 _ => {}
             }
         }
+        // §8.13, §8.23: an inherited property is a name of the class too, so
+        // `p.m()` on a base-class property `p` named like a visible class
+        // calls through the handle; it is no class-scope reference. Bases
+        // this pass cannot resolve add nothing.
+        let mut base = c.extends.as_ref();
+        let mut hops = 0;
+        while let Some(ext) = base {
+            hops += 1;
+            let found = match ext.scopes.last() {
+                Some(pkg) => env
+                    .pkg_classes
+                    .get(&(pkg.name.as_str(), ext.name.name.as_str()))
+                    .copied(),
+                None => cls_visible.get(ext.name.name.as_str()).copied(),
+            };
+            let Some(bc) = found.filter(|_| hops <= 64) else {
+                break;
+            };
+            for it in &bc.items {
+                if let ClassItem::Property(pr) = it {
+                    cls_own.extend(pr.declarators.iter().map(|d| d.name.name.as_str()));
+                }
+            }
+            base = bc.extends.as_ref();
+        }
         let cls_env = ScopeEnv {
             visible: cls_visible,
             local_classes: cls_local,

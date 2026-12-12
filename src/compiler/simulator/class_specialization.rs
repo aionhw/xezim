@@ -5031,6 +5031,43 @@ impl Simulator {
         false
     }
 
+    /// §8.11, §8.23: is the receiver `name` of a dotted call `name.m(...)`
+    /// a property of `this` (own or inherited, instance or static) rather
+    /// than a class name? A class scope is selected with `::`; a bare name
+    /// in a method is looked up in the method's class before any package or
+    /// compilation-unit scope (§26.3), so `scoreboard.add()` on a property
+    /// `SB_T scoreboard;` calls through that handle even when a class named
+    /// `scoreboard` exists elsewhere in the design. Locals are the callers'
+    /// first check.
+    pub(super) fn this_prop_names_receiver(&self, name: &str) -> bool {
+        let Some(th) = self
+            .this_stack
+            .last()
+            .copied()
+            .flatten()
+            .filter(|&h| h != 0)
+        else {
+            return false;
+        };
+        let mut cur = self
+            .heap
+            .get(th)
+            .and_then(|o| o.as_ref())
+            .map(|i| i.class_name.as_str());
+        let mut hops = 0;
+        while let Some(cn) = cur {
+            hops += 1;
+            let Some(cd) = self.module.classes.get(cn).filter(|_| hops < 64) else {
+                break;
+            };
+            if cd.property_types.contains_key(name) {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
     /// §23.9: does a nearer declaration hide a same-named interface instance
     /// or vif alias for a BARE name? A local or formal of the current frame,
     /// or a non-vif property of `this` (§8.5), is found before any enclosing
