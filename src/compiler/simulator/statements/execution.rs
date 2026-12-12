@@ -801,7 +801,10 @@ impl Simulator {
                     let v = self.fit_value_to_signal(id, &val);
                     let seq = self.nba_seq_counter;
                     self.nba_seq_counter += 1;
-                    self.delayed_nba.push((self.time + d, seq, id, v));
+                    self.delayed_nba_map.insert(
+                        (self.time + d, seq),
+                        DelayedNba::Whole { id, val: v },
+                    );
                 } else {
                     let frozen = self.freeze_lvalue_indices(lvalue);
                     let qval = if self.nba_target_is_assoc_elem(lvalue) {

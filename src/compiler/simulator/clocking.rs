@@ -99,10 +99,18 @@ impl Simulator {
         // `queued_drive_range` (a drive runs this on every clock edge).
         let mut picked: Vec<NbaSlot> = Vec::new();
         if delayed {
-            for i in 0..self.delayed_nba_queue.len() {
-                let (t, _, e) = &self.delayed_nba_queue[i];
-                if *t == when && self.nba_entry_writes(e, id) {
-                    picked.push(NbaSlot::Delayed(i));
+            // The unified delayed-NBA map is ordered by (due_time, seq); only
+            // the due-now window matters, and within it only partial entries
+            // select bits (a whole write is handled as a plain whole drive).
+            for (&(t, seq), payload) in &self.delayed_nba_map {
+                if t == when {
+                    if let DelayedNba::Partial(e) = payload
+                        && self.nba_entry_writes(e, id)
+                    {
+                        picked.push(NbaSlot::Delayed((t, seq)));
+                    }
+                } else if t > when {
+                    break;
                 }
             }
         } else {
@@ -218,7 +226,13 @@ impl Simulator {
         match slot {
             NbaSlot::Fast(i) => &mut self.nba_fast[i].value,
             NbaSlot::Queue(i) => &mut self.nba_queue[i].value,
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].2.value,
+            NbaSlot::Delayed(key) => match self.delayed_nba_map.get_mut(&key) {
+                Some(DelayedNba::Partial(e)) => &mut e.value,
+                Some(DelayedNba::Whole { val, .. }) => val,
+                // A `Delayed` slot is always (and only) built from a scanned
+                // `DelayedNba::Partial` entry, so a missing key cannot occur.
+                None => unreachable!("delayed NbaSlot key vanished"),
+            },
         }
     }
 
@@ -259,7 +273,20 @@ impl Simulator {
                 return whole(self, id);
             }
             NbaSlot::Queue(i) => &mut self.nba_queue[i],
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].2,
+            NbaSlot::Delayed(key) => {
+                // A whole-signal delayed write drives the whole signal; read
+                // the id out and END the map borrow before `whole(self, …)`
+                // re-borrows immutably.
+                if let Some(DelayedNba::Whole { id, .. }) = self.delayed_nba_map.get(&key) {
+                    let id = *id;
+                    return whole(self, id);
+                }
+                match self.delayed_nba_map.get_mut(&key) {
+                    Some(DelayedNba::Partial(e)) => e,
+                    Some(DelayedNba::Whole { .. }) => unreachable!(),
+                    None => unreachable!("delayed NbaSlot key vanished"),
+                }
+            }
         };
         let (lhs, resolved) = (
             entry.slow.as_mut().and_then(|s| s.lhs.take()),
@@ -281,9 +308,11 @@ impl Simulator {
                     s.lhs = lhs;
                 }
             }
-            NbaSlot::Delayed(i) => {
-                if let Some(s) = self.delayed_nba_queue[i].2.slow.as_mut() {
-                    s.lhs = lhs;
+            NbaSlot::Delayed(key) => {
+                if let Some(DelayedNba::Partial(e)) = self.delayed_nba_map.get_mut(&key) {
+                    if let Some(s) = e.slow.as_mut() {
+                        s.lhs = lhs;
+                    }
                 }
             }
             NbaSlot::Fast(_) => {}
@@ -1712,10 +1741,12 @@ impl Simulator {
 }
 
 /// A queued update of a signal: an entry of `nba_fast`, `nba_queue` or
-/// `delayed_nba_queue` (`Simulator::supersede_clocking_drives`).
+/// `delayed_nba_map` (`Simulator::supersede_clocking_drives`). The delayed
+/// slot carries the map's `(due_time, seq)` key, not a positional index —
+/// the single unified map is ordered by that key (#1872 P2 item 2).
 #[derive(Clone, Copy)]
 enum NbaSlot {
     Fast(usize),
     Queue(usize),
-    Delayed(usize),
+    Delayed((u64, u64)),
 }

@@ -2819,8 +2819,7 @@ impl Simulator {
                 && !has_waiters
                 && !has_clocks
                 && self.delayed_updates.is_empty()
-                && self.delayed_nba.is_empty()
-                && self.delayed_nba_queue.is_empty()
+                && self.delayed_nba_map.is_empty()
                 && !has_reactive
                 // A pending VPI timer (cbAfterDelay, a future cbReadWriteSynch,
                 // ...) is real future work even when the HDL side is idle — a
@@ -2844,8 +2843,7 @@ impl Simulator {
                 && !has_timed
                 && !has_clocks
                 && self.delayed_updates.is_empty()
-                && self.delayed_nba.is_empty()
-                && self.delayed_nba_queue.is_empty()
+                && self.delayed_nba_map.is_empty()
                 && !self.vpi_timed_future()
                 && !start
             {

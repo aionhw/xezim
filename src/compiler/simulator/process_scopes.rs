@@ -4556,8 +4556,10 @@ impl Simulator {
         } else {
             let seq = self.nba_seq_counter;
             self.nba_seq_counter += 1;
-            self.delayed_nba_queue
-                .push((self.time.saturating_add(delay), seq, entry));
+            self.delayed_nba_map.insert(
+                (self.time.saturating_add(delay), seq),
+                DelayedNba::Partial(entry),
+            );
         }
     }
 
@@ -5045,83 +5047,48 @@ impl Simulator {
         // §4.9.4: commit matured future-time NBAs first — they were scheduled
         // in an earlier slot, so they precede this slot's freshly queued NBAs.
         // §4.6/§10.4.2: nonblocking updates to one variable commit in the
-        // order they were scheduled (#1872 P1 item 6). Whole writes and
-        // partial writes to a signal mature here from DISJOINT vectors
-        // (`delayed_nba` and `delayed_nba_queue`), so the two are merged by
-        // their schedule stamp and applied in that single order — otherwise
-        // draining all wholes before all partials let a partial scheduled
-        // FIRST beat a whole scheduled AFTER it (`a[0] <= #8 1; a <= #4 0;`
-        // left `a=1` instead of the later whole `a=0`).
-        if !self.delayed_nba.is_empty() || !self.delayed_nba_queue.is_empty() {
+        // order they were scheduled (#1872 P1 item 6). The single unified map
+        // `delayed_nba_map`, keyed by `(due_time, seq)`, holds whole writes
+        // and partial/context writes TOGETHER — so entries due at/before the
+        // current time form a SORTED PREFIX, and draining them in map order
+        // is exactly the merged schedule order. Splitting the still-future
+        // suffix off in one O(log M) step replaces the old per-queue linear
+        // scan + by-stamp merge of two disjoint `Vec`s (#1872 P2 item 2).
+        // (Without this, a partial scheduled FIRST and a whole scheduled
+        // AFTER it matured from disjoint vectors and had to be re-merged —
+        // `a[0] <= #8 1; a <= #4 0;` would commit `a=1` instead of `a=0`.)
+        if !self.delayed_nba_map.is_empty() {
             let now = self.time;
-            // Take both future-time streams and split each into matured
-            // (due now) and still-future entries. Each stream is appended in
-            // schedule order, so a matured sub-vector is already seq-sorted.
-            let mut matured_whole = Vec::new();
-            let mut pending_whole = Vec::new();
-            for (due, seq, id, val) in std::mem::take(&mut self.delayed_nba) {
-                if due <= now {
-                    matured_whole.push((seq, id, val));
-                } else {
-                    pending_whole.push((due, seq, id, val));
-                }
-            }
-            self.delayed_nba = pending_whole;
-
-            let mut matured_partial = Vec::new();
-            let mut pending_partial = Vec::new();
-            for (due, seq, entry) in std::mem::take(&mut self.delayed_nba_queue) {
-                if due <= now {
-                    matured_partial.push((seq, entry));
-                } else {
-                    pending_partial.push((due, seq, entry));
-                }
-            }
-            self.delayed_nba_queue = pending_partial;
-            // Merge the two matured streams by schedule stamp and apply in
-            // that single §4.6 execution order.
-            let mut wi = 0usize;
-            let mut pi = 0usize;
-            while wi < matured_whole.len() || pi < matured_partial.len() {
-                let whole_seq = matured_whole.get(wi).map(|(s, _, _)| *s);
-                let part_seq = matured_partial.get(pi).map(|(s, _)| *s);
-                let take_whole = match (whole_seq, part_seq) {
-                    (None, _) => false,
-                    (_, None) => true,
-                    (Some(w), Some(p)) => w <= p,
-                };
-                if take_whole {
-                    let (_, id, mut val) =
-                        std::mem::replace(&mut matured_whole[wi], (0, 0, Value::zero(1)));
-                    wi += 1;
-                    val.is_signed = self.signal_signed[id];
-                    if self.signal_table[id] != val {
-                        write_sig!(self, id, val);
-                        self.mark_dirty_id(id);
-                        self.table_modified = true;
-                        // Clocks-only fast-path bookkeeping (#1872 P1 item 7):
-                        // a matured delayed NBA writing a non-clock edge signal
-                        // must set the same flag the per-slot commit sets.
-                        if self
-                            .is_edge_signal_non_clock
-                            .get(id)
-                            .copied()
-                            .unwrap_or(false)
-                        {
-                            self.nba_touched_edge_non_clock = true;
+            // Retain entries with `(due, seq) <= (now, u64::MAX)` — all
+            // due-at/before-`now` entries — and split the strictly-later
+            // suffix (every due > now, plus any normalized-overflow key)
+            // into `pending`. Overflow-safe: never computes `now + 1`.
+            let pending = self.delayed_nba_map.split_off(&(now, u64::MAX));
+            let matured = std::mem::take(&mut self.delayed_nba_map);
+            self.delayed_nba_map = pending;
+            for (_, payload) in matured {
+                match payload {
+                    DelayedNba::Whole { id, mut val } => {
+                        val.is_signed = self.signal_signed[id];
+                        if self.signal_table[id] != val {
+                            write_sig!(self, id, val);
+                            self.mark_dirty_id(id);
+                            self.table_modified = true;
+                            // Clocks-only fast-path bookkeeping
+                            // (#1872 P1 item 7): a matured delayed NBA
+                            // writing a non-clock edge signal must set the
+                            // same flag the per-slot commit sets.
+                            if self
+                                .is_edge_signal_non_clock
+                                .get(id)
+                                .copied()
+                                .unwrap_or(false)
+                            {
+                                self.nba_touched_edge_non_clock = true;
+                            }
                         }
                     }
-                } else {
-                    let (_, entry) = std::mem::replace(
-                        &mut matured_partial[pi],
-                        (u64::MAX, NbaEntry {
-                            value: Value::zero(1),
-                            resolved_id: None,
-                            slow: None,
-                        }),
-                    );
-                    pi += 1;
-                    self.drain_nba_entry(entry);
+                    DelayedNba::Partial(entry) => self.drain_nba_entry(entry),
                 }
             }
         }
@@ -5548,12 +5515,9 @@ impl Simulator {
     /// Get the next time a delayed update is due (for time advancement).
     pub(super) fn next_delayed_time(&self) -> Option<u64> {
         let a = self.delayed_updates.next_time();
-        let b = self
-            .delayed_nba
-            .iter()
-            .map(|(t, _, _, _)| *t)
-            .chain(self.delayed_nba_queue.iter().map(|(t, _, _)| *t))
-            .min();
+        // The unified delayed-NBA map is ordered by due time, so the earliest
+        // due is its first key — no linear scan (#1872 P2 item 2).
+        let b = self.delayed_nba_map.keys().next().map(|(t, _)| *t);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -5588,8 +5552,10 @@ impl Simulator {
 
     /// Any future-time NBA matured at (or before) the current time?
     pub(super) fn delayed_nba_due(&self) -> bool {
-        self.delayed_nba.iter().any(|(t, _, _, _)| *t <= self.time)
-            || self.delayed_nba_queue.iter().any(|(t, _, _)| *t <= self.time)
+        self.delayed_nba_map
+            .keys()
+            .next()
+            .is_some_and(|(t, _)| *t <= self.time)
     }
 
     /// Schedule a delayed signal update (inertial delay model).

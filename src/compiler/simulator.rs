@@ -1726,20 +1726,22 @@ pub struct Simulator {
     /// `delayed_updates` (select drivers due at different times, see
     /// `schedule_delayed_slice_chain`). Cleared when no update is pending.
     delayed_slice_chains: bool,
-    /// §4.9.4: future-time NBA updates (`a <= #d v`). Kept SEPARATE from
-    /// `delayed_updates` (gate/CA transport, an ACTIVE-region event at
-    /// maturity): these commit in the target slot's NBA region, after that
-    /// slot's Active reads.
-    delayed_nba: Vec<(u64, u64, usize, Value)>,
-    /// Future NBA writes whose targets require captured declaration context.
-    delayed_nba_queue: Vec<(u64, u64, NbaEntry)>,
+    /// §4.9.4 ENTRIES: future-time NBA updates (`a <= #d v`). Kept
+    /// SEPARATE from `delayed_updates` (gate/CA transport, an ACTIVE-region
+    /// event at maturity): these commit in the target slot's NBA region,
+    /// after that slot's Active reads. ONE ordered map for whole writes and
+    /// partial/context writes (see `DelayedNba`) so the §4.6/§10.4.2
+    /// FIFO-of-scheduling order is the map's natural `(due_time, seq)`
+    /// iteration order and `next_delayed_time`/`delayed_nba_due` are O(1)
+    /// instead of linear scans of two disjoint `Vec`s (#1872 P2 item 2).
+    delayed_nba_map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
     /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
     /// stamped with the next value when it is scheduled so the NBA region
-    /// can restore §4.6/§10.4.2 FIFO order across the SEPARATE delayed
-    /// queues (`delayed_nba` whole writes and `delayed_nba_queue` partial
-    /// writes both mature here but were scheduled into disjoint vectors).
-    /// Current-slot (`nba_fast`/`nba_queue`) order is already insertion
-    /// order, so only the delayed streams need the stamp.
+    /// can restore §4.6/§10.4.2 FIFO order across the unified delayed map
+    /// (the key `(due_time, seq)` orders whole writes and partial writes by
+    /// due time then scheduling order). Current-slot (`nba_fast`/`nba_queue`)
+    /// order is already insertion order, so only the delayed stream needs
+    /// the stamp.
     nba_seq_counter: u64,
     /// NBA writes into PACKED-ARENA cells (issue #147). A packed cell has no
     /// `signal_table` slot, so it cannot ride `nba_fast` (apply indexes the

@@ -80,6 +80,26 @@ pub(super) struct NbaSlow {
     pub(super) local_rename: Option<(String, String)>,
 }
 
+/// A future-time (§4.9.4) delayed NBA stored in the single
+/// `Simulator::delayed_nba_map`, keyed by `(due_time, nba_seq_counter)`.
+/// Whole-signal writes (`v <= #d x` of a resolved signal) commit directly
+/// through `signal_table`; partial / selected / collection / class-property
+/// / unpacked writes carry a full slow `NbaEntry`. Unifying both streams into
+/// ONE ordered map restores §4.6/§10.4.2 FIFO-of-scheduling order across them
+/// (the key's `seq` is monotonic across every NBA, whole or partial) and
+/// makes `next_delayed_time`/`delayed_nba_due` O(1) rather than linear scans
+/// of two disjoint `Vec`s omitted for byte-for-byte equivalence (#1872 P2
+/// item 2).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum DelayedNba {
+    /// A whole-signal NBA (`v <= #d x`) of a resolved signal:
+    /// `(signal_id, value)`.
+    Whole { id: usize, val: Value },
+    /// A partial / selected / collection / class-property / unpacked NBA
+    /// whose commit needs its captured declaration context.
+    Partial(NbaEntry),
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct JoinWaiter {
     pub(super) parent_pid: usize,
