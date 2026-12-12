@@ -2353,6 +2353,12 @@ pub struct Simulator {
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
     pending_ret_collection: Option<String>,
+    /// Reusable per-eval buffer for the strength drivers of a `$__sres*`
+    /// resolved net. A strength-resolved continuous assign re-evaluates its
+    /// folded RHS on every settle of its drivers, so keeping this one Vec
+    /// (the `Value`s it holds are heap-allocated beyond the first few words)
+    /// avoids two fresh allocations per strength-net evaluation (#1871 P2.3).
+    strength_resolve_scratch: Vec<(i8, i8, Option<bool>, Value)>,
     /// Static receiver class of an in-flight virtual method call so omitted
     /// default arguments evaluate using the static handle type (§8.20).
     pending_call_static_class: Option<String>,

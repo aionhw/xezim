@@ -5392,6 +5392,7 @@ impl Simulator {
                 v.parse().ok().map(|t| (t, t))
             }),
             timescale_scope_override: None,
+            strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
             pending_call_static_class: None,
             vm_ret_coll: None,
