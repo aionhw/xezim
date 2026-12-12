@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A localparam in a generate block that is given an assignment pattern (`localparam logic [3:0][2:0] D = '{3'd3, 3'd2, 3'd1, 3'd0};`, a packed vector, a packed struct or an array of packed structs) has the pattern's value, as in the module body; it read 0, in place and through a child's parameter override (§6.20.2, §10.9.1, §27.5)
 - A package or `$unit` enum member that concatenates a typed parameter (`A = {16'h6e5d, F0}` with `parameter logic [15:0] F0`) reads the parameter at its declared width; it read it as 32 bits, so the enum was rejected as too large for its base type (§6.20.2, §11.4.12, §6.19)
 - A constant function called in a dimension, a port width or a generate condition of a module with a package parameter that the module itself imports (`logic [vbits(NA)-1:0] idx;` under `import p::*;`, a header import or `import p::NA;`) folds to the parameter's value; in a child whose parent did not import the package the call did not fold and the vector was 1 bit wide (§13.4.3, §26.3)
 - `$bits` in a submodule's localparam of a concatenation of members of a struct-typed port (`$bits({r_i.fips, r_i.bus})`), of a replication of one, of an element or part-select of a packed member (`k_i.key[0]`, `r_i.bus[7:0]`) and of a member of an array element (`r_a[1].bus`) is the width of those bits; it was 0, so a vector sized by it was 2 bits wide and read x (§7.4.5, §7.4.6, §11.4.12, §20.6.2)
