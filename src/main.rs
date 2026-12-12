@@ -1408,7 +1408,28 @@ fn tee_stdio_to_log(path: &str) -> std::io::Result<()> {
         libc::fflush(std::ptr::null_mut());
     }
     let parent = unsafe { libc::getpid() };
+    // Block the terminal signals across the fork: the helper inherits the
+    // mask, so a group termination (`kill(0, SIGTERM)` from a VPI routine)
+    // can no longer kill it in the window between `fork()` and its
+    // `signal(SIG_IGN)` calls. The helper never unblocks them; the parent
+    // restores its mask right after the fork, so a signal that arrives in
+    // that instant is merely delivered a moment later, as before.
+    let mut block: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut block);
+        libc::sigaddset(&mut block, libc::SIGINT);
+        libc::sigaddset(&mut block, libc::SIGTERM);
+        libc::sigaddset(&mut block, libc::SIGHUP);
+        libc::sigaddset(&mut block, libc::SIGPIPE);
+    }
+    let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &block, &mut previous) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let pid = unsafe { libc::fork() };
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+    }
     if pid < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -1421,6 +1442,9 @@ fn tee_stdio_to_log(path: &str) -> std::io::Result<()> {
             libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             // Terminal/group termination belongs to the simulator. Keep the
             // helper alive long enough to drain the simulator's final output.
+            // The signals are also blocked: the mask is inherited from the
+            // parent (blocked across the fork), and the helper never unblocks
+            // them, so no delivery window exists at all.
             libc::signal(libc::SIGINT, libc::SIG_IGN);
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
