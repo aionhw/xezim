@@ -5659,6 +5659,11 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => nets_in(&g.items, is_nettype, out),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        nets_in(&arm.items, is_nettype, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5693,6 +5698,16 @@ fn check_nettype_partial_drivers(
             ExprKind::Concatenation(xs) => {
                 xs.iter().find_map(|x| partial_target(x, nets, 0, false))
             }
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                partial_target(e, nets, 0, false)
+            }),
             _ => None,
         }
     }
@@ -5725,6 +5740,174 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => walk(&g.items, nets, elab, errs),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk(&arm.items, nets, elab, errs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Instance name -> module def name, per def, plus every def's own UDN nets,
+    // to resolve a hierarchical LHS (`assign u.nt.field = v;`) that selects into
+    // a user-defined-nettype net under an instance.
+    let def_name = |d: &&SourceDefinition| -> String {
+        match d {
+            SourceDefinition::Module(m) => m.name.name.clone(),
+            SourceDefinition::Interface(m) => m.name.name.clone(),
+            SourceDefinition::Program(m) => m.name.name.clone(),
+            _ => String::new(),
+        }
+    };
+    let mut module_nets: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for d in defs {
+        let (ports, items) = match d {
+            SourceDefinition::Module(m) => (&m.ports, &m.items),
+            SourceDefinition::Interface(m) => (&m.ports, &m.items),
+            SourceDefinition::Program(m) => (&m.ports, &m.items),
+            _ => continue,
+        };
+        let mut nets = HashMap::new();
+        if let PortList::Ansi(ps) = ports {
+            for p in ps {
+                if p.data_type.as_ref().is_some_and(|dt| is_nettype(dt)) {
+                    nets.insert(p.name.name.clone(), p.dimensions.len());
+                }
+            }
+        }
+        nets_in(items, &is_nettype, &mut nets);
+        if !nets.is_empty() {
+            module_nets.insert(def_name(&d), nets);
+        }
+    }
+    fn instance_module<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+    ) -> Option<&'a str> {
+        // A bare single-segment instance reference (`u`), not a net/channel
+        // name, resolves to the module it instantiates.
+        match &e.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                instances.get(&h.path[0].name.name.as_str()).copied()
+            }
+            _ => None,
+        }
+    }
+    fn hier_partial<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        root: bool,
+    ) -> Option<String> {
+        // A hierarchical LHS selects into a UDN net under an instance when a
+        // member/index/range access is applied on top of the `instance.net`
+        // reference (`u.p.V`, `u.p[0]`), as opposed to driving the whole net
+        // `u.p` (`root` designates the outermost drive expression).
+        match &e.kind {
+            ExprKind::MemberAccess { expr, member } => {
+                if let Some(n) = hier_partial(expr, instances, module_nets, false) {
+                    return Some(n);
+                }
+                // `expr` is the instance; `member` a net of the module it
+                // instantiates. Selecting into it (`u.p.V`) is partial; the bare
+                // whole-net `u.p` (written at the root) is not.
+                if !root {
+                    if let Some(m) = instance_module(expr, instances) {
+                        if let Some(net_nets) = module_nets.get(m) {
+                            if net_nets.contains_key(&member.name) {
+                                return Some(member.name.clone());
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                hier_partial(expr, instances, module_nets, false)
+            }
+            ExprKind::Concatenation(xs) => xs
+                .iter()
+                .find_map(|x| hier_partial(x, instances, module_nets, false)),
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                hier_partial(e, instances, module_nets, false)
+            }),
+            _ => None,
+        }
+    }
+    fn instances_in(items: &[ModuleItem]) -> HashMap<&str, &str> {
+        // Instance name -> module definition name it instantiates.
+        let mut out = HashMap::new();
+        for it in items {
+            if let ModuleItem::ModuleInstantiation(mi) = it {
+                for h in &mi.instances {
+                    out.insert(h.name.name.as_str(), mi.module_name.name.as_str());
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        out.extend(instances_in(b));
+                    }
+                }
+                ModuleItem::GenerateFor(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        out.extend(instances_in(&arm.items));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    fn hier_walk_hier(
+        items: &[ModuleItem],
+        instances: &HashMap<&str, &str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        for it in items {
+            if let ModuleItem::ContinuousAssign(ca) = it {
+                for (l, _) in &ca.assignments {
+                    if let Some(n) = hier_partial(l, instances, module_nets, true) {
+                        let at = xezim_core::elaborate::span_location(elab, l.span)
+                            .map(|a| format!(" (at {a})"))
+                            .unwrap_or_default();
+                        errs.push(format!(
+                            "continuous assignment to net '{n}' of a user-defined nettype \
+                             selects part of it; it shall drive the whole net (IEEE \
+                             1800-2017 §10.3){at}"
+                        ));
+                    }
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        hier_walk_hier(b, instances, module_nets, elab, errs);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        hier_walk_hier(&arm.items, instances, module_nets, elab, errs);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5747,6 +5930,12 @@ fn check_nettype_partial_drivers(
         nets_in(items, &is_nettype, &mut nets);
         if !nets.is_empty() {
             walk(items, &nets, elab, errs);
+        }
+        // Hierarchical partial drives don't need the def to have UDN nets of
+        // its own (the net lives under an instance it instantiates).
+        let instances = instances_in(items);
+        if !instances.is_empty() {
+            hier_walk_hier(items, &instances, &module_nets, elab, errs);
         }
     }
 }

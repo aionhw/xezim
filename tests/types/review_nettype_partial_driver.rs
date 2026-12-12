@@ -89,3 +89,60 @@ endmodule
     .expect("whole net array element");
     assert_eq!(sim.output[0].message, "resolved 4.0");
 }
+
+/// §10.3 / §27.5: the partial-drive rule applies inside a `case` generate
+/// block too (its arms are scopes where a UDN net may be declared).
+#[test]
+fn generate_case_partial_drive_is_rejected() {
+    let e = sim("
+module top;
+  case (1)
+    1: begin : g
+      enet n;
+      assign n.V = 1.0;
+    end
+    default: ;
+  endcase
+endmodule
+")
+    .expect_err("member-select inside case-generate accepted");
+    assert!(e.contains("net 'n' of a user-defined nettype selects part of it"), "{e}");
+}
+
+/// §10.3: selecting into a UDN net that lives under an instantiated module
+/// (`assign u.p.V = v;` from the parent scope) is a partial drive and is
+/// rejected. Driving the whole hierarchical net stays legal.
+#[test]
+fn hierarchical_partial_drive_is_rejected() {
+    let e = sim("
+module sub(output enet p); endmodule
+module top;
+  enet n;
+  sub u(.p(n));
+  assign u.p.V = 1.0;
+endmodule
+")
+    .expect_err("hierarchical member-select accepted");
+    assert!(e.contains("net 'p' of a user-defined nettype selects part of it"), "{e}");
+
+    // The whole-net hierarchical drive remains legal.
+    let out = sim("\nmodule sub(output enet p); endmodule\nmodule top;\n  real v = 1.0;\n  enet n;\n  sub u(.p(n));\n  assign u.p = '{v, 3};\n  initial #1 $display(\"W %0.1f %0d\", n.V, n.code);\nendmodule\n")
+    .expect("hierarchical whole-net drive rejected");
+    assert!(out.iter().any(|l| l == "W 1.0 3"), "{out:?}");
+}
+
+/// §10.3: an assignment-pattern LHS that selects into a UDN net's members
+/// (`assign '{n.V, m.code} = ...;`) drives each member separately and is a
+/// partial drive.
+#[test]
+fn assignment_pattern_lhs_partial_drive_is_rejected() {
+    let e = sim("
+module top;
+  real v;
+  enet n, m;
+  assign '{n.V, m.code} = '{v, 1};
+endmodule
+")
+    .expect_err("assignment-pattern member-select accepted");
+    assert!(e.contains("net 'n' of a user-defined nettype selects part of it"), "{e}");
+}
