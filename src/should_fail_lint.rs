@@ -5290,11 +5290,44 @@ fn check_subroutine_port_types(
     errs: &mut Vec<String>,
 ) {
     for it in items {
-        let (sub, ports) = match it {
-            ModuleItem::FunctionDeclaration(f) => (&f.name.name.name, &f.ports),
-            ModuleItem::TaskDeclaration(t) => (&t.name.name.name, &t.ports),
+        let (sub_name, ports) = match it {
+            ModuleItem::FunctionDeclaration(f) => (&f.name, &f.ports),
+            ModuleItem::TaskDeclaration(t) => (&t.name, &t.ports),
             _ => continue,
         };
+        let sub = &sub_name.name.name;
+        // §8.24: the formals of an out-of-block method (`function C::f(T x)`)
+        // are in the scope of class C, so C's type parameters and typedefs,
+        // and those of its base classes, are declared types there.
+        let mut class_types: HashSet<&str> = HashSet::default();
+        if let Some(last) = sub_name.scopes.last() {
+            let path = sub_name
+                .scopes
+                .iter()
+                .map(|s| s.name.name.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            let mut cur = elab
+                .classes
+                .get(&path)
+                .or_else(|| elab.classes.get(&last.name.name));
+            if cur.is_none() {
+                // The class is not known here: leave its scope's names to
+                // the elaborator rather than reject them.
+                continue;
+            }
+            let mut seen = 0;
+            while let Some(c) = cur {
+                class_types.extend(c.type_param_names.iter().map(String::as_str));
+                class_types.extend(c.typedef_names.iter().map(String::as_str));
+                seen += 1;
+                cur = c
+                    .extends
+                    .as_ref()
+                    .filter(|_| seen < 64)
+                    .and_then(|b| elab.classes.get(b));
+            }
+        }
         for p in ports {
             let DataType::TypeReference { name, .. } = &p.data_type else {
                 continue;
@@ -5304,6 +5337,7 @@ fn check_subroutine_port_types(
                 continue;
             }
             let known = local_types.contains(n)
+                || class_types.contains(n.as_str())
                 || pkg_names.contains(n)
                 || elab.typedefs.contains_key(n)
                 || elab.classes.contains_key(n)
