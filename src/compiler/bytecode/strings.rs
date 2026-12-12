@@ -342,8 +342,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// Parse a `$sformatf` template into segments, or None when any piece
     /// falls outside the natively-supported subset (specs d/b/h/x/o/s/c and
     /// `%%`; optional `-` flag and numeric width; no `+`, no precision, no
-    /// t/p/m/u/z/e/f/g/v). The consumed-argument COUNT must be settled here
-    /// so the compile arm can match it against the actual list.
+    /// zero-filled `%0Nd`, no t/p/m/u/z/e/f/g/v). The consumed-argument
+    /// COUNT must be settled here so the compile arm can match it against
+    /// the actual list.
     pub(super) fn parse_format_template(fmt: &str) -> Option<(Vec<FmtSeg>, usize)> {
         let mut segs: Vec<FmtSeg> = Vec::new();
         let mut lit = String::new();
@@ -379,6 +380,12 @@ impl<'a> BytecodeCompiler<'a> {
             }
             let spec_lc = spec.to_ascii_lowercase();
             if !matches!(spec_lc, 'd' | 'b' | 'h' | 'x' | 'o' | 's' | 'c') {
+                return None;
+            }
+            // §21.2.1.3: a zero-filled decimal width (`%05d`) is left to
+            // the AST formatter, which owns the sign/x-z aware zero fill;
+            // `FmtSeg` carries no fill flag. Bare `%0d` stays native.
+            if spec_lc == 'd' && wstr.len() > 1 && wstr.starts_with('0') {
                 return None;
             }
             let width = if wstr.is_empty() {
