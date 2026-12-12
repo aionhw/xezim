@@ -450,7 +450,8 @@ impl Simulator {
                     TsInsn::LoadSigBrNz { dl, sig, t } => {
                         let (v, x) = self.sig_planes(*sig);
                         set!(*dl, (v, x));
-                        if t3(v, x) == Some(true) {
+                        // Jump unless definite zero, as `BrNz` below.
+                        if t3(v, x) != Some(false) {
                             pc = *t as usize;
                             continue;
                         }
@@ -689,8 +690,14 @@ impl Simulator {
                             continue;
                         }
                     }
+                    // §12.4: `BranchUnlessZero` (the fused `LogNot` +
+                    // `BranchIfFalse` of `if (!r)`) jumps unless the
+                    // condition is a definite 0, as in the four-state VM,
+                    // the JIT and the AOT code: `!r` with r = x is x, which
+                    // is false, so the branch to the else arm is taken.
+                    // Jumping only on a definite 1 ran the then-arm on x.
                     TsInsn::BrNz { s, t } => {
-                        if t3(v!(*s), x!(*s)) == Some(true) {
+                        if t3(v!(*s), x!(*s)) != Some(false) {
                             pc = *t as usize;
                             continue;
                         }

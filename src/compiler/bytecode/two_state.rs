@@ -517,7 +517,8 @@ pub enum TsInsn {
         s: u16,
         t: u32,
     },
-    /// Jump to `t` when regs[s] != 0 (4-state `BranchUnlessZero`).
+    /// Jump to `t` unless regs[s] is a definite 0 (4-state `BranchUnlessZero`:
+    /// an x condition jumps).
     BrNz {
         s: u16,
         t: u32,
