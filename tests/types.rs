@@ -1015,3 +1015,6 @@ mod ch07_bytecode_jit_coverage;
 
 #[path = "types/parameter_part_select_dimension.rs"]
 mod parameter_part_select_dimension;
+
+#[path = "types/package_wildcard_struct_member_write.rs"]
+mod package_wildcard_struct_member_write;
