@@ -1338,9 +1338,12 @@ impl Simulator {
                 if let Some(inst) = inst {
                     if let Some(bound) = inst.type_bindings().get(&concrete) {
                         concrete = bound.clone();
-                    } else if let Some(bound) =
-                        self.carried_ancestor_param(&ctx, inst.type_bindings(), &concrete)
-                    {
+                    } else if let Some(bound) = self.carried_ancestor_param(
+                        &inst.class_name,
+                        &ctx,
+                        inst.type_bindings(),
+                        &concrete,
+                    ) {
                         concrete = bound;
                     }
                 }
