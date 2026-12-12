@@ -514,6 +514,8 @@ mod generate_rename_scope;
 
 #[path = "hierarchy/generate_array_localparam.rs"]
 mod generate_array_localparam;
+#[path = "hierarchy/generate_localparam_packed_pattern.rs"]
+mod generate_localparam_packed_pattern;
 
 #[path = "hierarchy/instance_array_struct_ports.rs"]
 mod instance_array_struct_ports;
