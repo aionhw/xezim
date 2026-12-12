@@ -854,7 +854,8 @@ impl Simulator {
                     signal_id: id,
                     value: v,
                     block_index: 0,
-                });
+                 mask: None,
+});
             }
         } else if self.signal_table[id].set_bit_code(bit, new_code) {
             self.sync_mirror(id);

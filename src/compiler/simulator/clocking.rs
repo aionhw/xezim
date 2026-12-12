@@ -397,7 +397,8 @@ impl Simulator {
                 block_index: 0,
                 signal_id: id,
                 value,
-            });
+             mask: None,
+});
             return;
         }
         self.enqueue_context_nba(

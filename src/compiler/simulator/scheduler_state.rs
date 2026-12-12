@@ -149,6 +149,14 @@ pub(super) const EDGE_HOLD: u8 = 2;
 pub(super) struct NbaFast {
     pub(super) signal_id: usize,
     pub(super) value: Value,
+    /// Bit mask of the affected bits, for a PARTIAL (bit/range select) NBA.
+    /// `None` means the whole vector is written (§10.4.2: the value
+    /// snapshot is authoritative). A partial NBA commits only the masked
+    /// bits, merged against the LIVE vector in the NBA region, so a same-
+    /// region blocking write to the vector's other bits survives (#1872 P1
+    /// item 5): without a mask a partial write snapshotted the whole
+    /// pre-edge vector and wiped unrelated bits on commit.
+    pub(super) mask: Option<Value>,
     /// Source block index. Used by the parallel-dispatch merge to
     /// recover sequential block-evaluation order before applying NBAs;
     /// without it the partition path could re-order writes across

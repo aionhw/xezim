@@ -5,6 +5,47 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// A full-width mask `Value` with 1-bits in `low..=high` (inclusive), used to
+/// mark the affected bits of a partial (bit/range) NBA so the NBA-region
+/// commit writes only them (#1872 P1 item 5).
+pub(super) fn nba_range_mask(sig_w: u32, low: i64, high: i64) -> Value {
+    let mut m = Value::zero(sig_w);
+    let max = sig_w.saturating_sub(1) as i64;
+    let l = low.max(0) as usize;
+    let h = high.max(0).min(max) as usize;
+    for i in l..=h {
+        m.set_bit_code(i, 1);
+    }
+    m
+}
+
+/// Union `low..=high` into `entry.mask`. A previous WHOLE-vector entry (mask
+/// `None`) already determines every bit, so it stays `None` — the partial
+/// just patches that entry's value bits; only an existing PARTIAL mask grows.
+pub(super) fn nba_mask_union_range(entry: &mut NbaFast, sig_w: u32, low: i64, high: i64) {
+    if let Some(m) = &mut entry.mask {
+        if m.width != sig_w {
+            *m = m.resize(sig_w);
+        }
+        let max = sig_w.saturating_sub(1) as i64;
+        let l = low.max(0) as usize;
+        let h = high.max(0).min(max) as usize;
+        for i in l..=h {
+            m.set_bit_code(i, 1);
+        }
+    }
+}
+
+/// Union a single `idx` into `entry.mask` (see `nba_mask_union_range`).
+pub(super) fn nba_mask_union_bit(entry: &mut NbaFast, sig_w: u32, idx: usize) {
+    if let Some(m) = &mut entry.mask {
+        if m.width != sig_w {
+            *m = m.resize(sig_w);
+        }
+        m.set_bit_code(idx, 1);
+    }
+}
+
 impl Simulator {
     /// Materialize auxiliary interpreter caller frames on demand when a light
     /// direct VM frame (`is_light_vm`) falls through to an AST method call.
@@ -415,12 +456,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = (**k).clone();
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != **k {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: (**k).clone(),
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::BranchUnlessZero(reg, target) => {
@@ -560,12 +603,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -585,11 +630,25 @@ impl Simulator {
                         // this update may or may not return to no-op state
                         // but apply_nba's slot check will catch it.
                         let mut new_val = nba_out[i].value.clone();
+                        let sig_w = signal_table[*sig_id].width;
                         for bit_pos in low..=high {
                             new_val
                                 .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
                         }
+                        // A previous whole-vector entry already determines
+                        // every bit, so a later partial to the same block
+                        // just patches those bits (mask stays None).  A
+                        // previous PARTIAL entry unions this range into its
+                        // mask so the commit writes both sets of bits.
                         nba_out[i].value = new_val;
+                        if let Some(existing_mask) = &mut nba_out[i].mask {
+                            if existing_mask.width != sig_w {
+                                *existing_mask = existing_mask.resize(sig_w);
+                            }
+                            for bit_pos in low..=high {
+                                existing_mask.set_bit_code(bit_pos as usize, 1);
+                            }
+                        }
                     } else {
                         // No queue entry: build the merged value from
                         // signal_table and elide if the range bits already
@@ -613,15 +672,20 @@ impl Simulator {
                         }
                         if let Some(start) = first_diff {
                             let mut new_val = signal_table[*sig_id].clone();
+                            // Partial writes must be masked so the commit
+                            // touches ONLY the affected bits (#1872 P1 item 5).
+                            let mut nba_mask = Value::zero(signal_table[*sig_id].width);
                             for bit_pos in start..=high {
                                 new_val.set_bit(
                                     bit_pos as usize,
                                     val.get_bit((bit_pos - low) as usize),
                                 );
+                                nba_mask.set_bit_code(bit_pos as usize, 1);
                             }
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -637,14 +701,24 @@ impl Simulator {
                             let mut new_val = nba_out[i].value.clone();
                             new_val.set_bit(idx, bit);
                             nba_out[i].value = new_val;
+                            if let Some(existing_mask) = &mut nba_out[i].mask {
+                                if existing_mask.width != signal_table[*sig_id].width {
+                                    *existing_mask =
+                                        existing_mask.resize(signal_table[*sig_id].width);
+                                }
+                                existing_mask.set_bit_code(idx, 1);
+                            }
                         } else {
                             let cur = &signal_table[*sig_id];
                             if cur.get_bit(idx) != bit {
                                 let mut new_val = cur.clone();
                                 new_val.set_bit(idx, bit);
+                                let mut nba_mask = Value::zero(cur.width);
+                                nba_mask.set_bit_code(idx, 1);
                                 nba_out.push(NbaFast {
                                     signal_id: *sig_id,
                                     value: new_val,
+                                    mask: Some(nba_mask),
                                     block_index,
                                 });
                             }
@@ -726,12 +800,14 @@ impl Simulator {
                             None
                         } {
                             nba_out[i].value = val;
+                            nba_out[i].mask = None;
                         } else if is_packed_id(eid) || signal_table[eid] != val {
                             nba_out.push(NbaFast {
                                 signal_id: eid,
                                 value: val,
                                 block_index,
-                            });
+                             mask: None,
+});
                         }
                     }
                 }
@@ -776,12 +852,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::Move(d, s) => {
@@ -1234,12 +1312,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = (**k).clone();
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != **k {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: (**k).clone(),
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::BranchUnlessZero(reg, target) => {
@@ -1625,12 +1705,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 // Fused LoadSignal + LoadArrayElem + NbaAssign — see the
@@ -1668,12 +1750,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -1693,6 +1777,14 @@ impl Simulator {
                                 .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
                         }
                         nba_out[i].value = new_val;
+                        if let Some(existing_mask) = &mut nba_out[i].mask {
+                            if existing_mask.width != view[*sig_id].width {
+                                *existing_mask = existing_mask.resize(view[*sig_id].width);
+                            }
+                            for bit_pos in low..=high {
+                                existing_mask.set_bit_code(bit_pos as usize, 1);
+                            }
+                        }
                     } else {
                         // Compare FIRST (no clone): flop reloads usually match, and
                         // the unconditional clone of a wide signal (1 byte/bit Vec)
@@ -1712,15 +1804,18 @@ impl Simulator {
                         }
                         if let Some(start) = first_diff {
                             let mut new_val = view[*sig_id].clone();
+                            let mut nba_mask = Value::zero(view[*sig_id].width);
                             for bit_pos in start..=high {
                                 new_val.set_bit(
                                     bit_pos as usize,
                                     val.get_bit((bit_pos - low) as usize),
                                 );
+                                nba_mask.set_bit_code(bit_pos as usize, 1);
                             }
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -1736,12 +1831,21 @@ impl Simulator {
                             let mut new_val = nba_out[i].value.clone();
                             new_val.set_bit(idx, bit);
                             nba_out[i].value = new_val;
+                            if let Some(existing_mask) = &mut nba_out[i].mask {
+                                if existing_mask.width != view[*sig_id].width {
+                                    *existing_mask = existing_mask.resize(view[*sig_id].width);
+                                }
+                                existing_mask.set_bit_code(idx, 1);
+                            }
                         } else if view[*sig_id].get_bit(idx) != bit {
                             let mut new_val = view[*sig_id].clone();
                             new_val.set_bit(idx, bit);
+                            let mut nba_mask = Value::zero(view[*sig_id].width);
+                            nba_mask.set_bit_code(idx, 1);
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -1774,12 +1878,14 @@ impl Simulator {
                             None
                         } {
                             nba_out[i].value = val;
+                            nba_out[i].mask = None;
                         } else if view[eid] != val {
                             nba_out.push(NbaFast {
                                 signal_id: eid,
                                 value: val,
                                 block_index,
-                            });
+                             mask: None,
+});
                         }
                     }
                 }
@@ -3252,6 +3358,7 @@ impl Simulator {
     #[inline]
     pub(super) fn exec_insns(&mut self, insns: &[super::bytecode::Insn]) {
         use super::bytecode::Insn;
+
         // Process-FSM resume point; 0 (the ordinary case) unless
         // `run_proc_fsm` set it just before this call.
         let mut pc: usize = std::mem::take(&mut self.fsm_start_pc) as usize;
@@ -4119,15 +4226,18 @@ impl Simulator {
                         // that happened to match the old value, which is how
                         // `x <= a; if (rst) {x,y} <= 0;` kept `a` under reset.
                         self.nba_fast[i].value = (**k).clone();
-                    } else if self.signal_table[*sig_id] != **k {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: NBA is the last assignment in the time step;
+                        // schedule-time elision against stale signal_table is
+                        // removed; commit-time elision drops the no-op.
                         self.nba_fast_index.insert(*sig_id, self.nba_fast.len());
                         self.nba_fast.push(NbaFast {
                             block_index: 0,
                             signal_id: *sig_id,
                             value: (**k).clone(),
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 Insn::BranchUnlessZero(reg, target) => {
@@ -4254,6 +4364,7 @@ impl Simulator {
                 Insn::NbaAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);
                     let val = self.vm_regs[*val_reg as usize].resize_for_assign(*width);
+
                     // Eval-time elision: skip the queue push when the
                     // value already matches signal_table.  See the
                     // exec_insns_isolated sibling.  Bumps prof_nba_elided.
@@ -4264,7 +4375,13 @@ impl Simulator {
                     // the queued entry instead.
                     if let Some(i) = self.nba_fast_index.get(*sig_id) {
                         self.nba_fast[i].value = val;
-                    } else if self.signal_table[*sig_id] != val {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: the NBA is the LAST assignment in the time
+                        // step, so schedule-time elision against the (now-)
+                        // stale signal_table is removed — a same-region
+                        // blocking write must be overridden. Commit-time
+                        // elision in `apply_nba_entry` still drops a no-op.
                         // Update nba_fast_index too so a follow-up partial-range
                         // or bit NBA to the same signal merges into THIS new
                         // whole-value entry, not into a stale earlier partial.
@@ -4273,9 +4390,8 @@ impl Simulator {
                             block_index: 0,
                             signal_id: *sig_id,
                             value: val,
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 // Fused `LoadSignal ; LoadArrayElem ; NbaAssign` — an RTL
@@ -4311,13 +4427,15 @@ impl Simulator {
                         let sig_id = *sig_id as usize;
                         if let Some(i) = self.nba_fast_index.get(sig_id) {
                             self.nba_fast[i].value = val;
+                            self.nba_fast[i].mask = None;
                         } else if self.signal_table[sig_id] != val {
                             self.nba_fast_index.insert(sig_id, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: sig_id,
                                 value: val,
-                            });
+                             mask: None,
+});
                         }
                         pc += 1;
                         continue;
@@ -4342,15 +4460,18 @@ impl Simulator {
                     let sig_id = *sig_id as usize;
                     if let Some(i) = self.nba_fast_index.get(sig_id) {
                         self.nba_fast[i].value = val;
-                    } else if self.signal_table[sig_id] != val {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: NBA is the last assignment in the time step
+                        // — schedule-time elision against stale signal_table is
+                        // removed; commit-time elision drops the no-op.
                         self.nba_fast_index.insert(sig_id, self.nba_fast.len());
                         self.nba_fast.push(NbaFast {
                             block_index: 0,
                             signal_id: sig_id,
                             value: val,
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -4394,41 +4515,57 @@ impl Simulator {
                             );
                             target.set_inline_bits(new_v, new_x);
                             target.is_signed = self.signal_signed[id];
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i],
+                                self.signal_widths[id],
+                                low as i64,
+                                high as i64,
+                            );
                         } else {
                             let (base_v, base_x) = self.signal_table[id].raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high,
                             );
-                            if new_v == base_v && new_x == base_x {
-                                // No change — elide.
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val =
-                                    Value::from_inline(new_v, new_x, self.signal_widths[id]);
-                                new_val.is_signed = self.signal_signed[id];
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
-                        }
-                    } else if let Some(i) = self.nba_fast_index.get(id) {
-                        let target = &mut self.nba_fast[i].value;
-                        target.copy_bits_from(low as usize, &val, 0, w as usize);
-                    } else {
-                        let mut new_val = self.signal_table[id].clone();
-                        if new_val.copy_bits_from(low as usize, &val, 0, w as usize) {
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step — schedule-time elision against stale
+                            // signal_table removed; commit-time elision drops
+                            // the no-op. Partial write carries its bit-mask.
+                            let mut new_val =
+                                Value::from_inline(new_v, new_x, self.signal_widths[id]);
+                            new_val.is_signed = self.signal_signed[id];
+                            let nba_mask =
+                                nba_range_mask(self.signal_widths[id], low as i64, high as i64);
                             self.nba_fast_index.insert(id, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                             });
-                        } else {
-                            self.prof_nba_elided += 1;
                         }
+                    } else if let Some(i) = self.nba_fast_index.get(id) {
+                        let target = &mut self.nba_fast[i].value;
+                        target.copy_bits_from(low as usize, &val, 0, w as usize);
+                        nba_mask_union_range(
+                            &mut self.nba_fast[i],
+                            self.signal_widths[id],
+                            low as i64,
+                            high as i64,
+                        );
+                    } else {
+                        let mut new_val = self.signal_table[id].clone();
+                        new_val.copy_bits_from(low as usize, &val, 0, w as usize);
+                        // §10.4.2: NBA is the last assignment in the time step
+                        // — always queue (commit-time elision drops a no-op).
+                        let nba_mask =
+                            nba_range_mask(self.signal_widths[id], low as i64, high as i64);
+                        self.nba_fast_index.insert(id, self.nba_fast.len());
+                        self.nba_fast.push(NbaFast {
+                            block_index: 0,
+                            signal_id: id,
+                            value: new_val,
+                            mask: Some(nba_mask),
+                        });
                     }
                 }
                 Insn::NbaAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
@@ -4470,20 +4607,19 @@ impl Simulator {
                     let copy_count = high_eff.saturating_add(1).saturating_sub(low) as usize;
 
                     if low == 0 && high_eff + 1 >= sig_w {
-                        // Whole-signal write — same elision as the simple
-                        // Insn::NbaAssign.
+                        // Whole-signal write — §10.4.2 (NBA last in the time
+                        // step): schedule-time elision against stale
+                        // signal_table is removed; commit-time elision drops
+                        // the no-op.
                         let mut v = val.resize_for_assign(sig_w);
                         v.is_signed = self.signal_signed[id];
-                        if self.signal_table[id] != v {
-                            self.nba_fast_index.insert(id, self.nba_fast.len());
-                            self.nba_fast.push(NbaFast {
-                                block_index: 0,
-                                signal_id: id,
-                                value: v,
-                            });
-                        } else {
-                            self.prof_nba_elided += 1;
-                        }
+                        self.nba_fast_index.insert(id, self.nba_fast.len());
+                        self.nba_fast.push(NbaFast {
+                            block_index: 0,
+                            signal_id: id,
+                            value: v,
+                            mask: None,
+                        });
                     } else if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
                         if let Some(i) = self.nba_fast_index.get(id) {
@@ -4494,40 +4630,47 @@ impl Simulator {
                             );
                             target.set_inline_bits(new_v, new_x);
                             target.is_signed = self.signal_signed[id];
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i], sig_w, low as i64, high_eff as i64,
+                            );
                         } else {
                             let (base_v, base_x) = self.signal_table[id].raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high_eff,
                             );
-                            if new_v == base_v && new_x == base_x {
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val = Value::from_inline(new_v, new_x, sig_w);
-                                new_val.is_signed = self.signal_signed[id];
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
+                            // §10.4.2: NBA is the last assignment in the time step.
+                            let mut new_val = Value::from_inline(new_v, new_x, sig_w);
+                            new_val.is_signed = self.signal_signed[id];
+                            let nba_mask =
+                                nba_range_mask(sig_w, low as i64, high_eff as i64);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     } else {
                         if let Some(i) = self.nba_fast_index.get(id) {
                             let target = &mut self.nba_fast[i].value;
                             target.copy_bits_from(low as usize, &val, 0, copy_count);
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i], sig_w, low as i64, high_eff as i64,
+                            );
                         } else {
                             let mut new_val = self.signal_table[id].clone();
-                            if new_val.copy_bits_from(low as usize, &val, 0, copy_count) {
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            } else {
-                                self.prof_nba_elided += 1;
-                            }
+                            new_val.copy_bits_from(low as usize, &val, 0, copy_count);
+                            // §10.4.2: NBA is the last assignment in the time step.
+                            let nba_mask =
+                                nba_range_mask(sig_w, low as i64, high_eff as i64);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     }
                 }
@@ -4542,21 +4685,22 @@ impl Simulator {
                         );
                         if let Some(i) = self.nba_fast_index.get(id) {
                             self.nba_fast[i].value.set_bit(idx, bit);
+                            nba_mask_union_bit(&mut self.nba_fast[i], self.signal_widths[id], idx);
                         } else {
-                            // Single-bit elision: if the bit is already what
-                            // we're about to write, skip the queue push.
-                            if self.signal_table[id].get_bit(idx) == bit {
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val = self.signal_table[id].clone();
-                                new_val.set_bit(idx, bit);
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step — always queue (commit-time elision drops a
+                            // no-op), carrying the bit-mask.
+                            let mut new_val = self.signal_table[id].clone();
+                            new_val.set_bit(idx, bit);
+                            let mut nba_mask = Value::zero(self.signal_widths[id]);
+                            nba_mask.set_bit_code(idx, 1);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     }
                 }
@@ -5134,15 +5278,19 @@ impl Simulator {
                             }
                         } else if let Some(i) = self.nba_fast_index.get(eid) {
                             self.nba_fast[i].value = val;
-                        } else if self.signal_table[eid] != val {
+                            self.nba_fast[i].mask = None;
+                        } else {
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step; schedule-time elision against stale
+                            // signal_table removed; commit-time elision drops
+                            // the no-op.
                             self.nba_fast_index.insert(eid, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: eid,
                                 value: val,
+                                mask: None,
                             });
-                        } else {
-                            self.prof_nba_elided += 1;
                         }
                     }
                 }
@@ -5266,15 +5414,19 @@ impl Simulator {
                             v.is_signed = self.signal_signed[eid];
                             if let Some(i) = self.nba_fast_index.get(eid) {
                                 self.nba_fast[i].value = v;
-                            } else if self.signal_table[eid] != v {
+                                self.nba_fast[i].mask = None;
+                            } else {
+                                // §10.4.2: NBA is the last assignment in the
+                                // time step; schedule-time elision against stale
+                                // signal_table removed; commit-time elision
+                                // drops the no-op.
                                 self.nba_fast_index.insert(eid, self.nba_fast.len());
                                 self.nba_fast.push(NbaFast {
                                     block_index: 0,
                                     signal_id: eid,
                                     value: v,
+                                    mask: None,
                                 });
-                            } else {
-                                self.prof_nba_elided += 1;
                             }
                         } else {
                             if let Some(i) = self.nba_fast_index.get(eid) {
@@ -5285,6 +5437,15 @@ impl Simulator {
                                         val.get_bit((bit_pos - low) as usize),
                                     );
                                 }
+                                // §10.4.2 partial NBA into an existing queue
+                // entry: union this range into the pending mask (#1872 P1
+                // item 5) so the commit writes both sets of bits.
+                nba_mask_union_range(
+                    &mut self.nba_fast[i],
+                    self.signal_widths[eid],
+                    low as i64,
+                    high_eff as i64,
+                );
                             } else {
                                 // Compare FIRST (no clone): flop reloads usually match, and
                                 // the unconditional clone of a wide signal (1 byte/bit Vec)
@@ -5310,14 +5471,39 @@ impl Simulator {
                                             val.get_bit((bit_pos - low) as usize),
                                         );
                                     }
+                                    // §10.4.2 partial NBA: commit only the
+                                    // written bits against the live vector.
+                                    let nba_mask =
+                                        nba_range_mask(sig_w, low as i64, high_eff as i64);
                                     self.nba_fast_index.insert(eid, self.nba_fast.len());
                                     self.nba_fast.push(NbaFast {
                                         block_index: 0,
                                         signal_id: eid,
                                         value: new_val,
+                                        mask: Some(nba_mask),
                                     });
                                 } else {
-                                    self.prof_nba_elided += 1;
+                                    // §10.4.2: the NBA is the last assignment in
+                                    // the time step, so even a bit-range NBA must
+                                    // be queued (commit-time elision drops a
+                                    // genuine no-op) — a same-region blocking
+                                    // write to those bits must be overridden.
+                                    let mut new_val = self.signal_table[eid].clone();
+                                    for bit_pos in low..=high_eff {
+                                        new_val.set_bit(
+                                            bit_pos as usize,
+                                            val.get_bit((bit_pos - low) as usize),
+                                        );
+                                    }
+                                    let nba_mask =
+                                        nba_range_mask(sig_w, low as i64, high_eff as i64);
+                                    self.nba_fast_index.insert(eid, self.nba_fast.len());
+                                    self.nba_fast.push(NbaFast {
+                                        block_index: 0,
+                                        signal_id: eid,
+                                        value: new_val,
+                                        mask: Some(nba_mask),
+                                    });
                                 }
                             }
                         }

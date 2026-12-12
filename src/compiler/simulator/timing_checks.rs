@@ -1430,7 +1430,8 @@ impl Simulator {
             signal_id: id,
             value: v,
             block_index: 0,
-        });
+         mask: None,
+});
     }
 
     /// Ticks as `<n> <unit>` in the largest unit that keeps `n` integral

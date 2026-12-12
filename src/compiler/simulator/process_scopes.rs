@@ -4570,19 +4570,30 @@ impl Simulator {
             self.nba_fast[entry_index]
                 .value
                 .copy_bits_from(low, &piece, 0, elem_width as usize);
+            super::bytecode_runtime::nba_mask_union_range(
+                &mut self.nba_fast[entry_index],
+                self.signal_widths[id],
+                low as i64,
+                (low + elem_width as usize - 1) as i64,
+            );
             return true;
         }
         let mut pending = self.signal_table[id].clone();
-        if pending.copy_bits_from(low, &piece, 0, elem_width as usize) {
-            self.nba_fast_index.insert(id, self.nba_fast.len());
-            self.nba_fast.push(NbaFast {
-                block_index: 0,
-                signal_id: id,
-                value: pending,
-            });
-        } else {
-            self.prof_nba_elided += 1;
-        }
+        pending.copy_bits_from(low, &piece, 0, elem_width as usize);
+        // §10.4.2: NBA is the last assignment in the time step — always queue
+        // (commit-time elision drops a no-op), carrying the bit-mask.
+        let nba_mask = super::bytecode_runtime::nba_range_mask(
+            self.signal_widths[id],
+            low as i64,
+            (low + elem_width as usize - 1) as i64,
+        );
+        self.nba_fast_index.insert(id, self.nba_fast.len());
+        self.nba_fast.push(NbaFast {
+            block_index: 0,
+            signal_id: id,
+            value: pending,
+            mask: Some(nba_mask),
+        });
         true
     }
 
@@ -4869,7 +4880,8 @@ impl Simulator {
                 block_index: 0,
                 signal_id: id,
                 value: val,
-            });
+             mask: None,
+});
         }
         self.jit_nba_side_len = 0;
     }
@@ -5168,7 +5180,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value,
-        });
+         mask: None,
+});
     }
 
     #[inline(always)]
@@ -5207,6 +5220,28 @@ impl Simulator {
         };
         if val.is_signed != signed {
             val.is_signed = signed;
+        }
+        // §10.4.2: a PARTIAL NBA (bit / range select) commits only its
+        // masked bits, merged against the LIVE vector at commit time. The
+        // snapshot carried the pre-edge value, so committing it wholesale
+        // wiped a same-region blocking write to the vector's other bits
+        // (`v[0] <= 1; v[7:4] = 4'hF;` left `v=01` instead of `v=f1`) and
+        // let concurrent partial NBAs from separate partitions overwrite
+        // each other (#1872 P1 item 5).
+        if let Some(mask) = entry.mask {
+            let live = &self.signal_table[id];
+            let mut merged = live.clone();
+            let bits = val.width.min(merged.width) as usize;
+            for i in 0..bits {
+                if mask.get_bit_code(i) == 1 {
+                    merged.set_bit_code(i, val.get_bit_code(i));
+                }
+            }
+            if merged.width != live.width {
+                merged = merged.resize(live.width);
+            }
+            merged.is_signed = signed;
+            val = merged;
         }
         if self.signal_table[id] != val {
             if !self.dirty_signals[id] {

@@ -708,7 +708,8 @@ impl Simulator {
                             block_index: 0,
                             signal_id: id,
                             value: val.resize_for_assign(w),
-                        });
+                         mask: None,
+});
                     } else if self.try_schedule_packed_index_nba(lvalue, &val) {
                         // The packed slice has already been merged into the
                         // pending whole-signal value.
