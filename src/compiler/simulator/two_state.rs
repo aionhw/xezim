@@ -7066,7 +7066,9 @@ impl Simulator {
                         *nba_target_writers.entry(t).or_insert(0) += 1;
                     }
                 }
-                let mut groups: HashMap<Vec<(usize, u8)>, Vec<usize>> = HashMap::default();
+                // A member's sensitivity signature: (signal, edge, bit mask).
+                type MergeKey = Vec<(usize, u8, Option<event_bits::EventMask>)>;
+                let mut groups: HashMap<MergeKey, Vec<usize>> = HashMap::default();
                 let mut n_eligible = 0usize;
                 let mut r_multidrv = 0usize;
                 let (
@@ -7108,7 +7110,14 @@ impl Simulator {
                         r_multidrv += 1;
                         continue;
                     }
-                    let mut sig: Vec<(usize, u8)> = Vec::new();
+                    // §9.4.2: a level term on a constant select (`@(v[1])`, or
+                    // a port bound to `v[1]` that inlining folded to the bus
+                    // bit) wakes its block only on those bits, through the
+                    // mask `bitsel_edge_sens` keeps per (signal, block). A
+                    // merged block keeps the head's index and so the head's
+                    // mask alone: the mask is part of the signature, or a
+                    // member watching other bits of the vector misses them.
+                    let mut sig: MergeKey = Vec::new();
                     let mut ok = true;
                     for t in &b.resolved_sensitivities {
                         if t.iff.is_some() || t.value_of.is_some() {
@@ -7124,7 +7133,10 @@ impl Simulator {
                                 break;
                             }
                         };
-                        sig.push((t.signal_id, tag));
+                        let mask = (tag == 2)
+                            .then(|| self.bitsel_edge_sens.get(&(t.signal_id, i)).cloned())
+                            .flatten();
+                        sig.push((t.signal_id, tag, mask));
                     }
                     if !ok || sig.is_empty() {
                         r_sens += 1;
