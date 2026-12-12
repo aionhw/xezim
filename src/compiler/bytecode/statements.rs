@@ -749,9 +749,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // use signed semantics): neg = (signed ctr < 0).
                 self.emit(Insn::Lt(neg_test, ctr, signed_zero));
                 let neg_jump = self.insns.len();
-                // Skip the counted loop when the count is definitely negative
-                // (`BranchUnlessZero` jumps on a definite 1; an X count falls
-                // through to the BranchIfFalse below, which exits on X/Z).
+                // Skip the counted loop when the count is negative or X/Z
+                // (`BranchUnlessZero` jumps unless the test is a definite 0;
+                // the BranchIfFalse below would exit on X/Z as well).
                 self.emit(Insn::BranchUnlessZero(neg_test, 0));
                 let top = self.insns.len() as u32;
                 let branch_idx = self.insns.len();
@@ -2453,8 +2453,15 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("DoWhile_cond");
                     return false;
                 };
-                self.emit(Insn::BranchUnlessZero(c, top));
+                // §12.7.5: loop back only while the condition is true. An
+                // x condition is false (§12.4) and ends the loop, as in
+                // `while`; `BranchUnlessZero` jumps on x, so the loop never
+                // ended on one.
+                let exit_br = self.insns.len();
+                self.emit(Insn::BranchIfFalse(c, 0));
+                self.emit(Insn::Jump(top));
                 let end = self.insns.len() as u32;
+                self.insns[exit_br] = Insn::BranchIfFalse(c, end);
                 if let Some(patches) = self.loop_continue_patches.pop() {
                     for idx in patches {
                         self.insns[idx] = Insn::Jump(cond_at);
@@ -2503,8 +2510,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // Signed compare: `Lt` is signed only when BOTH operands are.
                 self.emit(Insn::Lt(neg_rs, iter_reg, signed_zero_reg));
                 let neg_jmp = self.insns.len();
-                // `BranchUnlessZero` jumps on a definite 1; an X count falls
-                // through to the Gt condition below, which already exits on X.
+                // `BranchUnlessZero` jumps unless the test is a definite 0, so
+                // an X count skips the loop, as the Gt condition below would.
                 self.emit(Insn::BranchUnlessZero(neg_rs, 0));
 
                 self.loop_break_patches.push(Vec::new());
