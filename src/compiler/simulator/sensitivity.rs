@@ -1925,11 +1925,14 @@ impl Simulator {
             ExprKind::SystemCall { name, args } => {
                 // §9.4.2.2 (#1717): `@*` / `always_comb` sensitivity for an
                 // intra-assignment event control (`a = @(e) b`, lowered to
-                // `$__xz_intra_ev(n, edge, e, b)`) reads only the RHS `b`,
+                // `$__xz_intra_ev(n, edge, e, b)` / the generalized list marker
+                // `$__xz_intra_evl(n, b, N, …)`) reads only the RHS `b`,
                 // never the intra-assignment event identifier `e`.
-                if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                    Self::collect_expr_reads(&args[3], module, reads);
-                    return;
+                if let Some((rhs_arg, _)) = Self::intra_event_shape(expr) {
+                    if let ExprKind::SystemCall { args, .. } = &expr.kind {
+                        Self::collect_expr_reads(&args[rhs_arg], module, reads);
+                        return;
+                    }
                 }
                 // A named cast `some_type_e'(x)` lowers to
                 // `$__xz_named_cast(some_type_e, x)`, where arg 0 is a TYPE

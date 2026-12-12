@@ -1405,6 +1405,7 @@ impl Simulator {
                 &rvalue.kind,
                 ExprKind::SystemCall { name, .. }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER
+                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
             ),
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 stmts.iter().any(Self::stmt_contains_event_control)

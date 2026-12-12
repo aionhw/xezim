@@ -172,59 +172,66 @@ impl Simulator {
                 // one-shot process that waits the events and posts the saved
                 // value as an ordinary NBA; the CURRENT process continues
                 // without blocking (that is what makes it nonblocking).
-                if let ExprKind::SystemCall { name, args } = &rvalue.kind {
-                    if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                        // §9.4.5 (#1717): repeat count <= 0, X, or Z acts as
-                        // if there is no repeat construct (signed i64, never
-                        // zero-extending negative 32-bit values to ~4.29B).
-                        let nv = self.eval_expr(&args[0]);
-                        let n_val = if nv.has_xz() {
-                            0
-                        } else {
-                            nv.to_i64().unwrap_or(0)
-                        };
-                        let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
-                        let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
-                        let (saved, release) =
-                            self.capture_intra_rhs(packed_lvalue, &args[3], rvalue.span);
-                        let edge = match edge_code {
-                            1 => Some(Edge::Posedge),
-                            2 => Some(Edge::Negedge),
-                            _ => None,
-                        };
-                        let mut cont: Vec<Statement> = Vec::new();
-                        for _ in 0..n_val.max(0) {
-                            cont.push(Statement::new(
-                                StatementKind::TimingControl {
-                                    control: TimingControl::Event(EventControl::EventExpr(vec![
-                                        EventExpr {
-                                            edge,
-                                            expr: args[2].clone(),
-                                            iff: None,
-                                            span: stmt.span,
-                                        },
-                                    ])),
-                                    stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
+                if let Some((rhs_arg, terms)) = Self::intra_event_shape(rvalue) {
+                    let ExprKind::SystemCall { args, .. } = &rvalue.kind else {
+                        unreachable!()
+                    };
+                    // §9.4.5 (#1717): repeat count <= 0, X, or Z acts as
+                    // if there is no repeat construct (signed i64, never
+                    // zero-extending negative 32-bit values to ~4.29B).
+                    let nv = self.eval_expr(&args[0]);
+                    let n_val = if nv.has_xz() {
+                        0
+                    } else {
+                        nv.to_i64().unwrap_or(0)
+                    };
+                    let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
+                    let (saved, release) =
+                        self.capture_intra_rhs(packed_lvalue, &args[rhs_arg], rvalue.span);
+                    let expr_list: Vec<EventExpr> = terms
+                        .iter()
+                        .map(|&(edge_arg, ref sig, ref iff)| {
+                            let edge_code = self.eval_expr(&args[edge_arg]).to_u64().unwrap_or(0);
+                            EventExpr {
+                                edge: match edge_code {
+                                    1 => Some(Edge::Posedge),
+                                    2 => Some(Edge::Negedge),
+                                    3 => Some(Edge::Edge),
+                                    _ => None,
                                 },
-                                stmt.span,
-                            ));
-                        }
+                                expr: sig.clone(),
+                                iff: iff.clone(),
+                                span: stmt.span,
+                            }
+                        })
+                        .collect();
+                    let mut cont: Vec<Statement> = Vec::new();
+                    for _ in 0..n_val.max(0) {
                         cont.push(Statement::new(
-                            StatementKind::NonblockingAssign {
-                                lvalue: frozen_lvalue,
-                                delay: None,
-                                rvalue: saved,
+                            StatementKind::TimingControl {
+                                control: TimingControl::Event(EventControl::EventExpr(
+                                    expr_list.clone(),
+                                )),
+                                stmt: Box::new(Statement::new(StatementKind::Null, stmt.span)),
                             },
                             stmt.span,
                         ));
-                        cont.extend(release);
-                        let child = self.next_pid;
-                        self.next_pid += 1;
-                        self.process_origin
-                            .insert(child, (stmt.span, "intra-assignment event NBA"));
-                        self.event_queue.schedule(self.time, child, cont.into());
-                        return;
                     }
+                    cont.push(Statement::new(
+                        StatementKind::NonblockingAssign {
+                            lvalue: frozen_lvalue,
+                            delay: None,
+                            rvalue: saved,
+                        },
+                        stmt.span,
+                    ));
+                    cont.extend(release);
+                    let child = self.next_pid;
+                    self.next_pid += 1;
+                    self.process_origin
+                        .insert(child, (stmt.span, "intra-assignment event NBA"));
+                    self.event_queue.schedule(self.time, child, cont.into());
+                    return;
                 }
                 // §10.10 / §10.4.2: capture all array operands now; replace
                 // the collection only when this entry reaches the NBA region.

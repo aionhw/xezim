@@ -145,9 +145,55 @@ impl Simulator {
     /// A blocking assignment's rvalue carries an intra-assignment delay or
     /// event control (the pre-parse markers), so executing it suspends.
     pub(in crate::compiler::simulator) fn intra_timing_suspends(rvalue: &Expression) -> bool {
-        Self::intra_delay_marker(rvalue).is_some()
-            || matches!(&rvalue.kind, ExprKind::SystemCall { name, args }
-                if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4)
+        Self::intra_delay_marker(rvalue).is_some() || Self::intra_event_shape(rvalue).is_some()
+    }
+
+    /// For an intra-assignment event marker `$__xz_intra_ev(n, edge, sig,
+    /// rhs)` (compact single-term form) or the generalized list marker
+    /// `$__xz_intra_evl(n, rhs, N, e0,s0,i0, …)` (multi-term / `edge` /
+    /// `iff`), return `(rhs_arg, terms)` where `terms` is one repeat's
+    /// `(edge_arg_index, sig_expr, iff_expr)` list and `rhs_arg` is the arg
+    /// holding the pre-saved RHS to assign. `edge_arg` values: 0 = plain
+    /// level change (`@(sig)`), 1 = posedge, 2 = negedge, 3 = `edge`. An
+    /// `iff` with no source guard is the `1'b1` always-true sentinel.
+    pub(in crate::compiler::simulator) fn intra_event_shape(
+        rvalue: &Expression,
+    ) -> Option<(usize, Vec<(usize, Expression, Option<Expression>)>)> {
+        let ExprKind::SystemCall { name, args } = &rvalue.kind else {
+            return None;
+        };
+        let n = Self::read_int_lit(args.get(2));
+        let len = match name.as_str() {
+            crate::intra_delay::INTRA_EVENT_MARKER => 4,
+            crate::intra_delay::INTRA_EVENT_LIST_MARKER => 3 + 3 * n,
+            _ => return None,
+        };
+        if args.len() != len {
+            return None;
+        }
+        if name == crate::intra_delay::INTRA_EVENT_MARKER {
+            // (n, edge, sig, rhs)
+            return Some((3, vec![(1, args[2].clone(), None)]));
+        }
+        // (n, rhs, N, e0,s0,i0, …)
+        let mut terms = Vec::with_capacity(n);
+        for k in 0..n {
+            let base = 3 + 3 * k;
+            terms.push((base, args[base + 1].clone(), Some(args[base + 2].clone())));
+        }
+        Some((1, terms))
+    }
+
+    /// Read a decimal integer `NumberLiteral`, or fall back to `0` (used for
+    /// the list marker's term count `N` and edge codes, which the rewriter
+    /// always emits as plain integer literals).
+    fn read_int_lit(arg: Option<&Expression>) -> usize {
+        match arg.map(|e| &e.kind) {
+            Some(ExprKind::Number(NumberLiteral::Integer { value, .. })) => {
+                value.parse::<usize>().unwrap_or(0)
+            }
+            _ => 0,
+        }
     }
 
     pub(in crate::compiler::simulator) fn intra_delay_marker(

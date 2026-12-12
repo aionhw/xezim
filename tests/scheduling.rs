@@ -183,6 +183,8 @@ mod intra_assignment_array_capture;
 mod intra_assignment_delay;
 #[path = "scheduling/intra_assignment_event_identifier.rs"]
 mod intra_assignment_event_identifier;
+#[path = "scheduling/intra_event_list_multiterm.rs"]
+mod intra_event_list_multiterm;
 #[path = "scheduling/intra_delay_assignment_pattern.rs"]
 mod intra_delay_assignment_pattern;
 #[path = "scheduling/intra_delay_unpacked_array_shapes.rs"]

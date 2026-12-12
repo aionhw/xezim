@@ -230,6 +230,7 @@ impl<'a> BytecodeCompiler<'a> {
                 &rvalue.kind,
                 ExprKind::SystemCall { name, .. }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER
+                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
             ),
             StatementKind::Wait { .. } | StatementKind::WaitFork => true,
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
