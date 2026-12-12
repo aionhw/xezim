@@ -732,6 +732,22 @@ fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
         sim.cell_write(sig_id, &value);
         return;
     }
+    // A forced net ignores the deposit (§10.6.2), on every one of its names.
+    let peers = (!sim.forced_signals.contains_key(&sig_id))
+        .then(|| vpi_api::port_net_peers(sim, sig_id))
+        .flatten()
+        .unwrap_or_default();
+    // Value-change callbacks wait until every name holds the new value.
+    let cbs = (!peers.is_empty()).then(|| std::mem::take(&mut sim.dpi_value_change_cbs));
+    for id in peers.iter().copied().filter(|&id| id != sig_id) {
+        write_sig!(sim, id, value.clone());
+        sim.ctl_note_external_write(id);
+        sim.after_signal_write(id);
+        if id < sim.dirty_signals.len() && !sim.dirty_signals[id] {
+            sim.dirty_signals[id] = true;
+            sim.dirty_list.push(id);
+        }
+    }
     // Normal write - write_sig! will skip if signal is forced
     write_sig!(sim, sig_id, value);
     sim.ctl_note_external_write(sig_id);
@@ -747,4 +763,11 @@ fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
         sim.dirty_list.push(sig_id);
     }
     sim.dirty_any = true;
+    // Report the change on every name of the net at once.
+    if let Some(cbs) = cbs {
+        sim.dpi_value_change_cbs = cbs;
+        for &id in peers.iter() {
+            vpi_cb::vpi_vc_written(sim.vpi_self_ptr, id);
+        }
+    }
 }

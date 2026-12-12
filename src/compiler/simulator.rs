@@ -1189,6 +1189,11 @@ pub struct Simulator {
     /// collapsed into a shared id. The dropped connect made them wire-typed
     /// for a dump, and the shared id can't carry per-name typing.
     collapsed_port_children: HashSet<String>,
+    /// The net group each net is joined into by whole-net identity port
+    /// connections that kept their own propagation step
+    /// (`vpi_api::port_net_peers`); built on the first VPI deposit.
+    #[serde(skip)]
+    port_net_peers: Option<HashMap<usize, Rc<[usize]>>>,
     /// §23.3.3, §6.8: whether each renamed input port's formal is 2-state,
     /// by the formal's path without the top module's prefix (from
     /// `ElaboratedModule::input_port_actuals`); see `alias_t0_kind`.
