@@ -1010,12 +1010,19 @@ impl Simulator {
                     y.scale(x.k)
                 } else if y.is_const() {
                     x.scale(y.k)
-                } else if let ([(a, 1)], [(b, 1)], 0, 0) = (&x.t[..], &y.t[..], x.k, y.k) {
+                } else if let ([(a, ca)], [(b, cb)]) = (&x.t[..], &y.t[..]) {
                     // Two variables (`cnt * pitch`): their product is a
                     // variable of its own, exact as an integer; computed at
                     // `w` bits it wraps like any other operand, which the
-                    // side fits of the relation see.
-                    Some(Lin::var(cx.prod(*a, *b)?))
+                    // side fits of the relation see. A factor with a
+                    // coefficient or an offset (`t * (p + 1)`) distributes
+                    // (§11.4.3): ca·cb·(a·b) + ca·yk·a + cb·xk·b + xk·yk.
+                    let rest = Lin::var(*a)
+                        .scale(ca.checked_mul(y.k)?)?
+                        .plus(&Lin::var(*b).scale(cb.checked_mul(x.k)?)?, 1)?
+                        .plus(&Lin::konst(x.k.checked_mul(y.k)?), 1)?;
+                    let cab = ca.checked_mul(*cb)?;
+                    Lin::var(cx.prod(*a, *b)?).scale(cab)?.plus(&rest, 1)
                 } else {
                     None
                 }
