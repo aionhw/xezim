@@ -1751,8 +1751,17 @@ pub struct Simulator {
     /// entries exist only between an edge exec and the same tick's NBA
     /// region. Last-write-wins by linear scan.
     packed_nba: Vec<(usize, u64, u64)>,
+    /// O(1) `eid -> packed_nba` position, mirroring `NbaFastIndex`, so the
+    /// last-write-wins probe is a hash lookup instead of a linear scan — the
+    /// queue can hold thousands of pending cells between edge-exec and the
+    /// NBA region, turning the old `.iter_mut().find()` into O(N^2)
+    /// insertion (#1872 P2 item 3). Wiped whenever `packed_nba` is drained.
+    packed_nba_index: HashMap<usize, u32>,
     /// Wide (`> 64`-bit) NBA writes into `PackedMem` cells.
     packed_wide_nba: Vec<(usize, Value)>,
+    /// O(1) `eid -> packed_wide_nba` position (#1872 P2 item 3); see
+    /// `packed_nba_index`.
+    packed_wide_nba_index: HashMap<usize, u32>,
     /// Combinational entries reading each `PackedMem` segment (indexed by `packed_seg_idx`).
     packed_seg_deps: Vec<Vec<u32>>,
     /// Per-segment dirty flags & queue for waking `packed_seg_deps` readers.

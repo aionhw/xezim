@@ -5027,6 +5027,7 @@ impl Simulator {
         // no dirty/edge bookkeeping applies.
         if !self.packed_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_nba);
+            self.packed_nba_index.clear();
             for (eid, v, x) in &entries {
                 self.packed_store(*eid, *v, *x);
             }
@@ -5036,6 +5037,7 @@ impl Simulator {
         }
         if !self.packed_wide_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_wide_nba);
+            self.packed_wide_nba_index.clear();
             for (eid, val) in &entries {
                 self.packed_store_value(*eid, val);
             }
@@ -5301,13 +5303,17 @@ impl Simulator {
     #[inline]
     /// Queue an NBA into a packed-arena cell: §10.4.2 last-write-wins against
     /// the pending entry first, then eval-time elision against the cell.
+    /// O(1) via `packed_nba_index` instead of a linear scan (#1872 P2 item 3).
     pub(super) fn queue_packed_nba(&mut self, eid: usize, v: u64, x: u64) {
-        if let Some(e) = self.packed_nba.iter_mut().find(|(i, _, _)| *i == eid) {
+        if let Some(&pos) = self.packed_nba_index.get(&eid) {
+            let e = &mut self.packed_nba[pos as usize];
+            debug_assert_eq!(e.0, eid, "packed_nba_index points at the wrong cell");
             e.1 = v;
             e.2 = x;
         } else {
             let (cv, cx, _) = self.packed.raw(eid);
             if cv != v || cx != x {
+                self.packed_nba_index.insert(eid, self.packed_nba.len() as u32);
                 self.packed_nba.push((eid, v, x));
             } else {
                 self.prof_nba_elided += 1;
@@ -5315,11 +5321,14 @@ impl Simulator {
         }
     }
 
-    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell.
+    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell. O(1) via
+    /// `packed_wide_nba_index` (#1872 P2 item 3).
     pub(super) fn queue_packed_wide_nba(&mut self, eid: usize, val: Value) {
-        if let Some(e) = self.packed_wide_nba.iter_mut().find(|(i, _)| *i == eid) {
-            e.1 = val;
+        if let Some(&pos) = self.packed_wide_nba_index.get(&eid) {
+            self.packed_wide_nba[pos as usize].1 = val;
         } else if self.packed.read(eid) != val {
+            self.packed_wide_nba_index
+                .insert(eid, self.packed_wide_nba.len() as u32);
             self.packed_wide_nba.push((eid, val));
         } else {
             self.prof_nba_elided += 1;

@@ -1611,6 +1611,8 @@ checkpoint_state!(
     p_top_level,
     packed,
     packed_wide_nba,
+    packed_wide_nba_index,
+    packed_nba_index,
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
