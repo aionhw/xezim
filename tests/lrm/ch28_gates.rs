@@ -5,15 +5,17 @@ use crate::harness::{Order, check};
 // §28.12: Strength resolution between gates of different strength
 #[test]
 fn c28_12_gate_strength_conflict() {
-    // Known gap (§28.12): `a` reference `a=0 b=1 w5=1/St1 w8=1/St1 (strong 1 should win)`, xezim `a=0 b=1 w5=x/StX w8=1/We1 (strong 1 should win)`
-    // Known gap (§28.12): `b` reference `a=1 b=0 w5=0/St0 w8=0/St0 (strong 0 should win)`, xezim `a=1 b=0 w5=x/StX w8=0/We0 (strong 0 should win)`
     check(
         "28.12_gate_strength_conflict",
         include_str!("sv/28.12_gate_strength_conflict.sv"),
         "t28_12",
         Order::Exact,
-        &["T|c|pullup vs pull0 pu=x/PuX (equal strength -> x)"],
-        &["T|a|", "T|b|"],
+        &[
+            "T|a|a=0 b=1 w5=1/St1 w8=1/St1 (strong 1 should win)",
+            "T|b|a=1 b=0 w5=0/St0 w8=0/St0 (strong 0 should win)",
+            "T|c|pullup vs pull0 pu=x/PuX (equal strength -> x)",
+        ],
+        &[],
     );
 }
 
