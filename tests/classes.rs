@@ -1646,3 +1646,5 @@ mod fixed_outer_coll;
 mod multi_dyn_queue_coll;
 #[path = "classes/fixed_scalar_nd.rs"]
 mod fixed_scalar_nd;
+#[path = "classes/rand_sub_object_dist_weight_scope.rs"]
+mod rand_sub_object_dist_weight_scope;
