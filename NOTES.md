@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An implicit `.name` port connection, and each port a `.*` fills, on an instance inside a generate block (`if`, `case` or `for`, nested too) connects the block's own net of that name, or an enclosing block's, where it connected the module's same-named net, or nothing when only the block declared it; the block's net read z and the module's net took every block's driver (§23.3.2.3, §23.3.2.4, §23.9, core#ISSUE)
 - A localparam in a generate block that is given an assignment pattern (`localparam logic [3:0][2:0] D = '{3'd3, 3'd2, 3'd1, 3'd0};`, a packed vector, a packed struct or an array of packed structs) has the pattern's value, as in the module body; it read 0, in place and through a child's parameter override (§6.20.2, §10.9.1, §27.5)
 - A package or `$unit` enum member that concatenates a typed parameter (`A = {16'h6e5d, F0}` with `parameter logic [15:0] F0`) reads the parameter at its declared width; it read it as 32 bits, so the enum was rejected as too large for its base type (§6.20.2, §11.4.12, §6.19)
 - A constant function called in a dimension, a port width or a generate condition of a module with a package parameter that the module itself imports (`logic [vbits(NA)-1:0] idx;` under `import p::*;`, a header import or `import p::NA;`) folds to the parameter's value; in a child whose parent did not import the package the call did not fold and the vector was 1 bit wide (§13.4.3, §26.3)

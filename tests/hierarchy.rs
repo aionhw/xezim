@@ -611,3 +611,5 @@ mod modport_omitted_signal_1759;
 mod non_ansi_shared_inout_net_316;
 #[path = "hierarchy/sibling_wildcard_import_enum_318.rs"]
 mod sibling_wildcard_import_enum_318;
+#[path = "hierarchy/generate_implicit_port_connections.rs"]
+mod generate_implicit_port_connections;
