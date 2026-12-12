@@ -1646,3 +1646,6 @@ mod fixed_outer_coll;
 mod multi_dyn_queue_coll;
 #[path = "classes/fixed_scalar_nd.rs"]
 mod fixed_scalar_nd;
+
+#[path = "classes/covergroup_item_options.rs"]
+mod covergroup_item_options;
