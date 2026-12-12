@@ -65,3 +65,60 @@ fn ascending_packed_function_locals_keep_element_order() {
         "missing {want:?} in {out:?}"
     );
 }
+
+/// §13.4, §13.5: a function local or formal keeps its own packed layout when
+/// a design signal of the same name has another. Inside an inlined call the
+/// bytecode compiler looked the bare name up in the design's packed tables,
+/// where a top-level `logic [1:0][3:0][127:0] key_out` is keyed `key_out`,
+/// so the callee's `logic [127:0] key_out` selected whole 128-bit elements:
+/// `key_out[66:62] ^= round_idx` wrote elements 62..66 and the call
+/// returned x. The same call from an `initial` block, which takes another
+/// path, was right.
+const SHADOW_SRC: &str = r#"
+package sp;
+  function automatic logic [127:0] upd(logic [127:0] key_in, logic [4:0] round_idx);
+    logic [127:0] key_out;
+    key_out = {key_in[127-61:0], key_in[127:128-61]};
+    key_out[127 -: 4] = 4'h5;
+    key_out[66:62] ^= round_idx;
+    return key_out;
+  endfunction
+  function automatic logic [7:0] rd(logic [127:0] key_out);
+    return key_out[66:59];
+  endfunction
+  function automatic logic [15:0] loc2d(logic [15:0] x);
+    logic [3:0][3:0] key_out;
+    key_out = x;
+    key_out[1] = 4'hc;
+    return {key_out[2], key_out[1][3:2], 10'h0};
+  endfunction
+endpackage
+module sp_child(input logic [127:0] k, output logic [127:0] o, output logic [7:0] r);
+  assign o = sp::upd(k, 5'd1);
+  assign r = sp::rd(128'h4000000000000000);
+endmodule
+module tb;
+  logic [1:0][3:0][127:0] key_out;
+  logic [127:0] o, o2;
+  logic [7:0] r;
+  logic [15:0] l;
+  sp_child u(.k('0), .o(o), .r(r));
+  always_comb o2 = sp::upd('0, 5'd2);
+  assign l = sp::loc2d(16'h1234);
+  initial begin
+    key_out = '1;
+    #1 $display("%h %h %h %h", o, o2, r, l);
+  end
+endmodule
+"#;
+
+#[test]
+fn function_local_ignores_same_named_design_signal_layout() {
+    let sim = simulate(SHADOW_SRC, 10).expect("simulate failed");
+    let out: Vec<String> = sim.output.iter().map(|o| o.message.clone()).collect();
+    let want = "50000000000000004000000000000000 50000000000000008000000000000000 08 2c00";
+    assert!(
+        out.iter().any(|l| l.trim() == want),
+        "missing {want:?} in {out:?}"
+    );
+}
