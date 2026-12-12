@@ -4377,7 +4377,18 @@ impl Simulator {
         {
             return None;
         }
-        self.vif_rebase_chain(e)
+        let rebased = self.vif_rebase_chain(e)?;
+        // §25.5, §25.9: a modport after the virtual interface (`vif.mp.cb`,
+        // `vif.mp.cb.sig`) names the bound instance's own item, as the same
+        // chain does at module scope (above). The rebased `bus.mp.cb` named
+        // no clocking block, so `@(vif.mp.cb)` armed on nothing and
+        // returned at once.
+        if !self.modport_names.is_empty()
+            && let Some(stripped) = self.modport_strip_chain(&rebased)
+        {
+            return Some(stripped);
+        }
+        Some(rebased)
     }
 
     /// The last name of every unpacked variable (array, queue, dynamic or
