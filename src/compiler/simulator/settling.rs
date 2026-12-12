@@ -835,6 +835,25 @@ impl Simulator {
     /// level-BSP settle driver share one implementation. `entry` borrows the
     /// caller's (taken) comb-entry list, not `self`. Behavior is identical to
     /// the former inline arms (signal_table writes + dirty bookkeeping).
+    /// Per-AST-eval CA timing: only profile when `profile_timing` is on; the
+    /// count is meaningful regardless but only consumed by verbose chatter.
+    #[inline]
+    fn prof_ast_ca(&mut self, t: &Option<std::time::Instant>) {
+        if let Some(t) = t {
+            self.prof_settle_ca_ns += t.elapsed().as_nanos() as u64;
+        }
+        self.prof_settle_ca_count += 1;
+    }
+
+    /// Per-AST-eval always-block timing (see [`Self::prof_ast_ca`]).
+    #[inline]
+    fn prof_ast_ab(&mut self, t: &Option<std::time::Instant>) {
+        if let Some(t) = t {
+            self.prof_settle_ab_ns += t.elapsed().as_nanos() as u64;
+        }
+        self.prof_settle_ab_count += 1;
+    }
+
     pub(super) fn eval_ast_comb_entry(&mut self, entry: &CombEntry) {
         match &entry.item {
             CombItem::ContAssign {
@@ -849,7 +868,7 @@ impl Simulator {
                 }
                 let delay_target = delay_target.as_deref().copied();
                 let scope_hint = entry.cold.scope_hint.clone();
-                let t_entry = std::time::Instant::now();
+                let t_entry = self.profile_timing.then(std::time::Instant::now);
                 let saved_hint = self.name_resolve_hint.borrow().clone();
                 // §23.6: top-scope work must clear the caller's instance hint.
                 *self.name_resolve_hint.borrow_mut() = scope_hint.clone();
@@ -932,8 +951,7 @@ impl Simulator {
                             }
                             self.timescale_scope_override = saved_ts;
                             *self.name_resolve_hint.borrow_mut() = saved_hint;
-                            self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                            self.prof_settle_ca_count += 1;
+                            self.prof_ast_ca(&t_entry);
                             return;
                         }
                     }
@@ -954,8 +972,7 @@ impl Simulator {
                 {
                     self.timescale_scope_override = saved_ts;
                     *self.name_resolve_hint.borrow_mut() = saved_hint;
-                    self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                    self.prof_settle_ca_count += 1;
+                    self.prof_ast_ca(&t_entry);
                     return;
                 }
                 let runtime = delay_exprs.as_deref().map(|exprs| self.eval_driver_delays(exprs));
@@ -987,8 +1004,7 @@ impl Simulator {
                 if let Some(ids) = copy_ids {
                     if self.packed_array_copy_values.get(&ids) == Some(&val) {
                         *self.name_resolve_hint.borrow_mut() = saved_hint;
-                        self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                        self.prof_settle_ca_count += 1;
+                        self.prof_ast_ca(&t_entry);
                         return;
                     }
                     self.packed_array_copy_values.insert(ids, val.clone());
@@ -1048,12 +1064,11 @@ impl Simulator {
                     self.assign_value(lhs, &val);
                 }
                 *self.name_resolve_hint.borrow_mut() = saved_hint;
-                self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                self.prof_settle_ca_count += 1;
+                self.prof_ast_ca(&t_entry);
             }
             CombItem::AlwaysBlock { stmt, .. } => {
                 let scope_hint = entry.cold.scope_hint.clone();
-                let t_entry = std::time::Instant::now();
+                let t_entry = self.profile_timing.then(std::time::Instant::now);
                 let saved_hint = self.name_resolve_hint.borrow().clone();
                 // §23.6: top-scope work must clear the caller's instance hint.
                 *self.name_resolve_hint.borrow_mut() = scope_hint.clone();
@@ -1080,8 +1095,7 @@ impl Simulator {
                         self.dirty_any = true;
                     }
                 }
-                self.prof_settle_ab_ns += t_entry.elapsed().as_nanos() as u64;
-                self.prof_settle_ab_count += 1;
+                self.prof_ast_ab(&t_entry);
             }
             _ => {}
         }
