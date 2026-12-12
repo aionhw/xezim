@@ -386,6 +386,53 @@ endmodule
     );
 }
 
+/// §9.4.2: edge-block merging folds blocks with the same plain sensitivity
+/// into one. Blocks that watch DIFFERENT bits of one vector (`@(clk or
+/// w[0])`, `@(clk or w[1])`), or one bit and the whole vector, share the
+/// base-signal list `[clk, w]` but not the bit mask, so they must stay
+/// apart: merged, the block woke only on the first member's bits, so `c1`
+/// missed the `w[1]` fall, `hi` woke on the `v[0]` change instead of the
+/// `v[2]` one, and `d1` missed the `u[1]` change. A latch module
+/// instantiated once per bit of a bus has the same shape.
+#[test]
+fn bit_select_terms_on_different_bits_do_not_merge() {
+    let o = run(
+        "merge_bit_masks",
+        r#"
+`timescale 1ns/1ns
+module tb;
+  logic clk = 0;
+  logic [1:0] w = 2'b10, u = 2'b00;
+  logic [3:0] v = 0;
+  int c0 = 0, c1 = 0, lo = 0, hi = 0, d0 = 0, d1 = 0;
+  always @(clk or w[0]) if (clk) c0 <= c0 + 1;
+  always @(clk or w[1]) if (clk) c1 <= c1 + 1;
+  always @(clk or v[1:0]) if (clk) lo <= lo + 1;
+  always @(clk or v[3:2]) if (clk) hi <= hi + 1;
+  always @(clk or u[0]) if (clk) d0 <= d0 + 1;
+  always @(clk or u) if (clk) d1 <= d1 + 1;
+  initial begin
+    #5 clk = 1;
+    #2 w = 2'b00;
+    u = 2'b10;
+    #1 $display("T| c0=%0d c1=%0d d0=%0d d1=%0d", c0, c1, d0, d1);
+    v = 4'b0100;
+    #1 $display("T| lo=%0d hi=%0d", lo, hi);
+    v = 4'b0101;
+    #1 $display("T| lo=%0d hi=%0d", lo, hi);
+    $finish;
+  end
+endmodule
+"#,
+        &[],
+    );
+    assert_eq!(
+        t_lines(&o),
+        ["T| c0=1 c1=2 d0=1 d1=2", "T| lo=1 hi=2", "T| lo=2 hi=2"],
+        "{o}"
+    );
+}
+
 /// An explicit list with a select never takes the body's read set as its
 /// sensitivity: the blocks call tasks and read `te` and `s`, and wake only
 /// on `a[1]` / `a[3:2]` (the read-set routing woke them on every `s` and
