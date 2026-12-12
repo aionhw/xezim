@@ -464,6 +464,7 @@ impl Simulator {
             if self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty()
                 && self.inactive_queue.is_empty()
@@ -502,6 +503,7 @@ impl Simulator {
                 && self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty()
             {
@@ -519,6 +521,7 @@ impl Simulator {
             && !(self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty())
             && !self.finished
@@ -1731,6 +1734,7 @@ impl Simulator {
                     // NBA region even when no NBA DATA is queued.
                     || !self.pending_nba_triggers.is_empty()
                     || !self.packed_nba.is_empty()
+                    || !self.packed_wide_nba.is_empty()
                     || !self.pending_nba_instance_triggers.is_empty()
                     || self.delayed_nba_due())
             {
@@ -2070,6 +2074,7 @@ impl Simulator {
             && (!self.nba_fast.is_empty()
                 || !self.nba_queue.is_empty()
                 || !self.packed_nba.is_empty()
+                || !self.packed_wide_nba.is_empty()
                 || !self.pending_nba_triggers.is_empty()
                 || !self.pending_nba_instance_triggers.is_empty()
                 || self.delayed_nba_due())
@@ -2122,6 +2127,7 @@ impl Simulator {
             // region even when no NBA DATA is queued.
             || !self.pending_nba_triggers.is_empty()
                 || !self.packed_nba.is_empty()
+            || !self.packed_wide_nba.is_empty()
             || !self.pending_nba_instance_triggers.is_empty()
             || self.delayed_nba_due()
         {
@@ -2863,6 +2869,7 @@ impl Simulator {
             let next_nba_time = if !self.nba_fast.is_empty()
                 || !self.nba_queue.is_empty()
                 || !self.packed_nba.is_empty()
+                || !self.packed_wide_nba.is_empty()
                 || !self.nba_region_waiters.is_empty()
             {
                 Some(self.time)
