@@ -4982,6 +4982,17 @@ impl Simulator {
                         write_sig!(self, id, val);
                         self.mark_dirty_id(id);
                         self.table_modified = true;
+                        // Clocks-only fast-path bookkeeping (#1872 P1 item 7):
+                        // a matured delayed NBA writing a non-clock edge signal
+                        // must set the same flag the per-slot commit sets.
+                        if self
+                            .is_edge_signal_non_clock
+                            .get(id)
+                            .copied()
+                            .unwrap_or(false)
+                        {
+                            self.nba_touched_edge_non_clock = true;
+                        }
                     }
                 } else {
                     let (_, entry) = std::mem::replace(

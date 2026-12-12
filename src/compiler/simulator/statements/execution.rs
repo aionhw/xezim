@@ -333,7 +333,7 @@ impl Simulator {
                             let d = intra_d.unwrap_or_else(|| {
                                 delay
                                     .as_ref()
-                                    .map(|e| self.eval_expr(e).to_u64().unwrap_or(0))
+                                    .map(|e| self.eval_delay_ticks(e))
                                     .unwrap_or(0)
                             });
                             for (name, value) in leaves {
@@ -370,7 +370,7 @@ impl Simulator {
                         Some(d) => d,
                         None => delay
                             .as_ref()
-                            .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                            .map(|de| self.eval_delay_ticks(de))
                             .unwrap_or(0),
                     };
                     let delay_expr = (d > 0).then(|| {
@@ -651,7 +651,7 @@ impl Simulator {
                     Some(d) => d,
                     None => delay
                         .as_ref()
-                        .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                        .map(|de| self.eval_delay_ticks(de))
                         .unwrap_or(0),
                 };
                 // §10.4.2 / §6.21: capture persistent storage before the
@@ -743,14 +743,27 @@ impl Simulator {
                             local_rename: self.nba_local_rename_for_lvalue(lvalue),
                         });
                     }
-                } else if let Some(id) = self.resolve_nba_target(lvalue) {
+                } else if let Some(id) = self.resolve_nba_target(lvalue)
+                    && !is_packed_id(id)
+                {
                     // Delayed NBA is transport, not inertial: push directly
                     // so pending same-signal updates are NOT cancelled.
                     // §4.9.4: matures in the target slot's NBA REGION — the
                     // separate queue commits inside apply_nba, so Active
                     // reads at the same time still see the old value.
-                    let mut v = val.resize_for_assign(w);
-                    v.is_signed = self.signal_signed[id];
+                    // §10.4.2 (#1872 P1 item 7): fit the value to the signal
+                    // HERE, at schedule time — committing the stored bytes
+                    // verbatim later would lose the real-int conversion
+                    // (`r <= #5 42` -> r=42.0), the 2-state X/Z collapse
+                    // (`bit [3:0] b2 <= #5 4'b1x0z` -> b2=1000), and the
+                    // string-preservation rule (`fit_value_to_signal` never
+                    // truncates a `string`, so >placeholder text survives;
+                    // a plain resize here clipped it at the placeholder width
+                    // as the string queued). A packed-arena id has separate
+                    // tables, so it is excluded here and routed through the
+                    // context target path below (which commits via
+                    // `assign_value`) instead of the `signal_table` commit.
+                    let v = self.fit_value_to_signal(id, &val);
                     let seq = self.nba_seq_counter;
                     self.nba_seq_counter += 1;
                     self.delayed_nba.push((self.time + d, seq, id, v));
