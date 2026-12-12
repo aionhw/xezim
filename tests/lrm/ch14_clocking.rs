@@ -193,6 +193,26 @@ fn c14_4_clocking_input_sampling() {
     );
 }
 
+// §14.13, §7.2: a member of a packed-struct clocking input (`cb.s.v`,
+// `vif.cb.s.n.hi`, `cb.r.v` on a renamed clockvar, `cb.s.d[7]`) reads that
+// member of the clockvar's sample, x before the first clocking event
+#[test]
+fn c14_13_clocking_read_struct_member() {
+    check(
+        "14.13_clocking_read_struct_member",
+        include_str!("sv/14.13_clocking_read_struct_member.sv"),
+        "c1413m",
+        Order::Exact,
+        &[
+            "T|14.13|before v=x d=xx",
+            "T|14.13|module v=1 d=a0 hi=9 d7=1 r.lo=7 w.v=1",
+            "T|14.13|task v=1 d=a0 hi=9 k=-3",
+            "T|14.13|class v=1 d=a1 hi=9 d7=1 r.v=1 r.lo=7 w.d=3c",
+        ],
+        &[],
+    );
+}
+
 // §14.3, §14.4, §14.11, §14.12, §14.16: clocking blocks: skews, cycle delays, default clocking, ## drives
 #[test]
 fn c14_clocking_blocks() {
