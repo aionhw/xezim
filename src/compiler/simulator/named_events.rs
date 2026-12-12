@@ -990,6 +990,12 @@ impl Simulator {
                     || self.expr_has_non_event_prop(then_expr)
                     || self.expr_has_non_event_prop(else_expr)
             }
+            // §9.4.2, §11.4.12: a concatenation or replication of class
+            // properties (`@({a, cfg.p})`) waits for a change of its value
+            // like any other expression of them.
+            ExprKind::Concatenation(parts) | ExprKind::Replication { exprs: parts, .. } => {
+                parts.iter().any(|p| self.expr_has_non_event_prop(p))
+            }
             ExprKind::Call { func, .. } => {
                 // §9.4.2 (#1717): event control on an object method call
                 // (`@(p.get_status())`) or aggregate method (`@(AOR.size())`,
@@ -1272,6 +1278,10 @@ impl Simulator {
                 return self.edge_wait_operand(left) || self.edge_wait_operand(right);
             }
             ExprKind::Unary { operand, .. } => return self.edge_wait_operand(operand),
+            // §9.4.2: an edge of a concatenation is the edge of its LSB.
+            ExprKind::Concatenation(parts) | ExprKind::Replication { exprs: parts, .. } => {
+                return parts.iter().any(|p| self.edge_wait_operand(p));
+            }
             ExprKind::Conditional {
                 condition,
                 then_expr,

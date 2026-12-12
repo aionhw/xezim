@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An event control on a concatenation or replication of class properties (`@({a, cfg.p})`, `@({2{cfg.p}})`, `@(posedge {a, cfg.p})`), in a class task or at module scope through handles, waits for a change of its value (an edge on its LSB); it armed on no signal and returned at once (§9.4.2, §11.4.12)
 - Honor non-ANSI output initializers and size array query results as `int`
   (§23.2.2.4, §20.6.2, §20.7).
 - Size locals using procedural-block parameters, preserve checker event edges
