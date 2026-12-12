@@ -73,6 +73,8 @@ mod c910_settle_miri;
 mod case_wait_in_task;
 #[path = "scheduling/class_method_delay_timeunit.rs"]
 mod class_method_delay_timeunit;
+#[path = "scheduling/class_concat_event.rs"]
+mod class_concat_event;
 #[path = "scheduling/clock_gate_fanout.rs"]
 mod clock_gate_fanout;
 #[path = "scheduling/clock_t0_variable_delay_phase.rs"]
