@@ -1650,3 +1650,5 @@ mod multi_dyn_queue_coll;
 mod fixed_scalar_nd;
 #[path = "classes/implicit_return_null.rs"]
 mod implicit_return_null;
+#[path = "classes/property_named_like_class_receiver.rs"]
+mod property_named_like_class_receiver;
