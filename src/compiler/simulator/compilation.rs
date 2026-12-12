@@ -1665,6 +1665,23 @@ impl Simulator {
                 .initial_blocks
                 .extract_if(.., |ib| Self::is_synthesized_decl_init(ib)),
         );
+        // §10.5: always-block-local `static` declaration initializers observe
+        // module/package non-constant decl inits, so they run after them —
+        // flush the hoists collected during `classify_always_blocks` here so
+        // they land behind the module decl inits in pre_inits (#1872 §10.5).
+        // Also hoist `final`-block statics so they observe module decl inits
+        // too and initialize at time 0 with those values in view.
+        {
+            let finals = std::mem::take(&mut self.module.final_blocks);
+            for fb in &finals {
+                self.hoist_static_decls_deferred(&fb.stmt, &fb.scope);
+            }
+            self.module.final_blocks = finals;
+        }
+        pre_inits.extend(std::mem::take(&mut self.deferred_always_static_hoists));
+        // §10.5: subroutine-static `initialize` statements and other late
+        // statics also observe module/package decl inits.
+        pre_inits.extend(std::mem::take(&mut self.module.late_static_init_blocks));
         {
             let init_blocks = std::mem::take(&mut self.module.initial_blocks);
             for ib in &init_blocks {

@@ -1203,6 +1203,15 @@ pub struct Simulator {
     /// `DeferredAlways`); empty once `classify_always_blocks` has run.
     #[serde(skip)]
     deferred_always: Vec<DeferredAlways>,
+    /// `static`-variable declaration hoists collected from always blocks during
+    /// `classify_always_blocks`. Kept separate from `module.static_init_blocks`
+    /// so the always-block statics run AFTER module/package non-constant
+    /// declaration initializers (they must observe module-level inits), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Flushed into `static_init_blocks` once module decl inits are extracted
+    /// at compile time, so it is always empty by the first checkpoint.
+    #[serde(skip, default)]
+    deferred_always_static_hoists: Vec<super::elaborate::InitialBlock>,
     /// Sparse: signal_id → declared user type name (e.g. class/struct
     /// type for `MyClass h;`). Only populated for signals where the
     /// elaborator recorded a non-None `type_name` on the source

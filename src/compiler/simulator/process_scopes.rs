@@ -1644,7 +1644,11 @@ impl Simulator {
             };
             module.static_init_blocks.insert(0, block(allocate));
             if !initialize.is_empty() {
-                module.static_init_blocks.push(block(initialize));
+                // §10.5: subroutine-static initializers may read module/package
+                // non-constant decl inits (`static int fs = m + 100;`), so run
+                // them AFTER the module decl inits — not in the leading static
+                // block, which executes before them (#1872 §10.5).
+                module.late_static_init_blocks.push(block(initialize));
             }
         }
         (names, routines)
@@ -1794,40 +1798,8 @@ impl Simulator {
         }
     }
 
-    /// Does `stmt` declare a typedef in one of its blocks?
-    pub(super) fn stmt_has_local_typedef(stmt: &Statement) -> bool {
-        match &stmt.kind {
-            StatementKind::Typedef(_) => true,
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                stmts.iter().any(Self::stmt_has_local_typedef)
-            }
-            StatementKind::If {
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                Self::stmt_has_local_typedef(then_stmt)
-                    || else_stmt
-                        .as_deref()
-                        .is_some_and(Self::stmt_has_local_typedef)
-            }
-            StatementKind::Case { items, .. } => items
-                .iter()
-                .any(|it| Self::stmt_has_local_typedef(&it.stmt)),
-            StatementKind::For { body, .. }
-            | StatementKind::While { body, .. }
-            | StatementKind::DoWhile { body, .. }
-            | StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::Foreach { body, .. }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => Self::stmt_has_local_typedef(body),
-            _ => false,
-        }
-    }
-
-    /// The declarations of `stmt`'s static block variables (§6.21: any
-    /// block variable of a process not declared `automatic`), in order.
+    /// Collect the declarations of `stmt`'s static block variables (§6.21:
+    /// any block variable of a process not declared `automatic`), in order.
     pub(super) fn collect_static_decls(stmt: &Statement, out: &mut Vec<Statement>) {
         let mut walk = |c: &Statement| Self::collect_static_decls(c, out);
         match &stmt.kind {
@@ -1896,17 +1868,117 @@ impl Simulator {
     /// on its first event. Run a process body's static declarations in a
     /// static-initializer process of its scope; the block's own declaration
     /// then finds them done (`static_block_decls`).
+    /// A statement-level `typedef` also declares a type used by later
+    /// declarations in the same block; the type does not exist until the
+    /// block has run that typedef, so per-`stmt_has_local_typedef` a hoist
+    /// of the whole block would be unsafe. But a static typed by a STANDARD
+    /// type in a block that merely contains some typedef is fine to hoist.
+    /// Collect the typedef names declared within `stmt`.
+    pub(super) fn collect_local_typedef_names(stmt: &Statement, out: &mut std::collections::HashSet<String>) {
+        let mut walk = |c: &Statement| Self::collect_local_typedef_names(c, out);
+        match &stmt.kind {
+            StatementKind::Typedef(td) => {
+                out.insert(td.name.name.clone());
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().for_each(walk)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk(then_stmt);
+                if let Some(e) = else_stmt {
+                    walk(e);
+                }
+            }
+            StatementKind::Case { items, .. } => items.iter().for_each(|it| walk(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => walk(body),
+            _ => {}
+        }
+    }
+
+    /// Drop static declaration statements whose type is one of the given
+    /// local typedef names — those types do not exist until the block has
+    /// run its typedef, so they cannot be hoisted. Standard-typed statics in
+    /// the same block survive.
+    pub(super) fn drop_typedef_static_decls(
+        decls: Vec<Statement>,
+        local: &std::collections::HashSet<String>,
+    ) -> Vec<Statement> {
+        if local.is_empty() {
+            return decls;
+        }
+        decls
+            .into_iter()
+            .filter(|s| match &s.kind {
+                StatementKind::VarDecl { data_type, .. } => match data_type {
+                    crate::ast::types::DataType::TypeReference {
+                        name: tn, ..
+                    } if tn.scopes.is_empty() && local.contains(&tn.name.name) => false,
+                    _ => true,
+                },
+                _ => true,
+            })
+            .collect()
+    }
+
     pub(super) fn hoist_static_decls(&mut self, stmt: &Statement, scope: &str) {
         let mut decls = Vec::new();
         Self::collect_static_decls(stmt, &mut decls);
-        // A declaration typed by a typedef local to the process exists only
-        // once the block has run that typedef: leave the process alone.
-        if decls.is_empty() || Self::stmt_has_local_typedef(stmt) {
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
             return;
         }
         let span = stmt.span;
         self.module
             .static_init_blocks
+            .push(super::elaborate::InitialBlock {
+                stmt: Statement::new(
+                    StatementKind::SeqBlock {
+                        name: None,
+                        stmts: decls.into(),
+                    },
+                    span,
+                ),
+                scope: scope.to_string(),
+            });
+    }
+
+    /// Like [`hoist_static_decls`], but for always-block-local `static`
+    /// declaration initializers. These must run AFTER module/package
+    /// non-constant declaration initializers (so a block-local
+    /// `static int s = b + 1;` sees module-level `int b = a + 5;`), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Collected here, then flushed into `static_init_blocks` by the compile
+    /// phase once it has extracted the synthesized module decl inits.
+    pub(super) fn hoist_static_decls_deferred(&mut self, stmt: &Statement, scope: &str) {
+        let mut decls = Vec::new();
+        Self::collect_static_decls(stmt, &mut decls);
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
+            return;
+        }
+        let span = stmt.span;
+        self.deferred_always_static_hoists
             .push(super::elaborate::InitialBlock {
                 stmt: Statement::new(
                     StatementKind::SeqBlock {

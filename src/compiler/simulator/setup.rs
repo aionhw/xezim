@@ -3177,7 +3177,7 @@ impl Simulator {
         let pending = std::mem::take(&mut self.module.pending_always);
         let mut remaining = Vec::new();
         for ab in blocks.into_iter() {
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, None) {
                 remaining.push(rest);
             }
@@ -3187,14 +3187,14 @@ impl Simulator {
                 DeferredAlways::Eager(ab) => (ab, None),
                 DeferredAlways::Lazy { lazy, .. } => (lazy.materialize(), Some(lazy)),
             };
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, lazy) {
                 remaining.push(rest);
             }
         }
         for p in pending {
             let ab = Self::materialize_pending_always(p);
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, None) {
                 remaining.push(rest);
             }
