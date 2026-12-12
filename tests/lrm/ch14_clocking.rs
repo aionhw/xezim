@@ -213,6 +213,26 @@ fn c14_13_clocking_read_struct_member() {
     );
 }
 
+// §14.13, §7.2, §9.4.2: an event control on a member of a packed-struct
+// clocking input (`@(cb.s.a)`, `@(vif.cb.s.n.hi)`, `@(posedge cb.s.b)`) waits
+// for that member's sampled value to change, instead of returning at once
+#[test]
+fn c14_13_clocking_event_struct_member() {
+    check(
+        "14.13_clocking_event_struct_member",
+        include_str!("sv/14.13_clocking_event_struct_member.sv"),
+        "c1413e",
+        Order::Exact,
+        &[
+            "T|14.13|t=16 y=1 z=1 dd=0",
+            "T|14.13|t=47 y=0 z=0 dd=3",
+            "T|14.13|class a=4 posedge b=2 n.hi=2 d[0]=2 a iff b=2",
+            "T|14.13|module a=4 posedge b=2 negedge b=2 d[1:0]=2",
+        ],
+        &[],
+    );
+}
+
 // §14.3, §14.4, §14.11, §14.12, §14.16: clocking blocks: skews, cycle delays, default clocking, ## drives
 #[test]
 fn c14_clocking_blocks() {
