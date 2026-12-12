@@ -3235,6 +3235,9 @@ impl Simulator {
             ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
                 Self::lvalue_has_incdec_index(expr)
             }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
+            }
             _ => false,
         }
     }
@@ -3311,6 +3314,24 @@ impl Simulator {
                 ))
             }
             ExprKind::Paren(expr) => self.rewrite_lvalue_index_side_effects(expr),
+            ExprKind::Concatenation(parts) => {
+                let mut new_parts: Vec<Expression> = Vec::with_capacity(parts.len());
+                let mut changed = false;
+                for p in parts {
+                    match self.rewrite_lvalue_index_side_effects(p) {
+                        Some(np) => {
+                            changed = true;
+                            new_parts.push(np);
+                        }
+                        None => new_parts.push(p.clone()),
+                    }
+                }
+                if changed {
+                    Some(Expression::new(ExprKind::Concatenation(new_parts), lhs.span))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }

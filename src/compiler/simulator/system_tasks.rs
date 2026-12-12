@@ -113,11 +113,37 @@ impl Simulator {
             }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::PreIncr | UnaryOp::PostIncr => {
+                    // §11.4.2: an inc/dec lvalue's index expression is
+                    // evaluated once for the read and the write together, not
+                    // once per. Fold side-effecting indices before both.
+                    let own;
+                    let operand: &Expression = match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own = f;
+                            &own
+                        }
+                        None => operand,
+                    };
                     let v = self.eval_expr(operand);
                     let nv = v.add(&Self::inc_dec_step(&v));
                     self.assign_value(operand, &nv);
                 }
                 UnaryOp::PreDecr | UnaryOp::PostDecr => {
+                    // §11.4.2, index evaluated once across read and write.
+                    let own;
+                    let operand: &Expression = match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own = f;
+                            &own
+                        }
+                        None => operand,
+                    };
                     let v = self.eval_expr(operand);
                     let nv = v.sub(&Self::inc_dec_step(&v));
                     self.assign_value(operand, &nv);

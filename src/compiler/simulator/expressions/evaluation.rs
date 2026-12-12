@@ -1966,6 +1966,32 @@ impl Simulator {
                 } else {
                     self.eval_expr(operand)
                 };
+                // §11.4.2: an inc/dec lvalue's index expression is evaluated
+                // exactly ONCE for both the read and the write. `assign_value`
+                // re-evaluates the index in several candidate branches (and this
+                // read already ran it once), so fold side-effecting indices
+                // (`x[i++]`) to the literal of their value before both. `v` was
+                // computed above from the original operand (one evaluation); the
+                // write below uses the frozen target, whose index is now a
+                // literal, so it cannot advance again.
+                let own_operand;
+                let write_operand: &Expression = if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) {
+                    match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own_operand = f;
+                            &own_operand
+                        }
+                        None => operand,
+                    }
+                } else {
+                    operand
+                };
                 match op {
                     UnaryOp::Plus => v,
                     UnaryOp::Minus => Self::negate_value(&v),
@@ -1979,22 +2005,22 @@ impl Simulator {
                     UnaryOp::BitXnor => v.reduce_xor().logic_not(),
                     UnaryOp::PreIncr => {
                         let nv = v.add(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         nv
                     }
                     UnaryOp::PostIncr => {
                         let nv = v.add(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         v
                     }
                     UnaryOp::PreDecr => {
                         let nv = v.sub(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         nv
                     }
                     UnaryOp::PostDecr => {
                         let nv = v.sub(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         v
                     }
                     UnaryOp::HashHash => Value::zero(1),
@@ -5086,9 +5112,56 @@ impl Simulator {
                 }
             }
             ExprKind::AssignExpr { lvalue, rvalue } => {
-                let v = self.eval_expr(rvalue);
-                self.assign_value(lvalue, &v);
-                v
+                // §11.4.1: an lvalue index with a side effect (`x[i++] = v`,
+                // `x[i++] += 2`) is evaluated exactly ONCE. `assign_value`
+                // re-evaluates it in several candidate branches, so fold it to
+                // the literal of its value first. A compound assign was
+                // desugared by the parser into `x[i++] = x[i++] + 2` with a
+                // CLONED lvalue (same span) on the RHS — point that clone at
+                // the same folded index so the increment still happens once.
+                let (own_lhs, own_rhs);
+                let (lvalue_ref, rvalue_ref): (&Expression, &Expression) =
+                    if Self::lvalue_has_incdec_index(lvalue) {
+                        match self.rewrite_lvalue_index_side_effects(lvalue) {
+                            Some(nl) => {
+                                let nr = match &rvalue.kind {
+                                    ExprKind::Binary { op, left, right }
+                                        if left.span == lvalue.span
+                                            && std::mem::discriminant(&left.kind)
+                                                == std::mem::discriminant(&lvalue.kind) =>
+                                    {
+                                        Expression::new(
+                                            ExprKind::Binary {
+                                                op: *op,
+                                                left: Box::new(nl.clone()),
+                                                right: right.clone(),
+                                            },
+                                            rvalue.span,
+                                        )
+                                    }
+                                    _ => (**rvalue).clone(),
+                                };
+                                own_lhs = nl;
+                                own_rhs = nr;
+                                (&own_lhs, &own_rhs)
+                            }
+                            None => (lvalue, rvalue),
+                        }
+                    } else {
+                        (lvalue, rvalue)
+                    };
+                // §10.4.1: the assignment expression's value is the value
+                // assigned to the LHS, evaluated in the LHS's width context and
+                // truncated to it (`y = (b = 8'hAB)` with a 4-bit `b` is 4'hB).
+                let lpw = self.infer_lhs_width(lvalue_ref);
+                let w = if lpw == 0 { 32 } else { lpw };
+                let v = self.eval_expr_ctx(rvalue_ref, w);
+                let _ = self.assign_value(lvalue_ref, &v);
+                if v.is_real || lpw == 0 {
+                    v
+                } else {
+                    v.resize_for_assign(lpw)
+                }
             }
             ExprKind::SystemCall { name, args } => {
                 if name == "$__xz_named_cast" && args.len() == 2 {
