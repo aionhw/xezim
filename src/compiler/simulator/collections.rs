@@ -2755,26 +2755,40 @@ impl Simulator {
     /// receiver gate in `bare_name_is_class_channel` and the write was
     /// silently dropped (a name collision — child and parent sharing the
     /// parameter name `T` — accidentally resolved through the leaf map).
+    /// `lexical` is the class whose method names `param` (§8.25): the
+    /// parameter is that class's or an ancestor's, never a same-named one of
+    /// a subclass between it and the leaf. A `lexical` off the chain falls
+    /// back to the nearest declarer above the leaf.
     pub(super) fn carried_ancestor_param(
         &self,
         class_name: &str,
+        lexical: &str,
         bindings: &HashMap<String, String>,
         param: &str,
     ) -> Option<String> {
         let mut chain: Vec<&super::elaborate::ElaboratedClass> = Vec::new();
         let mut cur: Option<&str> = Some(class_name);
         let mut owner: Option<usize> = None;
+        let mut lexical_owner: Option<usize> = None;
+        let mut at_lexical = false;
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            if owner.is_none() && cd.type_param_names.iter().any(|p| p == param) {
-                owner = Some(chain.len());
+            if chain.len() == 64 {
+                return None;
+            }
+            at_lexical |= cn == lexical;
+            if cd.type_param_names.iter().any(|p| p == param) {
+                owner.get_or_insert(chain.len());
+                if at_lexical {
+                    lexical_owner.get_or_insert(chain.len());
+                }
             }
             chain.push(cd);
             cur = cd.extends.as_deref();
         }
-        Self::carried_type_binding(bindings, &chain, owner?, param)
+        Self::carried_type_binding(bindings, &chain, lexical_owner.or(owner)?, param)
     }
 
     /// The concrete class bound to a TYPE-PARAMETER-typed property of an
