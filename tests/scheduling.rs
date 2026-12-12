@@ -675,3 +675,5 @@ mod sva_idle_guard_exactness;
 
 #[path = "scheduling/procedural_timing_controls_1717.rs"]
 mod procedural_timing_controls_1717;
+#[path = "scheduling/checker_event_formal_edge_actual.rs"]
+mod checker_event_formal_edge_actual;
