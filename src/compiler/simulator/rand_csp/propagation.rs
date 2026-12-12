@@ -999,6 +999,11 @@ impl Simulator {
                     }
                 }
             }
+        } else if let Some(runs) = Self::csp_wrap_scaled_runs(c, rest, lo, hi, &target, m) {
+            // A target interval maps back to one run of x per multiple of
+            // 2^w that c·x + rest spans (`t * 8 <= 5000` for an unsigned
+            // 32-bit t: t in [j·2^29, j·2^29 + 625], j = 0..7).
+            allowed = runs;
         } else {
             // c·x ≡ t - rest (mod 2^w) for each target value t: solvable
             // when 2^tz(c) divides it, then x is fixed modulo 2^(w - tz).
@@ -1038,6 +1043,53 @@ impl Simulator {
         }
         let nd = dom_meet(&st.d[v], &dom_norm(allowed));
         Some(st.set(v, nd))
+    }
+
+    /// §11.4.3/§11.8.2: the values of `x` in `[lo, hi]` for which
+    /// `c·x + rest`, wrapped modulo `m`, lies in `target`. The product is
+    /// monotonic in `x`, so each target interval, shifted by each multiple
+    /// of `m` the product spans, is one run of `x`: a target too wide to
+    /// list value by value (`t * 8 <= 5000`) is still exact. None when the
+    /// product spans too many multiples of `m` to list the runs.
+    fn csp_wrap_scaled_runs(
+        c: i128,
+        rest: i128,
+        lo: i128,
+        hi: i128,
+        target: &Dom,
+        m: i128,
+    ) -> Option<Vec<(i128, i128)>> {
+        const MAX_RUNS: i128 = 64;
+        if c == 0 {
+            return None;
+        }
+        // c·x + rest in [a, b] (mod m) is (-c)·x - rest in [-b, -a].
+        let (c, rest, target): (i128, i128, Dom) = if c > 0 {
+            (c, rest, target.clone())
+        } else {
+            (
+                -c,
+                -rest,
+                dom_norm(target.iter().map(|&(a, b)| (-b, -a)).collect()),
+            )
+        };
+        let (tlo, thi) = (target.first()?.0, target.last()?.1);
+        let (ylo, yhi) = (c.checked_mul(lo)? + rest, c.checked_mul(hi)? + rest);
+        let (j0, j1) = (ceil_div(ylo - thi, m), floor_div(yhi - tlo, m));
+        if (j1 - j0 + 1) * target.len() as i128 > MAX_RUNS {
+            return None;
+        }
+        let mut runs = Vec::new();
+        for j in j0..=j1 {
+            for &(a, b) in &target {
+                let xa = ceil_div(a + j * m - rest, c).max(lo);
+                let xb = floor_div(b + j * m - rest, c).min(hi);
+                if xa <= xb {
+                    runs.push((xa, xb));
+                }
+            }
+        }
+        Some(runs)
     }
 
     /// §11.8.2: a relation (`<=`, `!=`, …) compares its two sides each
