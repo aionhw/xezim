@@ -17,6 +17,25 @@ fn c25_8_parameterized_interfaces() {
     );
 }
 
+// §25.5, §25.9, §14.13: a clocking block reached through a modport of a
+// virtual interface (`@(vif.mp.cb)`, `@(cfg.vif.mp.cb iff ...)`,
+// `@(vif.mp.cb.d)`) waits for the bound instance's clocking event, and a
+// clockvar read and drive through the modport reach the instance's block
+#[test]
+fn c25_9_vif_modport_clocking() {
+    check(
+        "25.9_vif_modport_clocking",
+        include_str!("sv/25.9_vif_modport_clocking.sv"),
+        "c259m",
+        Order::Exact,
+        &[
+            "T|25.9|t=40 vif.mp.cb.d=1",
+            "T|25.9|t=73 vif.mp.cb=7 cfg.vif.mp.cb iff d=3 vif.mp.cb.d=3 mv.mp.cb=7 o=1",
+        ],
+        &[],
+    );
+}
+
 // §25.10: an omitted virtual-interface argument binds the formal's DEFAULT
 // (also §13.5.3) — both for reading an `input` vif and for copying an
 // `inout` binding back to the caller, across tasks, functions and class
