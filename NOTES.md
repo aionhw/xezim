@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A `dist` weight in a constraint of a `rand` sub-object is read in the sub-object (`b dist {0 :/ 100 - pct, 1 :/ pct}` reads the child's `pct`), also when the enclosing object's solve takes the child's constraints in; the weight was read in the enclosing object, from a same-named variable there or from nothing, so the distribution was wrong. A `dist` of the enclosing object on a child's variable whose weight names an enclosing variable stays with the enclosing solve (§18.5.4, §18.5.9)
 - An event control on a concatenation or replication of class properties (`@({a, cfg.p})`, `@({2{cfg.p}})`, `@(posedge {a, cfg.p})`), in a class task or at module scope through handles, waits for a change of its value (an edge on its LSB); it armed on no signal and returned at once (§9.4.2, §11.4.12)
 - Honor non-ANSI output initializers and size array query results as `int`
   (§23.2.2.4, §20.6.2, §20.7).

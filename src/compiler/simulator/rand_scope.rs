@@ -1552,13 +1552,24 @@ impl Simulator {
     fn rebase_item(it: &mut ConstraintItem, t: &Rebase<'_>, hit: &mut bool) -> bool {
         match it {
             ConstraintItem::Expr(e) => Self::rebase_expr(e, t, hit),
-            ConstraintItem::Inside { expr, range, .. } => {
+            ConstraintItem::Inside {
+                expr,
+                range,
+                dist_weights,
+                ..
+            } => {
                 Self::rebase_expr(expr, t, hit)
                     && range.iter_mut().all(|r| match r {
                         ConstraintRange::Value(v) => Self::rebase_expr(v, t, hit),
                         ConstraintRange::Range { lo, hi } => {
                             Self::rebase_expr(lo, t, hit) && Self::rebase_expr(hi, t, hit)
                         }
+                    })
+                    // §18.5.4: the weights are read in the same scope as
+                    // the items; one naming the enclosing object keeps the
+                    // whole `dist` with the enclosing solve.
+                    && dist_weights.iter_mut().flatten().all(|w| match w {
+                        DistWeight::Each(e) | DistWeight::Total(e) => Self::rebase_expr(e, t, hit),
                     })
             }
             ConstraintItem::Implication {

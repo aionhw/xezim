@@ -43,13 +43,27 @@ impl Simulator {
         use crate::ast::decl::ConstraintRange;
         match it {
             ConstraintItem::Expr(e) => Self::csp_prefix_expr(e, prop, members, bound),
-            ConstraintItem::Inside { expr, range, .. } => {
+            ConstraintItem::Inside {
+                expr,
+                range,
+                dist_weights,
+                ..
+            } => {
                 Self::csp_prefix_expr(expr, prop, members, bound)
                     && range.iter_mut().all(|r| match r {
                         ConstraintRange::Value(v) => Self::csp_prefix_expr(v, prop, members, bound),
                         ConstraintRange::Range { lo, hi } => {
                             Self::csp_prefix_expr(lo, prop, members, bound)
                                 && Self::csp_prefix_expr(hi, prop, members, bound)
+                        }
+                    })
+                    // §18.5.4, §18.5.9: a `dist` weight is an expression of
+                    // the sub-object's own scope too (`1 :/ pct` reads the
+                    // child's `pct`); unrewritten, the joint solve read it
+                    // in the enclosing object, or found nothing there.
+                    && dist_weights.iter_mut().flatten().all(|w| match w {
+                        DistWeight::Each(e) | DistWeight::Total(e) => {
+                            Self::csp_prefix_expr(e, prop, members, bound)
                         }
                     })
             }
