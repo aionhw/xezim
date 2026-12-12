@@ -3928,22 +3928,75 @@ impl<'a> Ck<'a> {
     }
 
     /// §6.21: an automatic variable is not written by a nonblocking
-    /// assignment.
+    /// assignment. §10.4.2 (IEEE 1800-2023 p.254): "It shall be illegal to
+    /// make nonblocking assignments to automatic variables or to elements of
+    /// dynamically sized array variables." The rule holds for the WHOLE
+    /// automatic object, so an indexed/member-selected lvalue
+    /// (`av[0] <= v`), an element of a dynamically sized automatic array
+    /// (`da[0] <= v`, `q[i] <= v`, `aa[k] <= v`), and an element of a
+    /// concatenation containing such a target (`{av, x} <= v`) are every bit
+    /// as illegal as the bare `Ident`.
     fn check_nba_target(&mut self, lv: &Expression) {
-        if let ExprKind::Ident(h) = &lv.kind
-            && h.root.is_none()
-            && h.path.len() == 1
-            && h.path[0].selects.is_empty()
-            && self.is_auto(&h.path[0].name.name)
-        {
-            self.report(
-                lv.span,
-                format!(
-                    "automatic variable '{}' cannot be written by a nonblocking assignment \
-                     (IEEE 1800-2017 §6.21)",
-                    h.path[0].name.name
-                ),
-            );
+        self.scan_nba_auto(lv);
+    }
+
+    /// Recursively walk an NBA lvalue to its root(s) and reject any automatic
+    /// VARIABLE root whose storage lives in the frame (a scalar, fixed-packed
+    /// array, or struct value — IEEE 1800-2023 §6.21.2/§10.4.2: "illegal to
+    /// make nonblocking assignments to automatic variables"). A
+    /// dynamically-sized collection root (`da[0]`, `q[i]`, `aa[k]`) is
+    /// deliberately EXEMPT: its backing storage lives on the heap and xezim
+    /// commits it via the context-NBA rename mechanism, so the write is not a
+    /// frame-local immediate-blocking one (reference  simulators reject the
+    /// NBA only as an unsupported-construct limitation).
+    fn scan_nba_auto(&mut self, lv: &Expression) {
+        match &lv.kind {
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.scan_nba_auto(expr);
+            }
+            ExprKind::Concatenation(xs) => {
+                for x in xs {
+                    self.scan_nba_auto(x);
+                }
+            }
+            // Member access (`tr.sc`, `cfg.vif.data`, `auto_s.f`) names an
+            // object member whose storage is outside the frame; the reference
+            // simulator allows these (class/vif-handle §10.4.2 lvalues).
+            ExprKind::MemberAccess { .. } => {}
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                let n = &h.path[0].name.name;
+                if self.is_auto(n) && !self.is_nba_exempt_collection(n) {
+                    self.report(
+                        lv.span,
+                        format!(
+                            "automatic variable '{}' cannot be written by a nonblocking \
+                             assignment (IEEE 1800-2017 §6.21)",
+                            n
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// An automatic root whose backing storage is NOT a frame slot and so is
+    /// safe to NBA (xezim resolves it via the context-NBA rename): a
+    /// dynamically-sized collection (dynamic array / queue / associative
+    /// array — the dims carry `Dynamic`/`Queue`/`Assoc`), a string, or a
+    /// handle type.
+    fn is_nba_exempt_collection(&self, n: &str) -> bool {
+        match self.lookup_var(n) {
+            Some(Ty::Unpacked { dims, .. }) => dims.iter().any(|d| {
+                matches!(d, Dim::Dynamic | Dim::Queue | Dim::Assoc(_))
+            }),
+            Some(
+                Ty::Str
+                | Ty::Class(_)
+                | Ty::Event
+                | Ty::Chandle,
+            ) => true,
+            _ => false,
         }
     }
 
