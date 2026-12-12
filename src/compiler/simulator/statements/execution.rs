@@ -460,16 +460,32 @@ impl Simulator {
                 }
                 if let ExprKind::Ident(hier) = &cb_base.kind
                     && hier.path.len() >= 2 {
+                        let n = hier.path.len();
                         let cb_segs: Vec<&str> = hier
                             .path
                             .iter()
-                            .take(hier.path.len() - 1)
+                            .take(n - 1)
                             .map(|s| s.name.name.as_str())
                             .collect();
-                        let cb = self
-                            .resolve_clocking_key(&cb_segs)
-                            .unwrap_or_else(|| cb_segs.join("."));
-                        let raw_sig = hier.path.last().unwrap().name.name.as_str();
+                        // §14.16, §7.2: a drive of a member of a packed-struct
+                        // clockvar (`cb.s.v <= 1`, `vif.cb.h2d.a_valid <= 1`)
+                        // names the clockvar and then the members, so the
+                        // path less its last segment is no block. Split it at
+                        // the clockvar; the members select within the output.
+                        let (cb, sig_at) = match self.resolve_clocking_key(&cb_segs) {
+                            Some(cb) => (cb, n - 1),
+                            None => {
+                                let segs: Vec<&str> =
+                                    hier.path.iter().map(|s| s.name.name.as_str()).collect();
+                                self.clocking_member_split(&segs)
+                                    .filter(|&(_, k)| {
+                                        hier.path[k..n - 1].iter().all(|s| s.selects.is_empty())
+                                    })
+                                    .unwrap_or_else(|| (cb_segs.join("."), n - 1))
+                            }
+                        };
+                        let members = &hier.path[sig_at + 1..];
+                        let raw_sig = hier.path[sig_at].name.name.as_str();
                         let sig: &str = self
                             .clocking_sig_alias
                             .get(&cb)
@@ -497,31 +513,19 @@ impl Simulator {
                                     .get(&(cb.to_string(), net.clone()))
                                     .cloned();
                                 let drive_net = stage.clone().unwrap_or_else(|| net.clone());
-                                let last_sels = &hier.path[hier.path.len() - 1].selects;
+                                let last_sels = &hier.path[n - 1].selects;
                                 // §14.5: a clockvar bound to a select of the
-                                // net drives through that select (#823).
+                                // net drives through that select (#823). The
+                                // selects of a member drive select within the
+                                // member, not the clockvar.
                                 let bound_sel = self
                                     .clocking_sig_bound_sel
                                     .get(&cb)
                                     .and_then(|m| m.get(raw_sig))
-                                    .filter(|_| last_sels.is_empty())
+                                    .filter(|_| last_sels.is_empty() || !members.is_empty())
                                     .cloned();
-                                let target = if let Some(b) = bound_sel {
-                                    let mut t = b;
-                                    for layer in cb_sels.iter().rev() {
-                                        let mut l = (*layer).clone();
-                                        if let ExprKind::Index { expr, .. }
-                                        | ExprKind::RangeSelect { expr, .. } = &mut l.kind
-                                        {
-                                            *expr = Box::new(t);
-                                        }
-                                        t = l;
-                                    }
-                                    Some(self.freeze_lvalue_indices(&t))
-                                } else if cb_sels.is_empty() && last_sels.is_empty() {
-                                    None
-                                } else {
-                                    let mut t = Expression::new(
+                                let net_ident = |selects: Vec<Expression>| {
+                                    Expression::new(
                                         ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                             root: None,
                                             path: vec![crate::ast::expr::HierPathSegment {
@@ -529,7 +533,7 @@ impl Simulator {
                                                     name: drive_net.clone(),
                                                     span: lvalue.span,
                                                 },
-                                                selects: last_sels.clone(),
+                                                selects,
                                             }],
                                             span: lvalue.span,
                                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -537,7 +541,39 @@ impl Simulator {
                                             bound: crate::ast::binding::Bound::UNSET,
                                         }),
                                         lvalue.span,
-                                    );
+                                    )
+                                };
+                                let base = if !members.is_empty() {
+                                    // The members (and the last one's selects)
+                                    // applied to the clockvar's storage.
+                                    let mut t = bound_sel.unwrap_or_else(|| net_ident(Vec::new()));
+                                    for seg in members {
+                                        t = Expression::new(
+                                            ExprKind::MemberAccess {
+                                                expr: Box::new(t),
+                                                member: seg.name.clone(),
+                                            },
+                                            lvalue.span,
+                                        );
+                                        for sel in &seg.selects {
+                                            t = Expression::new(
+                                                ExprKind::Index {
+                                                    expr: Box::new(t),
+                                                    index: Box::new(sel.clone()),
+                                                },
+                                                lvalue.span,
+                                            );
+                                        }
+                                    }
+                                    Some(t)
+                                } else if let Some(b) = bound_sel {
+                                    Some(b)
+                                } else if cb_sels.is_empty() && last_sels.is_empty() {
+                                    None
+                                } else {
+                                    Some(net_ident(last_sels.clone()))
+                                };
+                                let target = base.map(|mut t| {
                                     for layer in cb_sels.iter().rev() {
                                         let mut l = (*layer).clone();
                                         if let ExprKind::Index { expr, .. }
@@ -547,8 +583,8 @@ impl Simulator {
                                         }
                                         t = l;
                                     }
-                                    Some(self.freeze_lvalue_indices(&t))
-                                };
+                                    self.freeze_lvalue_indices(&t)
+                                });
                                 // §14.16 `##N`: wait N further clocking events.
                                 if let Some(n) = intra_cycles
                                     && n > 0 {

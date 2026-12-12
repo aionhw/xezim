@@ -2895,6 +2895,50 @@ impl Simulator {
         None
     }
 
+    /// §14.3, §7.2: a dotted path that names a clockvar followed by members
+    /// of its packed struct (`cb.s.v`, `vif.cb.h2d.a_valid`): the block's
+    /// key and the index of the clockvar segment. The longest block path is
+    /// tried first. `None` when no prefix of at least one segment before the
+    /// last two names a block that declares the clockvar, so a plain
+    /// `cb.sig` path never takes this.
+    pub(super) fn clocking_member_split(&self, segs: &[&str]) -> Option<(String, usize)> {
+        let n = segs.len();
+        if n < 3 || self.clocking_meta.is_empty() {
+            return None;
+        }
+        for k in (1..n - 1).rev() {
+            // Every key `resolve_clocking_key` returns ends in the block's
+            // own name, the last segment of the block path: test that before
+            // the scope walk.
+            let leaf = segs[k - 1];
+            if !self
+                .clocking_meta
+                .keys()
+                .any(|key| key == leaf || key.strip_suffix(leaf).is_some_and(|p| p.ends_with('.')))
+            {
+                continue;
+            }
+            let Some(cb) = self.resolve_clocking_key(&segs[..k]) else {
+                continue;
+            };
+            let raw = segs[k];
+            let sig = self
+                .clocking_sig_alias
+                .get(&cb)
+                .and_then(|m| m.get(raw))
+                .map(String::as_str)
+                .unwrap_or(raw);
+            let declares = self.clocking_meta.get(&cb).is_some_and(|(_, sigs)| {
+                sigs.iter()
+                    .any(|(n, _)| n == sig || n.rsplit('.').next() == Some(sig))
+            });
+            if declares {
+                return Some((cb, k));
+            }
+        }
+        None
+    }
+
     /// §14.3 clocking-block input read for a dotted path whose LAST segment is
     /// the signal: `cb.sig`, `iface.cb.sig`, `vif.cb.sig`. Returns the value
     /// sampled at the block's most recent clock edge (`#1step` input skew), or
