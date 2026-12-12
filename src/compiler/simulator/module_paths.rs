@@ -266,6 +266,7 @@ impl Simulator {
             format!("{base}.")
         };
         let mut unmatched = 0;
+        let mut missed: Vec<String> = Vec::new();
         sdf.cells = sdf
             .cells
             .into_iter()
@@ -286,7 +287,10 @@ impl Simulator {
                                 .then_some(base.as_str()),
                         )
                         .collect();
-                    unmatched += usize::from(paths.is_empty());
+                    if paths.is_empty() {
+                        unmatched += 1;
+                        missed.push(format!("* ({})", cell.cell_type));
+                    }
                     paths
                         .into_iter()
                         .map(|path| {
@@ -317,13 +321,17 @@ impl Simulator {
                         vec![cell]
                     } else {
                         unmatched += 1;
+                        missed.push(format!("{} ({})", path, cell.cell_type));
                         Vec::new()
                     }
                 }
             })
             .collect();
         if unmatched != 0 {
-            eprintln!("[SDF] {unmatched} CELL entries matched no instance");
+            eprintln!(
+                "[SDF] {unmatched} CELL entries matched no instance: {}",
+                sdf_examples(&missed)
+            );
         }
         crate::compiler::sdf::annotate_sdf(&sdf, self.tick_s, select)
     }
@@ -337,9 +345,11 @@ impl Simulator {
         };
         let mut matched = 0;
         let mut unmatched = 0;
+        let mut missed: Vec<String> = Vec::new();
         for (name, arcs) in &ann.pin_delays {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 unmatched += arcs.len();
+                missed.push(name.clone());
                 continue;
             };
             if let Some(mp) = &mut self.module_paths
@@ -368,7 +378,10 @@ impl Simulator {
                         hit = true;
                         path.delays = annotate_path_delays(path.delays, arc);
                     }
-                    unmatched += usize::from(!hit);
+                    if !hit {
+                        unmatched += 1;
+                        missed.push(format!("{} -> {}", arc.input.port, name));
+                    }
                 }
                 self.sdf_delays[id] = mp.tables[table]
                     .iter()
@@ -390,12 +403,14 @@ impl Simulator {
         for (name, arcs) in &ann.interconnect_delays {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 unmatched += arcs.len();
+                missed.push(name.clone());
                 continue;
             };
             for arc in arcs {
                 let src = self.sdf_interconnect_source(&arc.input.port);
                 if src.is_none() || src == Some(id) {
                     unmatched += 1;
+                    missed.push(format!("{} -> {}", arc.input.port, name));
                     continue;
                 }
                 let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
@@ -406,7 +421,19 @@ impl Simulator {
         }
         eprintln!("[SDF] annotated {matched} signals with delays");
         if unmatched != 0 {
-            eprintln!("[SDF] {unmatched} delay entries matched no path");
+            eprintln!(
+                "[SDF] {unmatched} delay entries matched no path: {}",
+                sdf_examples(&missed)
+            );
+        }
+        // IEEE 1497: an SDF file that matches nothing leaves every delay at
+        // its specify value. Say so plainly, as the run otherwise looks like
+        // an annotated one. A file of TIMINGCHECK entries alone carries no
+        // delays to apply.
+        if matched == 0 && (unmatched != 0 || ann.timing_limits.is_empty()) {
+            eprintln!(
+                "Warning: SDF annotation applied no delays: no delay entry matched the design. Check the annotation scope, and that the SDF instance and signal names and its DIVIDER match the netlist"
+            );
         }
     }
 
@@ -577,4 +604,15 @@ impl Simulator {
             self.delayed_updates.push((at, id, v, None));
         }
     }
+}
+
+/// Up to three of `missed`, sorted, for an SDF "matched no ..." line.
+fn sdf_examples(missed: &[String]) -> String {
+    let mut sorted: Vec<&str> = missed.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut text = sorted[..sorted.len().min(3)].join(", ");
+    if missed.len() > 3 {
+        text.push_str(", ...");
+    }
+    text
 }
