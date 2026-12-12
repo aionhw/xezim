@@ -502,6 +502,8 @@ mod time0_port_edge;
 mod child_constant_checks_893;
 #[path = "hierarchy/child_constant_package_scope_721.rs"]
 mod child_constant_package_scope_721;
+#[path = "hierarchy/const_fn_imported_param_actual.rs"]
+mod const_fn_imported_param_actual;
 #[path = "hierarchy/const_function_instance_scope_721.rs"]
 mod const_function_instance_scope_721;
 #[path = "hierarchy/declared_type_sharing_721.rs"]
