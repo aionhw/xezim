@@ -2453,10 +2453,15 @@ impl Simulator {
                     // name-keyed fallbacks) drops writes to registered
                     // targets.
                     let v = self.eval_expr(rvalue);
+                    // §10.6.2: a bit/part-select or a packed-struct member
+                    // of a net forces only those bits.
                     let partial_sel = if matches!(pc, ProceduralContinuous::Force { .. })
                         && matches!(
                             lvalue.kind,
-                            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                            ExprKind::Index { .. }
+                                | ExprKind::RangeSelect { .. }
+                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::Ident(_)
                         ) {
                         self.force_select_range(lvalue)
                     } else {
@@ -2525,7 +2530,10 @@ impl Simulator {
                     if matches!(pc, ProceduralContinuous::Release(_))
                         && matches!(
                             lvalue.kind,
-                            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                            ExprKind::Index { .. }
+                                | ExprKind::RangeSelect { .. }
+                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::Ident(_)
                         )
                     {
                         if let Some(sel) = self.force_select_range(lvalue) {
