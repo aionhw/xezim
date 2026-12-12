@@ -2895,6 +2895,50 @@ impl Simulator {
         None
     }
 
+    /// §14.3, §7.2: a dotted path that names a clockvar followed by members
+    /// of its packed struct (`cb.s.v`, `vif.cb.h2d.a_valid`): the block's
+    /// key and the index of the clockvar segment. The longest block path is
+    /// tried first. `None` when no prefix of at least one segment before the
+    /// last two names a block that declares the clockvar, so a plain
+    /// `cb.sig` path never takes this.
+    pub(super) fn clocking_member_split(&self, segs: &[&str]) -> Option<(String, usize)> {
+        let n = segs.len();
+        if n < 3 || self.clocking_meta.is_empty() {
+            return None;
+        }
+        for k in (1..n - 1).rev() {
+            // Every key `resolve_clocking_key` returns ends in the block's
+            // own name, the last segment of the block path: test that before
+            // the scope walk.
+            let leaf = segs[k - 1];
+            if !self
+                .clocking_meta
+                .keys()
+                .any(|key| key == leaf || key.strip_suffix(leaf).is_some_and(|p| p.ends_with('.')))
+            {
+                continue;
+            }
+            let Some(cb) = self.resolve_clocking_key(&segs[..k]) else {
+                continue;
+            };
+            let raw = segs[k];
+            let sig = self
+                .clocking_sig_alias
+                .get(&cb)
+                .and_then(|m| m.get(raw))
+                .map(String::as_str)
+                .unwrap_or(raw);
+            let declares = self.clocking_meta.get(&cb).is_some_and(|(_, sigs)| {
+                sigs.iter()
+                    .any(|(n, _)| n == sig || n.rsplit('.').next() == Some(sig))
+            });
+            if declares {
+                return Some((cb, k));
+            }
+        }
+        None
+    }
+
     /// §14.3 clocking-block input read for a dotted path whose LAST segment is
     /// the signal: `cb.sig`, `iface.cb.sig`, `vif.cb.sig`. Returns the value
     /// sampled at the block's most recent clock edge (`#1step` input skew), or
@@ -2972,39 +3016,42 @@ impl Simulator {
     }
 
     /// Can `<recv>.<member>` read a clocking-block signal? Every key
-    /// `resolve_clocking_key` tries for the receiver ends in the receiver's
-    /// last segment, except the vif alias of its first segment, which needs
-    /// a vif-capable name.
+    /// `resolve_clocking_key` tries for a block path ends in the path's last
+    /// segment, except the vif alias of its first segment, which needs a
+    /// vif-capable name. The block path is the whole receiver of a clockvar
+    /// (`cb.sig`), or a prefix of it for a member of a packed-struct clockvar
+    /// (`cb.s.v`, §7.2), so any segment of the receiver may end it.
     pub(super) fn clocking_read_possible(&self, recv: &Expression) -> bool {
         if self.clocking_meta.is_empty() {
             return false;
         }
+        let names_block = |seg: &str| {
+            self.clocking_meta
+                .keys()
+                .any(|k| k == seg || k.strip_suffix(seg).is_some_and(|p| p.ends_with('.')))
+        };
         let mut cur = recv;
-        let mut last: Option<&str> = None;
         let first = loop {
             match &cur.kind {
                 ExprKind::MemberAccess { expr: base, member } => {
-                    last.get_or_insert(member.name.as_str());
+                    if names_block(&member.name) {
+                        return true;
+                    }
                     cur = base;
                 }
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                     let Some(f) = h.path.first() else {
                         return false;
                     };
-                    if last.is_none() {
-                        last = h.path.last().map(|s| s.name.name.as_str());
+                    if h.path.iter().any(|s| names_block(&s.name.name)) {
+                        return true;
                     }
                     break f.name.name.as_str();
                 }
                 _ => return false,
             }
         };
-        let last = last.unwrap_or(first);
         self.vif_name_possible(first)
-            || self
-                .clocking_meta
-                .keys()
-                .any(|k| k == last || k.strip_suffix(last).is_some_and(|p| p.ends_with('.')))
     }
 
     /// §14.3: `cb.sig[i]` where `sig` is an unpacked-array clockvar — the
@@ -3053,7 +3100,33 @@ impl Simulator {
     }
 
     pub(super) fn try_clocking_signal_read(&self, segs: &[&str]) -> Option<Value> {
-        self.try_clocking_signal_read_with_net(segs).map(|(v, _)| v)
+        self.try_clocking_signal_read_with_net(segs)
+            .map(|(v, _)| v)
+            .or_else(|| self.try_clocking_member_read(segs))
+    }
+
+    /// §14.13, §7.2: a member of a packed-struct clocking input (`cb.s.v`,
+    /// `vif.cb.h2d.a_valid`, `cb.s.n.hi`) reads the member's bits of the
+    /// clockvar's sample, at the member's place in the backing net's layout.
+    /// The clockvar followed by member names is no clocking path of its own,
+    /// so the read fell through to a name that exists nowhere and gave x.
+    fn try_clocking_member_read(&self, segs: &[&str]) -> Option<Value> {
+        let (_, k) = self.clocking_member_split(segs)?;
+        let (sampled, net) = self.try_clocking_signal_read_with_net(&segs[..=k])?;
+        let member = segs[k + 1..].join(".");
+        let &(_, off, w) = self
+            .module
+            .packed_struct_fields
+            .get(net.as_str())?
+            .iter()
+            .find(|(m, _, _)| *m == member)?;
+        if w == 0 || (off + w) as usize > sampled.width as usize {
+            return None;
+        }
+        let mut v = sampled.range_select((off + w - 1) as usize, off as usize);
+        // §7.2.1: the member keeps its own declared signedness.
+        v.is_signed = self.struct_member_signed(&net, &member);
+        Some(v)
     }
 
     /// §14.13 (#1850): like `try_clocking_signal_read`, also returning the
