@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `force` of a member of a packed-struct net (`force w.a = 1`, `force w.hdr.v = 3'b101`, a member of an interface net included) holds those bits against the net's drivers and leaves the other members to them, like a part-select of the net; `release` hands the member back to its drivers at once. The force was a plain write that the next driver change overwrote, and a release kept the forced value (§7.2.1, §10.6.2)
 - Read memory data directly from strings with `$sreadmemb` and `$sreadmemh` (Annex D).
 - A member of an unpacked-struct argument or local of the calling subroutine in an inline constraint (`it.randomize() with { it.a == rw.addr; }`) reads the caller's value; it read 0, so the constraint pinned the rand variable to 0. A class method's argument, one typed by a class type parameter, a `ref` argument, a module function's argument and a function local were all affected; a packed struct and an initial-block local were right (§18.7)
 - A `dist` weight in a constraint of a `rand` sub-object is read in the sub-object (`b dist {0 :/ 100 - pct, 1 :/ pct}` reads the child's `pct`), also when the enclosing object's solve takes the child's constraints in; the weight was read in the enclosing object, from a same-named variable there or from nothing, so the distribution was wrong. A `dist` of the enclosing object on a child's variable whose weight names an enclosing variable stays with the enclosing solve (§18.5.4, §18.5.9)

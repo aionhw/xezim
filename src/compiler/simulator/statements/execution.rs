@@ -2161,7 +2161,10 @@ impl Simulator {
                     let partial_sel = if is_force
                         && matches!(
                             lvalue.kind,
-                            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                            ExprKind::Index { .. }
+                                | ExprKind::RangeSelect { .. }
+                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::Ident(_)
                         ) {
                         self.force_select_range(lvalue)
                     } else {
@@ -2294,7 +2297,10 @@ impl Simulator {
                     if is_release
                         && matches!(
                             lvalue.kind,
-                            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                            ExprKind::Index { .. }
+                                | ExprKind::RangeSelect { .. }
+                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::Ident(_)
                         )
                     {
                         if let Some(sel) = self.force_select_range(lvalue) {

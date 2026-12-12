@@ -761,12 +761,16 @@ impl Simulator {
     }
 
     /// IEEE 1800-2023 §10.6.2: a constant bit- or part-select of a whole
-    /// NET (`w[0]`, `w[7:6]`, `w[i +: 2]`): the net's id, its base
-    /// identifier expression, and the physical (lo bit, width) selected.
+    /// NET (`w[0]`, `w[7:6]`, `w[i +: 2]`), or a member of a packed-struct
+    /// net (`w.a`, `u.o.hdr.v`): the net's id, its base identifier
+    /// expression, and the physical (lo bit, width) selected.
     pub(in crate::compiler::simulator) fn force_select_range(
         &mut self,
         lv: &Expression,
     ) -> Option<(usize, Expression, u32, u32)> {
+        if matches!(lv.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_)) {
+            return self.force_member_range(lv);
+        }
         let (base, a, b) = match &lv.kind {
             ExprKind::Index { expr, index } => {
                 let l = self.eval_expr(index).to_i64()?;
@@ -834,6 +838,67 @@ impl Simulator {
             return None;
         }
         Some((id, (**base).clone(), lo as u32, (hi - lo + 1) as u32))
+    }
+
+    /// IEEE 1800-2023 §10.6.2: a member of a packed-struct NET
+    /// (`force w.a = 1`, `force u.o.hdr.v = 0`, nested members included).
+    /// The member is a contiguous run of the net's bits (§7.2.1), so it is
+    /// forced like a constant part-select: those bits take the forcing
+    /// expression and the others keep following the net's drivers. `None`
+    /// for a whole signal, a non-struct member chain or a variable.
+    fn force_member_range(&mut self, lv: &Expression) -> Option<(usize, Expression, u32, u32)> {
+        if let ExprKind::Ident(h) = &lv.kind
+            && h.path.len() < 2
+        {
+            return None;
+        }
+        let (name, lo, width) = self.packed_struct_member_slice(lv)?;
+        if width == 0 || !self.module.nets.contains(&name) || self.has_array_entry(&name) {
+            return None;
+        }
+        let id = *self.signal_name_to_id.get(name.as_str())?;
+        if is_packed_id(id) || id >= self.signal_widths.len() {
+            return None;
+        }
+        if lo.checked_add(width)? > self.signal_widths[id] {
+            return None;
+        }
+        let base = self.member_chain_base(lv, &name)?;
+        Some((id, base, lo, width))
+    }
+
+    /// The prefix of the member chain `lv` (a `MemberAccess` chain or a
+    /// dotted identifier) that names the storage `base_name`.
+    fn member_chain_base(&mut self, lv: &Expression, base_name: &str) -> Option<Expression> {
+        match &lv.kind {
+            ExprKind::MemberAccess { expr, .. } => {
+                if self.flat_member_name(expr).as_deref() == Some(base_name) {
+                    Some((**expr).clone())
+                } else {
+                    self.member_chain_base(expr, base_name)
+                }
+            }
+            ExprKind::Ident(h) => {
+                for k in (1..h.path.len()).rev() {
+                    // Fresh caches: a cloned name cache would keep the
+                    // whole chain's resolution.
+                    let ph = crate::ast::expr::HierarchicalIdentifier {
+                        root: h.root.clone(),
+                        path: h.path[..k].to_vec(),
+                        span: h.span,
+                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                        bound: crate::ast::binding::Bound::UNSET,
+                    };
+                    let prefix = Expression::new(ExprKind::Ident(ph), lv.span);
+                    if self.flat_member_name(&prefix).as_deref() == Some(base_name) {
+                        return Some(prefix);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     /// §10.6.2 `force` of a net bit/part-select: those bits take `rvalue`
