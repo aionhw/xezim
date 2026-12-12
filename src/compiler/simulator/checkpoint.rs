@@ -65,7 +65,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x31";
 
 #[derive(Default)]
 struct Session {
@@ -1595,6 +1595,7 @@ checkpoint_state!(
     nba_fast,
     nba_fast_index,
     nba_queue,
+    nba_seq_counter,
     nba_touched_edge_non_clock,
     nested_run_epoch,
     next_dpi_task,

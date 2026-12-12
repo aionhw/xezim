@@ -100,7 +100,7 @@ impl Simulator {
         let mut picked: Vec<NbaSlot> = Vec::new();
         if delayed {
             for i in 0..self.delayed_nba_queue.len() {
-                let (t, e) = &self.delayed_nba_queue[i];
+                let (t, _, e) = &self.delayed_nba_queue[i];
                 if *t == when && self.nba_entry_writes(e, id) {
                     picked.push(NbaSlot::Delayed(i));
                 }
@@ -218,7 +218,7 @@ impl Simulator {
         match slot {
             NbaSlot::Fast(i) => &mut self.nba_fast[i].value,
             NbaSlot::Queue(i) => &mut self.nba_queue[i].value,
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].1.value,
+            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].2.value,
         }
     }
 
@@ -255,7 +255,7 @@ impl Simulator {
                 return whole(self, id);
             }
             NbaSlot::Queue(i) => &mut self.nba_queue[i],
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].1,
+            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].2,
         };
         let (lhs, resolved) = (entry.lhs.take(), entry.resolved_id);
         let range = match &lhs {
@@ -270,7 +270,7 @@ impl Simulator {
         };
         match slot {
             NbaSlot::Queue(i) => self.nba_queue[i].lhs = lhs,
-            NbaSlot::Delayed(i) => self.delayed_nba_queue[i].1.lhs = lhs,
+            NbaSlot::Delayed(i) => self.delayed_nba_queue[i].2.lhs = lhs,
             NbaSlot::Fast(_) => {}
         }
         range

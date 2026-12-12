@@ -751,7 +751,9 @@ impl Simulator {
                     // reads at the same time still see the old value.
                     let mut v = val.resize_for_assign(w);
                     v.is_signed = self.signal_signed[id];
-                    self.delayed_nba.push((self.time + d, id, v));
+                    let seq = self.nba_seq_counter;
+                    self.nba_seq_counter += 1;
+                    self.delayed_nba.push((self.time + d, seq, id, v));
                 } else {
                     let frozen = self.freeze_lvalue_indices(lvalue);
                     let qval = if self.nba_target_is_assoc_elem(lvalue) {

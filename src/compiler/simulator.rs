@@ -1721,9 +1721,17 @@ pub struct Simulator {
     /// `delayed_updates` (gate/CA transport, an ACTIVE-region event at
     /// maturity): these commit in the target slot's NBA region, after that
     /// slot's Active reads.
-    delayed_nba: Vec<(u64, usize, Value)>,
+    delayed_nba: Vec<(u64, u64, usize, Value)>,
     /// Future NBA writes whose targets require captured declaration context.
-    delayed_nba_queue: Vec<(u64, NbaEntry)>,
+    delayed_nba_queue: Vec<(u64, u64, NbaEntry)>,
+    /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
+    /// stamped with the next value when it is scheduled so the NBA region
+    /// can restore §4.6/§10.4.2 FIFO order across the SEPARATE delayed
+    /// queues (`delayed_nba` whole writes and `delayed_nba_queue` partial
+    /// writes both mature here but were scheduled into disjoint vectors).
+    /// Current-slot (`nba_fast`/`nba_queue`) order is already insertion
+    /// order, so only the delayed streams need the stamp.
+    nba_seq_counter: u64,
     /// NBA writes into PACKED-ARENA cells (issue #147). A packed cell has no
     /// `signal_table` slot, so it cannot ride `nba_fast` (apply indexes the
     /// per-signal tables) — and committing immediately gave NBAs into big

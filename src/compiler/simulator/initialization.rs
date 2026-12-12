@@ -5165,6 +5165,7 @@ impl Simulator {
             delayed_slice_chains: false,
             delayed_nba: Vec::new(),
             delayed_nba_queue: Vec::new(),
+            nba_seq_counter: 0,
             packed_nba: Vec::new(),
             packed_wide_nba: Vec::new(),
             packed_seg_deps: Vec::new(),
