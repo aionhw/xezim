@@ -21,7 +21,7 @@ use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind,
 };
-use xezim_core::ast::stmt::{Statement, StatementKind, VarDeclarator};
+use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, UnpackedDimension,
 };
@@ -315,6 +315,39 @@ fn check_unit<'a>(
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
     }
     check_array_pattern_index_keys(u.items, elab, errs);
+    for item in u.items {
+        if let ModuleItem::DataDeclaration(d) = item {
+            for v in &d.declarators {
+                if let Some(init) = &v.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = item {
+            for (_, r) in &ca.assignments {
+                scan_ap_context(r, true, errs);
+            }
+        }
+        if let ModuleItem::InitialConstruct(i) = item {
+            check_proc_ap_contexts(&i.stmt, errs);
+        }
+        if let ModuleItem::AlwaysConstruct(a) = item {
+            check_proc_ap_contexts(&a.stmt, errs);
+        }
+        if let ModuleItem::FinalConstruct(f) = item {
+            check_proc_ap_contexts(&f.stmt, errs);
+        }
+        if let ModuleItem::FunctionDeclaration(func) = item {
+            for s in &func.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        if let ModuleItem::TaskDeclaration(task) = item {
+            for s in &task.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+    }
     check_foreach_dims(u.items, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
@@ -4040,6 +4073,235 @@ fn check_pattern_counts(
                 ));
             }
         }
+    }
+}
+
+/// IEEE 1800-2023 §10.9 (item 5 of #1874): an untyped assignment pattern
+/// `'{...}` is only legal where the context provides its type — the RHS of an
+/// assignment/initializer/continuous assign/`return`, the operand of a typed
+/// cast or `typename'{...}` pattern, a direct pass-by-value call argument
+/// (the callee formal types it), or the value of an item inside another legal
+/// pattern. Anywhere else (a binary/ternary/unary operand, an `if`/`while`/
+/// `case` condition, a `$display`/`$write` argument, a comparison operand)
+/// the reference simulators reject it.
+///
+/// `allowed` is true when this node's value sits in a type-carrying position;
+/// an untyped pattern found there is legal (and we stop descending into its
+/// items).
+fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
+    if let ExprKind::AssignmentPattern(_) = &e.kind {
+        if !allowed {
+            errs.push(format!(
+                "assignment pattern is not allowed in this non-assignment-like context \
+                 (LRM 1800-2023 §10.9)"
+            ));
+        }
+        // An allowed pattern is fine as a whole; its items are values of a
+        // legal pattern, so we need not descend.
+        return;
+    }
+    match &e.kind {
+        ExprKind::TypedPattern { pattern, .. } => {
+            scan_ap_context(pattern, true, errs);
+        }
+        ExprKind::Paren(x) => scan_ap_context(x, allowed, errs),
+        ExprKind::SystemCall { name, args } => {
+            // A type-cast wrapper types its value operand; intra-assignment
+            // `#delay`/`@event`/`##cycle` markers carry the real RHS in their
+            // last argument; any other system call (print/index/etc.) takes
+            // ordinary value arguments.
+            let is_cast = name == "$__xz_type_cast" || name == "$__xz_named_cast";
+            let is_intra = matches!(
+                name.as_str(),
+                "$__xz_intra_delay"
+                    | "$__xz_intra_ev"
+                    | "$__xz_intra_evl"
+                    | "$__xz_intra_cycle"
+                    | "$__xz_intra_saved"
+                    | "$__xz_intra_kept"
+                    | "$__xz_intra_release"
+            );
+            for (i, a) in args.iter().enumerate() {
+                let last = i + 1 == args.len();
+                scan_ap_context(a, is_cast && i == 1 || is_intra && last, errs);
+            }
+        }
+        ExprKind::Call { func, args } => {
+            scan_ap_context(func, false, errs);
+            for a in args {
+                // A user function call formal types its arguments, so a bare
+                // pattern argument is legal (reference-accepted).
+                scan_ap_context(a, true, errs);
+            }
+        }
+        ExprKind::AssignExpr { lvalue, rvalue } => {
+            scan_ap_context(lvalue, false, errs);
+            scan_ap_context(rvalue, true, errs);
+        }
+        ExprKind::Unary { operand, .. } => scan_ap_context(operand, false, errs),
+        ExprKind::Binary { op, left, right } => {
+            // Comparison operators (`==`, `<`, `===`, …) infer a per-operand
+            // type, so a shape-matching pattern operand is reference-accepted
+            // (`ar.a.min() == '{1}`). Arithmetic/bitwise/logic/shift operators
+            // never type a pattern operand (`'{1,2} + 1` is rejected).
+            use crate::ast::expr::BinaryOp;
+            let cmp = matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::CaseEq
+                    | BinaryOp::CaseNeq
+                    | BinaryOp::WildcardEq
+                    | BinaryOp::WildcardNeq
+                    | BinaryOp::Lt
+                    | BinaryOp::Leq
+                    | BinaryOp::Gt
+                    | BinaryOp::Geq
+            );
+            scan_ap_context(left, cmp, errs);
+            scan_ap_context(right, cmp, errs);
+        }
+        ExprKind::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            // A `?:` result is context-typed: if the whole conditional is in an
+            // assignment-like spot (the `st = sel ? '{s4} : '{s4}` shape), both
+            // branches are type-carrying too; the condition itself is a value.
+            scan_ap_context(condition, false, errs);
+            scan_ap_context(then_expr, allowed, errs);
+            scan_ap_context(else_expr, allowed, errs);
+        }
+        ExprKind::Inside { expr, ranges } => {
+            scan_ap_context(expr, false, errs);
+            for r in ranges {
+                scan_ap_context(r, false, errs);
+            }
+        }
+        // Concatenation/replication items are element values: they inherit the
+        // surrounding position, so `x = {'{1,2}, '{3,4}}` (a concat RHS holding
+        // row patterns) is legal while `'{1,2} + 1` (binary) still rejects.
+        ExprKind::Concatenation(xs) => {
+            for x in xs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::Replication { count, exprs } => {
+            scan_ap_context(count, false, errs);
+            for x in exprs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::MemberAccess { expr, .. } => scan_ap_context(expr, false, errs),
+        ExprKind::Index { expr, index } => {
+            // The index/selector of an associative-array access is itself a
+            // valid key slot, so a struct-key pattern there is reference-
+            // accepted (`ad.exists('{0, 9})`, `ad['{1, 3}]`); the container
+            // operand is not type-carrying for a pattern.
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(index, true, errs);
+        }
+        ExprKind::RangeSelect {
+            expr, left, right, ..
+        } => {
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(left, true, errs);
+            scan_ap_context(right, true, errs);
+        }
+        ExprKind::Range(a, b) => {
+            scan_ap_context(a, false, errs);
+            scan_ap_context(b, false, errs);
+        }
+        // Leave expressions with no pattern-bearing children (idents,
+        // literals, types, etc.) untouched.
+        _ => {}
+    }
+}
+
+/// Walk a procedural statement tree, feeding each expression its position's
+/// `allowed` flag: assignment RHS / initializer / `return` are type-carrying;
+/// loop conditions, bare-expression statements, and case subjects are not.
+fn check_proc_ap_contexts(stmt: &Statement, errs: &mut Vec<String>) {
+    match &stmt.kind {
+        StatementKind::Expr(e) => scan_ap_context(e, false, errs),
+        StatementKind::BlockingAssign { rvalue, .. }
+        | StatementKind::NonblockingAssign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+        StatementKind::VarDecl { declarators, .. } => {
+            for d in declarators {
+                if let Some(init) = &d.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        StatementKind::If {
+            condition, then_stmt, else_stmt, ..
+        } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(then_stmt, errs);
+            if let Some(e) = else_stmt {
+                check_proc_ap_contexts(e, errs);
+            }
+        }
+        StatementKind::Case { expr, items, .. } => {
+            scan_ap_context(expr, false, errs);
+            for it in items {
+                for ce in &it.patterns {
+                    scan_ap_context(ce, false, errs);
+                }
+                check_proc_ap_contexts(&it.stmt, errs);
+            }
+        }
+        StatementKind::For {
+            init, condition, step, body, ..
+        } => {
+            for i in init {
+                match i {
+                    // ForInit enum variants; see ast::stmt::ForInit.
+                    ForInit::VarDecl { init, .. } => scan_ap_context(init, true, errs),
+                    ForInit::Assign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+                }
+            }
+            if let Some(c) = condition {
+                scan_ap_context(c, false, errs);
+            }
+            for s in step {
+                scan_ap_context(s, false, errs);
+            }
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::While { condition, body, .. } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::DoWhile { body, condition } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Repeat { count, body, .. } => {
+            scan_ap_context(count, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Forever { body } => check_proc_ap_contexts(body, errs),
+        StatementKind::TimingControl { stmt, .. } => check_proc_ap_contexts(stmt, errs),
+        StatementKind::Wait { condition, stmt } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(stmt, errs);
+        }
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            for s in stmts {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        StatementKind::Return(Some(e)) => scan_ap_context(e, true, errs),
+        StatementKind::RandCase { items } => {
+            for (_, s) in items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        // Timing/waits/covers and sentinel kinds have no pattern-bearing value
+        // operands worth flagging.
+        _ => {}
     }
 }
 

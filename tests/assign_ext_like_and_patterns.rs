@@ -360,3 +360,78 @@ endmodule
     let err = run_expect_err("item11_outofrange", src);
     assert!(err.contains("out of range"), "stderr: {err}");
 }
+
+#[test]
+fn untyped_pattern_illegal_in_non_assignment_like_contexts() {
+    // Item 5 (§10.9): an untyped `'{...}` is only legal where the context
+    // supplies its type. As a print-task argument, a binary arithmetic
+    // operand, or an `if` condition the reference simulators reject it.
+    let print_arg = r#"
+module top;
+  initial begin
+    $display("%p", '{1, 2});
+    $finish;
+  end
+endmodule
+"#;
+    let arith = r#"
+module top;
+  integer r;
+  initial begin
+    r = '{1, 2} + 1;
+    $finish;
+  end
+endmodule
+"#;
+    let cond = r#"
+module top;
+  initial begin
+    if ('{1, 2}) $display("R| yes");
+    $finish;
+  end
+endmodule
+"#;
+    let e = run_expect_err("item5_print", print_arg);
+    assert!(
+        e.contains("not allowed in this non-assignment-like context"),
+        "stderr: {e}"
+    );
+    let e = run_expect_err("item5_arith", arith);
+    assert!(
+        e.contains("not allowed in this non-assignment-like context"),
+        "stderr: {e}"
+    );
+    let e = run_expect_err("item5_cond", cond);
+    assert!(
+        e.contains("not allowed in this non-assignment-like context"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn untyped_pattern_legal_in_assignment_like_and_call_contexts() {
+    // Item 5 calibration: a bare pattern is reference-accepted as the RHS of
+    // an assignment, the operand of a `?:` whose result is assigned, and a
+    // direct argument of a user function call (the formal types it).
+    let src = r#"
+module top;
+  typedef struct { int a; int b; } st_t;
+  function automatic int sum(st_t s);
+    return s.a + s.b;
+  endfunction
+  st_t s;
+  st_t t;
+  integer r;
+  logic sel = 1'b1;
+  initial begin
+    s = '{1, 2};
+    t = sel ? '{3, 4} : '{5, 6};
+    r = sum('{7, 8});
+    $display("R| s=%0d,%0d t=%0d,%0d r=%0d", s.a, s.b, t.a, t.b, r);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("item5_legal", src);
+    assert_eq!(got, vec!["s=1,2 t=3,4 r=15"]);
+}
