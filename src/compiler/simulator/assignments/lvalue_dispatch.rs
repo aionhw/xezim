@@ -1536,6 +1536,12 @@ impl Simulator {
                             bad_mid = true;
                             break;
                         };
+                        // §7.4.6: an index outside its own dimension writes nothing.
+                        let (dl, dr) = dims[t];
+                        if lab < dl.min(dr) || lab > dl.max(dr) {
+                            bad_mid = true;
+                            break;
+                        }
                         base_bit += label_at(lab, t) * stride_at(t);
                     }
                     if bad_mid {
