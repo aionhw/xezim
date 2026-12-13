@@ -414,10 +414,6 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Report each construct handed to the AST interpreter: reason, source byte span, scope",
     ),
     (
-        "XEZIM_FANOUT_RELEASE",
-        "Procedural continuous-assignment release: fanout-scoped edge-block invalidation (set to 0 to flood all blocks)",
-    ),
-    (
         "XEZIM_FAST_CALLS",
         "Compiled methods: set to 0 to disable direct VM-to-VM dispatch of compiled calls",
     ),
@@ -484,10 +480,6 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     (
         "XEZIM_FUSE_MOVEFWD",
         "Bytecode: enable Move-into-assign forwarding (0/1)",
-    ),
-    (
-        "XEZIM_FUSE_NET_DELAY_STATS",
-        "P2.2 diagnose: print per-run count of fused vector net-delay groups (issue #1871)",
     ),
     (
         "XEZIM_FUSE_SCRUBS",

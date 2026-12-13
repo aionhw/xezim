@@ -1327,7 +1327,6 @@ impl Simulator {
         if drv_stages.is_empty() {
             return;
         }
-        let mut fused = 0usize;
         let drv_ids: Vec<usize> = drv_stages.keys().copied().collect();
         for drv_id in drv_ids {
             let stages = drv_stages.entry(drv_id).or_default();
@@ -1406,10 +1405,6 @@ impl Simulator {
                     entries[s.idx].has_unresolved_reads = false;
                 }
             }
-            fused += 1;
-        }
-        if std::env::var("XEZIM_FUSE_NET_DELAY_STATS").is_ok() {
-            eprintln!("[NETDELAY-FUSE] {fused} vector net-delay groups fused");
         }
     }
 

@@ -635,7 +635,6 @@ impl Simulator {
         }
         let must_flood = released_id.is_none()
             || released_id.is_some_and(is_packed_id)
-            || !Self::fanout_release_invalidation_enabled()
             || !self.armed_edge
             || self.settling
             || (self.comb_dep_offsets.is_empty() && !self.comb_entries.is_empty());
@@ -759,13 +758,6 @@ impl Simulator {
         if bi < self.edge_block_armed.len() {
             self.edge_block_armed[bi] |= EDGE_ARMED;
         }
-    }
-
-    fn fanout_release_invalidation_enabled() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| {
-            std::env::var("XEZIM_FANOUT_RELEASE").ok().as_deref() != Some("0")
-        })
     }
 
     /// IEEE 1800-2023 §10.6.2: a constant bit- or part-select of a whole
