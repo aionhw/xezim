@@ -3794,7 +3794,16 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(name.to_string(), fitted);
+                    // #1872 P2 item 6: `get_mut` on an already-present local
+                    // avoids the (repeated) key String allocation + rehash
+                    // that `insert(name.to_string(), …)` pays on every
+                    // overwrite. The fallback `insert` keeps a first-time
+                    // definition allocating the String exactly as before.
+                    if let Some(slot) = frame.get_mut(name) {
+                        *slot = fitted;
+                    } else {
+                        frame.insert(name.to_string(), fitted);
+                    }
                 }
                 // §13.5.2: an aliased leaf of a `ref` struct formal.
                 if let Some((storage, v)) = through {
@@ -4632,8 +4641,11 @@ impl Simulator {
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            if frame.contains_key(name) {
-                frame.insert(name.to_string(), v);
+            // #1872 P2 item 6: `get_mut` folds the `contains_key` + `insert`
+            // into a single probe and avoids the key String allocation on
+            // the (common) overwrite of an already-present local.
+            if let Some(slot) = frame.get_mut(name) {
+                *slot = v;
                 return;
             }
         }
@@ -5019,7 +5031,14 @@ impl Simulator {
 
     pub(super) fn set_loop_var(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            frame.insert(name.to_string(), v);
+            // #1872 P2 item 6: loop counters are over/written every
+            // iteration; `get_mut` avoids the per-iteration key String
+            // allocation + rehash that `insert(name.to_string(), …)` paid.
+            if let Some(slot) = frame.get_mut(name) {
+                *slot = v;
+            } else {
+                frame.insert(name.to_string(), v);
+            }
             if let Some(aliases) = self
                 .local_iface_aliases
                 .last_mut()
