@@ -67,7 +67,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::has_extra_fixed_scalar.
 // §16.9.3: SampledWatch retains the assertion that clocks nested samples.
 // §32.4.4: SDF receiver-bit interconnect delays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x33";
+// §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x35";
 
 #[derive(Default)]
 struct Session {

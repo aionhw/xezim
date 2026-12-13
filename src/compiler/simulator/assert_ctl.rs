@@ -547,7 +547,11 @@ impl Simulator {
         let upto = c.log.len();
         let mut killed: Vec<usize> = Vec::new();
         for (i, s) in self.sva_sites.iter().enumerate() {
-            if c.selects(e, &s.ctl.ident) && !c.state_of(&s.ctl.ident, upto).locked() {
+            // §16.13.6: a sequence's end-point site is no assertion.
+            if s.seq_endpoint.is_none()
+                && c.selects(e, &s.ctl.ident)
+                && !c.state_of(&s.ctl.ident, upto).locked()
+            {
                 killed.push(i);
             }
         }

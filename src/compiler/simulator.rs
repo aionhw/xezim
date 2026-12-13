@@ -1455,6 +1455,12 @@ pub struct Simulator {
     /// to wake `@(seq)` waiters (parked on the backing signal) in-slot.
     #[serde(skip)]
     seq_monitor_wake: bool,
+    /// §16.13.6: the last name component of each named sequence whose
+    /// `triggered` / `matched` can be tracked (clocked, no formal arguments),
+    /// so a read of any other `x.triggered` is turned away before any work.
+    /// Derived from the design at setup.
+    #[serde(skip)]
+    seq_endpoint_leaves: HashSet<String>,
     /// §16.10: the local variables of the attempt thread being evaluated,
     /// read through slot markers (see `sva_bind_locals`).
     sva_lv: Vec<Value>,

@@ -2,6 +2,13 @@
 
 use super::*;
 
+thread_local! {
+    /// §16.13.6: the sequences whose end-point sites are being registered
+    /// (`ensure_seq_endpoint`), so a cycle of method reads ends.
+    static SEQ_ENDPOINTS_REGISTERING: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Simulator {
     /// LRM §16.5: edge-detect each registered SVA clock, then for each
     /// fired clock site:
@@ -363,6 +370,370 @@ impl Simulator {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// §16.13.6: the `property_decls` key of the named sequence `head` names
+    /// in `head.triggered` / `head.matched`, when its end points can be
+    /// tracked: a sequence without formal arguments and with its own clock.
+    /// Any other (one with arguments, an unclocked one) is left as before.
+    pub(super) fn seq_endpoint_key(&self, head: &Expression) -> Option<String> {
+        let mut e = head;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let decls = &self.module.property_decls;
+        let key = self
+            .sva_named_key(e)
+            .filter(|k| decls.contains_key(k.as_str()))
+            .or_else(|| {
+                // A sequence of an inlined instance is keyed by its path.
+                let joined = h
+                    .path
+                    .iter()
+                    .map(|s| s.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                decls.contains_key(joined.as_str()).then_some(joined)
+            })?;
+        if self
+            .module
+            .property_params
+            .get(key.as_str())
+            .is_some_and(|p| !p.is_empty())
+        {
+            return None;
+        }
+        let body = decls.get(key.as_str())?;
+        matches!(body.kind, ExprKind::SvaClocked { .. }).then_some(key)
+    }
+
+    /// §16.13.6: the tracked sequences whose `triggered` or `matched` method
+    /// `e` reads, clocked sub-bodies included.
+    pub(super) fn seq_method_refs(&self, e: &Expression, out: &mut Vec<String>) {
+        Self::walk_operands(e, &mut |x| match &x.kind {
+            ExprKind::Ident(h)
+                if h.path.len() >= 2
+                    && h.path.last().is_some_and(|s| {
+                        s.selects.is_empty()
+                            && matches!(s.name.name.as_str(), "triggered" | "matched")
+                    }) =>
+            {
+                let head = Expression::new(ExprKind::Ident(hier_prefix(h)), x.span);
+                if let Some(k) = self.seq_endpoint_key(&head) {
+                    out.push(k);
+                }
+            }
+            ExprKind::MemberAccess { expr, member }
+                if matches!(member.name.as_str(), "triggered" | "matched") =>
+            {
+                if let Some(k) = self.seq_endpoint_key(expr) {
+                    out.push(k);
+                }
+            }
+            ExprKind::SvaClocked { body, .. } => self.seq_method_refs(body, out),
+            ExprKind::NamedArg { expr: Some(a), .. } => self.seq_method_refs(a, out),
+            _ => {}
+        });
+    }
+
+    /// §16.13.6: the hidden site that tracks the end points of the named
+    /// sequence `key` on the sequence's own clock, registered on first use.
+    /// It runs every attempt of the sequence like `cover sequence` (§16.14.3)
+    /// and reports nothing: no tally, action block, assertion control
+    /// (§20.12) or VPI callback, and no `default disable iff` (§16.15).
+    pub(super) fn ensure_seq_endpoint(&mut self, key: &str) -> Option<usize> {
+        if let Some(i) = self
+            .sva_sites
+            .iter()
+            .position(|s| s.seq_endpoint.as_ref().is_some_and(|ep| ep.key == key))
+        {
+            return Some(i);
+        }
+        // A sequence reading its own methods, directly or through another
+        // one, registers once.
+        if SEQ_ENDPOINTS_REGISTERING.with(|r| r.borrow().iter().any(|k| k == key)) {
+            return None;
+        }
+        let decl = self.module.property_decls.get(key)?.clone();
+        let ExprKind::SvaClocked { events, body } = &decl.kind else {
+            return None;
+        };
+        let stmt = crate::ast::stmt::AssertionStatement {
+            kind: crate::ast::stmt::AssertionKind::Cover,
+            expr: (**body).clone(),
+            action: None,
+            else_action: None,
+            is_property: true,
+            is_sequence: true,
+            deferred: None,
+            label: None,
+            procedural: false,
+            inferred_clock: None,
+            span: decl.span,
+        };
+        // A sequence lives in a module or interface, never in a class: as at
+        // a tick, register it without the reading process's class context,
+        // in the scope that declares it (its key's instance path), not the
+        // reader's.
+        let decl_scope = key.rsplit_once('.').map_or("", |(p, _)| p).to_string();
+        let saved_this = std::mem::take(&mut self.this_stack);
+        let saved_cls = std::mem::take(&mut self.class_context_stack);
+        let saved_scope = std::mem::replace(&mut self.current_scope, decl_scope.clone());
+        let saved_block = std::mem::replace(&mut self.m_block_scope, decl_scope.clone());
+        let saved_m = std::mem::take(&mut self.m_scope_stack);
+        let saved_act = self.activation_scope.replace(Some(decl_scope));
+        SEQ_ENDPOINTS_REGISTERING.with(|r| r.borrow_mut().push(key.to_string()));
+        self.register_sva_site(&stmt, events.clone(), (**body).clone(), None);
+        SEQ_ENDPOINTS_REGISTERING.with(|r| r.borrow_mut().pop());
+        *self.activation_scope.borrow_mut() = saved_act;
+        self.m_scope_stack = saved_m;
+        self.m_block_scope = saved_block;
+        self.current_scope = saved_scope;
+        self.this_stack = saved_this;
+        self.class_context_stack = saved_cls;
+        let i = self.sva_sites.len() - 1;
+        let site = &mut self.sva_sites[i];
+        // No assertion statement deduplicates onto it, no VPI assertion
+        // handle binds to it and no assertion control selects it.
+        site.span_key = usize::MAX;
+        site.kind = 3;
+        site.ctl.ident.atype = 0;
+        site.ctl.ident.dtype = 0;
+        site.disable = None;
+        site.explicit_disable = true;
+        site.quiet_disable = false;
+        site.guard_memo = None;
+        site.seq_endpoint = Some(Box::new(SeqEndpoint {
+            key: key.to_string(),
+            last_end: None,
+            consumed: Vec::new(),
+        }));
+        Some(i)
+    }
+
+    /// §16.13.6: `head.triggered` / `head.matched` on a tracked named
+    /// sequence (`seq_endpoint_key`); `None` for anything else. The caller
+    /// has checked the head's last name against `seq_endpoint_leaves`.
+    ///
+    /// `triggered` is true in the time step in which a match of the sequence
+    /// ends, from the Observed region (where the match is found) on, so a
+    /// `wait (s.triggered)` resumes then. `matched`, read by a sequence or
+    /// property, holds the end until the reader's first clock tick at or
+    /// after it: true at that tick only (`seq_note_reader_tick`). Elsewhere
+    /// it reads as `triggered`.
+    pub(super) fn seq_method_value(&mut self, head: &Expression, method: &str) -> Option<Value> {
+        let ExprKind::Ident(h) = &head.kind else {
+            return None;
+        };
+        // A name bound in a class method (a property of `this`) or in a
+        // procedural frame (a local struct or handle) hides the sequence.
+        // Concurrent assertions run without either (`tick_sva_sites`).
+        if self.active_sva_site.is_none() {
+            if self
+                .this_stack
+                .last()
+                .copied()
+                .flatten()
+                .is_some_and(|h| h != 0)
+                || self.class_context_stack.last().is_some_and(Option::is_some)
+            {
+                return None;
+            }
+            let n = h.path.first()?.name.name.as_str();
+            if !self.local_stack.is_empty() {
+                // A local struct may live as its members (`s.matched`).
+                let mut member = h
+                    .path
+                    .iter()
+                    .map(|p| p.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                member.push('.');
+                member.push_str(method);
+                if self
+                    .local_stack
+                    .iter()
+                    .any(|f| f.contains_key(n) || f.contains_key(member.as_str()))
+                {
+                    return None;
+                }
+            }
+        }
+        let key = self.seq_endpoint_key(head)?;
+        let site = self.ensure_seq_endpoint(&key)?;
+        let now = self.time;
+        let reader = self
+            .active_sva_site
+            .filter(|&r| method == "matched" && r != site);
+        let ep = self.sva_sites[site].seq_endpoint.as_ref()?;
+        let hit = match (ep.last_end, reader) {
+            (None, _) => false,
+            (Some(end), None) => end == now,
+            (Some(end), Some(r)) => ep
+                .consumed
+                .iter()
+                .any(|&(c, e, t)| c == r && e == end && t == now),
+        };
+        Some(if hit { Value::ones(1) } else { Value::zero(1) })
+    }
+
+    /// §16.13.6: `seq_method_value` for a member access `head.<method>`,
+    /// turning away a head whose last name is no tracked sequence's before
+    /// any work.
+    pub(super) fn seq_method_read(&mut self, head: &Expression, method: &str) -> Option<Value> {
+        if self.seq_endpoint_leaves.is_empty() {
+            return None;
+        }
+        let mut e = head;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if !self
+            .seq_endpoint_leaves
+            .contains(h.path.last()?.name.name.as_str())
+        {
+            return None;
+        }
+        self.seq_method_value(e, method)
+    }
+
+    /// §16.13.6: record a tick of site `r` on each end-point site whose
+    /// `matched` it reads: the first tick at or after the sequence's last
+    /// match end is the one at which `matched` is true, whether or not the
+    /// body reads it there (a short-circuited operand, an attempt that ended).
+    pub(super) fn seq_note_reader_tick(&mut self, r: usize) {
+        let now = self.time;
+        let reads = std::mem::take(&mut self.sva_sites[r].seq_reads);
+        for &e in &reads {
+            let Some(ep) = self
+                .sva_sites
+                .get_mut(e)
+                .and_then(|s| s.seq_endpoint.as_deref_mut())
+            else {
+                continue;
+            };
+            let Some(end) = ep.last_end else {
+                continue;
+            };
+            match ep.consumed.iter_mut().find(|c| c.0 == r) {
+                Some(c) if c.1 == end => {}
+                Some(c) => *c = (r, end, now),
+                None => ep.consumed.push((r, end, now)),
+            }
+        }
+        self.sva_sites[r].seq_reads = reads;
+    }
+
+    /// §16.13.6: at setup, find the tracked named sequences (clocked, no
+    /// formal arguments) and register an end-point site for each one whose
+    /// `triggered` or `matched` an initial or always procedure reads, so it
+    /// runs from the first clock tick: registered at the first read, a
+    /// sequence read late (`#7 wait (s.triggered)`) lost the attempts that
+    /// started before. A read elsewhere (a subroutine) registers at its
+    /// first evaluation.
+    pub(super) fn register_seq_endpoints(&mut self) {
+        let mut leaves: HashSet<String> = HashSet::default();
+        for (key, body) in &self.module.property_decls {
+            if matches!(body.kind, ExprKind::SvaClocked { .. })
+                && !self
+                    .module
+                    .property_params
+                    .get(key.as_str())
+                    .is_some_and(|p| !p.is_empty())
+            {
+                let leaf = key.rsplit(['.', ':']).next().unwrap_or(key.as_str());
+                leaves.insert(leaf.to_string());
+            }
+        }
+        self.seq_endpoint_leaves = leaves;
+        if self.seq_endpoint_leaves.is_empty() {
+            return;
+        }
+        let mut refs = Vec::new();
+        for ib in &self.module.initial_blocks {
+            self.seq_method_refs_stmt(&ib.stmt, &mut refs);
+        }
+        for p in &self.module.pending_initial {
+            self.seq_method_refs_stmt(&p.source, &mut refs);
+        }
+        for ab in &self.module.always_blocks {
+            self.seq_method_refs_stmt(&ab.stmt, &mut refs);
+        }
+        for b in self.edge_blocks.iter() {
+            self.seq_method_refs_stmt(&b.stmt, &mut refs);
+        }
+        for (st, ..) in &self.proc_sampled_blocks {
+            self.seq_method_refs_stmt(st, &mut refs);
+        }
+        for key in refs {
+            self.ensure_seq_endpoint(&key);
+        }
+    }
+
+    /// `seq_method_refs` over the expressions of a procedural statement.
+    pub(super) fn seq_method_refs_stmt(&self, st: &Statement, out: &mut Vec<String>) {
+        use crate::ast::stmt::StatementKind as SK;
+        match &st.kind {
+            SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
+                for s in stmts {
+                    self.seq_method_refs_stmt(s, out);
+                }
+            }
+            SK::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.seq_method_refs(condition, out);
+                self.seq_method_refs_stmt(then_stmt, out);
+                if let Some(e) = else_stmt {
+                    self.seq_method_refs_stmt(e, out);
+                }
+            }
+            SK::Case { expr, items, .. } => {
+                self.seq_method_refs(expr, out);
+                for it in items {
+                    self.seq_method_refs_stmt(&it.stmt, out);
+                }
+            }
+            SK::For {
+                condition, body, ..
+            } => {
+                if let Some(c) = condition {
+                    self.seq_method_refs(c, out);
+                }
+                self.seq_method_refs_stmt(body, out);
+            }
+            SK::While { condition, body } | SK::DoWhile { body, condition } => {
+                self.seq_method_refs(condition, out);
+                self.seq_method_refs_stmt(body, out);
+            }
+            SK::Repeat { count, body } => {
+                self.seq_method_refs(count, out);
+                self.seq_method_refs_stmt(body, out);
+            }
+            SK::Foreach { body, .. } | SK::Forever { body } => self.seq_method_refs_stmt(body, out),
+            SK::TimingControl { stmt, .. } => self.seq_method_refs_stmt(stmt, out),
+            SK::Wait { condition, stmt } => {
+                self.seq_method_refs(condition, out);
+                self.seq_method_refs_stmt(stmt, out);
+            }
+            SK::BlockingAssign { rvalue, .. } => self.seq_method_refs(rvalue, out),
+            SK::NonblockingAssign { rvalue, .. } => self.seq_method_refs(rvalue, out),
+            SK::Expr(e) => self.seq_method_refs(e, out),
+            SK::Return(Some(e)) => self.seq_method_refs(e, out),
+            _ => {}
         }
     }
 
@@ -2254,6 +2625,21 @@ impl Simulator {
         // expand here, once.
         let mut body_expanded = self.sva_expand_named(&body, 0);
         self.sva_fold_scopes(&mut body_expanded);
+        // §16.13.6: the end-point sites of the sequences whose `triggered`
+        // or `matched` the body reads come first, so a match ending at this
+        // site's tick is seen at it.
+        let mut seq_reads = Vec::new();
+        if !self.module.property_decls.is_empty() {
+            let mut refs = Vec::new();
+            self.seq_method_refs(&body_expanded, &mut refs);
+            for key in refs {
+                if let Some(e) = self.ensure_seq_endpoint(&key)
+                    && !seq_reads.contains(&e)
+                {
+                    seq_reads.push(e);
+                }
+            }
+        }
         let mut lv_init: Vec<Value> = Vec::new();
         let mut lv_types =
             self.sva_bind_locals(&mut body_expanded, &HashMap::default(), &mut lv_init);
@@ -2502,6 +2888,8 @@ impl Simulator {
             explicit_disable,
             disable_scope,
             ctl,
+            seq_endpoint: None,
+            seq_reads,
         });
         // §16.9.3: the assertion's leading clock also clocks sampled calls
         // used only in its action blocks; history starts before the first tick.
@@ -2565,6 +2953,17 @@ impl Simulator {
             .map(|k| (k.clone(), 0))
             .collect();
         for (name, _) in keys {
+            // §16.13.6: a sequence whose `triggered` or `matched` is read
+            // already runs on its end-point site; that site is its monitor.
+            if let Some(stat_key) = self
+                .sva_sites
+                .iter()
+                .find(|s| s.seq_endpoint.as_ref().is_some_and(|ep| ep.key == name))
+                .map(|s| s.stat_key)
+            {
+                self.seq_monitor_names.insert(stat_key, name);
+                continue;
+            }
             let Some(body) = self.module.property_decls.get(name.as_str()) else {
                 continue;
             };
@@ -2731,6 +3130,8 @@ impl Simulator {
                 explicit_disable: false,
                 disable_scope: String::new(),
                 ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
+                seq_endpoint: None,
+                seq_reads: Vec::new(),
             });
             let stat_key_for_event = self.sva_sites.last().unwrap().stat_key;
             self.seq_monitor_names.insert(stat_key_for_event, name);
@@ -3959,6 +4360,9 @@ impl Simulator {
                 continue;
             }
             self.sva_sites[i].tick_time = Some(self.time);
+            if !self.sva_sites[i].seq_reads.is_empty() {
+                self.seq_note_reader_tick(i);
+            }
             let node = self.sva_sites[i].node.clone();
             // §16.12.14: attempts an abort settled since the last tick come
             // first; a `disable iff` at this tick does not reach them.
@@ -4107,6 +4511,23 @@ impl Simulator {
                 self.vpi_assert_fire_steps(i, skip);
             }
             if is_monitor {
+                // §16.13.6: a match of a sequence whose end points are tracked
+                // ends in this time step. Record it now, and its event's
+                // triggered time, so a site ticking later in this pass (a
+                // property reading `s.triggered` or `s.matched`) sees it.
+                if results.iter().any(|r| *r == SvaOutcome::Pass)
+                    && let Some(ep) = self.sva_sites[i].seq_endpoint.as_mut()
+                {
+                    let now = self.time;
+                    ep.last_end = Some(now);
+                    if let Some(name) = self.seq_monitor_names.get(&self.sva_sites[i].stat_key) {
+                        let canon = Self::resolve_event_key_ref(&self.event_aliases, name).to_string();
+                        let stamp = self.event_triggered_time.intern(&canon);
+                        self.event_triggered_time.mark(stamp, now);
+                    }
+                    // Like an event trigger: a parked `wait (s.triggered)` re-checks.
+                    note_event_trigger();
+                }
                 // §16.9.5 (#1717): a standalone sequence monitor fires its
                 // event at most once per site per tick when any attempt
                 // matched (`fire_named_event` toggles the backing signal, so
