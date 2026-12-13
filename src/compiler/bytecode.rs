@@ -1114,6 +1114,15 @@ pub struct BytecodeCompiler<'a> {
     unpacked_structs: Option<&'a UnpackedStructLeaves>,
     dpi_import_fds: Option<std::rc::Rc<HashMap<String, FunctionDeclaration>>>,
     inlining_stack: Vec<String>,
+    /// #1991 : the CALL-SITE SPELLING each live inline was
+    /// reached through — the raw hierarchical name when it is dotted
+    /// (`i0.f_bare`, `cpkg.pkg_outer`), else the enclosing inline's prefix
+    /// joined onto the bare leaf. The winning table key is often bare (the
+    /// second attempt), which loses the declaring instance/package; the
+    /// spelling carries it, and `AssertImmData.callee` reads this stack so
+    /// the simulator can resolve the declaring scope. Parallel to
+    /// `inlining_stack`, pushed and popped with it.
+    inline_attr_stack: Vec<String>,
     pub tasks_inlined: u32,
     /// Elaborated module parameters — used by `eval_const_expr` so that
     /// bytecode compilation can fold module params (e.g. `CARRY_CHAIN`) into
@@ -1460,6 +1469,7 @@ impl<'a> BytecodeCompiler<'a> {
             unpacked_structs: None,
             dpi_import_fds: None,
             inlining_stack: Vec::new(),
+            inline_attr_stack: Vec::new(),
             tasks_inlined: 0,
             params: None,
             param_leaf_idx: None,

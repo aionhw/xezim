@@ -1787,13 +1787,15 @@ impl<'a> BytecodeCompiler<'a> {
                                 && h.path.len() == 1
                                 && h.path[0].selects.is_empty()
                                 && self.class_method_names.contains(raw.as_str());
-                            if !this_bounded && self.try_inline_task_args(&raw, args) {
+                            if !this_bounded
+                                && self.try_inline_task_args(&raw, args, Some(&raw))
+                            {
                                 return true;
                             }
                             if let Some(leaf) = raw.rsplit('.').next() {
                                 if !this_bounded
                                     && leaf != raw
-                                    && self.try_inline_task_args(leaf, args)
+                                    && self.try_inline_task_args(leaf, args, Some(&raw))
                                 {
                                     return true;
                                 }
@@ -2659,13 +2661,17 @@ impl<'a> BytecodeCompiler<'a> {
                 // compilation reaches the interpreter: §20.12 keeps an
                 // assertion that `$assertcontrol` turned off from being
                 // evaluated at all, so a predicate with observable side
-                // effects cannot be pre-computed.
+                // effects cannot be pre-computed. #1955: that includes a
+                // predicate that WRITES — an increment, an assignment or a
+                // call whose body may write — the interpreter must run it
+                // for the side effect to happen exactly once.
                 let wrap_label = self.assert_wrap_label.take();
                 let lowerable = !a.is_property
                     && !a.is_sequence
                     && a.deferred.is_none()
                     && a.action.is_none()
-                    && a.else_action.is_none();
+                    && a.else_action.is_none()
+                    && !Self::expr_has_write(&a.expr);
                 if lowerable {
                     // The register-backed locals the statement names, when
                     // the fb machinery is live: only the two-state bridge
@@ -2678,6 +2684,7 @@ impl<'a> BytecodeCompiler<'a> {
                     };
                     if let Some(carried) = carried {
                         let mark = self.insns.len();
+                        let mark_reg = self.next_reg;
                         if let Some(pred) = self.compile_expr(&a.expr, 0)
                             && !self.insns[mark..]
                                 .iter()
@@ -2695,11 +2702,25 @@ impl<'a> BytecodeCompiler<'a> {
                                     .as_ref()
                                     .map(|l| Box::from(l.name.clone()))
                                     .or_else(|| wrap_label.map(Box::from)),
+                                callee: self
+                                    .inline_attr_stack
+                                    .last()
+                                    .map(|k| Box::from(k.as_str())),
                                 reads_local_regs: !carried.is_empty(),
                             });
                             self.emit(Insn::AssertImm(pred, data));
                             return true;
                         }
+                        // #1954: the predicate lowered but must run under
+                        // the interpreter — a bridge insn appeared, or the
+                        // lowering emitted code before declining. Rewind the
+                        // partial lowering so the fallback below re-runs the
+                        // predicate exactly once; without it a writing
+                        // predicate (the `count++` inside the called
+                        // function) fires twice — once from the emitted
+                        // insns, once from the interpreter's re-run.
+                        self.truncate_insns(mark);
+                        self.next_reg = mark_reg;
                     }
                 }
                 self.bail_reason = Some("Assertion");
@@ -2757,6 +2778,88 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::StoreStaticLocal(..)
                 | Insn::CovHit(..)
         )
+    }
+
+    /// #1955: does evaluating `e` write anything? An increment/decrement, an
+    /// assignment (including the expression form), or a call — a callee is
+    /// conservatively assumed to write, because the interpreter must run
+    /// such a predicate for its side effects to happen exactly once
+    /// (§20.12: an assertion turned off is not evaluated at all, so a
+    /// compiled pre-computation would run the write even inside an off
+    /// window).
+    fn expr_has_write(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Unary {
+                op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
+                ..
+            }
+            | ExprKind::AssignExpr { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::RandomizeWith { .. } => true,
+            ExprKind::Unary { operand, .. } => Self::expr_has_write(operand),
+            ExprKind::Binary { left, right, .. } => {
+                Self::expr_has_write(left) || Self::expr_has_write(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::expr_has_write(condition)
+                    || Self::expr_has_write(then_expr)
+                    || Self::expr_has_write(else_expr)
+            }
+            ExprKind::Concatenation(exprs) => exprs.iter().any(Self::expr_has_write),
+            ExprKind::Replication { count, exprs } => {
+                Self::expr_has_write(count) || exprs.iter().any(Self::expr_has_write)
+            }
+            ExprKind::AssignmentPattern(items) => items.iter().any(|i| match i {
+                AssignmentPatternItem::Ordered(e)
+                | AssignmentPatternItem::Named(_, e)
+                | AssignmentPatternItem::Typed(_, e)
+                | AssignmentPatternItem::Default(e)
+                | AssignmentPatternItem::Keyed(_, e) => Self::expr_has_write(e),
+            }),
+            ExprKind::SystemCall { args, .. } => args.iter().any(Self::expr_has_write),
+            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_some_and(Self::expr_has_write),
+            ExprKind::Inside { expr, ranges } => {
+                Self::expr_has_write(expr) || ranges.iter().any(Self::expr_has_write)
+            }
+            ExprKind::Matches { expr, .. } | ExprKind::SvaClocked { body: expr, .. } => {
+                Self::expr_has_write(expr)
+            }
+            ExprKind::MemberAccess { expr, .. } | ExprKind::Specialization { base: expr, .. } => {
+                Self::expr_has_write(expr)
+            }
+            ExprKind::Index { expr, index } => {
+                Self::expr_has_write(expr) || Self::expr_has_write(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::expr_has_write(expr)
+                    || Self::expr_has_write(left)
+                    || Self::expr_has_write(right)
+            }
+            ExprKind::Range(l, r) => Self::expr_has_write(l) || Self::expr_has_write(r),
+            ExprKind::Paren(e) => Self::expr_has_write(e),
+            ExprKind::WithClause { expr, filter } => {
+                Self::expr_has_write(expr) || Self::expr_has_write(filter)
+            }
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                slice_size.as_ref().is_some_and(|b| Self::expr_has_write(b))
+                    || exprs.iter().any(Self::expr_has_write)
+            }
+            ExprKind::Tagged { inner, .. } => {
+                inner.as_ref().is_some_and(|b| Self::expr_has_write(b))
+            }
+            ExprKind::TypedPattern { pattern, .. } | ExprKind::ShallowCopy { source: pattern } => {
+                Self::expr_has_write(pattern)
+            }
+            _ => false,
+        }
     }
 
     /// A `--code-coverage` marker statement (the compiler-side twin of the

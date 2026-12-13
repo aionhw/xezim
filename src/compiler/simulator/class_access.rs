@@ -5,7 +5,8 @@ use super::*;
 impl Simulator {
     /// `%m` prefix of class `cname`: its declaring package, enclosing class
     /// chain or declaring module instance, then the class name. A class of
-    /// the compilation unit keeps the object's creation scope.
+    /// the compilation unit renders at unit scope — the class chain alone,
+    /// under no instance (xrun: `$unit_0x…::cls`).
     pub(super) fn class_m_root(&self, cname: &str) -> String {
         let mut path = self.class_source_name(cname).to_string();
         let mut outer = cname.to_string();
@@ -62,12 +63,15 @@ impl Simulator {
                 }
             }
             None => {
-                // Built outside every top (a package static): no instance
-                // under the multi-top wrapper to name.
-                if creation.is_empty() && self.root_is_multi_top() {
-                    return path;
-                }
-                creation
+                // §3.12.1: a class declared at compilation-unit scope — no
+                // declaring module, no package owner — renders at unit
+                // scope: the class chain alone (`cls`, `acls`, `S`), under
+                // no instance, wherever the object was created and however
+                // the method is reached (a static call has no `this` at
+                // all). xrun prints `$unit_0x…::cls`; the canonical golden
+                // is `cls.m`. This generalizes the former multi-top-only
+                // early return.
+                return path;
             }
         };
         // §23.6: instance-qualified class keys already contain this owner.
@@ -82,8 +86,8 @@ impl Simulator {
     /// The `m_scope_stack` a subroutine starts with: its leaf name, marked as
     /// a subroutine frame. A package subroutine or one declared in another
     /// instance or generate block (`u.mf`, `g.f`) also carries its absolute
-    /// declaring path; a bare module subroutine is named from the caller's
-    /// instance.
+    /// declaring path; a `$unit` one (§3.12.1) renders at unit scope; a bare
+    /// module subroutine is named from the caller's instance.
     pub(super) fn subroutine_m_entry(
         &self,
         full: &str,
@@ -111,13 +115,94 @@ impl Simulator {
             })
         });
         match (prefix, owner.flatten()) {
-            (Some(p), _) => vec![
-                format!("{}{}", M_ROOT_MARK, self.hier_path(p)),
-                leaf.to_string(),
+            (Some(p), _) => {
+                // A dotted spelling whose prefix names a PACKAGE — the
+                // parser normalizes `cpkg::pkg_fn` to `cpkg.pkg_fn`, and a
+                // nested call inside an inlined package body qualifies the
+                // callee the same way. The tables hold the declaration
+                // under the `::` spelling and the package renders at root
+                // scope; `hier_path` would wrongly nest it under the top
+                // instance (`top.cpkg.pkg_fn`).
+                let root = if self
+                    .module
+                    .functions
+                    .contains_key(&format!("{}::{}", p, leaf))
+                    || self
+                        .module
+                        .tasks
+                        .contains_key(&format!("{}::{}", p, leaf))
+                {
+                    p.to_string()
+                } else {
+                    self.hier_path(p)
+                };
+                vec![
+                    format!("{}{}", M_ROOT_MARK, root),
+                    format!("{}{}", M_SUBR_MARK, leaf),
+                ]
+            }
+            (None, Some(pk)) => vec![
+                format!("{}{}", M_ROOT_MARK, pk),
+                format!("{}{}", M_SUBR_MARK, leaf),
             ],
-            (None, Some(pk)) => vec![format!("{}{}", M_ROOT_MARK, pk), leaf.to_string()],
+            // §3.12.1: a `$unit` subroutine — this body is the injected
+            // compilation-unit copy (span match) — renders at unit scope
+            // (`ufn`), under no instance.
+            (None, None)
+                if self
+                    .module
+                    .unit_subr_scope
+                    .get(leaf)
+                    .is_some_and(|s| *s == span) =>
+            {
+                vec![format!("{}{}", M_ROOT_MARK, leaf)]
+            }
             (None, None) => vec![format!("{}{}", M_SUBR_MARK, leaf)],
         }
+    }
+
+    /// The `m_scope_stack` chain for the callee-scope ATTRIBUTION an inline
+    /// was reached through (`AssertImmData.callee`): the same chain
+    /// `subroutine_m_entry` builds for the declaration the attribution
+    /// names, with the span taken from the tables' own entry instead of a
+    /// caller-supplied one. A `P::name` attribution is already the
+    /// package-qualified spelling; a dotted attribution carries its
+    /// declaring instance prefix, or names a package reached through a
+    /// dotted spelling (the tables hold only the bare leaf then, so the
+    /// span comes from it); a bare attribution goes through the owner
+    /// lookup, then the `$unit` marking.
+    pub(super) fn subroutine_key_m_entry(&self, key: &str) -> Vec<String> {
+        if let Some((pkg, leaf)) = key.rsplit_once("::") {
+            return vec![
+                format!("{}{}", M_ROOT_MARK, pkg),
+                format!("{}{}", M_SUBR_MARK, leaf),
+            ];
+        }
+        let leaf = key.rsplit('.').next().unwrap_or(key);
+        // The tables' entry for this spelling; a package reached through a
+        // dotted spelling registers only the bare leaf, so fall back to it
+        // for the span the owner lookup compares.
+        let span = self
+            .module
+            .functions
+            .get(key)
+            .map(|f| f.span)
+            .or_else(|| self.module.tasks.get(key).map(|t| t.span))
+            .or_else(|| self.module.functions.get(leaf).map(|f| f.span))
+            .or_else(|| self.module.tasks.get(leaf).map(|t| t.span));
+        // §3.12.1: a `$unit` subroutine — the entry this attribution
+        // resolves to is the injected compilation-unit copy — renders at
+        // unit scope (`ufn`), under no instance.
+        if let Some(span) = span
+            && self
+                .module
+                .unit_subr_scope
+                .get(leaf)
+                .is_some_and(|s| *s == span)
+        {
+            return vec![format!("{}{}", M_ROOT_MARK, leaf)];
+        }
+        self.subroutine_m_entry(key, span.unwrap_or_else(crate::ast::Span::dummy), None)
     }
 
     pub(super) fn check_monitor(&mut self) {
