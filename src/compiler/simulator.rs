@@ -265,6 +265,8 @@ thread_local! {}
 // `automatic` callee that holds the loop. §16.3 (#1920): a bare immediate
 // assert/assume/cover lowers to `AssertImm` instead of a statement fallback.
 // §8.4, §13.4.1: the return variable of a method returning a class handle starts as null.
+// §16.3, §20.12 (#1954, #1955): a rejected `AssertImm` predicate's insns are dropped, and a
+// predicate that writes keeps the statement fallback.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a4;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
