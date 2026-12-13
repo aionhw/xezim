@@ -281,3 +281,60 @@ endmodule
         &[r"T|m=1,2,3/4,5,6 qq='{'{1, 2}, '{3, 4}}"]
     );
 }
+
+#[test]
+fn event_array_unpacked_concat_binds_aliases() {
+    // §15.5.5: `eq = {e1, e2}` on an event array re-binds each element's
+    // HANDLE, exactly like `eq[0] = e1` — the trigger `-> e1` must wake
+    // `@(eq[0])`. The concatenation wrote only numeric values and left the
+    // aliases unset, so `@(eq[i])` stayed silent (#1875).
+    check(
+        r#"
+module top;
+  event e1, e2;
+  event eq[2];
+  int hit0, hit1;
+  initial begin
+    eq = {e1, e2};
+    fork
+      begin @(eq[0]); hit0 = 1; end
+      begin @(eq[1]); hit1 = 1; end
+      begin #2 -> e1; end
+      begin #4 -> e2; end
+    join
+    $display("T| hit0=%0d hit1=%0d", hit0, hit1);
+  end
+endmodule
+"#,
+        &["T| hit0=1 hit1=1"]
+    );
+}
+
+#[test]
+fn virtual_iface_array_unpacked_concat_binds_tokens() {
+    // §25.10: `vq = {i1, null, i2}` on a virtual-interface array stores each
+    // element's interface-handle token (0 = null), the same as `vq[0] = i1`.
+    // The concatenation wrote no tokens at all, so every element read as
+    // null (#1875).
+    check(
+        r#"
+interface I;
+  logic a;
+endinterface
+module top;
+  I i1(), i2();
+  virtual I vq[3];
+  int o0, o1, o2;
+  initial begin
+    vq = {i1, null, i2};
+    o0 = vq[0] == null ? 0 : 1;
+    o1 = vq[1] == null ? 0 : 1;
+    o2 = vq[2] == null ? 0 : 1;
+    $display("T| v=%0d,%0d,%0d", o0, o1, o2);
+  end
+endmodule
+"#,
+        &["T| v=1,0,1"]
+    );
+}
+
