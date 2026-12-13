@@ -685,13 +685,16 @@ pub(super) struct CombEntryCold {
     /// Preferred hierarchical scope for resolving unqualified identifiers.
     pub(super) scope_hint: Option<String>,
     /// Pre-resolved signal IDs for reads (for fast dependency lookup).
-    pub(super) read_signal_ids: Vec<usize>,
+    /// Stored as u32 — a simulator cannot address >4G signals, and halving
+    /// the per-element cost (8 B -> 4 B) trims ~50% of the entry-heap for
+    /// the r/w lists at SoC scale (~467K entries x ~6 IDs each).
+    pub(super) read_signal_ids: Vec<u32>,
     /// Pre-resolved signal IDs for writes. The original layout
     /// stored a `(usize, String)` tuple but every read site
     /// destructures the String with `_` — name was dead weight.
     /// At c910 scale (~467K entries × ~5 writes each) the dropped
     /// String per write reclaims tens of MB.
-    pub(super) write_signal_ids: Vec<usize>,
+    pub(super) write_signal_ids: Vec<u32>,
     /// Source span of the originating construct (cont-assign LHS or always
     /// block statement) so diagnostics — notably the settle-limit warning —
     /// can name file:line for a non-converging driver. `Span::dummy()` when

@@ -183,7 +183,7 @@ impl Simulator {
             let mut index: HashMap<usize, Vec<u32>> = HashMap::default();
             for (eidx, entry) in self.comb_entries.iter().enumerate() {
                 for &w in &entry.cold.write_signal_ids {
-                    let writers = index.entry(w).or_default();
+                    let writers = index.entry(w as usize).or_default();
                     // An entry that lists a signal twice is one writer.
                     if writers.last() != Some(&(eidx as u32)) {
                         writers.push(eidx as u32);
@@ -249,7 +249,7 @@ impl Simulator {
             if entry.cold.read_signal_ids.is_empty() {
                 constant_drivers.push(entry.clone());
             } else {
-                sources.extend(entry.cold.read_signal_ids.iter().copied());
+                sources.extend(entry.cold.read_signal_ids.iter().map(|&x| x as usize));
             }
         }
         for src_id in sources {
@@ -915,7 +915,7 @@ impl Simulator {
                     // entry's pre-resolved write id breaks that cycle. Without
                     // it, a submodule pattern CA (`assign r = '{hi: p.lo,…}`)
                     // read its operands UNSCOPED and produced x.
-                    let hint_id = lhs_id.or_else(|| entry.cold.write_signal_ids.first().copied());
+                    let hint_id = lhs_id.or_else(|| entry.cold.write_signal_ids.first().map(|&x| x as usize));
                     if let Some(id) = hint_id {
                         if let Some(full) = self.name_opt(id) {
                             if let Some((parent, _)) = full.rsplit_once('.') {
@@ -1135,6 +1135,7 @@ impl Simulator {
                 *self.name_resolve_hint.borrow_mut() = scope_hint.clone();
                 self.settle_prev_values.clear();
                 for &id in &entry.cold.write_signal_ids {
+                    let id = id as usize;
                     self.settle_prev_values
                         .push((id, self.signal_table[id].clone()));
                 }
@@ -1817,7 +1818,7 @@ impl Simulator {
                 .cold
                 .write_signal_ids
                 .iter()
-                .any(|&id| !self.signal_gate_driven.get(id).copied().unwrap_or(true)),
+                .any(|&id| !self.signal_gate_driven.get(id as usize).copied().unwrap_or(true)),
             _ => false,
         }
     }
@@ -1831,12 +1832,12 @@ impl Simulator {
     /// the out-of-range `u32::MAX` entry, which only keeps the list
     /// non-empty; an id out of range of `dirty_signals` (the drain skips it)
     /// is listed as that marker too.
-    fn defer_proc_reads(&mut self, ids: &[usize], mut marker: bool) {
+    fn defer_proc_reads(&mut self, ids: impl IntoIterator<Item = usize>, mut marker: bool) {
         let n = self.dirty_signals.len();
         if self.deferred_proc_seen.len() < n.div_ceil(64) {
             self.deferred_proc_seen.resize(n.div_ceil(64), 0);
         }
-        for &id in ids {
+        for id in ids {
             if id >= n {
                 marker = true;
                 continue;
@@ -2705,7 +2706,7 @@ impl Simulator {
                             && !defer_changed.is_empty()
                         {
                             if defer_listed < defer_changed.len() {
-                                self.defer_proc_reads(&defer_changed[defer_listed..], false);
+                                self.defer_proc_reads(defer_changed[defer_listed..].iter().copied(), false);
                                 defer_listed = defer_changed.len();
                             }
                             continue;
@@ -2719,7 +2720,7 @@ impl Simulator {
                         }
                         let reads = &entries[eidx].cold.read_signal_ids;
                         self.defer_proc_reads(
-                            reads,
+                            reads.iter().map(|&x| x as usize),
                             entries[eidx].has_unresolved_reads && reads.is_empty(),
                         );
                         continue;
@@ -2752,6 +2753,7 @@ impl Simulator {
                         CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
                     ) {
                         for &wid in &entries[eidx].cold.write_signal_ids {
+                            let wid = wid as usize;
                             if let Some(v) = self.signal_table.get(wid) {
                                 net_snap.push((wid, v.clone()));
                             }

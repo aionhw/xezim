@@ -4,6 +4,18 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Signal IDs now travel as `u32` (8 B -> 4 B per element) through the comb
+/// cold half; the rest of the network (`CombDepEdge::sig_id`, the process
+/// scheduler, bytecode signal operands) already caps IDs at `u32`. A single
+/// run never allocates anywhere near 4.29e9 distinct signals — the `signal_table`
+/// (`Vec<Value>`) would exhaust memory orders of magnitude sooner — so this
+/// cast is lossless. The `debug_assert!` catches a hypothetical future overflow
+/// in debug builds rather than silently truncating.
+fn signal_id_u32(id: usize) -> u32 {
+    debug_assert!(id <= u32::MAX as usize, "signal id {id} exceeds u32");
+    id as u32
+}
+
 impl Simulator {
     fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
@@ -1001,7 +1013,7 @@ impl Simulator {
                         .read_signal_ids
                         .iter()
                         .chain(entry.cold.write_signal_ids.iter())
-                        .all(|&id| id < signal_count)
+                        .all(|&id| (id as usize) < signal_count)
                 })
             && cache.cont_driven.iter().all(|&id| id < signal_count)
             && cache
@@ -1389,8 +1401,8 @@ impl Simulator {
             write_ids.sort_unstable();
             write_ids.dedup();
             let cold = &mut entries[first_idx].cold;
-            cold.write_signal_ids = write_ids;
-            cold.read_signal_ids = vec![drv_id];
+            cold.write_signal_ids = write_ids.into_iter().map(signal_id_u32).collect();
+            cold.read_signal_ids = vec![signal_id_u32(drv_id)];
             entries[first_idx].has_unresolved_reads = false;
             entries[first_idx].item = CombItem::NetDelay {
                 src: drv_id,
@@ -1909,8 +1921,8 @@ impl Simulator {
                         cold: Box::new(CombEntryCold {
                             rhs_time_scope: None,
                             scope_hint: bulk_scope,
-                            read_signal_ids: rids,
-                            write_signal_ids: wids,
+                            read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                            write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                             span: ca_span,
                             cov: None,
                             time0_effects: false,
@@ -2322,12 +2334,13 @@ impl Simulator {
                     wids.iter().any(|&id| paths.is_path_net(id))
                 });
             let item = if has_transition_delay || packed_array_copy || annotatable_path {
+                let cont_delay_exprs = ca.take_delay_exprs();
                 CombItem::ContAssign {
-                    lhs: Box::new(ca.lhs.clone()),
-                    rhs: Box::new(ca.rhs.clone()),
+                    lhs: Box::new(ca.lhs),
+                    rhs: Box::new(ca.rhs),
                     delay: explicit_delay,
                     delay_target: delay_target.map(Box::new),
-                    delay_exprs: ca.take_delay_exprs(),
+                    delay_exprs: cont_delay_exprs,
                 }
             } else if let Some(op) = fused {
                 CombItem::FusedGate { op }
@@ -2999,8 +3012,8 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope,
                     scope_hint,
-                    read_signal_ids: rids,
-                    write_signal_ids: wids,
+                    read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                    write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                     span: ca_span,
                     cov,
                     time0_effects: ca_time0_effects,
@@ -3382,8 +3395,8 @@ impl Simulator {
                     cold: Box::new(CombEntryCold {
                         rhs_time_scope: None,
                         scope_hint,
-                        read_signal_ids: rids,
-                        write_signal_ids: wids,
+                        read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                        write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                         span: ab.stmt.span,
                         cov: None,
                         time0_effects: ab_time0_effects,
@@ -3452,6 +3465,7 @@ impl Simulator {
             let mut writers_by_sig: HashMap<usize, Vec<usize>> = HashMap::default();
             for (idx, entry) in entries.iter().enumerate() {
                 for &sig_id in &entry.cold.write_signal_ids {
+                    let sig_id = sig_id as usize;
                     if sig_id < num_signals {
                         writers_by_sig.entry(sig_id).or_default().push(idx);
                     }
@@ -3503,6 +3517,7 @@ impl Simulator {
                 let mut counts: HashMap<NetKey, (usize, usize)> = HashMap::default();
                 for entry in entries.iter() {
                     for &sid in &entry.cold.write_signal_ids {
+                        let sid = sid as usize;
                         if sid < num_signals {
                             counts.entry(NetKey(sid)).or_insert((0, 0)).0 += 1;
                         }
@@ -3510,7 +3525,7 @@ impl Simulator {
                 }
                 for entry in entries.iter() {
                     for &sid in &entry.cold.read_signal_ids {
-                        if let Some(c) = counts.get_mut(&NetKey(sid)) {
+                        if let Some(c) = counts.get_mut(&NetKey(sid as usize)) {
                             c.1 += 1;
                         }
                     }
@@ -3543,6 +3558,7 @@ impl Simulator {
             let mut capped_warned = false;
             for b in 0..n {
                 for &sid in &entries[b].cold.read_signal_ids {
+                    let sid = sid as usize;
                     if sid >= num_signals {
                         continue;
                     }
@@ -3691,6 +3707,7 @@ impl Simulator {
                                 let read = &e.cold.read_signal_ids;
                                 read.iter()
                                     .filter(|&&sid| {
+                                        let sid = sid as usize;
                                         sid < num_signals
                                             && writers_by_sig
                                                 .get(&sid)
@@ -3787,6 +3804,7 @@ impl Simulator {
         let mut writer_counts = vec![0u32; num_signals];
         for entry in &entries {
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if dst < writer_counts.len() {
                     writer_counts[dst] = writer_counts[dst].saturating_add(1);
                 }
@@ -3828,9 +3846,9 @@ impl Simulator {
                 }
                 if let Some((src_id, dst_ids)) = fanout_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(src_id);
+                    entry.cold.read_signal_ids.push(signal_id_u32(src_id));
                     entry.cold.write_signal_ids.clear();
-                    entry.cold.write_signal_ids.extend_from_slice(&dst_ids);
+                    entry.cold.write_signal_ids.extend(dst_ids.iter().map(|&x| signal_id_u32(x)));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FastDirectFanout { src_id, dst_ids };
@@ -3848,6 +3866,7 @@ impl Simulator {
         writer_counts.fill(0);
         for entry in &entries {
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if dst < writer_counts.len() {
                     writer_counts[dst] = writer_counts[dst].saturating_add(1);
                 }
@@ -3895,12 +3914,12 @@ impl Simulator {
                 }
                 if let Some((src, dsts, invert)) = buf_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(src.sig_id as usize);
+                    entry.cold.read_signal_ids.push(src.sig_id);
                     entry.cold.write_signal_ids.clear();
                     entry
                         .cold
                         .write_signal_ids
-                        .extend(dsts.iter().map(|dst| dst.sig_id as usize));
+                        .extend(dsts.iter().map(|dst| dst.sig_id));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FusedBufFanout { src, dsts, invert };
@@ -3998,9 +4017,9 @@ impl Simulator {
                 }
                 if let Some((common, branches, invert)) = and_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(common.sig_id as usize);
+                    entry.cold.read_signal_ids.push(common.sig_id);
                     for branch in branches.iter() {
-                        let id = branch.other.sig_id as usize;
+                        let id = branch.other.sig_id;
                         if !entry.cold.read_signal_ids.contains(&id) {
                             entry.cold.read_signal_ids.push(id);
                         }
@@ -4009,7 +4028,7 @@ impl Simulator {
                     entry
                         .cold
                         .write_signal_ids
-                        .extend(branches.iter().map(|branch| branch.dst.sig_id as usize));
+                        .extend(branches.iter().map(|branch| branch.dst.sig_id));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FusedAndFanout {
@@ -4109,7 +4128,7 @@ impl Simulator {
         // means no member observes another's output, so concatenation order
         // (ascending entry index) cannot change the fixpoint.
         {
-            let mut ca_groups: HashMap<Vec<usize>, Vec<usize>> = HashMap::default();
+            let mut ca_groups: HashMap<Vec<u32>, Vec<usize>> = HashMap::default();
             for (eidx, e) in entries.iter().enumerate() {
                 let CombItem::CompiledContAssign { compiled } = &e.item else {
                     continue;
@@ -4244,26 +4263,26 @@ impl Simulator {
                 _ => (0u8, e.defer_at_time0),
             };
             // writer/reader maps over COMB entries only.
-            let mut writer: HashMap<usize, Option<usize>> = HashMap::default();
+            let mut writer: HashMap<u32, Option<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &w in &e.cold.write_signal_ids {
                     writer.entry(w).and_modify(|v| *v = None).or_insert(Some(i));
                 }
             }
-            let mut readers: HashMap<usize, Vec<usize>> = HashMap::default();
+            let mut readers: HashMap<u32, Vec<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
                     readers.entry(r).or_default().push(i);
                 }
             }
             // next[a] = (b, link_signal) when a's write s links uniquely to b.
-            let mut next: Vec<Option<(usize, usize)>> = vec![None; n];
+            let mut next: Vec<Option<(usize, u32)>> = vec![None; n];
             let mut has_pred: Vec<bool> = vec![false; n];
             for (i, e) in entries.iter().enumerate() {
                 if !mergeable(&entries[i]) {
                     continue;
                 }
-                let mut link: Option<(usize, usize)> = None;
+                let mut link: Option<(usize, u32)> = None;
                 let mut ok = true;
                 for &sw in &e.cold.write_signal_ids {
                     let rs = readers.get(&sw).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -4490,7 +4509,7 @@ impl Simulator {
                         continue;
                     }
                     for &r in &e.cold.read_signal_ids {
-                        reads.insert(r);
+                        reads.insert(r as usize);
                     }
                 }
                 let mut changed = false;
@@ -4498,7 +4517,7 @@ impl Simulator {
                     if !alive[i] || e.cold.write_signal_ids.is_empty() {
                         continue;
                     }
-                    if e.cold.write_signal_ids.iter().all(|w| !reads.contains(w)) {
+                    if e.cold.write_signal_ids.iter().all(|&w| !reads.contains(&(w as usize))) {
                         alive[i] = false;
                         changed = true;
                     }
@@ -4695,7 +4714,7 @@ impl Simulator {
             let mut comb_writers: HashMap<usize, u32> = HashMap::default();
             for e in entries.iter() {
                 for &w in &e.cold.write_signal_ids {
-                    *comb_writers.entry(w).or_insert(0) += 1;
+                    *comb_writers.entry(w as usize).or_insert(0) += 1;
                 }
             }
             let single_and_free = |w: usize| -> bool {
@@ -4710,14 +4729,14 @@ impl Simulator {
                     if e.has_unresolved_reads || e.cold.write_signal_ids.is_empty() {
                         continue;
                     }
-                    if !e.cold.write_signal_ids.iter().all(|&w| single_and_free(w)) {
+                    if !e.cold.write_signal_ids.iter().all(|&w| single_and_free(w as usize)) {
                         continue;
                     }
-                    if e.cold.write_signal_ids.iter().all(|w| constant.contains(w)) {
+                    if e.cold.write_signal_ids.iter().all(|&w| constant.contains(&(w as usize))) {
                         continue;
                     }
                     let all_const_reads =
-                        e.cold.read_signal_ids.iter().all(|r| constant.contains(r));
+                        e.cold.read_signal_ids.iter().all(|&r| constant.contains(&(r as usize)));
                     if !all_const_reads {
                         continue;
                     }
@@ -4725,7 +4744,7 @@ impl Simulator {
                         seeds += 1;
                     }
                     for &w in &e.cold.write_signal_ids {
-                        constant.insert(w);
+                        constant.insert(w as usize);
                     }
                     const_entries += 1;
                     changed = true;
@@ -5084,9 +5103,9 @@ impl Simulator {
                     };
                     let head = run.iter().map(|&(idx, _)| idx).min().unwrap();
                     entries[head].item = CombItem::VectorGate { op: vector_op };
-                    entries[head].cold.read_signal_ids = read_ids;
+                    entries[head].cold.read_signal_ids = read_ids.into_iter().map(signal_id_u32).collect();
                     entries[head].cold.write_signal_ids.clear();
-                    entries[head].cold.write_signal_ids.push(key.dst as usize);
+                    entries[head].cold.write_signal_ids.push(key.dst);
                     entries[head].has_unresolved_reads = false;
                     entries[head].defer_at_time0 = false;
                     for &(idx, _) in run {
@@ -5339,9 +5358,9 @@ impl Simulator {
                     scatter_kind_lanes[kind] += run.len();
                     let head = run.iter().map(|(idx, _, _)| *idx).min().unwrap();
                     entries[head].item = CombItem::ScatterGate { op };
-                    entries[head].cold.read_signal_ids = reads;
+                    entries[head].cold.read_signal_ids = reads.into_iter().map(signal_id_u32).collect();
                     entries[head].cold.write_signal_ids =
-                        dst_ids.iter().map(|&id| id as usize).collect();
+                        dst_ids.iter().copied().collect();
                     entries[head].has_unresolved_reads = false;
                     entries[head].defer_at_time0 = false;
                     for &(idx, _, _) in run {
@@ -5593,7 +5612,7 @@ impl Simulator {
             let mut producer: HashMap<usize, usize> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &w in &e.cold.write_signal_ids {
-                    producer.insert(w, i);
+                    producer.insert(w as usize, i);
                 }
             }
             // Optional co-activation gate: when XEZIM_COACT_FILE names an edge
@@ -5651,7 +5670,7 @@ impl Simulator {
             let mut consumers: Vec<Vec<usize>> = vec![Vec::new(); n];
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
-                    if let Some(&p) = producer.get(&r) {
+                    if let Some(&p) = producer.get(&(r as usize)) {
                         if p != i {
                             consumers[p].push(i);
                         }
@@ -5704,7 +5723,7 @@ impl Simulator {
                     cluster_of.insert(m, cid);
                     members += 1;
                     for &r in &entries[m].cold.read_signal_ids {
-                        if let Some(&p) = producer.get(&r) {
+                        if let Some(&p) = producer.get(&(r as usize)) {
                             if !cluster_of.contains_key(&p) && edge_ok(m, p) {
                                 queue.push_back(p);
                             }
@@ -5727,7 +5746,7 @@ impl Simulator {
             let mut readers: HashMap<usize, Vec<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
-                    readers.entry(r).or_default().push(i);
+                    readers.entry(r as usize).or_default().push(i);
                 }
             }
             for (i, e) in entries.iter().enumerate() {
@@ -5735,6 +5754,7 @@ impl Simulator {
                     continue;
                 };
                 for &w in &e.cold.write_signal_ids {
+                    let w = w as usize;
                     if edge_reads.contains(&w) {
                         boundary += 1;
                         boundary_edge += 1;
@@ -5846,7 +5866,7 @@ impl Simulator {
             let mut writer_count: HashMap<usize, u32> = HashMap::default();
             for e in entries.iter() {
                 for &w in &e.cold.write_signal_ids {
-                    *writer_count.entry(w).or_insert(0) += 1;
+                    *writer_count.entry(w as usize).or_insert(0) += 1;
                 }
             }
             // Class per entry: 0 = cont-assign, 1 = always_comb,
@@ -5873,7 +5893,7 @@ impl Simulator {
                             return None;
                         };
                         if source == dest
-                            || writer_count.get(&dest) != Some(&1)
+                            || writer_count.get(&(dest as usize)) != Some(&1)
                             || e.has_unresolved_reads
                             || e.defer_at_time0
                             || e.cold.time0_effects
@@ -5895,7 +5915,7 @@ impl Simulator {
                         let &[(sig, mask)] = reads.as_slice() else {
                             return None;
                         };
-                        (sig as usize == source && writes.as_slice() == [dest as u32])
+                        (sig == source && writes.as_slice() == [dest])
                             .then_some((sig, mask))
                     })();
                     shared_masks.push(mask);
@@ -5965,7 +5985,7 @@ impl Simulator {
                     && e.cold
                         .write_signal_ids
                         .iter()
-                        .all(|w| writer_count.get(w).copied().unwrap_or(0) == 1);
+                        .all(|&w| writer_count.get(&(w as usize)).copied().unwrap_or(0) == 1);
                 class.push(if ok { c } else { None });
             }
             // PGO: when XEZIM_COACT_FILE names an edge file from a census
@@ -6016,7 +6036,7 @@ impl Simulator {
             for (i, e) in entries.iter().enumerate() {
                 if class[i].is_some() {
                     for &w in &e.cold.write_signal_ids {
-                        producer.insert(w, i);
+                        producer.insert(w as usize, i);
                     }
                 }
             }
@@ -6043,7 +6063,7 @@ impl Simulator {
                     .cold
                     .read_signal_ids
                     .iter()
-                    .filter_map(|r| producer.get(r).copied())
+                    .filter_map(|&r| producer.get(&(r as usize)).copied())
                     .filter(|&p| p != i && class[p] == class[i])
                     .filter(|&p| {
                         coact_edges
@@ -6091,7 +6111,7 @@ impl Simulator {
                     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
                     for (k, &m) in members.iter().enumerate() {
                         for &r in &entries[m].cold.read_signal_ids {
-                            if let Some(&p) = producer.get(&r) {
+                            if let Some(&p) = producer.get(&(r as usize)) {
                                 if let Some(&pk) = pos.get(&p) {
                                     if pk != k {
                                         succ[pk].push(k);
@@ -6174,12 +6194,12 @@ impl Simulator {
                     // an internal link.
                     let mpos: HashMap<usize, usize> =
                         chunk.iter().enumerate().map(|(pos, &m)| (m, pos)).collect();
-                    let mut region_reads: Vec<usize> = Vec::new();
-                    let mut region_writes: Vec<usize> = Vec::new();
+                    let mut region_reads: Vec<u32> = Vec::new();
+                    let mut region_writes: Vec<u32> = Vec::new();
                     for (pos, &m) in chunk.iter().enumerate() {
                         for &r in &entries[m].cold.read_signal_ids {
                             let satisfied = producer
-                                .get(&r)
+                                .get(&(r as usize))
                                 .and_then(|pm| mpos.get(pm))
                                 .is_some_and(|&ppos| ppos < pos);
                             if !satisfied && !region_reads.contains(&r) {
@@ -6293,6 +6313,7 @@ impl Simulator {
         let mut counts: Vec<u32> = vec![0u32; num_signals + 1];
         for entry in entries.iter() {
             for &sig_id in &entry.cold.read_signal_ids {
+                let sig_id = sig_id as usize;
                 if sig_id < num_signals {
                     counts[sig_id + 1] += 1;
                 }
@@ -6310,6 +6331,7 @@ impl Simulator {
         let mut cursor: Vec<u32> = dep_offsets[..num_signals].to_vec();
         for (idx, entry) in entries.iter().enumerate() {
             for &sig_id in &entry.cold.read_signal_ids {
+                let sig_id = sig_id as usize;
                 if sig_id < num_signals {
                     let pos = cursor[sig_id] as usize;
                     dep_entries[pos] = idx as u32;
@@ -6333,7 +6355,7 @@ impl Simulator {
             let mut writer_of: HashMap<usize, Vec<u32>> = HashMap::default();
             for (e, ent) in entries.iter().enumerate() {
                 for &w in &ent.cold.write_signal_ids {
-                    let v = writer_of.entry(w).or_default();
+                    let v = writer_of.entry(w as usize).or_default();
                     if v.len() < 4 {
                         v.push(e as u32);
                     }
@@ -6345,7 +6367,7 @@ impl Simulator {
             for (e, ent) in entries.iter().enumerate() {
                 let start = ents.len();
                 'reads: for &r in &ent.cold.read_signal_ids {
-                    if let Some(ws) = writer_of.get(&r) {
+                    if let Some(ws) = writer_of.get(&(r as usize)) {
                         for &w in ws {
                             if w as usize != e && !ents[start..].contains(&w) {
                                 ents.push(w);
@@ -6485,7 +6507,7 @@ impl Simulator {
                     .cold
                     .write_signal_ids
                     .iter()
-                    .filter_map(|&w| self.name_opt(w))
+                    .filter_map(|&w| self.name_opt(w as usize))
                     .take(4)
                     .collect();
                 eprintln!("[UNRESOLVED]   #{i} {kind} writes={wn:?}");
@@ -6557,10 +6579,10 @@ impl Simulator {
             let mut writers: HashMap<usize, Vec<usize>> = HashMap::default();
             for (eidx, e) in entries.iter().enumerate() {
                 for &r in e.cold.read_signal_ids.iter() {
-                    readers.entry(r).or_default().push(eidx);
+                    readers.entry(r as usize).or_default().push(eidx);
                 }
                 for &w in e.cold.write_signal_ids.iter() {
-                    writers.entry(w).or_default().push(eidx);
+                    writers.entry(w as usize).or_default().push(eidx);
                 }
             }
             // A -> B edge when A writes s, B is s's sole reader, A its sole
@@ -6572,6 +6594,7 @@ impl Simulator {
             for (eidx, e) in entries.iter().enumerate() {
                 let mut nexts: Vec<usize> = Vec::new();
                 for &w in e.cold.write_signal_ids.iter() {
+                    let w = w as usize;
                     if writers.get(&w).map(|v| v.len()) != Some(1) {
                         nexts.clear();
                         break;

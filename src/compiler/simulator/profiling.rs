@@ -921,6 +921,7 @@ impl Simulator {
                 };
                 has_side_effect
                     && e.cold.write_signal_ids.iter().all(|&w| {
+                        let w = w as usize;
                         w + 1 >= offs.len()
                             || deps[offs[w] as usize..offs[w + 1] as usize]
                                 .iter()
@@ -959,7 +960,7 @@ impl Simulator {
         let mut comb_writer_count: HashMap<usize, u32> = HashMap::default();
         for e in &self.comb_entries {
             for &w in &e.cold.write_signal_ids {
-                *comb_writer_count.entry(w).or_insert(0) += 1;
+                *comb_writer_count.entry(w as usize).or_insert(0) += 1;
             }
         }
         for i in 0..n {
@@ -968,7 +969,7 @@ impl Simulator {
                 .cold
                 .write_signal_ids
                 .iter()
-                .all(|w| comb_writer_count.get(w).copied().unwrap_or(0) <= 1);
+                .all(|&w| comb_writer_count.get(&(w as usize)).copied().unwrap_or(0) <= 1);
             use super::bytecode::Insn;
             match &e.item {
                 // Simple isolated-safe items (no &mut self, no NBA).
@@ -1044,14 +1045,14 @@ impl Simulator {
             }
             let mut lvl = 0u32;
             for &rs in &e.cold.read_signal_ids {
-                if let Some(&pl) = sig_prod_level.get(&rs) {
+                if let Some(&pl) = sig_prod_level.get(&(rs as usize)) {
                     if pl + 1 > lvl {
                         lvl = pl + 1;
                     }
                 }
             }
             for &ws in &e.cold.write_signal_ids {
-                let cur = sig_prod_level.entry(ws).or_insert(0);
+                let cur = sig_prod_level.entry(ws as usize).or_insert(0);
                 if lvl > *cur {
                     *cur = lvl;
                 }
@@ -1243,11 +1244,13 @@ impl Simulator {
                     }
                     // any signal in the cold sets that the scan did not see at all: keep whole
                     for &sid in &ent.cold.read_signal_ids {
+                        let sid = sid as usize;
                         if !r.iter().any(|x| x.0 == sid) {
                             r.push(whole(sid));
                         }
                     }
                     for &sid in &ent.cold.write_signal_ids {
+                        let sid = sid as usize;
                         if !w.iter().any(|x| x.0 == sid) {
                             w.push(whole(sid));
                         }
@@ -1256,12 +1259,12 @@ impl Simulator {
                 _ => {}
             }
             if !ranged {
-                r = ent.cold.read_signal_ids.iter().map(|&s| whole(s)).collect();
+                r = ent.cold.read_signal_ids.iter().map(|&s| whole(s as usize)).collect();
                 w = ent
                     .cold
                     .write_signal_ids
                     .iter()
-                    .map(|&s| whole(s))
+                    .map(|&s| whole(s as usize))
                     .collect();
             } else {
                 ranged_entries += 1;
@@ -1448,6 +1451,7 @@ impl Simulator {
         let mut written = vec![false; self.signal_table.len()];
         for ent in &self.comb_entries {
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w < written.len() {
                     written[w] = true;
                 }
@@ -1624,6 +1628,7 @@ impl Simulator {
         let mut cone_writes: Vec<bool> = vec![false; num_signals];
         while let Some(e) = frontier.pop() {
             for &w in &self.comb_entries[e].cold.write_signal_ids {
+                let w = w as usize;
                 if w < num_signals && !cone_writes[w] {
                     cone_writes[w] = true;
                     push_readers(w, &mut frontier, &mut in_cone);
@@ -1646,6 +1651,7 @@ impl Simulator {
             let ent = &self.comb_entries[e];
             let mut wide = false;
             for &r in &ent.cold.read_signal_ids {
+                let r = r as usize;
                 if r < num_signals {
                     if self.signal_widths[r] > 64 {
                         wide = true;
@@ -1659,6 +1665,7 @@ impl Simulator {
                 }
             }
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w < num_signals && self.signal_widths[w] > 64 {
                     wide = true;
                 }
@@ -1827,6 +1834,7 @@ impl Simulator {
             let mut succ: Option<usize> = None;
             let mut ok = true;
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w >= num_signals {
                     ok = false;
                     break;
@@ -2133,7 +2141,7 @@ impl Simulator {
         // it: a change of `s[7:1]` must still re-run it so `y` picks up the
         // current `x`.
         let rids = &entry.cold.read_signal_ids;
-        if out.iter().any(|(s, _)| !rids.contains(&(*s as usize))) {
+        if out.iter().any(|(s, _)| !rids.contains(&(*s as u32))) {
             return None;
         }
         Some(out)
@@ -2276,7 +2284,7 @@ impl Simulator {
                 || yes_id == no_id
                 || selector == yes_id
                 || selector == no_id
-                || entry.cold.write_signal_ids.as_slice() != [dst]
+                || entry.cold.write_signal_ids.as_slice() != [dst as u32]
                 || !self
                     .name_opt(dst)
                     .is_some_and(|name| self.module.nets.contains(name))
@@ -2296,8 +2304,8 @@ impl Simulator {
             ));
         }
         for entry in &self.comb_entries {
-            for dst in &entry.cold.write_signal_ids {
-                if let Some(count) = writers.get_mut(dst) {
+            for &dst in &entry.cold.write_signal_ids {
+                if let Some(count) = writers.get_mut(&(dst as usize)) {
                     *count += 1;
                 }
             }
@@ -3223,7 +3231,7 @@ impl Simulator {
                 continue;
             };
             for &d in &entry.cold.write_signal_ids {
-                cand_dst_ids.insert(d);
+                cand_dst_ids.insert(d as usize);
             }
             cands.push(Cand {
                 eidx,
@@ -3317,6 +3325,7 @@ impl Simulator {
                 }
             }
             for &w in &entry.cold.write_signal_ids {
+                let w = w as usize;
                 if cand_dst_ids.contains(&w) {
                     *comb_writers.entry(w).or_insert(0) += 1;
                 }
@@ -3520,6 +3529,7 @@ impl Simulator {
             let entry = &self.comb_entries[eidx];
             let mut dsts_ok = true;
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if comb_writers.get(&dst).copied().unwrap_or(0) != 1
                     || disqualified_ids.contains(&dst)
                 {
@@ -5004,14 +5014,14 @@ impl Simulator {
                             .iter()
                             .take(3)
                             .map(|&r| {
-                                self.name_for_id(r)
+                                self.name_for_id(r as usize)
                                     .rsplit('.')
                                     .next()
                                     .unwrap_or("")
                                     .to_string()
                             })
                             .collect();
-                        names.push((c, format!("{} <- {:?}", self.name_for_id(w), reads)));
+                        names.push((c, format!("{} <- {:?}", self.name_for_id(w as usize), reads)));
                     }
                 }
                 names.sort_by(|a, b| b.0.cmp(&a.0));
@@ -5112,14 +5122,14 @@ impl Simulator {
                     | CombItem::CtlGate { .. }
                     | CombItem::NetDelay { .. } => {
                         if let Some(&id) = entry.cold.write_signal_ids.first() {
-                            self.name_for_id(id)
+                            self.name_for_id(id as usize)
                         } else {
                             continue;
                         }
                     }
                     CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. } => {
                         if let Some(&id) = entry.cold.write_signal_ids.first() {
-                            self.name_for_id(id)
+                            self.name_for_id(id as usize)
                         } else {
                             continue;
                         }

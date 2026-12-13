@@ -3117,8 +3117,8 @@ impl Simulator {
             // Per-entry heap (read/write id vecs, scope_hint strings).
             let mut entry_heap = 0usize;
             for e in &self.comb_entries {
-                entry_heap += e.cold.read_signal_ids.capacity() * 8
-                    + e.cold.write_signal_ids.capacity() * 8
+                entry_heap += e.cold.read_signal_ids.capacity() * 4
+                    + e.cold.write_signal_ids.capacity() * 4
                     + e.cold.scope_hint.as_ref().map_or(0, |s| s.capacity());
             }
             let st = self.signal_table.capacity() * vs;

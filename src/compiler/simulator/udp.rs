@@ -259,12 +259,12 @@ impl Simulator {
                 _ => 2u8, // x (default start state)
             };
             let n = in_refs.len();
-            let read_ids: Vec<usize> = in_refs
+            let read_ids: Vec<u32> = in_refs
                 .iter()
                 .filter(|b| b.sig_id != u32::MAX)
-                .map(|b| b.sig_id as usize)
+                .map(|b| b.sig_id)
                 .collect();
-            let write_ids: Vec<usize> = vec![out_ref.sig_id as usize];
+            let write_ids: Vec<u32> = vec![out_ref.sig_id];
             let (rows, transition_lut, lut_input_states) =
                 if let Some(program) = programs.get(&inst.udp_name) {
                     program.clone()
@@ -398,7 +398,7 @@ impl Simulator {
         for (event_ref, indices) in event_batches {
             let write_signal_ids = indices
                 .iter()
-                .map(|&idx| self.udp_runtime[idx].out_ref.sig_id as usize)
+                .map(|&idx| self.udp_runtime[idx].out_ref.sig_id)
                 .collect();
             entries.push(CombEntry {
                 item: CombItem::UdpBatch {
@@ -408,7 +408,7 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope: None,
                     scope_hint: None,
-                    read_signal_ids: vec![event_ref.sig_id as usize],
+                    read_signal_ids: vec![event_ref.sig_id],
                     write_signal_ids,
                     span: crate::ast::Span::dummy(),
                     cov: None,

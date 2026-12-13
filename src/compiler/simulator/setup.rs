@@ -3573,7 +3573,7 @@ impl Simulator {
             e.cold
                 .write_signal_ids
                 .first()
-                .and_then(|&id| self.name_opt(id))
+                .and_then(|&id| self.name_opt(id as usize))
                 .and_then(|n| n.rsplit_once('.').map(|(p, _)| p.to_string()))
                 .unwrap_or_default()
         };
@@ -3939,6 +3939,7 @@ impl Simulator {
         let mut writers_all: HashMap<usize, Vec<usize>> = HashMap::default();
         for (e, ent) in self.comb_entries.iter().enumerate() {
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if writer.insert(w, e).is_some() {
                     multi.insert(w);
                 }
@@ -4021,7 +4022,7 @@ impl Simulator {
                 | CombItem::UdpBatch { .. }
                 | CombItem::TimingCheck { .. }
                 | CombItem::Noop => return None,
-                _ => ent.cold.read_signal_ids.clone(),
+                _ => ent.cold.read_signal_ids.iter().map(|&x| x as usize).collect(),
             };
             // A non-clock output (an ICG enable latch reads the clock too)
             // must not become a tree net: only an edge signal, or a
@@ -4203,6 +4204,7 @@ impl Simulator {
                         .read_signal_ids
                         .iter()
                         .map(|&r| {
+                            let r = r as usize;
                             let t = if r < n_sig && is_gen[r] {
                                 "GEN"
                             } else if memo.get(&r).copied().flatten().is_some() {
@@ -4235,7 +4237,7 @@ impl Simulator {
                         .cold
                         .read_signal_ids
                         .iter()
-                        .copied()
+                        .map(|&r| r as usize)
                         .find(|&r| {
                             r < n_sig
                                 && (is_gen[r]
@@ -4244,7 +4246,7 @@ impl Simulator {
                         })
                         .or_else(|| {
                             if ent.cold.read_signal_ids.len() == 1 {
-                                Some(ent.cold.read_signal_ids[0])
+                                Some(ent.cold.read_signal_ids[0] as usize)
                             } else {
                                 None
                             }
@@ -4384,7 +4386,7 @@ impl Simulator {
             ) {
                 // generic path: the full single-entry evaluator on a taken entry vector
                 let entries = std::mem::take(&mut self.comb_entries);
-                let dsts: Vec<usize> = entries[e].cold.write_signal_ids.clone();
+                let dsts: Vec<usize> = entries[e].cold.write_signal_ids.iter().map(|&x| x as usize).collect();
                 let before: Vec<(u64, u64)> = dsts
                     .iter()
                     .map(|&d| self.signal_table[d].raw_bits())
@@ -4458,6 +4460,7 @@ impl Simulator {
                     let Some(&src) = self.comb_entries[e].cold.read_signal_ids.first() else {
                         continue;
                     };
+                    let src = src as usize;
                     let (sv, sx) = self.signal_table[src].raw_bits();
                     let (dv, dx) = self.signal_table[dst].raw_bits();
                     if self.signal_widths[dst] <= 64
@@ -4603,9 +4606,10 @@ impl Simulator {
                 }
                 // signals the scan did not see stay whole
                 for &sid in &entry.cold.read_signal_ids {
-                    r.entry(sid).or_insert(whole);
+                    r.entry(sid as usize).or_insert(whole);
                 }
                 for &sid in &entry.cold.write_signal_ids {
+                    let sid = sid as usize;
                     if !w.iter().any(|x| x.0 == sid) {
                         w.push((sid, 0, u32::MAX));
                     }
@@ -4617,10 +4621,10 @@ impl Simulator {
             r.clear();
             w.clear();
             for &sid in &entry.cold.read_signal_ids {
-                r.insert(sid, whole);
+                r.insert(sid as usize, whole);
             }
             for &sid in &entry.cold.write_signal_ids {
-                w.push((sid, 0, u32::MAX));
+                w.push((sid as usize, 0, u32::MAX));
             }
         }
         (r, w)

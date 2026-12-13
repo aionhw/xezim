@@ -4484,7 +4484,7 @@ impl Simulator {
         }
         // Combinational entry writing it: reads are the fan-in.
         for e in &self.comb_entries {
-            if !e.cold.write_signal_ids.contains(&sig_id) {
+            if !e.cold.write_signal_ids.contains(&(sig_id as u32)) {
                 continue;
             }
             found = true;
@@ -4493,7 +4493,7 @@ impl Simulator {
                 .read_signal_ids
                 .iter()
                 .take(6)
-                .map(|&r| format!("{}={}", self.name_for_id(r), self.hang_sig_value(r)))
+                .map(|&r| format!("{}={}", self.name_for_id(r as usize), self.hang_sig_value(r as usize)))
                 .collect();
             eprintln!(
                 "[xezim][hang-report]{}'{}' (now {}) driven combinationally from: {}{}",
@@ -4508,7 +4508,7 @@ impl Simulator {
                 }
             );
             for &r in e.cold.read_signal_ids.iter().take(4) {
-                self.describe_driver_chain(r, indent + 4, depth - 1, visited);
+                self.describe_driver_chain(r as usize, indent + 4, depth - 1, visited);
             }
             break;
         }
@@ -4595,14 +4595,14 @@ impl Simulator {
         // A continuous assign / combinational entry writing it is live iff any
         // of its read fan-in is live — it recomputes when an input changes.
         for e in &self.comb_entries {
-            if !e.cold.write_signal_ids.contains(&sig_id) {
+            if !e.cold.write_signal_ids.contains(&(sig_id as u32)) {
                 continue;
             }
             driven = true;
             if e.cold
                 .read_signal_ids
                 .iter()
-                .any(|&r| self.has_live_driver(r, visited))
+                .any(|&r| self.has_live_driver(r as usize, visited))
             {
                 return true;
             }

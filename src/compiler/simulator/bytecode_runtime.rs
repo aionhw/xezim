@@ -1960,7 +1960,7 @@ impl Simulator {
             .write_signal_ids
             .iter()
             .take(3)
-            .filter_map(|&id| self.name_opt(id))
+            .filter_map(|&id| self.name_opt(id as usize))
             .collect();
         format!(
             "{}#{} scope={} writes={}",

@@ -668,7 +668,7 @@ impl Simulator {
         for eidx in self.comb_writers_of(id) {
             let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
             for w in ws {
-                if !push(w, &mut visited, &mut queue) {
+                if !push(w as usize, &mut visited, &mut queue) {
                     self.flood_edge_blocks();
                     return;
                 }
@@ -689,7 +689,7 @@ impl Simulator {
                     let eidx = self.comb_dep_entries[k] as usize;
                     let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
                     for w in ws {
-                        if !push(w, &mut visited, &mut queue) {
+                        if !push(w as usize, &mut visited, &mut queue) {
                             self.flood_edge_blocks();
                             return;
                         }
@@ -941,7 +941,7 @@ impl Simulator {
         // part of the net.
         let mut ids: Vec<usize> = Vec::new();
         for eidx in self.comb_writers_of(id) {
-            ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().copied());
+            ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().map(|&x| x as usize));
         }
         let mut reads: HashSet<String> = HashSet::default();
         if let Some(pf) = self.partial_forces.get(&id) {

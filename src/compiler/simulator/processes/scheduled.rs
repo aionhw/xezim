@@ -152,8 +152,8 @@ impl Simulator {
         let snap = &mut self.deferred_comb[slot].1;
         snap.clear();
         for id in entry.cold.write_signal_ids.iter() {
-            if *id < self.signal_table.len() {
-                snap.push((*id, self.signal_table[*id].clone()));
+            if (*id as usize) < self.signal_table.len() {
+                snap.push((*id as usize, self.signal_table[*id as usize].clone()));
             }
         }
         if snap.is_empty() {

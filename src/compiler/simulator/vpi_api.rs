@@ -1912,7 +1912,7 @@ fn delayed_drivers(sim: &Simulator, id: usize) -> Vec<usize> {
         .enumerate()
         .filter(|(_, e)| {
             matches!(e.item, CombItem::ContAssign { delay, .. } if delay > 0)
-                && e.cold.write_signal_ids.contains(&id)
+                && e.cold.write_signal_ids.contains(&(id as u32))
         })
         .map(|(i, _)| i)
         .collect()
@@ -1994,7 +1994,7 @@ fn set_net_delays(
             .comb_entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.cold.write_signal_ids.contains(&id))
+            .filter(|(_, e)| e.cold.write_signal_ids.contains(&(id as u32)))
             .map(|(i, _)| i)
             .collect();
         if writers.is_empty() {

@@ -1321,13 +1321,13 @@ impl Simulator {
                         .cold
                         .read_signal_ids
                         .iter()
-                        .filter_map(|&i| self.name_opt(i))
+                        .filter_map(|&i| self.name_opt(i as usize))
                         .collect();
                     let wn: Vec<&str> = e
                         .cold
                         .write_signal_ids
                         .iter()
-                        .filter_map(|&i| self.name_opt(i))
+                        .filter_map(|&i| self.name_opt(i as usize))
                         .collect();
                     eprintln!(
                         "[ENTRY] #{} kind={} unresolved={} reads={:?} writes={:?}",
@@ -1513,6 +1513,7 @@ impl Simulator {
                     .iter()
                     .chain(entry.cold.write_signal_ids.iter())
                 {
+                    let sid = sid as usize;
                     if sid < total_signals && !is_hot[sid] {
                         is_hot[sid] = true;
                         hot_count += 1;

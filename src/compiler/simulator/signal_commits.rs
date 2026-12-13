@@ -976,7 +976,7 @@ impl Simulator {
                 };
                 let line = format!("{}{}{}", kind, at, scope);
                 for &wid in e.cold.write_signal_ids.iter() {
-                    map.entry(wid).or_default().push(line.clone());
+                    map.entry(wid as usize).or_default().push(line.clone());
                 }
             }
             // Edge blocks keep no resolved write set, so derive one.
@@ -1523,7 +1523,7 @@ impl Simulator {
         }
         for entry in &self.comb_entries {
             for &id in &entry.cold.write_signal_ids {
-                bump(&mut writer_counts, id);
+                bump(&mut writer_counts, id as usize);
             }
         }
         // Who else claims the bits of a multiply driven signal. Only those
@@ -1541,6 +1541,7 @@ impl Simulator {
         // the edge blocks, so it conflicts with every span of it.
         for entry in &self.comb_entries {
             for &id in &entry.cold.write_signal_ids {
+                let id = id as usize;
                 if let Some(v) = spans_by_sig.get_mut(&id) {
                     v.push((usize::MAX, 0, whole_hi(&self.signal_widths, id)));
                 }
@@ -2379,7 +2380,7 @@ impl Simulator {
             let port_hit = sc.as_ref().is_some_and(|scope| {
                 port_ids
                     .get(scope)
-                    .is_some_and(|ids| entry.cold.read_signal_ids.iter().any(|r| ids.contains(r)))
+                    .is_some_and(|ids| entry.cold.read_signal_ids.iter().any(|&r| ids.contains(&(r as usize))))
             });
             let alias_hit = !port_hit
                 && has_alias_cands

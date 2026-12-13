@@ -460,8 +460,8 @@ impl Simulator {
                     continue;
                 }
                 for &out in &self.comb_entries[e as usize].cold.write_signal_ids {
-                    if reached.insert(out) {
-                        frontier.push(out);
+                    if reached.insert(out as usize) {
+                        frontier.push(out as usize);
                     }
                 }
             }
