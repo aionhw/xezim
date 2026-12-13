@@ -1069,6 +1069,24 @@ impl Simulator {
         v
     }
 
+    /// §7.10.5: the number of the first `n` elements of an assignment into
+    /// `name` that may actually be written when `name` is a bounded queue:
+    /// overflow above the bound is trimmed at the value boundary so stale
+    /// out-of-bound cells never land in signals. `n` unchanged for an
+    /// unbounded queue / non-collection target.
+    pub(super) fn bounded_write_len(&self, name: &str, n: usize) -> usize {
+        match self.queue_max_size_for(name) {
+            Some(max) if (n as u64) > u64::from(max) => {
+                eprintln!(
+                    "[xezim][warning] truncating bounded queue {} to {} elements (IEEE 1800-2023 §7.10.5)",
+                    name, max
+                );
+                max as usize
+            }
+            _ => n,
+        }
+    }
+
     /// §7.5/§7.8/§7.10: assign the collection-valued expression `e` to the
     /// whole collection `name`, whose elements have type `elem_dt`: an
     /// assignment pattern (positional elements, or `key: value` pairs and a
@@ -1144,7 +1162,14 @@ impl Simulator {
                 } else {
                     let exprs: Vec<Expression> =
                         self.pattern_ordered(items).into_iter().cloned().collect();
-                    for (i, x) in exprs.iter().enumerate() {
+                    // §7.10.5: drop elements above a bounding queue's bound
+                    // before writing, so out-of-bound cells never land in
+                    // signals (#1875).
+                    let write_n = usize::try_from(
+                        self.bounded_write_len(name, exprs.len()),
+                    )
+                    .unwrap_or(exprs.len());
+                    for (i, x) in exprs.iter().take(write_n).enumerate() {
                         let cell = format!("{}[{}]", name, i);
                         if self.assoc_row_item(&cell, elem_dt, x) {
                             continue;
@@ -1154,7 +1179,7 @@ impl Simulator {
                             None => self.pattern_leaf_at_elem_width(&cell, x, elem_w),
                         }
                     }
-                    self.set_queue_size(name, exprs.len() as u64);
+                    self.set_queue_size(name, write_n as u64);
                 }
                 true
             }
@@ -1164,8 +1189,12 @@ impl Simulator {
                 }
                 let expand_rows = self.concat_has_non_array_elements(name);
                 let vals = self.unpacked_concat_operand_values(exprs.iter().collect(), expand_rows, None);
-                self.set_queue_size(name, vals.len() as u64);
-                for (i, v) in vals.into_iter().enumerate() {
+                // §7.10.5: truncate a bounding queue's overflow before
+                // writing, so out-of-bound cells never land in signals (#1875).
+                let write_n = usize::try_from(self.bounded_write_len(name, vals.len()))
+                    .unwrap_or(vals.len());
+                self.set_queue_size(name, write_n as u64);
+                for (i, v) in vals.into_iter().take(write_n).enumerate() {
                     let v = self.fit_queue_push_elem(name, v);
                     self.set_signal_value_by_name(&format!("{}[{}]", name, i), v);
                 }

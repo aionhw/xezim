@@ -991,8 +991,11 @@ impl Simulator {
         }
         let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
         let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
-        let n_vals = all_vals.len();
-        for (i, v) in all_vals.into_iter().enumerate() {
+        // §7.10.5: drop elements above a bounding queue's bound before
+        // writing, so out-of-bound cells never land in signals (#1875).
+        let write_n = usize::try_from(self.bounded_write_len(lname, all_vals.len()))
+            .unwrap_or(all_vals.len());
+        for (i, v) in all_vals.into_iter().take(write_n).enumerate() {
             let idx = if descending { hi - i as i64 } else { lo + i as i64 };
             // Dynamic arrays/queues grow to fit; only fixed
             // arrays are bounded by their declared range.
@@ -1008,7 +1011,7 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{}[{}]", lname, idx), v);
         }
         if is_dyn {
-            self.set_queue_size(lname, n_vals as u64);
+            self.set_queue_size(lname, write_n as u64);
         }
     }
 

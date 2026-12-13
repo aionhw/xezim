@@ -2107,6 +2107,16 @@ impl Simulator {
                                 .and_then(|dt| self.fn_ret_coll_dims(dt))
                                 .is_none_or(|dims| dims.len() == 1);
                             self.store_queue_literal(RET_SNAP, e, dt.as_ref(), width, expand_rows);
+                            // §7.10.5: a bounded-queue return is truncated at
+                            // the value boundary; the reserved store is a plain
+                            // queue, so clamp its size to the declared bound
+                            // (#1875).
+                            if let Some(max) = dt
+                                .as_ref()
+                                .and_then(|dt| self.ret_queue_max_size(dt))
+                            {
+                                self.set_queue_size(RET_SNAP, u64::from(max));
+                            }
                             self.pending_ret_collection = Some(RET_SNAP.to_string());
                         }
                     }

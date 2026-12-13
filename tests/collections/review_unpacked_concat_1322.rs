@@ -449,5 +449,42 @@ endmodule
     );
 }
 
+#[test]
+fn bounded_queue_overflow_truncates_at_value_boundary() {
+    // §7.10.5: a bounding queue's overflow is trimmed at the value boundary,
+    // both for whole-queue assignment (via assignment pattern / concat) and
+    // for a function returning the bounded queue, where `f().size()` must
+    // see the declared bound, not the raw element count (#1875 item 6).
+    check(
+        r#"
+module top;
+  typedef int bq[$:1];
+  bq r;
+  function automatic bq f();
+    return {1, 2, 3, 4, 5};
+  endfunction
+  initial begin
+    bq q;
+    q = '{1, 2, 3, 4, 5};
+    $display("T| pat size=%0d v0=%0d v1=%0d v2=%0d cell3=%0d", q.size(), q[0], q[1], q[2], q[3]);
+    q = {7, 8, 9, 10};
+    $display("T| concat size=%0d v0=%0d v1=%0d v2=%0d", q.size(), q[0], q[1], q[2]);
+    r = f();
+    $display("T| f-assign size=%0d v0=%0d v1=%0d v2=%0d", r.size(), r[0], r[1], r[2]);
+    $display("T| f-size size=%0d", f().size());
+    $display("T| f-dir0=%0d f-dir1=%0d", f()[0], f()[1]);
+  end
+endmodule
+"#,
+        &[
+            "T| pat size=2 v0=1 v1=2 v2=0 cell3=0",
+            "T| concat size=2 v0=7 v1=8 v2=0",
+            "T| f-assign size=2 v0=1 v1=2 v2=0",
+            "T| f-size size=2",
+            "T| f-dir0=1 f-dir1=2",
+        ],
+    );
+}
+
 
 
