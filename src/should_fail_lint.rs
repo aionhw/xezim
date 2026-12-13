@@ -314,6 +314,7 @@ fn check_unit<'a>(
     if xezim_core::sv_parser::strict_checks() {
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
     }
+    check_array_pattern_index_keys(u.items, elab, errs);
     check_foreach_dims(u.items, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
@@ -4042,6 +4043,154 @@ fn check_pattern_counts(
     }
 }
 
+/// IEEE 1800-2023 §10.9.2: a constant integer index key of an unpacked-array
+/// assignment pattern must lie within the array's unpacked bounds
+/// (`array[2] = '{9: 1, default: 0}` is out of range). Non-constant or foreign
+/// keys (a typedef type key on a struct, a string assoc key) are left to the
+/// runtime. Checks module-scope array targets on whole-array writes.
+fn check_array_pattern_index_keys(
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::types::UnpackedDimension;
+    // name -> the flattened unpacked element count of the module-scope array.
+    let mut sizes: HashMap<&str, i64> = HashMap::default();
+    for it in items {
+        let ModuleItem::DataDeclaration(d) = it else {
+            continue;
+        };
+        let elem_is_leaf = match xezim_core::elaborate::resolve_typedef_chain(
+            &d.data_type,
+            &elab.typedef_types,
+        ) {
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Enum(_)
+            | DataType::Real { .. } => true,
+            _ => false,
+        };
+        if !elem_is_leaf {
+            continue;
+        }
+        for v in &d.declarators {
+            let size = match v.dimensions.as_slice() {
+                // Element keying is meaningful for a single unpacked dim.
+                // `a[N]` is `a[N-1:0]` (size N); `a[L:R]` has |L-R|+1 elems.
+                [UnpackedDimension::Range { left, right, .. }] => {
+                    let p = Some(&elab.parameters);
+                    match (
+                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                        xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                    ) {
+                        (Some(l), Some(r)) if l >= r => Some(l - r + 1),
+                        _ => None,
+                    }
+                }
+                [UnpackedDimension::Expression { expr, .. }] => xezim_core::elaborate::
+                    const_eval_i64_with_params(expr, Some(&elab.parameters)),
+                _ => None,
+            };
+            if let Some(n) = size {
+                sizes.insert(v.name.name.as_str(), n);
+            }
+        }
+    }
+    if sizes.is_empty() {
+        return;
+    }
+    // The size reached by writing a whole-array LHS (a bare identifier, or an
+    // index-free member chain whose root is a module-scope array).
+    let lhs_size = |lhs: &Expression| -> Option<i64> {
+        let mut cur = lhs;
+        loop {
+            match &cur.kind {
+                ExprKind::MemberAccess { expr, .. } => cur = expr,
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    return sizes.get(h.path[0].name.name.as_str()).copied();
+                }
+                _ => return None,
+            }
+        }
+    };
+    let check_keys = |rhs: &Expression, target: &str, n: i64, errs: &mut Vec<String>| {
+        let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
+            return;
+        };
+        for p in pat {
+            let AssignmentPatternItem::Keyed(k, _) = p else {
+                continue;
+            };
+            // A constant integral key must sit in [0, n). Wide/X/Z or
+            // non-constant keys are left to the runtime.
+            if let Some(kv) = xezim_core::elaborate::const_eval_i64_with_params(
+                k,
+                Some(&elab.parameters),
+            ) && (kv < 0 || kv >= n)
+            {
+                errs.push(format!(
+                    "array assignment pattern index key {kv} for '{target}' is out of range \
+                     [0, {n}) (LRM 1800-2023 §10.9.2)"
+                ));
+            }
+        }
+    };
+
+    // Data-declaration initializers address the declared array by name;
+    // continuous assign and procedural writes use the LHS root name.
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            for v in &d.declarators {
+                if let Some(init) = &v.init
+                    && let Some(&n) = sizes.get(v.name.name.as_str())
+                {
+                    check_keys(init, v.name.name.as_str(), n, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = it {
+            for (l, r) in &ca.assignments {
+                if let Some(n) = lhs_size(l) {
+                    check_keys(r, &bare_lhs_name(l), n, errs);
+                }
+            }
+        }
+        let stmt = if let ModuleItem::InitialConstruct(i) = it {
+            Some(&i.stmt)
+        } else if let ModuleItem::AlwaysConstruct(a) = it {
+            Some(&a.stmt)
+        } else {
+            None
+        };
+        if let Some(stmt) = stmt {
+            for_each_stmt(stmt, &mut |st| {
+                if let StatementKind::BlockingAssign { lvalue, rvalue, .. }
+                | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &st.kind
+                {
+                    if let Some(n) = lhs_size(lvalue) {
+                        check_keys(rvalue, &bare_lhs_name(lvalue), n, errs);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// The bare root identifier of a whole-array LHS expression (which `lhs_size`
+/// has already accepted as index-free); used only for the message text.
+fn bare_lhs_name(lhs: &Expression) -> String {
+    let mut cur = lhs;
+    loop {
+        match &cur.kind {
+            ExprKind::MemberAccess { expr, .. } => cur = expr,
+            ExprKind::Ident(h) => return h.path[0].name.name.clone(),
+            _ => return String::new(),
+        }
+    }
+}
+
 /// IEEE 1800-2023 §10.9.2 (#1864): an assignment pattern targeting a struct
 /// must cover every member (unless a `default:` or type key is present).
 /// Checked consistently across initializers, procedural assignments, continuous
@@ -4147,11 +4296,28 @@ fn check_struct_pattern_coverage(
             let Some(k) = key else {
                 return;
             };
-            // A key not naming any member may be a typedef type key (`u8_t: 0`).
+            // A key that is not a member may be a typedef type key
+            // (`u8_t: 0` in place of a member of that type). Any other
+            // bare name is an unknown member — reject it (§10.9.2).
             if !members.iter().any(|m| m == k) {
+                if !local_typedefs
+                    .contains_key(k)
+                    && !unit_typedefs.contains_key(k)
+                    && !elab.typedef_types.contains_key(k)
+                {
+                    errs.push(format!(
+                        "unknown struct member '{k}' in assignment pattern for '{target}' \
+                         (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
                 return;
             }
-            covered.insert(k);
+            if !covered.insert(k) {
+                errs.push(format!(
+                    "duplicate struct member '{k}' in assignment pattern for '{target}' \
+                     (LRM 1800-2023 §10.9.2)"
+                ));
+            }
         }
         if let Some(missing) = members.iter().find(|m| !covered.contains(m.as_str())) {
             errs.push(format!(
@@ -4206,6 +4372,19 @@ fn check_struct_pattern_coverage(
                       vars: &HashMap<String, (usize, Vec<String>)>,
                       shadowed: &HashSet<String>,
                       errs: &mut Vec<String>| {
+        // IEEE 1800-2023 §10.9/§10.8: an assignment pattern is not a valid
+        // target for a continuous or procedural assignment unless it carries a
+        // cast (`st'{...}`), which the reference simulators reject otherwise.
+        if matches!(
+            lhs.peel_typed_pattern().kind,
+            ExprKind::AssignmentPattern(..)
+        ) {
+            errs.push(format!(
+                "assignment pattern is not allowed on the left-hand side of an assignment \
+                 (LRM 1800-2023 §10.9)"
+            ));
+            return;
+        }
         check_typed_in_expr(rhs, errs);
         let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
             return;

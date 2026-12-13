@@ -1023,13 +1023,28 @@ impl Simulator {
         if !v.is_real
             && matches!(
                 super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
-                DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }
+                DataType::IntegerVector { .. }
+                    | DataType::IntegerAtom { .. }
+                    | DataType::Enum(_)
             )
         {
             if super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types) {
                 v = v.to_two_state();
             }
             v.is_signed = self.type_is_signed_concrete(dt);
+        }
+        // §7.2.1: a packed struct whose members are all 2-state keeps no
+        // x/z either; drop them so a leaf starting from such a struct reads
+        // the packed 2-state value, not 4-state x-bit peers.
+        if !v.is_real
+            && matches!(
+                super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
+                DataType::Struct(su) if su.packed
+            )
+        {
+            if super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types) {
+                v = v.to_two_state();
+            }
         }
         // A `real` leaf keeps its real value even when the element signal was
         // never flagged real (array elements are synthesized without the flag);

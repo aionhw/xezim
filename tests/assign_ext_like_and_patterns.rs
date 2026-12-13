@@ -230,3 +230,129 @@ endmodule
     let got = run("runtime_cast_fn_ret", src);
     assert_eq!(got, vec!["rt=9,10 fi=-2147483647"]);
 }
+/// Run xezim on `src` and assert it REJECTS the design (non-zero exit),
+/// returning the full stderr for message assertions. Used for the §10.9
+/// diagnostics that the reference simulators reject (assignment patterns on
+/// the LHS, mixed positional/keyed items, trailing items after a replication,
+/// unknown or duplicate struct member keys, out-of-range array index keys).
+fn run_expect_err(tag: &str, src: &str) -> String {
+    let d = scratch(tag);
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    assert!(
+        !out.status.success(),
+        "expected xezim to reject the design, but it succeeded\nstdout:\n{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn pattern_on_lhs_is_rejected() {
+    // Item 6 (§10.9): an assignment pattern on the LHS of an assignment
+    // without a cast is rejected by the reference simulators.
+    let src = r#"
+module top;
+  typedef struct { int a; int b; } st;
+  st s;
+  initial begin
+    '{s.a, s.b} = '{1, 2};
+    $finish;
+  end
+endmodule
+"#;
+    let err = run_expect_err("item6_lhs", src);
+    assert!(
+        err.contains("not allowed on the left-hand side"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn mixed_positional_keyed_pattern_is_rejected() {
+    // Item 11 (§10.9): `'{1, b: 2}` mixes positional and keyed items.
+    let src = r#"
+module top;
+  typedef struct { int a; int b; } st;
+  st s;
+  initial begin
+    s = '{1, b: 2};
+    $finish;
+  end
+endmodule
+"#;
+    let err = run_expect_err("item11_mixed", src);
+    assert!(
+        err.contains("cannot mix positional and keyed items"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn trailing_items_after_replication_is_rejected() {
+    // Item 11 (§10.10): `'{2{1}, 2}` has items after the replication.
+    let src = r#"
+module top;
+  logic [1:0] a[3];
+  initial begin
+    a = '{2{1}, 2};
+    $finish;
+  end
+endmodule
+"#;
+    let err = run_expect_err("item11_trailing", src);
+    assert!(
+        err.contains("items after a replication are not allowed"),
+        "stderr: {err}"
+    );
+}
+
+#[test]
+fn unknown_and_duplicate_struct_member_keys_are_rejected() {
+    // Item 11 (§10.9.2): an unknown member and a duplicate member key.
+    let unk = r#"
+module top;
+  typedef struct { int a; int b; } st;
+  st s;
+  initial begin
+    s = '{a: 1, zz: 2};
+    $finish;
+  end
+endmodule
+"#;
+    let dup = r#"
+module top;
+  typedef struct { int a; int b; } st;
+  st s;
+  initial begin
+    s = '{a: 1, a: 2};
+    $finish;
+  end
+endmodule
+"#;
+    let e1 = run_expect_err("item11_unk", unk);
+    assert!(e1.contains("unknown struct member 'zz'"), "stderr: {e1}");
+    let e2 = run_expect_err("item11_dup", dup);
+    assert!(e2.contains("duplicate struct member 'a'"), "stderr: {e2}");
+}
+
+#[test]
+fn out_of_range_array_index_key_is_rejected() {
+    // Item 11 (§10.9.2): `'{9: 1, default: 0}` keys element 9 of a 2-elem
+    // array, which the reference rejects as out of range.
+    let src = r#"
+module top;
+  logic [1:0] a[2];
+  initial begin
+    a = '{9: 1, default: 0};
+    $finish;
+  end
+endmodule
+"#;
+    let err = run_expect_err("item11_outofrange", src);
+    assert!(err.contains("out of range"), "stderr: {err}");
+}
