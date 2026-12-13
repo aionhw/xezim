@@ -203,3 +203,57 @@ endmodule
         ],
     );
 }
+
+#[test]
+fn typed_unpacked_array_pattern_inside_concat() {
+    // §10.10.1: a typed unpacked-array assignment pattern as an unpacked
+    // concatenation item contributes its element VALUES in order, like an
+    // array operand — not its packed scalar value (#1875). Both in a
+    // procedural assignment and in continuous-assignment elaboration.
+    check(
+        r#"
+module top;
+  typedef int AI3_t[3];
+  int A3[3] = '{1, 2, 3};
+  int A9[9];
+  int CA9[9];
+  assign CA9 = {A3, 4, AI3_t'{5, 6, 7}, 8, 9};
+  initial begin
+    A9 = {A3, 4, AI3_t'{5, 6, 7}, 8, 9};
+    #1 $display("T|rt %p ca %p", A9, CA9);
+    #1 $display("T|rt %p ca %p", A9, CA9);
+  end
+endmodule
+"#,
+        &[
+            "T|rt '{1, 2, 3, 4, 5, 6, 7, 8, 9} ca '{1, 2, 3, 4, 5, 6, 7, 8, 9}",
+            "T|rt '{1, 2, 3, 4, 5, 6, 7, 8, 9} ca '{1, 2, 3, 4, 5, 6, 7, 8, 9}",
+        ],
+    );
+}
+
+#[test]
+fn nested_concat_inside_nba_is_one_self_determined_element() {
+    // §10.10.3: in an unpacked-array concatenation the OUTER `{}` delimits
+    // elements; a nested `{...}` is a self-determined packed or string
+    // concatenation that is a SINGLE element. Recursively re-flattening the
+    // nested braces split a packed `{4'h1, 4'h2}` into two bytes and a string
+    // `{"e3=", s}` into two elements (#1875).
+    check(
+        r#"
+module top;
+  logic [7:0] b0 = 8'hAA;
+  logic [7:0] BA [2];
+  string S1 = "in1";
+  string SQ [2];
+  string S2 = "x";
+  initial begin
+    BA <= {b0, {4'h1, 4'h2}};
+    SQ <= {S1, {"e3=", S2}};
+    #1 $display("T|ba=%h%h sq=%p", BA[0], BA[1], SQ);
+  end
+endmodule
+"#,
+        &["T|ba=aa12 sq='{\"in1\", \"e3=x\"}"],
+    );
+}

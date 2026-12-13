@@ -269,14 +269,19 @@ impl Simulator {
             return None;
         }
         let mut items = Vec::new();
+        // §10.10.3: only the OUTER `{}` of an unpacked-array concatenation
+        // delimits elements. A nested `{...}` — which is what each inner item
+        // is, for a packed vector or a string — is a self-determined
+        // concatenation that is a single element and must NOT be re-flattened
+        // (that split a packed `{4'h1, 4'h2}` into two bytes and a string
+        // `{"e3=", s}` into two elements, #1875).
         fn flatten<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
             match &e.kind {
-                ExprKind::Concatenation(xs) => {
-                    for x in xs {
-                        flatten(x, out);
-                    }
-                }
-                ExprKind::Paren(x) => flatten(x, out),
+                ExprKind::Concatenation(xs) => out.extend(xs.iter()),
+                ExprKind::Paren(x) => match &x.kind {
+                    ExprKind::Concatenation(xs) => out.extend(xs.iter()),
+                    _ => out.push(x),
+                },
                 _ => out.push(e),
             }
         }

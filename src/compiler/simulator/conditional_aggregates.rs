@@ -1015,7 +1015,7 @@ impl Simulator {
 
     /// The element type and unpacked dimensions of the unpacked type `ty`
     /// (an unpacked array typedef, or an unpacked struct).
-    fn unpacked_type_shape(
+    pub(super) fn unpacked_type_shape(
         &mut self,
         ty: &DataType,
     ) -> Option<(DataType, Vec<crate::ast::types::UnpackedDimension>)> {
