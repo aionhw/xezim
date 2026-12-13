@@ -973,6 +973,25 @@ impl Simulator {
     ) -> Option<&'e Expression> {
         match &e.kind {
             ExprKind::TypedPattern { ty, pattern } if !is_packed(ty, self) => Some(pattern),
+            // §10.9.2 / §6.24.1: an unpacked-struct cast with a pattern
+            // operand (`T'('{a: 9, b: 10})`) is an equivalent-typed pattern,
+            // not a packed value — peel to the pattern so the struct-assign
+            // paths below place it memberwise.
+            ExprKind::SystemCall { name, args }
+                if args.len() == 2
+                    && (name == "$__xz_type_cast"
+                        || name == "$__xz_named_cast")
+                    && crate::compiler::packed_assignment_pattern_plan::has_pattern(&args[1]) =>
+            {
+                let dt = self.cast_target_data_type(&args[0]);
+                if dt.as_ref().is_some_and(|d| {
+                    !crate::compiler::packed_assignment_pattern_plan::is_packed(d, self)
+                }) {
+                    Some(&args[1])
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -980,6 +999,18 @@ impl Simulator {
     /// `e`, or its pattern when it is an unpacked typed pattern.
     pub(super) fn unpacked_pattern<'e>(&mut self, e: &'e Expression) -> &'e Expression {
         self.unpacked_typed_pattern(e).unwrap_or(e)
+    }
+
+    /// `T'(x)`'s target DataType for `args[0]` of a `$__xz_named_cast` /
+    /// `$__xz_type_cast` call: `TypeLiteral(dt)` directly, or the typedef
+    /// resolved from a name.
+    fn cast_target_data_type(&self, type_expr: &Expression) -> Option<DataType> {
+        match &type_expr.kind {
+            ExprKind::TypeLiteral(dt) => Some((**dt).clone()),
+            _ => self
+                .named_cast_key(type_expr)
+                .and_then(|k| self.module.typedef_types.get(&k).cloned()),
+        }
     }
 
     /// The element type and unpacked dimensions of the unpacked type `ty`

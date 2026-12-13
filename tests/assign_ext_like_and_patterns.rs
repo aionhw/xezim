@@ -207,3 +207,26 @@ endmodule
         vec!["LPI=-2147483647 LPU=1,2 LPC=7,8"]
     );
 }
+
+#[test]
+fn runtime_cast_and_fn_return_patterns() {
+    // Item 4 (§10.8/§10.9): a runtime typed cast of an unpacked-struct
+    // pattern places it memberwise, and a `return '{...}` of a keyed pattern
+    // for an `integer` return type packs to the atom's width.
+    let src = r#"
+module top;
+  typedef struct { int a; int b; } ust_t;
+  ust_t rt_cast;
+  function integer f_int();
+    return '{31:1, 0:1, default:0};
+  endfunction
+  initial begin
+    rt_cast = ust_t'('{a: 9, b: 10});
+    $display("R| rt=%0d,%0d fi=%0d", rt_cast.a, rt_cast.b, f_int());
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("runtime_cast_fn_ret", src);
+    assert_eq!(got, vec!["rt=9,10 fi=-2147483647"]);
+}

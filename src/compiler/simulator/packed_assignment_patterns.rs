@@ -673,6 +673,10 @@ impl Simulator {
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
                 !dimensions.is_empty()
             }
+            // A bare fixed-width integer atom (`integer`, `int`, …) can still
+            // be returned from a keyed pattern `return '{31:1, 0:1, default:0}`
+            // (§10.8/§10.9.1): pack it as one [width-1:0] vector.
+            DataType::IntegerAtom { .. } => true,
             DataType::Struct(su) => su.packed || su.tagged,
             DataType::Enum(e) => !e.dimensions.is_empty(),
             DataType::TypeReference { .. } => true,
@@ -693,6 +697,7 @@ impl Simulator {
             DataType::IntegerVector { span, .. }
             | DataType::Implicit { span, .. }
             | DataType::TypeReference { span, .. } => *span,
+            DataType::IntegerAtom { span, .. } => *span,
             DataType::Struct(su) => su.span,
             DataType::Enum(e) => e.span,
             _ => return ReturnPatternType::NotPacked,
