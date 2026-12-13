@@ -1198,6 +1198,58 @@ impl Simulator {
         .is_some()
     }
 
+    /// §13.4.1, §10.10: `return {x, y}` where the return type is an
+    /// unpacked array or queue of unpacked structs. Struct elements have no
+    /// packed transport, so the concatenation assembles each element
+    /// member-by-member into the reserved return store (which survives the
+    /// callee frame pop) and records it for the caller's
+    /// assignment-consumption. False when the return type is not a struct
+    /// collection.
+    pub(super) fn return_struct_concat(&mut self, items: Vec<&Expression>) -> bool {
+        let Some(dt) = self.return_frame_type() else {
+            return false;
+        };
+        let Some((elem, dims)) = self.unpacked_type_shape(&dt) else {
+            return false;
+        };
+        if dims.is_empty() {
+            return false;
+        }
+        let Some(su) = self.unpacked_struct_of(&elem) else {
+            return false;
+        };
+        let snap = Self::RET_STRUCT_SNAP;
+        // Reserve a module-level struct-queue store that outlives the frame,
+        // exactly as `snapshot_ret_structs` does for a variable return: a
+        // `.size` signal plus real member leaves, so the caller's
+        // `copy_whole_queue` → `queue_copy_elem` → `copy_unpacked_struct`
+        // copies elements member-by-member (#1875 Part 1 §5c).
+        let w = self.array_bounds_opt(snap).map_or(32, |t| t.2);
+        self.module.arrays.insert(snap.to_string(), (0, -1, w));
+        self.module.dynamic_arrays.insert(snap.to_string());
+        self.module.var_decl_types.insert(snap.to_string(), DataType::Struct(su.clone()));
+        self.pending_ret_collection = None;
+        self.vm_ret_vals = None;
+        for (pos, item) in items.iter().enumerate() {
+            let src = Self::unparen(item);
+            let sname = self
+                .queue_actual_storage(src)
+                .or_else(|| self.flat_member_name(src));
+            let dst = Self::name_with_index(snap, pos as i64);
+            if let Some(sname) = sname {
+                self.copy_unpacked_struct(&dst, &sname, &su);
+            } else {
+                // A non-lvalue struct operand (`t',{3,4}`, a call, …):
+                // evaluate it as a struct value and spread its members.
+                let v = self.eval_expr(src);
+                self.spread_into_unpacked_struct(&dst, &su, &v);
+            }
+        }
+        self.set_queue_size(snap, items.len() as u64);
+        self.pending_ret_collection = Some(snap.to_string());
+        true
+    }
+
     /// Remove what `store_conditional_aggregate` stored for `value`.
     fn release_conditional_aggregate(&mut self, name: &str, value: &AggregateValue) {
         self.module.var_decl_types.remove(name);

@@ -1917,6 +1917,22 @@ impl Simulator {
                 {
                     return;
                 }
+                // §13.4.1: `return {x, y}` returning a queue/array of
+                // unpacked structs. The struct elements have no packed
+                // transport, so the concatenation is assembled member-by-
+                // member into the reserved return store (#1875). The return
+                // is fully handled here (store + pending flag): `return_value`
+                // marks it complete so `exec_function_call_body` does not
+                // re-snapshot the (absent) return variable and zero the store.
+                if let Some(rhs) = expr
+                    && let ExprKind::Concatenation(parts) = &Self::unparen(rhs).kind
+                    && self.return_struct_concat(parts.iter().collect())
+                {
+                    self.return_value = Some(Value::zero(32));
+                    self.break_flag = true;
+                    self.return_flag = true;
+                    return;
+                }
 
                 if let Some(e) = expr {
                     // Parentheses do not change an unpacked return's shape.

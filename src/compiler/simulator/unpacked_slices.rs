@@ -884,32 +884,49 @@ impl Simulator {
             let values = self.unpacked_item_values(rhs)?;
             return Some(if values.len() == dst.names.len() { values } else { Vec::new() });
         }
-        let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind else {
-            return None;
+        let ExprKind::Concatenation(parts) = &self.unpacked_pattern(rvalue).kind else {
+            let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rvalue).kind else {
+                return None;
+            };
+            if !dst.sliced {
+                return None;
+            }
+            let indices = Self::slice_pattern_indices(dst);
+            let dt = self
+                .class_member_coll_type(&dst.root_name)
+                .cloned()
+                .or_else(|| self.p_elem_type(&dst.root_name));
+            let elems = match dt.as_ref() {
+                Some(dt) => self.pattern_elems_for_type(items, &indices, dt),
+                None => self.pattern_elems(items, &indices),
+            };
+            return Some(
+                elems
+                    .into_iter()
+                    .map(|e| match (e, dt.as_ref()) {
+                        (Some(e), Some(dt)) => self.eval_pattern_leaf_value(dt, e, Some(dst.ew)),
+                        (Some(e), None) => {
+                            let v = self.eval_expr_ctx(e, dst.ew);
+                            self.fit_pattern_item_value(v, dst.ew)
+                        }
+                        _ => Value::new(dst.ew),
+                    })
+                    .collect(),
+            );
         };
+        // §10.10: an unpacked-array concatenation supplies one element in
+        // declaration order per selected cell (`dst[1:2] = {77, 88}`). It was
+        // not handled here, so the slice fell through to a packed bit-level
+        // range assignment and the elements landed reversed (#1875).
         if !dst.sliced {
             return None;
         }
-        let indices = Self::slice_pattern_indices(dst);
-        let dt = self
-            .class_member_coll_type(&dst.root_name)
-            .cloned()
-            .or_else(|| self.p_elem_type(&dst.root_name));
-        let elems = match dt.as_ref() {
-            Some(dt) => self.pattern_elems_for_type(items, &indices, dt),
-            None => self.pattern_elems(items, &indices),
-        };
+        let values = self.unpacked_concat_operand_values(parts.iter().collect(), true, None);
         Some(
-            elems
+            values
                 .into_iter()
-                .map(|e| match (e, dt.as_ref()) {
-                    (Some(e), Some(dt)) => self.eval_pattern_leaf_value(dt, e, Some(dst.ew)),
-                    (Some(e), None) => {
-                        let v = self.eval_expr_ctx(e, dst.ew);
-                        self.fit_pattern_item_value(v, dst.ew)
-                    }
-                    _ => Value::new(dst.ew),
-                })
+                .map(|v| v.resize(dst.ew))
+                .take(dst.names.len())
                 .collect(),
         )
     }

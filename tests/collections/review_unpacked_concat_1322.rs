@@ -338,3 +338,116 @@ endmodule
     );
 }
 
+#[test]
+fn uac_assigned_to_unpacked_slice_fills_declaration_order() {
+    // §10.10/7.4.6: `dst[1:2] = {77, 88}` supplies one UAC element per
+    // selected cell in declaration order, not reversed by the packed
+    // bit-range fallthrough the slice previously took (#1875).
+    check(
+        r#"
+module top;
+  int dst[4];
+  int a2[2] = '{7, 9};
+  int dst2[4];
+  int dstn[4];
+  int ddesc[3:0];
+  initial begin
+    dst[0:2] = {11, 22, 33};
+    dst2[1:2] = {a2[0], a2[1]};
+    dstn[1:2] <= {55, 66};
+    ddesc[3:1] = {5, 6, 7};
+    #1;
+    $display("T| dst=%0d,%0d,%0d,%0d dst2=%0d,%0d,%0d,%0d dstn=%0d,%0d,%0d,%0d dd=%0d,%0d,%0d,%0d",
+             dst[0],dst[1],dst[2],dst[3], dst2[0],dst2[1],dst2[2],dst2[3],
+             dstn[0],dstn[1],dstn[2],dstn[3], ddesc[3],ddesc[2],ddesc[1],ddesc[0]);
+  end
+endmodule
+"#,
+        &["T| dst=11,22,33,0 dst2=0,7,9,0 dstn=0,55,66,0 dd=5,6,7,0"]
+    );
+}
+
+#[test]
+fn uac_param_initializer_expands_array_operands() {
+    // §10.10/6.20.2: an unpacked-array parameter used as a `{}` operand in
+    // another parameter's initializer contributes its elements in
+    // declaration order (`A3` in `{A3, 4, 5}`). It was placed as a single
+    // item, dropping two elements (#1875, xezim-core array_params.rs).
+    check(
+        r#"
+package pk;
+  localparam int PA[2] = '{8, 9};
+endpackage
+module top;
+  localparam int A3[3] = '{1, 2, 3};
+  localparam int B5[5] = {A3, 4, 5};
+  localparam int AD[2:0] = '{4, 5, 6};
+  localparam int C5[5] = {AD, 7, 8};
+  localparam int D4[4] = {pk::PA, 3, 4};
+  localparam int E6[6] = {A3, A3};
+  initial $display("T| B5=%0d,%0d,%0d,%0d,%0d C5=%0d,%0d,%0d,%0d,%0d D4=%0d,%0d,%0d,%0d E6=%0d,%0d,%0d,%0d,%0d,%0d",
+    B5[0],B5[1],B5[2],B5[3],B5[4], C5[0],C5[1],C5[2],C5[3],C5[4], D4[0],D4[1],D4[2],D4[3], E6[0],E6[1],E6[2],E6[3],E6[4],E6[5]);
+endmodule
+"#,
+        &["T| B5=1,2,3,4,5 C5=4,5,6,7,8 D4=8,9,3,4 E6=1,2,3,1,2,3"]
+    );
+}
+
+#[test]
+fn uac_struct_queue_return_assembles_elements() {
+    // §13.4.1/§10.10: `return {x, y}` where the return type is a queue (or
+    // fixed array) of unpacked structs assembles each element member-by-
+    // member into the reserved return store; the caller copies them back.
+    // Struct elements have no packed transport, so a scalar Value return
+    // read zeros (#1875).
+    check(
+        r#"
+module top;
+  typedef struct { int a; int b; } st;
+  typedef st stq[$];
+  typedef st sta[2];
+  stq qq;
+  sta aa;
+  stq src;
+  function automatic stq f();
+    return {src[1], src[0]};
+  endfunction
+  function automatic sta g();
+    st x, y;
+    x.a = 7; x.b = 8;
+    y.a = 9; y.b = 10;
+    return {x, y};
+  endfunction
+  function automatic stq h();
+    st x;
+    x.a = 3; x.b = 4;
+    return {x, x, x};
+  endfunction
+  initial begin
+    st x, y;
+    x.a = 3; x.b = 4;
+    y.a = 5; y.b = 6;
+    qq = {x, y};
+    $display("T| initq a0=%0d b0=%0d a1=%0d b1=%0d size=%0d", qq[0].a,qq[0].b,qq[1].a,qq[1].b,qq.size());
+    src.push_back('{1, 2});
+    src.push_back('{3, 4});
+    qq = f();
+    $display("T| f a0=%0d b0=%0d a1=%0d b1=%0d size=%0d", qq[0].a,qq[0].b,qq[1].a,qq[1].b,qq.size());
+    aa = g();
+    $display("T| g a0=%0d b0=%0d a1=%0d b1=%0d", aa[0].a,aa[0].b,aa[1].a,aa[1].b);
+    qq = h();
+    $display("T| h a0=%0d b0=%0d a1=%0d b1=%0d a2=%0d b2=%0d size=%0d", qq[0].a,qq[0].b,qq[1].a,qq[1].b,qq[2].a,qq[2].b,qq.size());
+  end
+endmodule
+"#,
+        &[
+            "T| initq a0=3 b0=4 a1=5 b1=6 size=2",
+            "T| f a0=3 b0=4 a1=1 b1=2 size=2",
+            "T| g a0=7 b0=8 a1=9 b1=10",
+            "T| h a0=3 b0=4 a1=3 b1=4 a2=3 b2=4 size=3",
+        ],
+    );
+}
+
+
+
