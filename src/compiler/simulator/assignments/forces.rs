@@ -653,7 +653,7 @@ impl Simulator {
         const MAX_FANOUT: usize = 4096;
         let mut visited: HashSet<usize> = HashSet::default();
         let mut queue: Vec<usize> = Vec::new();
-        let mut push = |s: usize, visited: &mut HashSet<usize>, queue: &mut Vec<usize>| -> bool {
+        let push = |s: usize, visited: &mut HashSet<usize>, queue: &mut Vec<usize>| -> bool {
             if visited.insert(s) {
                 if visited.len() > MAX_FANOUT {
                     return false;

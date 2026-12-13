@@ -90,13 +90,15 @@ impl Simulator {
 
     #[inline(always)]
     pub(super) fn fused_batch_commit_state(&self) -> Option<(bool, bool)> {
+        // Active force/proc-assign overrides no longer deopt this batch: the
+        // fast scalar commit both (a) restores a forced destination's forced
+        // value via the per-id `forced_signals` guard and (b) bumps the
+        // `active_force_signal_epochs` / `force_epoch_gen` counters so
+        // expression-backed override refreshes still fire. The common
+        // no-override case pays nothing further.
         if self.signal_commit_plan.is_empty()
             || self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.forced_signals.is_empty()
-            || !self.forced_names.is_empty()
-            || !self.proc_assign_signals.is_empty()
-            || !self.proc_assign_names.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
         {
@@ -138,7 +140,29 @@ impl Simulator {
         if !self.signal_table[id].set_scalar_code(new_bit) {
             return false;
         }
+        // §10.6.2: a forced net keeps its forced value against its gate
+        // driver. Per-destination, checked only on a change off the common
+        // path; the is_empty() short-circuit avoids hashing when no force is
+        // active. Restoring and returning false mirrors `fused_bit_commit`.
+        if !self.forced_signals.is_empty()
+            && let Some(fv) = self.forced_signals.get(&id)
+        {
+            let code = fv.get_bit_code(0);
+            self.signal_table[id].set_scalar_code(code);
+            return false;
+        }
         self.table_modified = true;
+        // Generation bump for expression-backed force/assign refreshes, mirroring
+        // `after_signal_write_observed` (§10.6.1/§10.6.2 re-evaluation on driver
+        // change). Only a committed write reaches here; the forced guard above
+        // returned before this. is_empty() short-circuits in the common case.
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
+            self.active_force_signal_epochs[id] =
+                self.active_force_signal_epochs[id].wrapping_add(1);
+            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        }
         let plan = self.signal_commit_plan.get(id).copied().unwrap_or(3);
         if armed_active && plan & 2 != 0 {
             self.note_armed_write_masked(id, 1);
@@ -172,10 +196,6 @@ impl Simulator {
     pub(super) fn gate_lane_slow(&self) -> bool {
         self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.forced_signals.is_empty()
-            || !self.forced_names.is_empty()
-            || !self.proc_assign_signals.is_empty()
-            || !self.proc_assign_names.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
             || !self.sdf_delays.is_empty()
@@ -204,6 +224,13 @@ impl Simulator {
         if cur == new_bit {
             return false;
         }
+        // §10.6.2: a forced net keeps its forced value against its gate
+        // driver. Route the forced destination through `fused_bit_commit`, which
+        // restores the forced bit and drops the write. Checked only on a change;
+        // the is_empty() short-circuit avoids hashing when no force is active.
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            return self.fused_bit_commit(dst, new_bit, false);
+        }
         let nv = if new_bit & 1 != 0 { v | m } else { v & !m };
         let nx = if new_bit & 2 != 0 { x | m } else { x & !m };
         if !entry.set_inline_bits(nv, nx) {
@@ -211,6 +238,16 @@ impl Simulator {
             return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
         self.table_modified = true;
+        // Generation bump for expression-backed override refreshes (§10.6.x),
+        // mirroring `after_signal_write_observed`. Only this inline lane reaches
+        // here; forced destinations were routed to `fused_bit_commit` above.
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
+            self.active_force_signal_epochs[id] =
+                self.active_force_signal_epochs[id].wrapping_add(1);
+            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        }
         if obs & 1 != 0 {
             self.note_armed_write_masked(id, m);
         }
