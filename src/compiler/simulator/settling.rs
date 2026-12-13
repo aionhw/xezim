@@ -971,8 +971,8 @@ impl Simulator {
                     self.pending_ret_collection = None;
                 }
                 let val = match self.eval_pattern_for_lvalue(lhs, rhs) {
-                    Some(v) => v.resize(w),
-                    None => self.eval_expr_ctx(rhs, w).resize(w),
+                    Some(v) => v.resize_for_assign(w),
+                    None => self.eval_expr_ctx(rhs, w).resize_for_assign(w),
                 };
                 if rhs_is_call
                     && *explicit_delay == 0

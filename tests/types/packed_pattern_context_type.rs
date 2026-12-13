@@ -210,7 +210,11 @@ module tb;
 endmodule
 "#,
     );
-    has(&out, "i=-16 w=01_081 bl=0x");
+    // §10.8: a `default:` correspondence is NOT an assignment-like context,
+    // so `(a + b) >> 1` is self-determined: `a+b` wraps in 8 bits (=2) then
+    // shifts to 1 (=`01_001`), not the 9-bit context value 129. (Reference-
+    // simulator verified.)
+    has(&out, "i=-16 w=01_001 bl=0x");
     has(
         &out,
         "asc=01000000 desc=00000001 rep=01100110 o=30000000703",

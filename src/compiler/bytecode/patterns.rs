@@ -259,6 +259,20 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     r
                 }
+                SliceSrc::SelfDterm(e) => {
+                    flush(self, &mut pending, &mut regs);
+                    // A default correspondence is not an assignment-like
+                    // context (§10.8): evaluate the item self-determined, then
+                    // fit it to the slice's width.
+                    let src = self.compile_expr(e, 0)?;
+                    let r = self.alloc_reg();
+                    self.emit(Insn::Move(r, src));
+                    self.emit(Insn::Resize(r, s.width));
+                    if s.two_state {
+                        self.emit(Insn::DropXz(r));
+                    }
+                    r
+                }
                 SliceSrc::Repeat { expr, elem, count } => {
                     flush(self, &mut pending, &mut regs);
                     let src = self.compile_expr(expr, *elem)?;
@@ -305,7 +319,9 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> bool {
         use crate::compiler::packed_assignment_pattern_plan::SliceSrc;
         plan.slices.iter().any(|s| match &s.src {
-            SliceSrc::Expr(e) | SliceSrc::Repeat { expr: e, .. } => Self::expr_has_effect(e),
+            SliceSrc::Expr(e) | SliceSrc::SelfDterm(e) | SliceSrc::Repeat { expr: e, .. } => {
+                Self::expr_has_effect(e)
+            }
             SliceSrc::Const(_) => false,
             SliceSrc::Cond { cond, then, els } => {
                 Self::expr_has_effect(cond)

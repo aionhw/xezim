@@ -828,11 +828,7 @@ impl Simulator {
                         Some(&self.module.typedefs),
                     )
                     .max(1);
-                    let signed = super::elaborate::is_type_signed_resolved(
-                        &resolved,
-                        &self.module.typedef_types,
-                    );
-                    let raw = self.eval_expr_typed(e, width, !signed);
+                    let raw = self.eval_expr_typed(e, width, false);
                     let value = self.fit_pattern_item_value(raw, width);
                     let mut value = if two_state {
                         value.to_two_state()

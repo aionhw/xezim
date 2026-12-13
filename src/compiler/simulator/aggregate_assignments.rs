@@ -604,6 +604,30 @@ impl Simulator {
     /// `e` is itself an assignment pattern and `dt` an unpacked struct, recurse
     /// member-wise; otherwise evaluate and write the leaf.
     pub(super) fn assign_pattern_or_leaf(&mut self, target: &str, dt: &DataType, e: &Expression) {
+        self.assign_pattern_or_leaf_impl(target, dt, e, false)
+    }
+
+    /// `assign_pattern_or_leaf` for a leaf reached via a `default:`, whose
+    /// correspondence is not an assignment-like context (§10.8): the value is
+    /// evaluated self-determined.
+    pub(super) fn assign_pattern_or_leaf_default_bool(
+        &mut self,
+        target: &str,
+        dt: &DataType,
+        e: &Expression,
+        from_default: bool,
+    ) {
+        let self_dterm = from_default && !matches!(e.kind, ExprKind::AssignmentPattern(_));
+        self.assign_pattern_or_leaf_impl(target, dt, e, self_dterm)
+    }
+
+    fn assign_pattern_or_leaf_impl(
+        &mut self,
+        target: &str,
+        dt: &DataType,
+        e: &Expression,
+        self_dterm: bool,
+    ) {
         if self.assoc_row_item(target, Some(dt), e) {
             return;
         }
@@ -663,7 +687,11 @@ impl Simulator {
                 return;
             }
         }
-        let value = self.eval_pattern_leaf_value(dt, e, None);
+        let value = if self_dterm {
+            self.eval_default_leaf_value(dt, e, None)
+        } else {
+            self.eval_pattern_leaf_value(dt, e, None)
+        };
         self.pattern_nba_leaves = capture;
         if self.pattern_nba_leaves.is_none()
             && (value.is_real || Self::is_string_data_type(self.resolve_dt_ref(dt)))
@@ -927,6 +955,27 @@ impl Simulator {
         e: &Expression,
         width: Option<u32>,
     ) -> Value {
+        self.eval_pattern_leaf_value_impl(dt, e, width, false)
+    }
+
+    /// A `default:` correspondence is not an assignment-like context (§10.8):
+    /// the item is evaluated self-determined, then fit to the element type.
+    pub(super) fn eval_default_leaf_value(
+        &mut self,
+        dt: &DataType,
+        e: &Expression,
+        width: Option<u32>,
+    ) -> Value {
+        self.eval_pattern_leaf_value_impl(dt, e, width, true)
+    }
+
+    fn eval_pattern_leaf_value_impl(
+        &mut self,
+        dt: &DataType,
+        e: &Expression,
+        width: Option<u32>,
+        self_dterm: bool,
+    ) -> Value {
         // A `string` leaf is stored as-is: the width resize below padded the
         // text with NULs to the element's nominal width, so a 2-D string
         // local's `'{'{"a","bb"},…}` read back as a run of blanks before
@@ -951,8 +1000,13 @@ impl Simulator {
                 Some(&self.module.typedefs),
             )
         });
-        // §10.8: a pattern item takes the packed element type.
-        let mut v = if let Some(v) = self.eval_in_packed_type(e, dt) {
+        // §10.8: a pattern item takes the packed element type; a `default:`
+        // correspondence is NOT an assignment-like context, so it evaluates
+        // self-determined (`eval_in_packed_type` would apply the element type
+        // as the context).
+        let mut v = if self_dterm {
+            self.eval_expr(e)
+        } else if let Some(v) = self.eval_in_packed_type(e, dt) {
             v
         } else if elem_w > 0 {
             self.eval_expr_ctx(e, elem_w)
@@ -2250,7 +2304,7 @@ impl Simulator {
                         return;
                     }
                 }
-                self.assign_pattern_or_leaf(target, leaf_dt.as_ref(), e);
+                self.assign_pattern_or_leaf_default_bool(target, leaf_dt.as_ref(), e, from_default);
             }
             return;
         };

@@ -1,0 +1,115 @@
+//! [#1874 §10.7–§10.9] Assignment extension/truncation and assignment-like
+//! contexts: signed X/Z MSB extension, LHS-unsignedness not leaking into the
+//! RHS of `?:` struct aggregates, and `default:` correspondences evaluating
+//! self-determined rather than context-determined.
+//!
+//! Expected lines validated byte-for-byte against the reference simulator.
+//! One commercial camp treats a `default:` wrap as context-determined; the
+//! LRM text and the reference I align with agree it is self-determined.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn xezim() -> String {
+    env!("CARGO_BIN_EXE_xezim").to_string()
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("xezim_1874_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn run(tag: &str, src: &str) -> Vec<String> {
+    let d = scratch(tag);
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    stdout
+        .lines()
+        .filter(|l| l.trim_start().starts_with("R|"))
+        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
+        .collect()
+}
+
+#[test]
+fn signed_xz_msb_extends_in_assign_and_casts() {
+    // §10.7 / §11.8.3: a signed value whose MSB is X/Z widens with X/Z, not
+    // zero, in AST continuous assigns and in 4-state static casts.
+    let src = r#"
+module top;
+  logic signed [3:0] sx = 4'sbx000;
+  logic [7:0] u;
+  logic [7:0] cast_v;
+  localparam logic [7:0] LP_CAST = integer'(4'sbx000);
+  assign #1 u = sx;
+  initial begin
+    cast_v = integer'(sx);
+    #2;
+    $display("R| u=%b cast_v=%b LP_CAST=%b", u, cast_v, LP_CAST);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("signed_xz", src);
+    assert_eq!(got, vec!["u=xxxxx000 cast_v=xxxxx000 LP_CAST=xxxxx000"]);
+}
+
+#[test]
+fn ternary_struct_literal_keeps_rhs_signednes() {
+    // §10.7 / §11.8.2: the target type's unsignedness must not force the RHS
+    // of a `?:` aggregate untagged to zero-extend a signed narrower item.
+    let src = r#"
+module top;
+  typedef struct { logic [7:0] v; } st_t;
+  logic sel = 1'bx;
+  logic signed [3:0] s4 = 4'shF;
+  st_t st;
+  initial begin
+    st = sel ? '{s4} : '{s4};
+    #1;
+    $display("R| st.v=%h", st.v);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("ternary_struct", src);
+    assert_eq!(got, vec!["st.v=ff"]);
+}
+
+#[test]
+fn default_correspondence_is_self_determined() {
+    // §10.8: a `default:` correspondence is not an assignment-like context,
+    // so `4'hF + 4'h1` self-determines to `4'h0` (not `8'h10`).
+    let src = r#"
+module top;
+  logic [7:0] def_a[0:1];
+  logic [7:0] pos_a[0:1];
+  localparam logic [7:0] LP_POS[0:1] = '{4'hF + 4'h1, 4'h2};
+  localparam logic [7:0] LP_DEF[0:1] = '{default: 4'hF + 4'h1};
+  typedef struct packed { logic [3:0] hi; logic [3:0] lo; } ps_t;
+  ps_t ps;
+  initial begin
+    def_a = '{default: 4'hF + 4'h1};
+    pos_a = '{4'hF + 4'h1, 4'h2};
+    ps = '{default: 4'hF + 4'h1};
+    #1;
+    $display("R| def_a=%h %h pos_a=%h %h LP_DEF=%h LP_POS=%h ps=%h",
+        def_a[0], def_a[1], pos_a[0], pos_a[1], LP_DEF[0], LP_POS[0], ps);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("default_self", src);
+    assert_eq!(
+        got,
+        // default self-determines to 0; positional items keep the 8-bit
+        // (assignment-like) context.
+        vec!["def_a=00 00 pos_a=10 02 LP_DEF=00 LP_POS=10 ps=00"]
+    );
+}

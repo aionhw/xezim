@@ -557,6 +557,19 @@ impl Simulator {
         }
     }
 
+    /// A `default:` item: evaluate self-determined (a default correspondence
+    /// is not an assignment-like context, §10.8) then fit to the slice's
+    /// width/type.
+    fn exec_slice_expr_self_dterm(&mut self, e: &Expression, width: u32, two_state: bool) -> Value {
+        let raw = self.eval_expr(e);
+        let v = self.fit_pattern_item_value(raw, width);
+        if two_state && v.has_xz() {
+            v.to_two_state()
+        } else {
+            v
+        }
+    }
+
     /// Run a plan: each slice takes its item as an assignment to the
     /// slice's type (§10.7, §6.12.2), over zeros.
     pub(super) fn exec_packed_assignment_pattern_plan(&mut self, plan: &PackedPlan<'_>) -> Value {
@@ -564,6 +577,7 @@ impl Simulator {
         for s in &plan.slices {
             let v = match &s.src {
                 SliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                SliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 SliceSrc::Const(v) => v.clone(),
                 SliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)
@@ -592,6 +606,7 @@ impl Simulator {
         for s in plan.slices.iter() {
             let v = match &s.src {
                 CachedSliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                CachedSliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 CachedSliceSrc::Const(v) => v.clone(),
                 CachedSliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)

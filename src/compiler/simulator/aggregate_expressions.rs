@@ -5387,7 +5387,7 @@ impl Simulator {
                 let mut out = if v.is_real {
                     Self::real_to_int(v.to_f64(), w)
                 } else {
-                    v.resize(w)
+                    v.resize_for_assign(w)
                 };
                 // §6.24.1: a 2-state target type takes x/z bits as 0.
                 if super::elaborate::is_type_two_state_resolved(&dt, &self.module.typedef_types) {
@@ -5419,7 +5419,7 @@ impl Simulator {
                         Some(a) => self.eval_expr(a),
                         None => Value::zero(w),
                     };
-                    return v.resize(w);
+                    return v.resize_for_assign(w);
                 }
                 // §6.24.1: an integral target (typedef, enum, or a constant
                 // size) is the operand's context width — see the type-cast
