@@ -2839,7 +2839,13 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Compile a continuous assign: evaluate RHS, write to pre-resolved LHS.
     /// Returns true if compiled successfully.
-    pub fn compile_cont_assign(&mut self, rhs: &Expression, dst_id: usize, width: u32) -> bool {
+    pub fn compile_cont_assign(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dst_id: usize,
+        width: u32,
+    ) -> bool {
         // Verilog context width = max(LHS width, RHS self-determined width).
         // Using just the LHS width truncates intermediates when operands
         // (e.g. 32-bit parameters) are wider than the target wire — but the
@@ -2849,7 +2855,10 @@ impl<'a> BytecodeCompiler<'a> {
         // inner shift at 12 bits and read 0x8c for 0x0c — while the IDENTICAL
         // always_comb, compiled with the plain LHS width, was correct).
         let ctx = width.max(self.lrm_self_width(rhs));
-        if let Some(val_reg) = self.compile_expr(rhs, ctx) {
+        self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
+        let compiled = self.compile_expr(rhs, ctx);
+        self.pattern_ctx = None;
+        if let Some(val_reg) = compiled {
             if self.register_overflow {
                 self.bail("bytecode_register_limit");
                 return false;
@@ -2885,7 +2894,10 @@ impl<'a> BytecodeCompiler<'a> {
         lhs_width: u32,
     ) -> bool {
         let ctx = lhs_width.max(self.expr_max_width(rhs));
-        if let Some(val_reg) = self.compile_expr(rhs, ctx) {
+        self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
+        let compiled = self.compile_expr(rhs, ctx);
+        self.pattern_ctx = None;
+        if let Some(val_reg) = compiled {
             if self.register_overflow {
                 self.bail("bytecode_register_limit");
                 return false;
