@@ -2506,17 +2506,17 @@ impl Simulator {
                     ) {
                         return;
                     }
-                    // LRM §10.6.2 `force` / §10.6.1 procedural continuous
-                    // `assign`: the override supersedes ordinary procedural
-                    // assignments and continuous drivers until the matching
-                    // release/deassign. We register the target in
-                    // `forced_signals` (compact-table id) or `forced_names`
-                    // (runtime-map storage); every central write path
-                    // (`write_sig!`, the comb-settle direct-copy items, the
-                    // name-keyed fallbacks) drops writes to registered
-                    // targets.
+                    // LRM §10.6.2 `force` and §10.6.1 procedural continuous
+                    // `assign` are TWO INDEPENDENT override layers: the
+                    // force sits ABOVE the procedural assign. The central
+                    // write guard (`forced_signals`) holds the EFFECTIVE
+                    // value (force wins over assign); each layer keeps its
+                    // own state so `release` re-establishes a surviving
+                    // `assign`, `assign` can't clobber an active `force`,
+                    // and `deassign` can't touch an active `force`.
+                    let is_force = matches!(pc, ProceduralContinuous::Force { .. });
                     let v = self.eval_expr(rvalue);
-                    let partial_sel = if matches!(pc, ProceduralContinuous::Force { .. })
+                    let partial_sel = if is_force
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -2531,41 +2531,94 @@ impl Simulator {
                     }
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
-                    // A second force/assign on an already-overridden target
-                    // REPLACES the previous override (§10.6.1/§10.6.2), so
-                    // lift the old one first — the guarded write paths would
-                    // otherwise drop this very write — then re-arm below.
-                    if let Some((ref name, id)) = target {
-                        if let Some(id) = id {
+
+                    if is_force {
+                        // Force wins over any existing procedural assign:
+                        // record it as the effective override. If a proc-
+                        // assign is active underneath (same id), it stays
+                        // tracked but stops driving until release. A force
+                        // also REPLACES a prior force on the same target
+                        // (§10.6.2), so lift the previous override first —
+                        // the guarded write paths would drop this very write.
+                        // (The proc-assign layer is NOT lifted here: a force
+                        // merely supersedes a surviving procedural assign,
+                        // which resumes on release — §10.6.1/§10.6.2.)
+                        if let Some((_, Some(id))) = &target {
+                            let id = *id;
                             self.unforce_cell(id);
                             self.partial_forces.remove(&id);
+                            self.force_active_ids.insert(id);
                         }
-                        self.forced_names.remove(name);
-                    }
-                    self.assign_value(lvalue, &v);
-                    // A net's gate must see the override (and, for a shape
-                    // degraded to a plain write, overwrite it on the next
-                    // input change exactly as before).
-                    self.ctl_note_deposit(lvalue);
-                    match target {
-                        Some((ref name, Some(id))) => {
-                            self.force_cell(id, v);
-                            self.arm_force_expr(name.clone(), lvalue, rvalue);
+                        if let Some((name, _)) = &target {
+                            self.forced_names.remove(name);
                         }
-                        Some((name, None)) => {
-                            self.forced_names.insert(name.clone());
-                            self.arm_force_expr(name, lvalue, rvalue);
+                        self.assign_value(lvalue, &v);
+                        self.ctl_note_deposit(lvalue);
+                        match &target {
+                            Some((name, Some(id))) => {
+                                self.force_cell(*id, v);
+                                self.arm_force_expr(name.clone(), lvalue, rvalue);
+                            }
+                            Some((name, None)) => {
+                                self.forced_names.insert(name.clone());
+                                self.arm_force_expr(name.clone(), lvalue, rvalue);
+                            }
+                            None => {}
                         }
-                        // Unsupported lvalue shape (part-select, concat, …):
-                        // degrade to a plain write, as before.
-                        None => {}
+                    } else {
+                        // Procedural continuous `assign`: record in the assign
+                        // layer (below force). If a force holds this target,
+                        // the force's value stays effective; the assign value
+                        // is stashed and will drive once the force releases.
+                        if let Some((_, Some(id))) = &target {
+                            let id = *id;
+                            self.proc_assign_signals.insert(id, v.clone());
+                            if !self.force_active_ids.contains(&id)
+                                && !self.partial_forces.contains_key(&id)
+                            {
+                                self.unforce_cell(id);
+                                self.partial_forces.remove(&id);
+                                self.assign_value(lvalue, &v);
+                                // A net's gate must see the override.
+                                self.ctl_note_deposit(lvalue);
+                                if is_packed_id(id) {
+                                    self.packed.release_forced(id);
+                                    self.forced_signals.insert(id, v);
+                                } else {
+                                    let stored =
+                                        self.signal_table.get(id).cloned().unwrap_or(v);
+                                    self.forced_signals.insert(id, stored);
+                                }
+                            }
+                        } else if let Some((name, None)) = &target {
+                            self.proc_assign_names.insert(name.clone());
+                            if !self.forced_names.contains(name) {
+                                self.forced_names.remove(name);
+                                self.assign_value(lvalue, &v);
+                                self.ctl_note_deposit(lvalue);
+                                self.forced_names.insert(name.clone());
+                            }
+                        } else {
+                            // Unsupported lvalue shape (part-select, concat,
+                            // …): degrade to a plain write, as before.
+                            self.assign_value(lvalue, &v);
+                        }
+                        self.arm_proc_assign_expr(
+                            target
+                                .as_ref()
+                                .map(|(n, _)| n.clone())
+                                .unwrap_or_default(),
+                            lvalue,
+                            rvalue,
+                        );
                     }
                     // §38.36.1 cbForce / cbAssign, after the override took hold.
                     if let Some(sig) = vpi_target {
                         if self.vpi_cb_mask != 0 {
-                            let reason = match pc {
-                                ProceduralContinuous::Force { .. } => vpi_cb::CB_FORCE,
-                                _ => vpi_cb::CB_ASSIGN,
+                            let reason = if is_force {
+                                vpi_cb::CB_FORCE
+                            } else {
+                                vpi_cb::CB_ASSIGN
                             };
                             self.vpi_notify_override(reason, sig);
                         }
@@ -2578,14 +2631,13 @@ impl Simulator {
                     ) {
                         return;
                     }
-                    // LRM §10.6.2 `release`: a VARIABLE keeps the forced
-                    // value until the next procedural assignment — so we
-                    // only lift the override and leave the stored value
-                    // untouched. A NET returns to its continuous drivers —
-                    // mark the source signals of every comb entry driving it
-                    // dirty so the next settle re-evaluates the drivers.
-                    // §10.6.1 `deassign` likewise retains the last value.
-                    if matches!(pc, ProceduralContinuous::Release(_))
+                    // §10.6.1 `deassign` removes a procedural continuous
+                    // assign; §10.6.2 `release` removes a `force`. They act
+                    // on INDEPENDENT layers (§10.6.1/§10.6.2): `deassign`
+                    // never touches an active force, and `release` re-
+                    // establishes a surviving procedural `assign`.
+                    let is_release = matches!(pc, ProceduralContinuous::Release(_));
+                    if is_release
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -2597,14 +2649,65 @@ impl Simulator {
                         }
                     }
                     let target = self.force_target(lvalue);
-                    self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                    let vpi_target = target.as_ref().map(|(_, id)| *id);
+
+                    if is_release {
+                        // Lift the FORCE layer. The proc-assign layer (if
+                        // any) survives and resumes driving now.
+                        let proc_assign_was_active = match &target {
+                            Some((_, Some(id))) => self.proc_assign_signals.contains_key(id),
+                            Some((name, None)) => self.proc_assign_names.contains(name),
+                            None => false,
+                        };
+                        self.release_override(
+                            target.as_ref().map(|(n, id)| (n.as_str(), *id)),
+                        );
+                        if proc_assign_was_active {
+                            // Re-establish the procedural assign as the new
+                            // effective override. Its value is current (the
+                            // assign layer kept re-evaluating while forced),
+                            // or re-derive it from the expression below.
+                            self.reestablish_proc_assign(&target);
+                        }
+                    } else {
+                        // Remove the PROC-ASSIGN layer. If a force still
+                        // holds the target it is untouched (release is the
+                        // only thing that lifts a force).
+                        let force_still_active = match &target {
+                            Some((_, Some(id))) => {
+                                self.force_active_ids.contains(id)
+                                    || self.partial_forces.contains_key(id)
+                            }
+                            Some((name, None)) => self.forced_names.contains(name),
+                            None => false,
+                        };
+                        match &target {
+                            Some((_, Some(id))) => {
+                                let id = *id;
+                                self.proc_assign_signals.remove(&id);
+                            }
+                            Some((name, None)) => {
+                                self.proc_assign_names.remove(name);
+                            }
+                            None => {}
+                        }
+                        self.remove_active_proc_assign(
+                            target.as_ref().map(|(n, _)| n.as_str()).unwrap_or(""),
+                        );
+                        if !force_still_active {
+                            self.release_override(
+                                target.as_ref().map(|(n, id)| (n.as_str(), *id)),
+                            );
+                        }
+                    }
                     // §38.36.1 cbRelease / cbDeassign, reported once the
                     // released net has been re-driven.
-                    if let Some((_, sig)) = target {
+                    if let Some(sig) = vpi_target {
                         if self.vpi_cb_mask != 0 {
-                            let reason = match pc {
-                                ProceduralContinuous::Release(_) => vpi_cb::CB_RELEASE,
-                                _ => vpi_cb::CB_DEASSIGN,
+                            let reason = if is_release {
+                                vpi_cb::CB_RELEASE
+                            } else {
+                                vpi_cb::CB_DEASSIGN
                             };
                             self.vpi_queue_release(reason, sig);
                         }

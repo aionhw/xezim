@@ -1078,12 +1078,15 @@ impl Simulator {
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
-        if !self.active_force_exprs.is_empty()
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && self.active_force_signal_epochs.len() < self.signal_table.len()
         {
             self.active_force_signal_epochs
                 .resize(self.signal_table.len(), 0);
         }
+        self.unresolved_proc_assign_count = self.proc_assign_exprs.iter()
+            .filter(|entry| entry.has_unresolved_reads).count();
+        self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
         // Caches keyed by an address in the run that wrote the checkpoint.
@@ -1497,6 +1500,12 @@ checkpoint_state!(
     force_refresh_done_gen,
     forced_names,
     forced_signals,
+    proc_assign_exprs,
+    proc_assign_names,
+    proc_assign_refresh_done_gen,
+    proc_assign_signals,
+    unresolved_force_count,
+    unresolved_proc_assign_count,
     forever_cont_cache,
     forever_sens_cache,
     fork_baselines,
@@ -1622,6 +1631,7 @@ checkpoint_state!(
     par_cal_seq_ns,
     par_cal_ticks,
     partial_forces,
+    force_active_ids,
     pattern_scratch_free,
     pattern_scratch_seq,
     pending_local_shape,

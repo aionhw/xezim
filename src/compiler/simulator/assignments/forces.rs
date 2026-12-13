@@ -13,6 +13,16 @@ impl Simulator {
         });
     }
 
+    pub(in crate::compiler::simulator) fn remove_active_proc_assign(&mut self, key: &str) {
+        self.proc_assign_exprs.retain(|entry| {
+            if entry.key != key {
+                return true;
+            }
+            self.unresolved_proc_assign_count -= usize::from(entry.has_unresolved_reads);
+            false
+        });
+    }
+
     fn push_active_force_expr(&mut self, entry: ActiveForceExpr) {
         if self.active_force_signal_epochs.len() < self.signal_table.len() {
             self.active_force_signal_epochs
@@ -22,26 +32,26 @@ impl Simulator {
         self.active_force_exprs.push(entry);
     }
 
-    /// Resolve a `force`/`release`/`assign`/`deassign` lvalue (LRM §10.6,
-    /// §10.6.1) to its override-tracking key: the flattened signal name plus
-    /// the compact-table id (`None` when the value lives only in the runtime
-    /// `signals` map). Only whole-signal identifiers are tracked; §10.6 also
-    /// allows bit/part-selects and concatenations on nets — those return
-    /// `None` and degrade to an untracked plain write.
-    /// Track an active force/procedural-assign whose RHS reads any signal,
-    /// replacing a previous entry for the same target (§10.6.1/§10.6.2).
-    pub(in crate::compiler::simulator) fn arm_force_expr(
+    fn push_active_proc_assign(&mut self, entry: ActiveForceExpr) {
+        if self.active_force_signal_epochs.len() < self.signal_table.len() {
+            self.active_force_signal_epochs
+                .resize(self.signal_table.len(), 0);
+        }
+        self.unresolved_proc_assign_count += usize::from(entry.has_unresolved_reads);
+        self.proc_assign_exprs.push(entry);
+    }
+
+    /// Resolve the signal-read set of a force/assign RHS expression to
+    /// compact ids (plus an unresolved flag), under the current resolution
+    /// hint (shared by the force layer and the procedural-assign layer).
+    fn resolve_override_reads(
         &mut self,
-        key: String,
-        lvalue: &Expression,
         rvalue: &Expression,
-    ) {
-        self.remove_active_force_expr(&key);
-        // A constant RHS never changes — no need to track it.
+    ) -> (Vec<usize>, bool) {
         let mut reads: HashSet<String> = HashSet::default();
         Self::collect_expr_reads(rvalue, &self.module, &mut reads);
         if reads.is_empty() {
-            return;
+            return (Vec::new(), false);
         }
         let hint = self.name_resolve_hint.borrow().clone();
         let top_prefix = format!("{}.", self.module.name);
@@ -49,11 +59,6 @@ impl Simulator {
         let mut has_unresolved_reads = false;
         for read in reads {
             let mut id = self.resolve_read_name(&read, &top_prefix);
-            // A procedural assignment is armed while its process's instance
-            // scope is active. Bare RHS names therefore need the same scoped
-            // lookup as expression evaluation. Walk parent scopes as a
-            // conservative aid for nested blocks whose hint includes a block
-            // label below the declaring instance.
             if id.is_none()
                 && let Some(scope_hint) = hint.as_deref()
             {
@@ -78,16 +83,76 @@ impl Simulator {
         }
         read_signal_ids.sort_unstable();
         read_signal_ids.dedup();
-        let read_epochs = read_signal_ids
-            .iter()
+        (read_signal_ids, has_unresolved_reads)
+    }
+
+    fn force_read_epochs(&mut self, ids: &[usize]) -> Vec<u64> {
+        ids.iter()
             .map(|&id| {
                 self.active_force_signal_epochs
                     .get(id)
                     .copied()
                     .unwrap_or(0)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Resolve a `force`/`release`/`assign`/`deassign` lvalue (LRM §10.6,
+    /// §10.6.1) to its override-tracking key: the flattened signal name plus
+    /// the compact-table id (`None` when the value lives only in the runtime
+    /// `signals` map). Only whole-signal identifiers are tracked; §10.6 also
+    /// allows bit/part-selects and concatenations on nets — those return
+    /// `None` and degrade to an untracked plain write.
+    /// Track an active force/procedural-assign whose RHS reads any signal,
+    /// replacing a previous entry for the same target (§10.6.1/§10.6.2).
+    pub(in crate::compiler::simulator) fn arm_force_expr(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) {
+        self.remove_active_force_expr(&key);
+        // A constant RHS never changes — no need to track it.
+        let mut reads: HashSet<String> = HashSet::default();
+        Self::collect_expr_reads(rvalue, &self.module, &mut reads);
+        if reads.is_empty() {
+            return;
+        }
+        let hint = self.name_resolve_hint.borrow().clone();
+        let (read_signal_ids, has_unresolved_reads) = self.resolve_override_reads(rvalue);
+        let read_epochs = self.force_read_epochs(&read_signal_ids);
         self.push_active_force_expr(ActiveForceExpr {
+            key,
+            lvalue: lvalue.clone(),
+            rvalue: rvalue.clone(),
+            hint,
+            read_signal_ids,
+            read_epochs,
+            has_unresolved_reads,
+            partial: false,
+        });
+    }
+
+    /// Like `arm_force_expr`, but for the procedural continuous assign layer
+    /// (§10.6.1) BELOW `force`. A proc-assign with a constant RHS only needs
+    /// its value recorded once; an expression-RHS is tracked so it can re-
+    /// evaluate (and re-drive) after any enclosing force is released.
+    pub(in crate::compiler::simulator) fn arm_proc_assign_expr(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) {
+        self.remove_active_proc_assign(&key);
+        // Unlike forces, a proc-assign entry is always kept (even with no
+        // operand reads) because it carries the lvalue needed to re-drive
+        // the assign when an enclosing force is later released (§10.6.1).
+        let mut reads: HashSet<String> = HashSet::default();
+        Self::collect_expr_reads(rvalue, &self.module, &mut reads);
+        let hint = self.name_resolve_hint.borrow().clone();
+        let (read_signal_ids, has_unresolved_reads) = self.resolve_override_reads(rvalue);
+        let read_epochs = self.force_read_epochs(&read_signal_ids);
+        self.push_active_proc_assign(ActiveForceExpr {
             key,
             lvalue: lvalue.clone(),
             rvalue: rvalue.clone(),
@@ -236,6 +301,164 @@ impl Simulator {
             .count() as u64;
     }
 
+    /// §10.6.1: re-evaluate expression-backed procedural continuous assigns
+    /// whose operands changed. This is the layer BELOW `force`: a target
+    /// that is currently forced keeps the force's value, so the re-evaluation
+    /// records the fresh assign value in `proc_assign_signals` but does NOT
+    /// write it through — it will drive once the force is released.
+    pub(in crate::compiler::simulator) fn refresh_proc_assigns(&mut self) {
+        if self.proc_assign_exprs.is_empty() {
+            return;
+        }
+        if self.force_epoch_gen == self.proc_assign_refresh_done_gen
+            && self.unresolved_proc_assign_count == 0
+        {
+            return;
+        }
+        let entry_count = self.proc_assign_exprs.len();
+        let mut conservative_done = vec![false; entry_count];
+        let budget = entry_count.saturating_mul(4).saturating_add(16);
+        let mut work = 0usize;
+
+        while work < budget {
+            let mut next = None;
+            for (idx, entry) in self.proc_assign_exprs.iter().enumerate() {
+                let needs_eval = if entry.has_unresolved_reads {
+                    !conservative_done[idx]
+                } else {
+                    entry
+                        .read_signal_ids
+                        .iter()
+                        .zip(entry.read_epochs.iter())
+                        .any(|(&id, &seen)| {
+                            self.active_force_signal_epochs
+                                .get(id)
+                                .copied()
+                                .unwrap_or(0)
+                                != seen
+                        })
+                };
+                if needs_eval {
+                    next = Some(idx);
+                    break;
+                }
+            }
+            let Some(idx) = next else {
+                break;
+            };
+            work += 1;
+
+            if self.proc_assign_exprs[idx].has_unresolved_reads {
+                conservative_done[idx] = true;
+            }
+            let (lvalue, rvalue, hint) = {
+                let entry = &self.proc_assign_exprs[idx];
+                (entry.lvalue.clone(), entry.rvalue.clone(), entry.hint.clone())
+            };
+            let saved_hint = self.name_resolve_hint.borrow().clone();
+            *self.name_resolve_hint.borrow_mut() = hint;
+            let v = self.eval_expr(&rvalue);
+            let blocked = {
+                // A force on this target owns the value while it is active;
+                // the assign records its fresh value for when the force
+                // releases. `force_active_ids` distinguishes a real force
+                // from the assign's own effective override in
+                // `forced_signals`.
+                let target = self.force_target(&lvalue);
+                target.as_ref().and_then(|(_, id)| *id).is_some_and(|id| {
+                    self.force_active_ids.contains(&id)
+                        || self.partial_forces.contains_key(&id)
+                })
+            };
+            match self.force_target(&lvalue) {
+                Some((_, Some(id))) => {
+                    if blocked {
+                        self.proc_assign_signals.insert(id, v);
+                    } else if is_packed_id(id) {
+                        self.packed.release_forced(id);
+                        self.proc_assign_signals.insert(id, v.clone());
+                        self.assign_value(&lvalue, &v);
+                        self.forced_signals.insert(id, v);
+                    } else {
+                        self.proc_assign_signals.insert(id, v.clone());
+                        self.forced_signals.remove(&id);
+                        self.ctl_note_external_write(id);
+                        self.assign_value(&lvalue, &v);
+                        let stored = self.signal_table.get(id).cloned().unwrap_or(v);
+                        self.forced_signals.insert(id, stored);
+                    }
+                }
+                Some((name, None)) => {
+                    self.proc_assign_names.insert(name.clone());
+                    self.forced_names.remove(&name);
+                    self.assign_value(&lvalue, &v);
+                    self.forced_names.insert(name);
+                }
+                None => {}
+            }
+            *self.name_resolve_hint.borrow_mut() = saved_hint;
+
+            let ids = self.proc_assign_exprs[idx].read_signal_ids.clone();
+            self.proc_assign_exprs[idx].read_epochs = self.force_read_epochs(&ids);
+        }
+        self.proc_assign_refresh_done_gen = self.force_epoch_gen;
+    }
+
+    /// After a `force` on a target is released, re-establish a surviving
+    /// procedural continuous `assign` (the layer below the force) as the new
+    /// effective override (§10.6.1/§10.6.2). `target` is the resolved key
+    /// of the just-released force. If the assign has an expression RHS it is
+    /// re-evaluated fresh (it kept tracking while forced but its value was
+    /// not written through); a constant-RHS assign uses its stashed value.
+    pub(in crate::compiler::simulator) fn reestablish_proc_assign(
+        &mut self,
+        target: &Option<(String, Option<usize>)>,
+    ) {
+        let Some((name, None)) = target else {
+            // id-keyed target (below).
+            return self.reestablish_proc_assign_id(target);
+        };
+        if self.proc_assign_names.contains(name) {
+            self.forced_names.insert(name.clone());
+            self.dirty_any = true;
+        }
+    }
+
+    fn reestablish_proc_assign_id(
+        &mut self,
+        target: &Option<(String, Option<usize>)>,
+    ) {
+        let Some((name, Some(id))) = target else {
+            return;
+        };
+        let id = *id;
+        // Every proc-assign is registered (even constant-RHS), carrying the
+        // lvalue and rvalue needed to re-drive. For an expression-RHS the
+        // assign kept tracking while forced but did not write through, so
+        // re-evaluate it fresh; a constant-RHS entry resolves to the same
+        // constant each time, so evaluating is equally cheap and correct.
+        let entry = self.proc_assign_exprs.iter().find(|e| e.key == *name).cloned();
+        if let Some(entry) = entry {
+            let (lv, rv, hint) = (entry.lvalue, entry.rvalue, entry.hint);
+            let saved_hint = self.name_resolve_hint.borrow().clone();
+            *self.name_resolve_hint.borrow_mut() = hint;
+            let v = self.eval_expr(&rv);
+            *self.name_resolve_hint.borrow_mut() = saved_hint;
+            self.proc_assign_signals.insert(id, v.clone());
+            if is_packed_id(id) {
+                self.packed.release_forced(id);
+                self.assign_value(&lv, &v);
+            } else {
+                self.forced_signals.remove(&id);
+                self.ctl_note_external_write(id);
+                self.assign_value(&lv, &v);
+            }
+            let stored = self.signal_table.get(id).cloned().unwrap_or(v);
+            self.forced_signals.insert(id, stored);
+        }
+        self.dirty_any = true;
+    }
+
     /// §10.6.2 `release` / §10.6.1 `deassign` of `target` (the name and table
     /// slot `force_target` resolved, if any).
     pub(in crate::compiler::simulator) fn release_override(
@@ -245,6 +468,7 @@ impl Simulator {
         if let Some((name, id)) = target {
             if let Some(id) = id {
                 self.partial_forces.remove(&id);
+                self.force_active_ids.remove(&id);
             }
             self.forced_names.remove(name);
             self.remove_active_force_expr(name);

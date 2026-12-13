@@ -88,6 +88,11 @@ impl Simulator {
         if !self.active_force_exprs.is_empty() {
             self.refresh_active_forces();
         }
+        // §10.6.1: expression-RHS procedural continuous assigns (the layer
+        // below force) likewise track their operands.
+        if !self.proc_assign_exprs.is_empty() {
+            self.refresh_proc_assigns();
+        }
         // §29: sequential UDPs mutate per-instance state during evaluation,
         // which the parallel/BSP isolated eval (`&self`, view-based) cannot do.
         // Force the serial fixpoint path whenever the design contains any UDP.
@@ -108,6 +113,9 @@ impl Simulator {
         }
         if !self.active_force_exprs.is_empty() {
             self.refresh_active_forces();
+        }
+        if !self.proc_assign_exprs.is_empty() {
+            self.refresh_proc_assigns();
         }
         // §38.36.1: continuous assignments settle without `write_sig!`, so
         // watched values are compared here; releases are reported once the
@@ -291,7 +299,9 @@ impl Simulator {
     pub(super) fn bsp_after_write(&mut self, id: usize) {
         self.note_edge_write(id);
         vcd_mark!(self, id);
-        if !self.active_force_exprs.is_empty() && id < self.active_force_signal_epochs.len() {
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
             self.active_force_signal_epochs[id] =
                 self.active_force_signal_epochs[id].wrapping_add(1);
             self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);

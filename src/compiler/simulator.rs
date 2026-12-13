@@ -421,7 +421,7 @@ macro_rules! write_sig_done {
         // assignment path to one branch; only real value changes advance
         // the generation.
         if __wsig_changed
-            && !$self.active_force_exprs.is_empty()
+            && (!$self.active_force_exprs.is_empty() || !$self.proc_assign_exprs.is_empty())
             && __wsig_id < $self.active_force_signal_epochs.len()
         {
             $self.active_force_signal_epochs[__wsig_id] =
@@ -815,8 +815,26 @@ mod erased_size {
 pub struct Simulator {
     pub signals: SignalMap,
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
-    /// Signals currently under force/release control (LRM §9.3.1).
+    /// Signals currently under force/release control (LRM §9.3.1). This is
+    /// the EFFECTIVE override layer — the value that drives the target right
+    /// now (a `force` wins over a procedural `assign` until release).
     forced_signals: HashMap<usize, Value>,
+    /// Targets under procedural continuous `assign`/`deassign` (§10.6.1),
+    /// the layer BELOW `force`. Values here are what would drive the target
+    /// once any active force is released. Kept separate from
+    /// `forced_signals` so `assign`/`assign`/`deassign` and
+    /// `force`/`release` maintain independent override state.
+    proc_assign_signals: HashMap<usize, Value>,
+    /// Name-keyed targets under procedural continuous `assign` (§10.6.1).
+    proc_assign_names: HashSet<String>,
+    /// Expression-backed procedural continuous assigns (§10.6.1). Parallel
+    /// to `active_force_exprs`, but for the assign layer below `force`.
+    proc_assign_exprs: Vec<ActiveForceExpr>,
+    /// Whether `proc_assign_exprs` still needs a refresh scan, and its
+    /// unresolved-expression tally (mirrors `force_refresh_done_gen` /
+    /// `unresolved_force_count` for the assign layer).
+    proc_assign_refresh_done_gen: u64,
+    unresolved_proc_assign_count: usize,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]
@@ -839,6 +857,12 @@ pub struct Simulator {
     /// also in `forced_signals` (so ordinary writes drop) and has a
     /// `partial` `active_force_exprs` entry that re-merges the drivers.
     partial_forces: HashMap<usize, PartialForce>,
+    /// §10.6.2 ids holding an active whole-value `force` (the layer ABOVE
+    /// any procedural `assign`). `forced_signals` holds the EFFECTIVE
+    /// override (which includes a re-established proc-assign after a
+    /// release); this set distinguishes a genuine force so a proc-assign
+    /// refresh knows when its value is suppressed by a force above it.
+    force_active_ids: HashSet<usize>,
     /// Nets released while a settle pass was running (the entry table is
     /// taken out then); re-driven when the pass ends.
     pending_release_ids: Vec<usize>,

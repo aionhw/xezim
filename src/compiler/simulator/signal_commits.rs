@@ -1182,7 +1182,11 @@ impl Simulator {
         if id >= self.signal_table.len() {
             return;
         }
-        if self.fast_quiet_obs && self.active_force_exprs.is_empty() && !self.dump_dirty_active {
+        if self.fast_quiet_obs
+            && self.active_force_exprs.is_empty()
+            && self.proc_assign_exprs.is_empty()
+            && !self.dump_dirty_active
+        {
             // During clean settle, check quiet bits and the compact waiter list.
             if (unsafe { *self.quiet_bits.get_unchecked(id >> 6) } >> (id & 63)) & 1 != 0 {
                 return;
@@ -1199,6 +1203,7 @@ impl Simulator {
                 && self.value_trace_ids.is_none()
                 && !self.dump_dirty_active
                 && self.active_force_exprs.is_empty()
+                && self.proc_assign_exprs.is_empty()
                 && (premirrored || self.signal_inline_bits.is_empty())
                 && !(self.event_measure && !self.armed_edge)
             {
@@ -1222,6 +1227,7 @@ impl Simulator {
             let global = self.value_trace_ids.is_some()
                 || self.dump_dirty_active
                 || !self.active_force_exprs.is_empty()
+                || !self.proc_assign_exprs.is_empty()
                 || (!premirrored && !self.signal_inline_bits.is_empty())
                 || (self.event_measure && !self.armed_edge);
             if !edge && !armed && !global {
@@ -1272,7 +1278,9 @@ impl Simulator {
         // gone. Treat the write as a generation change while an expression-
         // backed override is active. A redundant wakeup is conservative; the
         // dependency filter still avoids all unrelated RHS evaluations.
-        if !self.active_force_exprs.is_empty() && id < self.active_force_signal_epochs.len() {
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
             self.active_force_signal_epochs[id] =
                 self.active_force_signal_epochs[id].wrapping_add(1);
             self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
