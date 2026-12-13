@@ -159,3 +159,24 @@ endmodule
     let got = run("subarray_type_key", src);
     assert_eq!(got, vec!["m=7,8,7,8", "LPK=7,8,7,8"]);
 }
+
+#[test]
+fn keyword_typed_pattern_prefixes() {
+    // §10.9.1/§10.9.2: a built-in type used directly as a typed assignment
+    // pattern prefix — `integer'{...}` / `int'{...}` (the lexer folds `'{`
+    // into one token), not just `T'{...}` for a typedef name.
+    let src = r#"
+module top;
+  logic [31:0] a;
+  logic [7:0] c;
+  initial begin
+    a = integer'{31:1, 0:1, default:0};
+    c = int'{7:1, default:0};
+    $display("R| a=%0d c=%0d", a, c);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("keyword_typed_pattern", src);
+    assert_eq!(got, vec!["a=2147483649 c=128"]);
+}
