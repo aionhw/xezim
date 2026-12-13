@@ -4003,20 +4003,29 @@ impl<'a> Ck<'a> {
     /// §10.6: `assign` / `force` inside a procedure. The `assign` target is a
     /// whole variable (§10.6.1), and neither side reads an automatic variable.
     fn check_proc_continuous(&mut self, pc: &ProceduralContinuous) {
-        let (lv, rv) = match pc {
+        let (lv, rv, check_lvalue) = match pc {
             ProceduralContinuous::Assign { lvalue, rvalue } => {
-                if has_select(lvalue) {
-                    self.report(
-                        lvalue.span,
-                        "a procedural assign target must be a whole variable, not a bit-, \
-                         part- or element-select (IEEE 1800-2017 §10.6.1)"
-                            .into(),
-                    );
-                }
-                (lvalue, rvalue)
+                (lvalue, Some(rvalue), true)
             }
-            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, rvalue),
-            _ => return,
+            ProceduralContinuous::Deassign(lvalue) => (lvalue, None, true),
+            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, Some(rvalue), false),
+            ProceduralContinuous::Release(lvalue) => (lvalue, None, false),
+        };
+        // §10.6.1/§10.6.2 (§9.2.2.4): the LHS of a procedural `assign`/`deassign`
+        // must be a whole variable — a bit-, part- or element-select is illegal
+        // (matches the reference's vlog-10504), as is the field-select of a
+        // locally-declared struct/union variable (the reference reports
+        // "Field-select not allowed"). `force`/`release` accept those shapes
+        // (a forced bit can be a select of a net), so they are not restricted.
+        if check_lvalue && !self.proc_assign_lvalue_ok(lv) {
+            self.report(
+                lv.span,
+                "a procedural assign/deassign target must be a whole variable, not a bit-, \
+                 part-, element- or member-select (IEEE 1800-2017 §10.6.1)".into(),
+            );
+        }
+        let Some(rv) = rv else {
+            return;
         };
         let mut autos: Vec<(String, Span)> = Vec::new();
         for e in [lv, rv] {
@@ -4038,6 +4047,65 @@ impl<'a> Ck<'a> {
                      assignment (IEEE 1800-2017 §10.6)"
                 ),
             );
+        }
+    }
+
+    /// §10.6.1: is `lv` a legal procedural-continuous `assign`/`deassign`
+    /// target? It must be a whole variable: no bit-/part-/element-select and
+    /// no field-select of a locally-declared struct/union variable (an
+    /// hierarchical path through a module/interface instance, e.g.
+    /// `u.s.f`, remains legal because it names storage resolved by that
+    /// instance).
+    fn proc_assign_lvalue_ok(&mut self, lv: &Expression) -> bool {
+        if has_select(lv) {
+            return false;
+        }
+        !self.lvalue_field_select_of_local(lv)
+    }
+
+    /// Walk `e`; return true if any `MemberAccess` names a field of a
+    /// locally-declared (non-hierarchical) struct/union variable.
+    fn lvalue_field_select_of_local(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. } => {
+                // Leftmost base root: a local variable suggests a plain struct
+                // field select; anything not a local variable (module/interface
+                // instance or hierarchical name) is not restricted.
+                let root_is_local_var = self.base_is_local_variable(expr);
+                if root_is_local_var {
+                    true
+                } else {
+                    self.lvalue_field_select_of_local(expr)
+                }
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(|x| self.lvalue_field_select_of_local(x)),
+            ExprKind::Paren(x) => self.lvalue_field_select_of_local(x),
+            _ => false,
+        }
+    }
+
+    /// Is the leftmost identifier of `e` a local (in-scope) variable?
+    fn base_is_local_variable(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. }
+            | ExprKind::Index { expr, .. }
+            | ExprKind::RangeSelect { expr, .. }
+            | ExprKind::Paren(expr) => self.base_is_local_variable(expr),
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && match self.lookup_var(&h.path[0].name.name) {
+                        // A module/interface instance or generate-block label is
+                        // kept in the var table as Ty::Unknown; it is not a
+                        // locally-declared struct/union variable, so a member
+                        // through it (`u.x`) stays a legal hierarchical target.
+                        Some(Ty::Unknown) => false,
+                        Some(_) => true,
+                        None => false,
+                    }
+            }
+            _ => false,
         }
     }
 

@@ -757,6 +757,11 @@ fn visit_proc_net_writes<'a>(
             proc_net_write_target(lvalue, locals, emit);
             proc_net_expr_writes(rvalue, locals, emit);
         }
+        K::ProceduralContinuous(ProceduralContinuous::Deassign(lvalue)) => {
+            // §10.6.1: `deassign` targets a variable like procedural
+            // `assign`; an LHS that names a net is illegal.
+            proc_net_write_target(lvalue, locals, emit);
+        }
         K::Expr(expr) => proc_net_expr_writes(expr, locals, emit),
         K::If {
             condition,
