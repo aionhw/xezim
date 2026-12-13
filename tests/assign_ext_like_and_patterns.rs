@@ -133,3 +133,29 @@ endmodule
     let got = run("default_descend", src);
     assert_eq!(got, vec!["LP_PS=111"]);
 }
+
+#[test]
+fn unpacked_subarray_type_key_fills_rows() {
+    // §10.9.1/§10.9.2: a `type:` key naming the WHOLE element of an unpacked
+    // subarray (`row_t` of `typedef int row_t[2]`) fills every row with that
+    // value, both for a continuous whole-array assignment and for an unpacked
+    // array parameter initializer. The key's unpacked dimensions must be
+    // combined with the declarator's (§7.4.5): `row_t LPK[2]` is a `[2][2]`
+    // array, not a flattened `[2]`.
+    let src = r#"
+module top;
+  typedef int row_t[2];
+  row_t m[2];
+  assign m = '{row_t: '{7, 8}};
+  localparam row_t LPK[2] = '{row_t: '{7, 8}};
+  initial begin
+    #1;
+    $display("R| m=%0d,%0d,%0d,%0d", m[0][0], m[0][1], m[1][0], m[1][1]);
+    $display("R| LPK=%0d,%0d,%0d,%0d", LPK[0][0], LPK[0][1], LPK[1][0], LPK[1][1]);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("subarray_type_key", src);
+    assert_eq!(got, vec!["m=7,8,7,8", "LPK=7,8,7,8"]);
+}
