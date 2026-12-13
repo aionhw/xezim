@@ -7,6 +7,230 @@ impl Simulator {
     /// stays small: this arm's locals inflated every call's frame (the
     /// dispatcher recursed with a 7.8 KB frame per level).
     #[inline(never)]
+
+    /// §10.6.1/§10.6.2 concatenation LHS on `assign`/`deassign`/
+    /// `force`/`release` (#1873 item 2): a concat target is decomposed into
+    /// its member signals, each driven by the corresponding bit slice of the
+    /// RHS (fitted to the concat's total width, MSB-first). Each member is
+    /// tracked as its own override so a change to the source re-slices and
+    /// re-drives every member on refresh (mirroring the plain `assign_value`
+    /// concat fill), and `deassign`/`release` on the concat releases every
+    /// member. Returns `true` if `lvalue` was a concatenation and every
+    /// member was handled here.
+    fn apply_concat_override(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        is_force: bool,
+    ) -> bool {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            return false;
+        };
+        let tw: u32 = parts.iter().map(|p| self.infer_lhs_width(p)).sum();
+        if tw == 0 {
+            return true;
+        }
+        let mut rv = if Self::rhs_takes_context(rvalue) {
+            self.eval_target_rhs(lvalue, rvalue)
+        } else {
+            self.eval_expr(rvalue)
+        };
+        if rv.width != tw {
+            rv = if rv.is_real {
+                Value::from_real_wrapped(rv.to_f64(), tw.max(1))
+            } else {
+                rv.resize_for_assign(tw)
+            };
+        }
+        self.decompose_apply_concat_lhs(lvalue, &rv, rvalue, tw as usize - 1, 0, tw, is_force);
+        true
+    }
+
+    /// Recursively apply concat members, drilling into nested concatenations
+    /// down to individual signals so each leaf is armed as its own override
+    /// (releasing/overwriting a prior entry with the same name). `hi`/`lo`
+    /// are the absolute bit range of `lvalue` within the whole top-level
+    /// concat (fitted to `tw`); a leaf is applied with slice `(hi, lo, tw)`.
+    fn decompose_apply_concat_lhs(
+        &mut self,
+        lvalue: &Expression,
+        rv: &Value,
+        rvalue: &Expression,
+        hi: usize,
+        lo: usize,
+        tw: u32,
+        is_force: bool,
+    ) {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            let pv = rv.range_select(hi, lo);
+            self.apply_single_pc_override(
+                lvalue,
+                &pv,
+                rvalue,
+                Some((hi as u32, lo as u32, tw)),
+                is_force,
+            );
+            return;
+        };
+        let mut off = lo; // cursor walks upward, LSB-first across the concat
+        for part in parts.iter().rev() {
+            let pw = self.infer_lhs_width(part);
+            if pw == 0 {
+                continue;
+            }
+            let p_hi = off + pw as usize - 1;
+            let p_lo = off;
+            if let ExprKind::Concatenation(_) = &part.kind {
+                self.decompose_apply_concat_lhs(part, rv, rvalue, p_hi, p_lo, tw, is_force);
+            } else {
+                let pv = rv.range_select(p_hi, p_lo);
+                self.apply_single_pc_override(
+                    part,
+                    &pv,
+                    rvalue,
+                    Some((p_hi as u32, p_lo as u32, tw)),
+                    is_force,
+                );
+            }
+            off += pw as usize;
+        }
+    }
+
+    /// Apply one member override of a concat (or a whole-target override
+    /// with `slice = None`) through the two-layer proc-assign/force model.
+    #[inline(never)]
+    fn apply_single_pc_override(
+        &mut self,
+        lvalue: &Expression,
+        v: &Value,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+        is_force: bool,
+    ) {
+        let target = self.force_target(lvalue);
+        let vpi_target = target.as_ref().map(|(_, id)| *id);
+
+        if is_force {
+            if let Some((_, Some(id))) = &target {
+                let id = *id;
+                self.unforce_cell(id);
+                self.partial_forces.remove(&id);
+                self.force_active_ids.insert(id);
+            }
+            if let Some((name, _)) = &target {
+                self.forced_names.remove(name);
+            }
+            self.assign_value(lvalue, v);
+            self.ctl_note_deposit(lvalue);
+            match &target {
+                Some((name, Some(id))) => {
+                    self.force_cell(*id, v.clone());
+                    self.arm_force_expr_slice(name.clone(), lvalue, rvalue, slice);
+                }
+                Some((name, None)) => {
+                    self.forced_names.insert(name.clone());
+                    self.arm_force_expr_slice(name.clone(), lvalue, rvalue, slice);
+                }
+                None => {}
+            }
+        } else {
+            if let Some((_, Some(id))) = &target {
+                let id = *id;
+                self.proc_assign_signals.insert(id, v.clone());
+                if !self.force_active_ids.contains(&id)
+                    && !self.partial_forces.contains_key(&id)
+                {
+                    self.unforce_cell(id);
+                    self.partial_forces.remove(&id);
+                    self.assign_value(lvalue, v);
+                    self.ctl_note_deposit(lvalue);
+                    if is_packed_id(id) {
+                        self.packed.release_forced(id);
+                        self.forced_signals.insert(id, v.clone());
+                    } else {
+                        let stored = self.signal_table.get(id).cloned().unwrap_or(v.clone());
+                        self.forced_signals.insert(id, stored);
+                    }
+                }
+            } else if let Some((name, None)) = &target {
+                self.proc_assign_names.insert(name.clone());
+                if !self.forced_names.contains(name) {
+                    self.forced_names.remove(name);
+                    self.assign_value(lvalue, v);
+                    self.ctl_note_deposit(lvalue);
+                    self.forced_names.insert(name.clone());
+                }
+            } else {
+                self.assign_value(lvalue, v);
+            }
+            self.arm_proc_assign_expr_slice(
+                target.as_ref().map(|(n, _)| n.clone()).unwrap_or_default(),
+                lvalue,
+                rvalue,
+                slice,
+            );
+        }
+        if let Some(sig) = vpi_target {
+            if self.vpi_cb_mask != 0 {
+                let reason = if is_force { vpi_cb::CB_FORCE } else { vpi_cb::CB_ASSIGN };
+                self.vpi_notify_override(reason, sig);
+            }
+        }
+    }
+
+    /// §10.6.1/§10.6.2 concatenation LHS on `deassign`/`release`: release
+    /// every member signal of the concat. Returns `true` when `lvalue` is a
+    /// concatenation. (Release of a variable keeps its last value, so the
+    /// members are simply removed from the override layer.)
+    fn release_concat_override(&mut self, lvalue: &Expression, is_release: bool) -> bool {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            return false;
+        };
+        for part in parts {
+            if let ExprKind::Concatenation(_) = &part.kind {
+                self.release_concat_override(part, is_release);
+                continue;
+            }
+            let target = self.force_target(part);
+            if is_release {
+                let proc_assign_was_active = match &target {
+                    Some((_, Some(id))) => self.proc_assign_signals.contains_key(id),
+                    Some((name, None)) => self.proc_assign_names.contains(name),
+                    None => false,
+                };
+                self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                if proc_assign_was_active {
+                    self.reestablish_proc_assign(&target);
+                }
+            } else {
+                let force_still_active = match &target {
+                    Some((_, Some(id))) => {
+                        self.force_active_ids.contains(id)
+                            || self.partial_forces.contains_key(id)
+                    }
+                    Some((name, None)) => self.forced_names.contains(name),
+                    None => false,
+                };
+                match &target {
+                    Some((_, Some(id))) => {
+                        self.proc_assign_signals.remove(id);
+                    }
+                    Some((name, None)) => {
+                        self.proc_assign_names.remove(name);
+                    }
+                    None => {}
+                }
+                self.remove_active_proc_assign(
+                    target.as_ref().map(|(n, _)| n.as_str()).unwrap_or(""),
+                );
+                if !force_still_active {
+                    self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                }
+            }
+        }
+        true
+    }
+
     /// A statement-coverage marker inserted by `--code-coverage`.
     fn is_cov_marker(s: &Statement) -> bool {
         matches!(&s.kind, StatementKind::Expr(e)
@@ -2506,6 +2730,16 @@ impl Simulator {
                     ) {
                         return;
                     }
+                    // §10.6.1/§10.6.2 concatenation LHS (#1873 item 2):
+                    // decompose into per-member overrides (each member is a
+                    // tracked slice of the concat RHS) rather than a one-time
+                    // untracked plain write.
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        let is_force = matches!(pc, ProceduralContinuous::Force { .. });
+                        self.apply_concat_override(lvalue, rvalue, is_force);
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     // LRM §10.6.2 `force` and §10.6.1 procedural continuous
                     // `assign` are TWO INDEPENDENT override layers: the
                     // force sits ABOVE the procedural assign. The central
@@ -2649,12 +2883,18 @@ impl Simulator {
                     ) {
                         return;
                     }
+                    // §10.6.1/§10.6.2 concatenation LHS (#1873 item 2):
+                    // release/deassign every member signal.
+                    let is_release = matches!(pc, ProceduralContinuous::Release(_));
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        self.release_concat_override(lvalue, is_release);
+                        return;
+                    }
                     // §10.6.1 `deassign` removes a procedural continuous
                     // assign; §10.6.2 `release` removes a `force`. They act
                     // on INDEPENDENT layers (§10.6.1/§10.6.2): `deassign`
                     // never touches an active force, and `release` re-
                     // establishes a surviving procedural `assign`.
-                    let is_release = matches!(pc, ProceduralContinuous::Release(_));
                     if is_release
                         && matches!(
                             lvalue.kind,

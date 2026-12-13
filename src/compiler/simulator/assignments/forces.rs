@@ -111,6 +111,18 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        self.arm_force_expr_slice(key, lvalue, rvalue, None);
+    }
+
+    /// `arm_force_expr` with an optional concat-member bit slice (see
+    /// `ActiveForceExpr::slice`).
+    pub(in crate::compiler::simulator) fn arm_force_expr_slice(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+    ) {
         self.remove_active_force_expr(&key);
         // A constant RHS never changes — no need to track it.
         let mut reads: HashSet<String> = HashSet::default();
@@ -130,6 +142,7 @@ impl Simulator {
             read_epochs,
             has_unresolved_reads,
             partial: false,
+            slice,
         });
     }
 
@@ -142,6 +155,20 @@ impl Simulator {
         key: String,
         lvalue: &Expression,
         rvalue: &Expression,
+    ) {
+        self.arm_proc_assign_expr_slice(key, lvalue, rvalue, None);
+    }
+
+    /// `arm_proc_assign_expr` with an optional concat-member bit slice. A
+    /// concat `assign {a, b} = src` arms one entry per member; each carries
+    /// the whole `src` as its rvalue plus the member's `[msb:lsb]` slice, so
+    /// refreshing re-fits `src` and re-slices on every operand change.
+    pub(in crate::compiler::simulator) fn arm_proc_assign_expr_slice(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
     ) {
         self.remove_active_proc_assign(&key);
         // Unlike forces, a proc-assign entry is always kept (even with no
@@ -161,6 +188,7 @@ impl Simulator {
             read_epochs,
             has_unresolved_reads,
             partial: false,
+            slice,
         });
     }
 
@@ -169,6 +197,25 @@ impl Simulator {
     /// so reverse-ordered dependency chains reach a fixpoint in one settle.
     /// Expressions containing non-signal reads retain the conservative prior
     /// behavior and run once per refresh.
+    ///
+    /// §10.6.2 concat-member: fit `v` to the concat's total width and range-
+    /// select the member's `[msb:lsb]` slice before applying it.
+    #[inline]
+    pub(super) fn apply_concat_slice(v: &Value, slice: Option<(u32, u32, u32)>) -> Value {
+        match slice {
+            None => v.clone(),
+            Some((msb, lsb, total)) => {
+                let fitted = if v.width == total {
+                    v.clone()
+                } else if v.is_real {
+                    Value::from_real_wrapped(v.to_f64(), total.max(1))
+                } else {
+                    v.resize(total)
+                };
+                fitted.range_select(msb as usize, lsb as usize)
+            }
+        }
+    }
     pub(in crate::compiler::simulator) fn refresh_active_forces(&mut self) {
         if self.active_force_exprs.is_empty() {
             return;
@@ -221,12 +268,13 @@ impl Simulator {
             self.active_force_evals += 1;
             evaluated[idx] = true;
 
-            let (lvalue, rvalue, hint, is_conservative) = {
+            let (lvalue, rvalue, hint, slice, is_conservative) = {
                 let entry = &self.active_force_exprs[idx];
                 (
                     entry.lvalue.clone(),
                     entry.rvalue.clone(),
                     entry.hint.clone(),
+                    entry.slice,
                     entry.has_unresolved_reads,
                 )
             };
@@ -253,11 +301,13 @@ impl Simulator {
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context so a wider
             // target keeps carry bits.
-            let v = if Self::rhs_takes_context(&rvalue) {
+            let mut v = if Self::rhs_takes_context(&rvalue) {
                 self.eval_target_rhs(&lvalue, &rvalue)
             } else {
                 self.eval_expr(&rvalue)
             };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
             let target = self.force_target(&lvalue);
             match target {
                 Some((_, Some(id))) if is_packed_id(id) => {
@@ -357,19 +407,26 @@ impl Simulator {
             if self.proc_assign_exprs[idx].has_unresolved_reads {
                 conservative_done[idx] = true;
             }
-            let (lvalue, rvalue, hint) = {
+            let (lvalue, rvalue, hint, slice) = {
                 let entry = &self.proc_assign_exprs[idx];
-                (entry.lvalue.clone(), entry.rvalue.clone(), entry.hint.clone())
+                (
+                    entry.lvalue.clone(),
+                    entry.rvalue.clone(),
+                    entry.hint.clone(),
+                    entry.slice,
+                )
             };
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context (same rule
             // as the initial `assign`), so a wider target keeps carry bits.
-            let v = if Self::rhs_takes_context(&rvalue) {
+            let mut v = if Self::rhs_takes_context(&rvalue) {
                 self.eval_target_rhs(&lvalue, &rvalue)
             } else {
                 self.eval_expr(&rvalue)
             };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
             let blocked = {
                 // A force on this target owns the value while it is active;
                 // the assign records its fresh value for when the force
@@ -451,16 +508,18 @@ impl Simulator {
         // constant each time, so evaluating is equally cheap and correct.
         let entry = self.proc_assign_exprs.iter().find(|e| e.key == *name).cloned();
         if let Some(entry) = entry {
-            let (lv, rv, hint) = (entry.lvalue, entry.rvalue, entry.hint);
+            let (lv, rv, hint, slice) = (entry.lvalue, entry.rvalue, entry.hint, entry.slice);
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context so a wider
             // target keeps carry bits after a force releases.
-            let v = if Self::rhs_takes_context(&rv) {
+            let mut v = if Self::rhs_takes_context(&rv) {
                 self.eval_target_rhs(&lv, &rv)
             } else {
                 self.eval_expr(&rv)
             };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
             *self.name_resolve_hint.borrow_mut() = saved_hint;
             self.proc_assign_signals.insert(id, v.clone());
             if is_packed_id(id) {
@@ -735,6 +794,7 @@ impl Simulator {
             read_epochs,
             has_unresolved_reads,
             partial: true,
+            slice: None,
         });
     }
 
