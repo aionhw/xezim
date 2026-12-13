@@ -254,18 +254,22 @@ fn run_expect_err(tag: &str, src: &str) -> String {
 #[test]
 fn pattern_on_lhs_is_rejected() {
     // Item 6 (§10.9): an assignment pattern on the LHS of an assignment
-    // without a cast is rejected by the reference simulators.
+    // without a cast is rejected by the reference simulators — both directly
+    // and from inside a function body.
     let src = r#"
 module top;
   typedef struct { int a; int b; } st;
   st s;
-  initial begin
+  function void set();
     '{s.a, s.b} = '{1, 2};
+  endfunction
+  initial begin
+    set();
     $finish;
   end
 endmodule
 "#;
-    let err = run_expect_err("item6_lhs", src);
+    let err = run_expect_err("item6_lhs_fn", src);
     assert!(
         err.contains("not allowed on the left-hand side"),
         "stderr: {err}"

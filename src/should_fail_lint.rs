@@ -4424,14 +4424,20 @@ fn check_struct_pattern_coverage(
         }
     }
 
+    // All statement lists at module scope: initial/always/final constructs, and
+    // the bodies of functions and tasks, whose assignments address module-scope
+    // struct vars the same way (procedural bodies are walked below).
     let procs: Vec<&Statement> = items
         .iter()
-        .filter_map(|it| match it {
-            ModuleItem::InitialConstruct(i) => Some(&i.stmt),
-            ModuleItem::AlwaysConstruct(a) => Some(&a.stmt),
-            ModuleItem::FinalConstruct(f) => Some(&f.stmt),
+        .flat_map(|it| match it {
+            ModuleItem::InitialConstruct(i) => Some(std::slice::from_ref(&i.stmt)),
+            ModuleItem::AlwaysConstruct(a) => Some(std::slice::from_ref(&a.stmt)),
+            ModuleItem::FinalConstruct(f) => Some(std::slice::from_ref(&f.stmt)),
+            ModuleItem::FunctionDeclaration(func) => Some(func.items.as_slice()),
+            ModuleItem::TaskDeclaration(task) => Some(task.items.as_slice()),
             _ => None,
         })
+        .flatten()
         .collect();
     for s in &procs {
         for_each_stmt(s, &mut |st| {
