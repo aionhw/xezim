@@ -855,6 +855,32 @@ impl Simulator {
         self.prof_settle_ca_count += 1;
     }
 
+    /// A continuous assign whose RHS is an untyped assignment pattern and
+    /// whose target is an unpacked aggregate (whole record, unpacked-struct
+    /// member, unpacked-array member) is spread member-wise across the leaf
+    /// signals, mirroring the procedural blocking path in execution.rs. Called
+    /// from `eval_ast_comb_entry` only when `eval_pattern_for_lvalue` could
+    /// not re-pack the target (returned None) and there is no delay.
+    fn spread_ast_ca_pattern(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rhs).kind else {
+            return false;
+        };
+        if items.is_empty() {
+            return false;
+        }
+        if matches!(&lhs.kind, ExprKind::Ident(_)) {
+            self.pattern_aggregate_names(lhs)
+                .into_iter()
+                .any(|n| self.assign_pattern_aggregate(&n, items))
+        } else {
+            self.assign_pattern_element(lhs, rhs)
+                || match self.flat_member_name(lhs) {
+                    Some(flat) => self.assign_pattern_flat(&flat, items),
+                    None => false,
+                }
+        }
+    }
+
     /// Per-AST-eval always-block timing (see [`Self::prof_ast_ca`]).
     #[inline]
     fn prof_ast_ab(&mut self, t: &Option<std::time::Instant>) {
@@ -970,7 +996,32 @@ impl Simulator {
                 if rhs_is_call {
                     self.pending_ret_collection = None;
                 }
-                let val = match self.eval_pattern_for_lvalue(lhs, rhs) {
+                let packed_pattern = self.eval_pattern_for_lvalue(lhs, rhs);
+                let rvalue_unpacked = self.unpacked_pattern(rhs);
+                // §10.9/§10.10: an untyped assignment pattern on an unpacked
+                // aggregate target whose leaves are separate signals (an
+                // unpacked struct member, an unpacked-array member, a whole
+                // record) is spread member-wise — `eval_pattern_for_lvalue`
+                // above can only re-pack a target it can view as packed, so
+                // it returns None for these and the fallback `eval_expr_ctx`
+                // collapses the whole pattern into one scalar, zeroing the
+                // leaves (`assign s.p = '{default:6};` gave 0,0,0,0 instead
+                // of 6,6,6,6). Mirror the procedural blocking path: spread
+                // across the flattened leaf names immediately. Only when
+                // there is no delay — a delayed assign must stay on the
+                // collapse path (which is what it did before).
+                if *explicit_delay == 0
+                    && delay_exprs.is_none()
+                    && packed_pattern.is_none()
+                    && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
+                    && self.spread_ast_ca_pattern(lhs, rhs)
+                {
+                    self.timescale_scope_override = saved_ts;
+                    *self.name_resolve_hint.borrow_mut() = saved_hint;
+                    self.prof_ast_ca(&t_entry);
+                    return;
+                }
+                let val = match packed_pattern {
                     Some(v) => v.resize_for_assign(w),
                     None => self.eval_expr_ctx(rhs, w).resize_for_assign(w),
                 };

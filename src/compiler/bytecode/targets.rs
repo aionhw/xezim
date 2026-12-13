@@ -2893,7 +2893,7 @@ impl<'a> BytecodeCompiler<'a> {
         rhs: &Expression,
         lhs_width: u32,
     ) -> bool {
-        let ctx = lhs_width.max(self.expr_max_width(rhs));
+        let ctx = lhs_width.max(self.lrm_self_width(rhs));
         self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
         let compiled = self.compile_expr(rhs, ctx);
         self.pattern_ctx = None;

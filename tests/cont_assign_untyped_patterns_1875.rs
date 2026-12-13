@@ -107,6 +107,51 @@ endmodule
 }
 
 #[test]
+fn cont_assign_member_unpacked_array_pattern() {
+    // assign s.p = '{default:6};` on an unpacked-array struct member used to
+    // collapse to one scalar (0,0,0,0); it must spread 6 to every element.
+    check(
+        "member_array",
+        r#"
+module top;
+  typedef struct { int p[4]; int q; } S;
+  S s;
+  assign s.p = '{default: 6};
+  initial begin
+    #1 $display("R| s.p=%0d,%0d,%0d,%0d q=%0d", s.p[0],s.p[1],s.p[2],s.p[3], s.q);
+  end
+endmodule
+"#,
+        &["s.p=6,6,6,6 q=0"],
+    );
+}
+
+#[test]
+fn cont_assign_member_array_live_input() {
+    // A member-array pattern fed from a live signal must re-fire when it
+    // changes, and each pattern item must bind positionally.
+    check(
+        "member_live",
+        r#"
+module top;
+  typedef struct { int p[4]; int q; } S;
+  S s;
+  logic [3:0] i;
+  assign s.p = '{i+1, 20, 30, 40};
+  assign s.q = i;
+  initial begin
+    i = 5;
+    #1 $display("R| s.p=%0d,%0d,%0d,%0d q=%0d", s.p[0],s.p[1],s.p[2],s.p[3], s.q);
+    i = 8;
+    #1 $display("R| s.p=%0d,%0d,%0d,%0d q=%0d", s.p[0],s.p[1],s.p[2],s.p[3], s.q);
+  end
+endmodule
+"#,
+        &["s.p=6,20,30,40 q=5", "s.p=9,20,30,40 q=8"],
+    );
+}
+
+#[test]
 fn cont_assign_pattern_with_live_signal_inputs() {
     // The point of bytecode: an untyped pattern feeding from a live signal
     // input must re-fire when that input changes, on the compiled tier.
