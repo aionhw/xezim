@@ -448,6 +448,11 @@ struct Scope {
     /// A class scope whose ancestry is not fully visible: an unqualified name
     /// may be an inherited member, so a lookup that reaches it gives up.
     opaque: bool,
+    /// User-defined nettype names declared here (§6.6.5).
+    nettypes: HashSet<String>,
+    /// Variables/nets declared with a user-defined nettype type: a force on a
+    /// bit/part/member-select of one must drive the whole net (§10.6.2).
+    nettype_nets: HashSet<String>,
 }
 
 enum Layer<'a> {
@@ -1005,6 +1010,32 @@ impl<'a> Ck<'a> {
     fn declare_nettype(&mut self, nt: &xezim_core::ast::decl::NettypeDeclaration) {
         let t = self.resolve(&nt.data_type);
         self.top().types.insert(nt.name.name.clone(), t);
+        self.top().nettypes.insert(nt.name.name.clone());
+    }
+
+    /// Is `n` the name of a user-defined nettype (declared in the current or
+    /// an enclosing scope)?
+    fn lookup_nettype(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.nettypes.contains(n) {
+                return true;
+            }
+            // A variable/typedef with the same name hides the nettype.
+            if s.opaque || s.vars.contains_key(n) || s.types.contains_key(n) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Is a net/var declared with a user-defined nettype as its type? Only
+    /// nets (NetDeclaration) matter for the §10.6.2 whole-net force rule.
+    fn declared_as_nettype(&self, dt: &DataType) -> bool {
+        match dt {
+            DataType::TypeReference { name, .. } => self.lookup_nettype(&name.name.name),
+            _ => false,
+        }
     }
 
     fn base_kind(&self, td: &TypedefDeclaration) -> Option<BaseKind> {
@@ -1392,16 +1423,28 @@ impl<'a> Ck<'a> {
                 ModuleItem::ImportDeclaration(imp) => self.declare_import(imp),
                 ModuleItem::DataDeclaration(d) => {
                     let t = self.resolve(&d.data_type);
+                    let is_nettype = self.declared_as_nettype(&d.data_type);
                     for dc in &d.declarators {
                         let vt = self.with_resolved_dims(t.clone(), &dc.dimensions);
                         self.declare_value(&dc.name.name, vt);
+                        if is_nettype {
+                            self.top().nettype_nets.insert(dc.name.name.clone());
+                        }
                     }
                 }
                 ModuleItem::NetDeclaration(n) => {
                     let t = self.resolve(&n.data_type);
+                    // A user-defined nettype net is still a net, but §10.6.2
+                    // says a force on it must drive the WHOLE net (no
+                    // select). Record such nets so the force target can be
+                    // constrained.
+                    let is_nettype = self.declared_as_nettype(&n.data_type);
                     for dc in &n.declarators {
                         let vt = self.with_resolved_dims(t.clone(), &dc.dimensions);
                         self.declare_value(&dc.name.name, vt);
+                        if is_nettype {
+                            self.top().nettype_nets.insert(dc.name.name.clone());
+                        }
                     }
                 }
                 ModuleItem::PortDeclaration(pd) => {
@@ -4003,25 +4046,35 @@ impl<'a> Ck<'a> {
     /// §10.6: `assign` / `force` inside a procedure. The `assign` target is a
     /// whole variable (§10.6.1), and neither side reads an automatic variable.
     fn check_proc_continuous(&mut self, pc: &ProceduralContinuous) {
-        let (lv, rv, check_lvalue) = match pc {
+        let (lv, rv, check_lvalue, is_force) = match pc {
             ProceduralContinuous::Assign { lvalue, rvalue } => {
-                (lvalue, Some(rvalue), true)
+                (lvalue, Some(rvalue), true, false)
             }
-            ProceduralContinuous::Deassign(lvalue) => (lvalue, None, true),
-            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, Some(rvalue), false),
-            ProceduralContinuous::Release(lvalue) => (lvalue, None, false),
+            ProceduralContinuous::Deassign(lvalue) => (lvalue, None, true, false),
+            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, Some(rvalue), false, true),
+            ProceduralContinuous::Release(lvalue) => (lvalue, None, false, false),
         };
         // §10.6.1/§10.6.2 (§9.2.2.4): the LHS of a procedural `assign`/`deassign`
         // must be a whole variable — a bit-, part- or element-select is illegal
         // (matches the reference's vlog-10504), as is the field-select of a
         // locally-declared struct/union variable (the reference reports
         // "Field-select not allowed"). `force`/`release` accept those shapes
-        // (a forced bit can be a select of a net), so they are not restricted.
+        // (a forced bit can be a select of a variable or a regular net), so
+        // they are restricted only when the target is a bit/part/member-select
+        // of a USER-DEFINED NETTYPE net, which must be forced as a whole
+        // (§10.6.2, reference vlog-13224).
         if check_lvalue && !self.proc_assign_lvalue_ok(lv) {
             self.report(
                 lv.span,
                 "a procedural assign/deassign target must be a whole variable, not a bit-, \
                  part-, element- or member-select (IEEE 1800-2017 §10.6.1)".into(),
+            );
+        }
+        if is_force && self.force_nettype_select(lv) {
+            self.report(
+                lv.span,
+                "a force on a user-defined nettype net must drive the whole net, not a \
+                 bit-, part- or member-select (IEEE 1800-2017 §10.6.2)".into(),
             );
         }
         let Some(rv) = rv else {
@@ -4082,6 +4135,63 @@ impl<'a> Ck<'a> {
             ExprKind::Paren(x) => self.lvalue_field_select_of_local(x),
             _ => false,
         }
+    }
+
+    /// `force` on a bit/part/member-select of a user-defined nettype net must
+    /// instead drive the whole net (§10.6.2). Return true when `lv` is such a
+    /// select whose base root is a nettype-declared net.
+    fn force_nettype_select(&mut self, lv: &Expression) -> bool {
+        match &lv.kind {
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.nettype_root(expr)
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                // A member of a nettype NET is still a select of that net
+                // (nettype nets are scalar-by-definition, so a member access
+                // resolves through the net).
+                self.nettype_root(expr) || self.force_nettype_select(expr)
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(|x| self.force_nettype_select(x)),
+            ExprKind::Paren(x) => self.force_nettype_select(x),
+            _ => false,
+        }
+    }
+
+    /// Is the leftmost root of `e` a net declared with a user-defined nettype
+    /// type?
+    fn nettype_root(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. }
+            | ExprKind::Index { expr, .. }
+            | ExprKind::RangeSelect { expr, .. }
+            | ExprKind::Paren(expr) => self.nettype_root(expr),
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && self.is_nettype_net(&h.path[0].name.name)
+            }
+            _ => false,
+        }
+    }
+
+    /// Is `n` a net declared with a user-defined nettype type (in the current
+    /// or an enclosing scope)?
+    fn is_nettype_net(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.nettype_nets.contains(n) {
+                return true;
+            }
+            if s.opaque {
+                return false;
+            }
+            // A later variable with the same name shadows it.
+            if s.vars.contains_key(n) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Is the leftmost identifier of `e` a local (in-scope) variable?

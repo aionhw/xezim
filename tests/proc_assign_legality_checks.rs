@@ -96,6 +96,29 @@ fn whole_variable_and_driver_forms_accepted() {
 }
 
 #[test]
+fn force_select_on_nettype_net_must_drive_whole_net() {
+    // §10.6.2 + reference vlog-13224: forcing a bit/part-select of a
+    // user-defined nettype net is illegal; the whole net must be driven.
+    rejects(
+        "module top; nettype logic [7:0] nt; nt wn; \
+         initial begin force wn[3:0] = 4'b1010; end endmodule",
+        "whole net",
+    );
+    rejects(
+        "module top; nettype logic [7:0] nt; nt wn; \
+         initial begin force wn[0] = 1'b1; end endmodule",
+        "whole net",
+    );
+    // Whole-net force and nettype release-select are fine.
+    accepts("module top; nettype logic [7:0] nt; nt wn; \
+             initial begin force wn = 8'hAB; end endmodule");
+    accepts("module top; nettype logic [7:0] nt; nt wn; \
+             initial begin release wn[3:0]; end endmodule");
+    // A regular net may still be forced on a select.
+    accepts("module top; wire [7:0] wn; initial begin force wn[0] = 1'b1; end endmodule");
+}
+
+#[test]
 fn procedural_assign_conflicts_with_continuous_assign() {
     rejects(
         "module top; logic v; assign v = 1'b1; initial begin assign v = 1'b0; end endmodule",
