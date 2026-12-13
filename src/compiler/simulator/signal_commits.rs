@@ -93,7 +93,10 @@ impl Simulator {
         if self.signal_commit_plan.is_empty()
             || self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.active_force_exprs.is_empty()
+            || !self.forced_signals.is_empty()
+            || !self.forced_names.is_empty()
+            || !self.proc_assign_signals.is_empty()
+            || !self.proc_assign_names.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
         {
@@ -169,7 +172,10 @@ impl Simulator {
     pub(super) fn gate_lane_slow(&self) -> bool {
         self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.active_force_exprs.is_empty()
+            || !self.forced_signals.is_empty()
+            || !self.forced_names.is_empty()
+            || !self.proc_assign_signals.is_empty()
+            || !self.proc_assign_names.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
             || !self.sdf_delays.is_empty()
