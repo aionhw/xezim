@@ -75,6 +75,22 @@ pub(super) struct SvaGuardMemo {
     pub(super) last: Option<bool>,
 }
 
+/// §16.13.6: the end points of a named sequence whose `triggered` or
+/// `matched` method is read. A hidden site (`SvaClockedSite::seq_endpoint`)
+/// runs the sequence on its own clock and records the time step of each
+/// match's end, which the methods read instead of a sampled value.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct SeqEndpoint {
+    /// The sequence's `property_decls` key.
+    pub(super) key: String,
+    /// The time step in which the last match ended.
+    pub(super) last_end: Option<u64>,
+    /// `matched`: per reading site, the last match end and the reader's
+    /// first tick at or after it, recorded at the reader's ticks whether or
+    /// not it reads the method there. `matched` is true at that tick only.
+    pub(super) consumed: Vec<(usize, u64, u64)>,
+}
+
 /// LRM §16.5 SVA clocked property site. Registered once when an
 /// `assert property (@clk body)` statement first executes; thereafter
 /// any term in its clocking event drives per-cycle evaluation of `body`.
@@ -208,6 +224,13 @@ pub(super) struct SvaClockedSite {
     pub(super) disable_scope: String,
     /// §20.12: the site's identity for assertion control, and its state.
     pub(super) ctl: CtlSite,
+    /// §16.13.6: a hidden site tracking a named sequence's end points for
+    /// its `triggered` and `matched` methods. It reports nothing: no tally,
+    /// action block, assertion control or VPI callback.
+    pub(super) seq_endpoint: Option<Box<SeqEndpoint>>,
+    /// §16.13.6: the end-point sites whose `matched` the body reads; each
+    /// tick of this site is recorded on them (`seq_note_reader_tick`).
+    pub(super) seq_reads: Vec<usize>,
 }
 
 /// A sequence (§16.9) as parsed, before it is turned into an automaton.

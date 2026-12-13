@@ -800,6 +800,23 @@ impl Simulator {
                         };
                     }
                 }
+                // §16.13.6: `s.triggered` / `s.matched` on a named sequence
+                // reads the time step of its last match's end. Any other head
+                // name is turned away by `seq_endpoint_leaves` first.
+                if hier.path.len() >= 2
+                    && !self.seq_endpoint_leaves.is_empty()
+                    && let Some(last) = hier.path.last()
+                    && last.selects.is_empty()
+                    && matches!(last.name.name.as_str(), "triggered" | "matched")
+                    && self
+                        .seq_endpoint_leaves
+                        .contains(hier.path[hier.path.len() - 2].name.name.as_str())
+                {
+                    let head = Expression::new(ExprKind::Ident(hier_prefix(hier)), expr.span);
+                    if let Some(v) = self.seq_method_value(&head, &last.name.name) {
+                        return v;
+                    }
+                }
                 // §15.5.5.3: non-scalar / class-member event handle in boolean
                 // context (`e.ev`, `u.sub_e`, `arr[i]`) must precede generic
                 // property / hierarchical signal reads.

@@ -507,7 +507,10 @@ impl Simulator {
             }
             OP_SYS_RESET => {
                 for i in 0..self.sva_sites.len() {
-                    if self.assert_ctl_on && self.sva_site_ctl(i).locked() {
+                    // §16.13.6: a sequence's end-point site is no assertion.
+                    if self.sva_sites[i].seq_endpoint.is_some()
+                        || (self.assert_ctl_on && self.sva_site_ctl(i).locked())
+                    {
                         continue;
                     }
                     self.vpi_assert_reset_site(i);
@@ -538,7 +541,10 @@ impl Simulator {
                 // §39.5.1: ending the system discards every pending attempt.
                 self.assert_ctl_vpi(assert_ctl::CTL_UNLOCK, None, 15, 7);
                 for i in 0..self.sva_sites.len() {
-                    if self.assert_ctl_on && self.sva_site_ctl(i).locked() {
+                    // §16.13.6: a sequence's end-point site is no assertion.
+                    if self.sva_sites[i].seq_endpoint.is_some()
+                        || (self.assert_ctl_on && self.sva_site_ctl(i).locked())
+                    {
                         continue;
                     }
                     self.vpi_assert_kill_site(i, None);

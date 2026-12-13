@@ -1124,9 +1124,20 @@ impl Simulator {
                     Value::zero(1)
                 };
             }
+            // §16.13.6: on a named sequence, the time step of its last
+            // match's end.
+            if let Some(v) = self.seq_method_read(expr, "triggered") {
+                return v;
+            }
             if matches!(expr.kind, ExprKind::Ident(_)) {
                 return Value::zero(1);
             }
+        }
+        // §16.13.6: `s.matched` on a named sequence.
+        if member.name == "matched"
+            && let Some(v) = self.seq_method_read(expr, "matched")
+        {
+            return v;
         }
         // §9.7 `process::status()`: return the state enum. Previously
         // this was a stub that always returned RUNNING for non-heap

@@ -694,3 +694,6 @@ mod first_match_match_items;
 
 #[path = "scheduling/program_exit_24_7.rs"]
 mod program_exit_24_7;
+
+#[path = "scheduling/sequence_triggered_matched.rs"]
+mod sequence_triggered_matched;

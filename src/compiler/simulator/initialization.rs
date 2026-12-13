@@ -5307,6 +5307,7 @@ impl Simulator {
             seq_monitor_names: std::collections::HashMap::new(),
             seq_monitor_fired: Vec::new(),
             seq_monitor_wake: false,
+            seq_endpoint_leaves: HashSet::default(),
             sva_lv: Vec::new(),
             sva_lv_types: Vec::new(),
             sva_proc_pending: Vec::new(),

@@ -1710,6 +1710,9 @@ impl Simulator {
         // §16.14.6: the clocks whose time-step start a procedural concurrent
         // assertion's registration reads.
         self.collect_sva_clock_watch();
+        // §16.13.6: the end-point sites of the sequences whose `triggered` or
+        // `matched` a process reads run from the first clock tick.
+        self.register_seq_endpoints();
         // §16.9.3: pre-register sampled-value watches BEFORE the initial
         // blocks are consumed into scheduled processes, so clock-edge
         // history accumulates from the first edge.

@@ -921,7 +921,6 @@ fn c16_9_sequence_operators() {
 #[test]
 fn c16_assertions_misc() {
     // Known gap (§16.14.7): `16.14.7`: xezim misses 2 reference lines
-    // Known gap (§16.13.6): `16.13.6`: xezim misses 3 reference lines
     // Assertions that complete in the same time step report from separate processes; IEEE 1800 §4.7 leaves their order open.
     check(
         "c16_misc2",
@@ -943,8 +942,11 @@ fn c16_assertions_misc() {
             "T|16.14.6|inf P t=65",
             "T|16.14.3|cover prop t=95",
             "T|16.14.3|ncov=3",
+            "T|16.13.6|trig-prop P t=35",
+            "T|16.13.6|trig-prop P t=65",
+            "T|16.13.6|trig-prop P t=105",
         ],
-        &["T|16.14.7|", "T|16.13.6|"],
+        &["T|16.14.7|"],
     );
 }
 
