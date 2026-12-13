@@ -3376,6 +3376,7 @@ impl Simulator {
         let mut leaf_name_to_ids: HashMap<Arc<str>, Vec<usize>> = HashMap::default();
         let mut id_to_name = IdNames::with_capacity(n);
         let mut signal_table: Vec<Value> = Vec::with_capacity(n);
+        let mut signal_default_values: Vec<Option<Value>> = Vec::with_capacity(n);
         let mut signal_widths_vec: Vec<u32> = Vec::with_capacity(n);
         let mut signal_signed_vec: Vec<bool> = Vec::with_capacity(n);
         let mut signal_real_vec: Vec<bool> = Vec::with_capacity(n);
@@ -3449,6 +3450,12 @@ impl Simulator {
                     val.to_dec_string(),
                     sig.is_signed
                 );
+                let natural = if module.nets.contains(name) {
+                    Some(val.clone())
+                } else {
+                    None
+                };
+                signal_default_values.push(natural);
                 signal_table.push(val);
                 signal_widths_vec.push(sig.width);
                 signal_signed_vec.push(sig.is_signed);
@@ -3464,12 +3471,14 @@ impl Simulator {
                     val.is_signed
                 );
                 signal_table.push(val.clone());
+                signal_default_values.push(None);
                 signal_widths_vec.push(val.width);
                 signal_signed_vec.push(val.is_signed);
                 signal_real_vec.push(false);
             } else {
                 // Should not happen — name came from one of the two maps.
                 signal_table.push(Value::new(1));
+                signal_default_values.push(None);
                 signal_widths_vec.push(1);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
@@ -3512,6 +3521,7 @@ impl Simulator {
                 signal_name_to_id.insert(arc_name.clone(), id);
                 id_to_name.push(arc_name);
                 signal_table.push(Value::new(width));
+                signal_default_values.push(None);
                 signal_widths_vec.push(width);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
@@ -3940,6 +3950,7 @@ impl Simulator {
                 // discarded; array_first_id still gives each cell a stable
                 // contiguous signal_id.
                 signal_table.extend(std::iter::repeat_n(array_init(w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -4221,6 +4232,7 @@ impl Simulator {
                 }
             } else {
                 signal_table.extend(std::iter::repeat_n(array_init(w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -4347,6 +4359,7 @@ impl Simulator {
                 });
             } else {
                 signal_table.extend(std::iter::repeat_n(array_init(*w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(*w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -5000,6 +5013,7 @@ impl Simulator {
             jit_nba_side_queue: Vec::new(),
             jit_nba_side_len: 0,
             signal_table,
+            signal_default_values,
             packed: packed_mem_arena,
             signal_name_to_id,
             scope_parents_by_leaf,

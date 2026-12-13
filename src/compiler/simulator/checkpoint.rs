@@ -1751,6 +1751,7 @@ checkpoint_state!(
     signal_has_xz,
     signal_inline_bits,
     signal_table,
+    signal_default_values,
     signal_toggle_count,
     signals,
     signed_class_colls,

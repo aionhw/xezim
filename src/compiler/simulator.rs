@@ -1053,6 +1053,12 @@ pub struct Simulator {
     active_force_skips: u64,
     /// Fast signal table: indexed by signal_id for O(1) access.
     signal_table: Vec<Value>,
+    /// The natural/undriven value each NET was registered with (`z`, or the
+    /// 0/1 pull of a tri0/tri1), `None` for non-net signals. Parallel to
+    /// `signal_table`. A `release` of a net with no continuous driver returns
+    /// it to this value (§6.6.1/§10.6.2), since nothing else would re-drive
+    /// it.
+    signal_default_values: Vec<Option<Value>>,
     /// Packed byte storage for admitted large narrow arrays; cells addressed
     /// by ids at or above `PACKED_BASE` (see `PackedMem`). Empty unless
     /// `XEZIM_PACKED_MEM=1`.

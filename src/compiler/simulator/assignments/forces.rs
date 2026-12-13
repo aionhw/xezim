@@ -483,6 +483,16 @@ impl Simulator {
                 // comb entry writes it, so the scan finds nothing and the
                 // value is retained.
                 self.redrive_released_signal(id);
+                // A NET with no continuous driver has nothing to re-drive it
+                // after a release, so it falls back to its natural undriven
+                // value (`z`, or the 0/1 pull of a tri0/tri1) — §6.6.1/§10.6.2.
+                if !is_packed_id(id)
+                    && self.comb_writers_of(id).is_empty()
+                    && id < self.signal_default_values.len()
+                    && let Some(default) = self.signal_default_values[id].clone()
+                {
+                    write_sig!(self, id, default);
+                }
                 // The net takes its drivers' value at once: the reference
                 // reads the driven value in the statement after `release`.
                 if !self.settling && !self.in_edge_block {
