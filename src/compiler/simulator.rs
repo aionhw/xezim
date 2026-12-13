@@ -4687,6 +4687,11 @@ pub struct Simulator {
     armed_input_blocks: Vec<u32>,
     armed_input_masks: Vec<u64>,
     edge_block_armed: Vec<u8>,
+    /// Sorted `(written_sig_id, edge_block_idx)` pairs for gateable edge
+    /// blocks, enabling targeted snapshot invalidation on §10.6.2 `release`
+    /// of a flop output variable (the block that WRITES the forced output must
+    /// be re-armed so it re-drives `q` on the next clock edge).
+    edge_block_write_pairs: Vec<(u32, u32)>,
     /// Edge blocks whose work was folded into a merged block: their
     /// sensitivities are cleared, so they never fire again. The skip census
     /// must ignore them wholesale — counting their ORIGINAL statement's

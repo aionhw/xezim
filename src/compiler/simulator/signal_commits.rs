@@ -1828,6 +1828,26 @@ impl Simulator {
         self.edge_block_gateable = gateable;
         self.edge_block_arm_only = arm_only;
         self.edge_block_wide_read = wide_read;
+        // Sorted (written_sig, block_idx) pairs for gateable blocks, so a
+        // §10.6.2 `release` of a flop output can re-arm the block that writes
+        // it without flooding every block.
+        self.edge_block_write_pairs = if self.event_skip {
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            for (bi, gw) in self.edge_block_gateable.iter().enumerate() {
+                if *gw {
+                    for &w in &block_writes[bi] {
+                        if let Ok(w32) = u32::try_from(w) {
+                            pairs.push((w32, bi as u32));
+                        }
+                    }
+                }
+            }
+            pairs.sort_unstable();
+            pairs.dedup();
+            pairs
+        } else {
+            Vec::new()
+        };
         if std::env::var_os("XEZIM_EVENT_EDGE_CENSUS").is_some() {
             let arm_only_n = self.edge_block_arm_only.iter().filter(|&&a| a).count();
             let arm_elems: usize = arm_extra.iter().map(|v| v.len()).sum();

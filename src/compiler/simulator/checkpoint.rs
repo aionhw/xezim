@@ -1442,6 +1442,7 @@ checkpoint_state!(
     dynamic_assoc_dims,
     edge_block_arm_only,
     edge_block_armed,
+    edge_block_write_pairs,
     edge_block_change_streak,
     edge_block_epoch_probe_left,
     edge_block_exec_counts,

@@ -414,6 +414,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Report each construct handed to the AST interpreter: reason, source byte span, scope",
     ),
     (
+        "XEZIM_FANOUT_RELEASE",
+        "Procedural continuous-assignment release: fanout-scoped edge-block invalidation (set to 0 to flood all blocks)",
+    ),
+    (
         "XEZIM_FAST_CALLS",
         "Compiled methods: set to 0 to disable direct VM-to-VM dispatch of compiled calls",
     ),

@@ -589,17 +589,166 @@ impl Simulator {
         // A released signal that is a gateable flop's output (`q` in
         // `always @(posedge clk) q<=d`) may no longer equal its data input —
         // the force broke the "Q provably unchanged" invariant the EVENT_EDGE
-        // skip relies on. Invalidate every flop snapshot so the next edge
+        // skip relies on. Re-arm the affected flop(s) so the next edge
         // actually re-fires and re-drives the released output, instead of
         // being skipped for "no data change" and leaving Q stuck at the forced
-        // value. Release is rare, so a one-shot re-fire of all flops is cheap.
+        // value. Normally only the blocks whose clock/data/output depends on
+        // the released signal need it; when that dependency can't be bounded
+        // precisely (settling, legacy mode, unresolved target) it falls back
+        // to a one-shot re-fire of all flops.
+        self.invalidate_edge_blocks_for_release(target.and_then(|(_, id)| id));
+        self.dirty_any = true;
+    }
+
+    /// Re-arm edge-block snapshots that a §10.6.2 `release` may have
+    /// invalidated. The released signal's value changed outside normal edge
+    /// processing, breaking the "Q provably unchanged" EVENT_EDGE skip
+    /// invariant for any flop whose clock, data-input, or output depends on it
+    /// (directly or via combinational logic). Invalidate exactly those blocks
+    /// (bounded comb-fanout BFS) instead of every block in the design;
+    /// waterfall to a full flood whenever the dependency can't be bounded
+    /// precisely (`target` unresolved, packed cell, settling, legacy
+    /// non-armed-edge mode, or the fanout budget overflows).
+    pub(in crate::compiler::simulator) fn invalidate_edge_blocks_for_release(
+        &mut self,
+        released_id: Option<usize>,
+    ) {
+        if self.edge_block_snap_valid.is_empty() && self.edge_block_armed.is_empty() {
+            return;
+        }
+        let must_flood = released_id.is_none()
+            || released_id.is_some_and(is_packed_id)
+            || !Self::fanout_release_invalidation_enabled()
+            || !self.armed_edge
+            || self.settling
+            || (self.comb_dep_offsets.is_empty() && !self.comb_entries.is_empty());
+        if must_flood {
+            self.flood_edge_blocks();
+            return;
+        }
+        let Some(id) = released_id else {
+            self.flood_edge_blocks();
+            return;
+        };
+        // Bounded combinational-fanout closure seeded with `id` plus any fused
+        // region outputs that write it (region fusion drops internal links from
+        // `comb_dep_offsets`).
+        const MAX_FANOUT: usize = 4096;
+        let mut visited: HashSet<usize> = HashSet::default();
+        let mut queue: Vec<usize> = Vec::new();
+        let mut push = |s: usize, visited: &mut HashSet<usize>, queue: &mut Vec<usize>| -> bool {
+            if visited.insert(s) {
+                if visited.len() > MAX_FANOUT {
+                    return false;
+                }
+                queue.push(s);
+            }
+            true
+        };
+        if !push(id, &mut visited, &mut queue) {
+            self.flood_edge_blocks();
+            return;
+        }
+        for eidx in self.comb_writers_of(id) {
+            let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
+            for w in ws {
+                if !push(w, &mut visited, &mut queue) {
+                    self.flood_edge_blocks();
+                    return;
+                }
+            }
+        }
+        let mut head = 0usize;
+        while head < queue.len() {
+            let sid = queue[head];
+            head += 1;
+            if head >= MAX_FANOUT {
+                self.flood_edge_blocks();
+                return;
+            }
+            if sid + 1 < self.comb_dep_offsets.len() {
+                let lo = self.comb_dep_offsets[sid] as usize;
+                let hi = self.comb_dep_offsets[sid + 1] as usize;
+                for k in lo..hi {
+                    let eidx = self.comb_dep_entries[k] as usize;
+                    let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
+                    for w in ws {
+                        if !push(w, &mut visited, &mut queue) {
+                            self.flood_edge_blocks();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let mut to_invalidate: Vec<usize> = Vec::new();
+        for sid in visited {
+            // 1. Edge blocks SENSITIVE to this signal (clock/reset/event terms).
+            if sid < self.sig_to_edge_pos.len() {
+                let pos = self.sig_to_edge_pos[sid];
+                if pos >= 0 {
+                    if let Some(fanout) = self.edge_blocks_by_sig.get(pos as usize) {
+                        for chunk in [
+                            &fanout.posedge,
+                            &fanout.negedge,
+                            &fanout.anyedge,
+                            &fanout.lsbedge,
+                        ] {
+                            to_invalidate.extend(chunk.iter().map(|&bi| bi as usize));
+                        }
+                    }
+                }
+            }
+            // 2. Gateable blocks reading this signal as data / arm-only element.
+            if (sid >> 6) < self.armed_input_bitmap.len()
+                && (self.armed_input_bitmap[sid >> 6] >> (sid & 63)) & 1 != 0
+            {
+                let (lo, hi, _) = self.armed_input_ranges[sid];
+                to_invalidate
+                    .extend(self.armed_input_blocks[lo as usize..hi as usize].iter().map(|&b| b as usize));
+            }
+            // 3. Gateable blocks WRITING this signal (a flop output forced then
+            //    released retains its forced value until the next edge re-drives it).
+            if let Ok(sid32) = u32::try_from(sid) {
+                let start = self.edge_block_write_pairs.partition_point(|&(w, _)| w < sid32);
+                for idx in start..self.edge_block_write_pairs.len() {
+                    let (w, bi) = self.edge_block_write_pairs[idx];
+                    if w != sid32 {
+                        break;
+                    }
+                    to_invalidate.push(bi as usize);
+                }
+            }
+        }
+        for bi in to_invalidate {
+            self.invalidate_edge_block(bi);
+        }
+    }
+
+    fn flood_edge_blocks(&mut self) {
         self.edge_block_snap_valid
             .iter_mut()
             .for_each(|v| *v = false);
         self.edge_block_armed
             .iter_mut()
             .for_each(|v| *v |= EDGE_ARMED);
-        self.dirty_any = true;
+    }
+
+    #[inline]
+    fn invalidate_edge_block(&mut self, bi: usize) {
+        if bi < self.edge_block_snap_valid.len() {
+            self.edge_block_snap_valid[bi] = false;
+        }
+        if bi < self.edge_block_armed.len() {
+            self.edge_block_armed[bi] |= EDGE_ARMED;
+        }
+    }
+
+    fn fanout_release_invalidation_enabled() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::env::var("XEZIM_FANOUT_RELEASE").ok().as_deref() != Some("0")
+        })
     }
 
     /// IEEE 1800-2023 §10.6.2: a constant bit- or part-select of a whole
