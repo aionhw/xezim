@@ -1219,6 +1219,11 @@ impl Simulator {
                 }
             }
             AggregateKind::Assoc { entries, .. } => {
+                // §7.8/§10.9: drop the assoc-table entries (keyed scalars,
+                // evaluated_default and any compound-member prefixes). Without
+                // this the `AssocTable` behind every temporary associative
+                // aggregate is never cleared and leaks (#1874 Part 2).
+                self.assoc_clear(name, true);
                 for (key, child) in entries {
                     self.release_conditional_aggregate(&format!("{name}[{key}]"), child);
                 }

@@ -2198,7 +2198,7 @@ impl Simulator {
         for (kt, v) in outer_types {
             synth.push(AssignmentPatternItem::Typed(kt.clone(), v.clone()));
         }
-        let expr = Expression::new(ExprKind::AssignmentPattern(synth), e.span);
+        let expr = Expression::new(ExprKind::AssignmentPattern(synth), crate::ast::Span::dummy());
         let capture = self.pattern_nba_leaves.take();
         let value = self.eval_in_packed_type(&expr, dt);
         self.pattern_nba_leaves = capture;
@@ -2407,6 +2407,22 @@ impl Simulator {
         let mut local_types: Vec<(DataType, &'a Expression)> = Vec::new();
         let mut dflt: Option<&'a Expression> = None;
         let mut pos = 0usize;
+        // §10.9.2 keyed items: `first` is always a contiguous ascending or
+        // descending range (`(l..=r)` / `(r..=l).rev()` from the declared
+        // bounds, see `assign_pattern_array`/`fixed_dim_indices`), so a key's
+        // element position is O(1) arithmetic instead of a linear scan — keyed
+        // array patterns used to cost O(keys) per element (#1874 Part 2).
+        let first_asc = first.first().zip(first.last()).map_or(true, |(&a, &b)| a <= b);
+        let first_span = |k: i64| -> Option<usize> {
+            let span = if first_asc {
+                k - *first.first()?
+            } else {
+                *first.first()? - k
+            };
+            (span >= 0 && (span as usize) < first.len())
+                .then(|| span as usize)
+                .filter(|&p| first[p] == k)
+        };
         for item in sub {
             match item {
                 AssignmentPatternItem::Ordered(v) => {
@@ -2427,7 +2443,7 @@ impl Simulator {
                         continue;
                     }
                     if let Some(key) = self.eval_expr(k).to_i64()
-                        && let Some(p) = first.iter().position(|&i| i == key)
+                        && let Some(p) = first_span(key)
                     {
                         per_elem[p] = Some(v);
                     }
@@ -2439,7 +2455,7 @@ impl Simulator {
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
                     if let Some(key) = self.eval_expr(&key_expr).to_i64()
-                        && let Some(p) = first.iter().position(|&i| i == key)
+                        && let Some(p) = first_span(key)
                     {
                         per_elem[p] = Some(v);
                     }
@@ -7234,6 +7250,20 @@ impl Simulator {
         let mut typed: Option<&Expression> = None;
         let mut default: Option<&Expression> = None;
         let mut pos = 0usize;
+        // §10.9.2 keyed items: `indices` is a contiguous ascending/descending
+        // range from the declared bounds, so a key's position is O(1)
+        // arithmetic, not a linear scan (#1874 Part 2).
+        let idx_asc = indices.first().zip(indices.last()).map_or(true, |(&a, &b)| a <= b);
+        let idx_span = |k: i64| -> Option<usize> {
+            let span = if idx_asc {
+                k - *indices.first()?
+            } else {
+                *indices.first()? - k
+            };
+            (span >= 0 && (span as usize) < indices.len())
+                .then(|| span as usize)
+                .filter(|&p| indices[p] == k)
+        };
         for item in items {
             match item {
                 AssignmentPatternItem::Default(e) => default = Some(e),
@@ -7272,7 +7302,7 @@ impl Simulator {
                         continue;
                     }
                     let ki = self.eval_expr(k).to_i64().unwrap_or(0);
-                    if let Some(p) = indices.iter().position(|&i| i == ki) {
+                    if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
                 }
@@ -7287,7 +7317,7 @@ impl Simulator {
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
                     let ki = self.eval_expr(&key_expr).to_i64().unwrap_or(0);
-                    if let Some(p) = indices.iter().position(|&i| i == ki) {
+                    if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
                 }
