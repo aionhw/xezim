@@ -113,3 +113,23 @@ endmodule
         vec!["def_a=00 00 pos_a=10 02 LP_DEF=00 LP_POS=10 ps=00"]
     );
 }
+
+#[test]
+fn const_default_descends_into_nested_packed_struct() {
+    // §10.9.2: a `default:` reaching a packed member that is itself a packed
+    // struct (`sub` below) applies recursively to that member's own members,
+    // not as a whole container value.
+    let src = r#"
+module top;
+  typedef struct packed { logic [3:0] hi; logic [3:0] lo; } ps_t;
+  typedef struct packed { ps_t sub; logic [3:0] tail; } outer_ps_t;
+  localparam outer_ps_t LP_PS = '{default: 4'h1};
+  initial begin
+    $display("R| LP_PS=%h", LP_PS);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("default_descend", src);
+    assert_eq!(got, vec!["LP_PS=111"]);
+}
