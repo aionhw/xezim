@@ -705,6 +705,10 @@ impl Simulator {
         }
         self.arm_partial_force(id, &base);
         self.refresh_partial_force(id, &base);
+        // Merging overlapping force ranges can leave prior pieces dead (every
+        // bit they covered is now driven by a later force). Drop them so
+        // `pieces` stays bounded across many force/release cycles on a net.
+        self.prune_partial_pieces(id);
     }
 
     /// §10.6.2 `release` of a net bit/part-select: those bits return to the
@@ -728,6 +732,39 @@ impl Simulator {
             return;
         }
         self.refresh_partial_force(id, &base);
+        self.prune_partial_pieces(id);
+    }
+
+    /// §10.6.2: drop forcing-expression pieces that no bit of the net still
+    /// references. `bits[i] == Some((piece, k))`; a piece referenced by no
+    /// slot is dead (fully overwritten by a later overlapping force, or
+    /// released). Also remaps surviving pieces so the vec stays compact —
+    /// without this, repeated overlapping force/release cycles grow `pieces`
+    /// without bound. Called after `force_partial`/`release_partial` mutate
+    /// `bits`; O(width) on the affected net.
+    fn prune_partial_pieces(&mut self, id: usize) {
+        let Some(pf) = self.partial_forces.get_mut(&id) else {
+            return;
+        };
+        let old_len = pf.pieces.len();
+        if old_len <= 1 {
+            return; // a single piece can never be dead
+        }
+        let mut remap = vec![usize::MAX; old_len];
+        let mut live_pieces: Vec<(Expression, u32, Option<String>)> = Vec::new();
+        for b in pf.bits.iter().flatten() {
+            if remap[b.0] == usize::MAX {
+                remap[b.0] = live_pieces.len();
+                live_pieces.push(pf.pieces[b.0].clone());
+            }
+        }
+        if live_pieces.len() == old_len {
+            return; // nothing to prune
+        }
+        pf.pieces = live_pieces;
+        for b in pf.bits.iter_mut().flatten() {
+            b.0 = remap[b.0];
+        }
     }
 
     /// Track the reads a partial force depends on: the net's drivers and its
