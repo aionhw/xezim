@@ -251,7 +251,13 @@ impl Simulator {
             }
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
-            let v = self.eval_expr(&rvalue);
+            // §10.7: re-evaluate with the target's width context so a wider
+            // target keeps carry bits.
+            let v = if Self::rhs_takes_context(&rvalue) {
+                self.eval_target_rhs(&lvalue, &rvalue)
+            } else {
+                self.eval_expr(&rvalue)
+            };
             let target = self.force_target(&lvalue);
             match target {
                 Some((_, Some(id))) if is_packed_id(id) => {
@@ -357,7 +363,13 @@ impl Simulator {
             };
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
-            let v = self.eval_expr(&rvalue);
+            // §10.7: re-evaluate with the target's width context (same rule
+            // as the initial `assign`), so a wider target keeps carry bits.
+            let v = if Self::rhs_takes_context(&rvalue) {
+                self.eval_target_rhs(&lvalue, &rvalue)
+            } else {
+                self.eval_expr(&rvalue)
+            };
             let blocked = {
                 // A force on this target owns the value while it is active;
                 // the assign records its fresh value for when the force
@@ -442,7 +454,13 @@ impl Simulator {
             let (lv, rv, hint) = (entry.lvalue, entry.rvalue, entry.hint);
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
-            let v = self.eval_expr(&rv);
+            // §10.7: re-evaluate with the target's width context so a wider
+            // target keeps carry bits after a force releases.
+            let v = if Self::rhs_takes_context(&rv) {
+                self.eval_target_rhs(&lv, &rv)
+            } else {
+                self.eval_expr(&rv)
+            };
             *self.name_resolve_hint.borrow_mut() = saved_hint;
             self.proc_assign_signals.insert(id, v.clone());
             if is_packed_id(id) {

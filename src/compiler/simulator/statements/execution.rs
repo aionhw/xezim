@@ -2515,7 +2515,19 @@ impl Simulator {
                     // `assign`, `assign` can't clobber an active `force`,
                     // and `deassign` can't touch an active `force`.
                     let is_force = matches!(pc, ProceduralContinuous::Force { .. });
-                    let v = self.eval_expr(rvalue);
+                    // §10.6/§10.7: evaluate the RHS with the target's width
+                    // context so an unfitted operation (e.g. `x + y` into a
+                    // wider target) keeps its carry/extension bits. Without
+                    // this, `force/assign` would use the self-determined width.
+                    // Scope the width-aware eval to RHS that actually take the
+                    // target's context (binary/select ops); for literals and
+                    // aggregate patterns this equals self-determined eval and a
+                    // struct target must keep its own pattern path.
+                    let v = if Self::rhs_takes_context(rvalue) {
+                        self.eval_target_rhs(lvalue, rvalue)
+                    } else {
+                        self.eval_expr(rvalue)
+                    };
                     let partial_sel = if is_force
                         && matches!(
                             lvalue.kind,
@@ -2623,6 +2635,12 @@ impl Simulator {
                             self.vpi_notify_override(reason, sig);
                         }
                     }
+                    // §10.6: a force/assign that changed the target must let
+                    // downstream combinational logic re-settle so a read in
+                    // the statement after it sees the propagated value (e.g.
+                    // `force q=1; s1 = w;` with `wire w = q;`). Mirrors what a
+                    // normal procedural write does.
+                    self.settle_after_proc_write();
                 }
                 ProceduralContinuous::Release(lvalue) | ProceduralContinuous::Deassign(lvalue) => {
                     if self.try_release_unpacked_struct(
@@ -2712,6 +2730,12 @@ impl Simulator {
                             self.vpi_queue_release(reason, sig);
                         }
                     }
+                    // Release/deassign lets the natural deferred re-drive
+                    // (`redrive_released_signal` -> `pending_release_ids`)
+                    // return the net to its drivers' value; an eager settle
+                    // here would bypass that and leave a released net at its
+                    // forced value (e.g. a constant driver released inside an
+                    // `always_comb`). No immediate settle.
                 }
             },
             StatementKind::RandCase { items } => {
