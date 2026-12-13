@@ -189,3 +189,22 @@ endmodule",
     // declaring frame is off the stack, and still finds its own table.
     assert_line(&msgs, "size=4 k1=00000011 k32=00001100 k33=00000001 k34=00000001");
 }
+
+/// #1956, §7.4.6: an index past the key outside its own dimension makes the
+/// write do nothing; it does not land on a neighbouring element's bits.
+#[test]
+fn out_of_range_index_past_the_key_writes_nothing() {
+    let msgs = messages(
+        "module t;
+  bit [1:0][3:0][7:0] m [int];
+  int k = -1;
+  initial begin
+    m[0] = 0;
+    m[0][1][k][7:0] = 8'hff;
+    m[0][2][0][7:0] = 8'hee;
+    #1 $display(\"m0=%h\", m[0]);
+  end
+endmodule",
+    );
+    assert_line(&msgs, "m0=0000000000000000");
+}
