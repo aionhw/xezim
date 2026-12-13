@@ -1,7 +1,9 @@
 //! [#1874 §10.7–§10.9] Assignment extension/truncation and assignment-like
 //! contexts: signed X/Z MSB extension, LHS-unsignedness not leaking into the
-//! RHS of `?:` struct aggregates, and `default:` correspondences evaluating
-//! self-determined rather than context-determined.
+//! RHS of `?:` struct aggregates, `default:` correspondences evaluating
+//! self-determined rather than context-determined, wrapped-pattern parameter
+//! initializers (const `?:` / typed casts), integer-atom keyed patterns, and
+//! unpacked-subarray type keys.
 //!
 //! Expected lines validated byte-for-byte against the reference simulator.
 //! One commercial camp treats a `default:` wrap as context-determined; the
@@ -179,4 +181,29 @@ endmodule
 "#;
     let got = run("keyword_typed_pattern", src);
     assert_eq!(got, vec!["a=2147483649 c=128"]);
+}
+
+#[test]
+fn integer_atom_param_and_conditional_cast_patterns() {
+    // Item 4 (§10.8/§10.9): `integer`-atom keyed param patterns, and
+    // assignment patterns wrapped in a constant conditional or a typed cast
+    // keep their target type as context instead of evaluating the pattern
+    // context-less to 0.
+    let src = r#"
+module top;
+  typedef struct { int a; int b; } ust_t;
+  localparam integer LPI = '{31:1, 0:1, default:0};
+  localparam ust_t LPU = 1 ? '{1, 2} : '{3, 4};
+  localparam ust_t LPC = ust_t'('{a: 7, b: 8});
+  initial begin
+    $display("R| LPI=%0d LPU=%0d,%0d LPC=%0d,%0d", LPI, LPU.a, LPU.b, LPC.a, LPC.b);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("integer_atom_cond_cast", src);
+    assert_eq!(
+        got,
+        vec!["LPI=-2147483647 LPU=1,2 LPC=7,8"]
+    );
 }
