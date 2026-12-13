@@ -2860,6 +2860,7 @@ impl<'a> Ck<'a> {
     fn check_value(&mut self, lt: &Ty, rhs: &Expression, what: impl FnOnce() -> String) {
         let lt = lt.flat();
         let lt = &*lt;
+        self.uac_arity_check(lt, rhs);
         if is_new_call(rhs)
             && let Ty::Class(c) = lt
         {
@@ -2998,6 +2999,170 @@ impl<'a> Ck<'a> {
                     lt.describe()
                 ),
             );
+        }
+    }
+
+    /// §10.10.1/§10.9.1: the mandatory legality checks for an unpacked array
+    /// concatenation (UAC) that `ty_of` cannot see because a concatenation
+    /// is otherwise an unsigned integral value. The reference simulator
+    /// rejects, at elaboration: a UAC whose flat element count does not match
+    /// a fixed-size unpacked target's width (whole array, a slice, or a single
+    /// row); a UAC assigned to an associative array; an empty `{}` everywhere
+    /// but a queue/dynamic target; a replication in a UAC; and an untyped
+    /// assignment pattern inside a UAC whose element type is not itself an
+    /// unpacked array. A nested concatenation is a single self-determined
+    /// element (so `{a3, {4,5,6}}` counts 4 and a `[4]` target is legal while
+    /// a `[6]` target is not), and any operand whose extent is not statically
+    /// known (dynamic/queue/parameterized) makes the count fail open rather
+    /// than reject.
+    fn uac_arity_check(&mut self, lt: &Ty, rhs: &Expression) {
+        match &lt {
+            Ty::Unpacked { dims, .. } => match dims.first() {
+                Some(Dim::Queue) | Some(Dim::Dynamic) => {}
+                Some(Dim::Assoc(_)) => {
+                    if matches!(peel_parens(rhs).kind, ExprKind::Concatenation(_)) {
+                        self.report(
+                            rhs.span,
+                            "an associative array cannot be assigned an unpacked \
+                             concatenation (IEEE 1800-2023 §7.8)"
+                                .into(),
+                        );
+                    }
+                }
+                Some(Dim::Fixed { len: Some(n), .. }) => {
+                    let rhs = peel_parens(rhs);
+                    match &rhs.kind {
+                        ExprKind::Concatenation(items) => {
+                            // A 2-D (or deeper) target takes rows; counting
+                            // its flat items is ambiguous, so leave multi-D
+                            // alone (the matching row-arities are accepted
+                            // only when the pattern is explicit).
+                            if dims.len() > 1 {
+                                return;
+                            }
+                            let mut total: Option<u64> = Some(0);
+                            for i in items {
+                                match self.uac_item_count(i) {
+                                    Some(c) => total = total.and_then(|t| t.checked_add(c)),
+                                    None => {
+                                        total = None;
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(total) = total
+                                && total != *n
+                            {
+                                self.report(
+                                    rhs.span,
+                                    format!(
+                                        "unpacked array concatenation has {total} elements, \
+                                         but this target of type {} holds {n} \
+                                         (IEEE 1800-2023 §10.10.1)",
+                                        lt.describe()
+                                    ),
+                                );
+                            }
+                        }
+                        ExprKind::Replication { .. } => {
+                            self.report(
+                                rhs.span,
+                                format!(
+                                    "a replication is a packed value and cannot be assigned \
+                                     to an unpacked array of type {} (IEEE 1800-2023 §10.10.1)",
+                                    lt.describe()
+                                ),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Dim::Fixed { len: None, .. }) => {}
+                None => {}
+            },
+            // An empty `{}` is only legal as a queue/dynamic initializer. A
+            // scalar, packed vector, struct, enum, real or string target that
+            // receives `{}` must be rejected.
+            _ => {
+                if let ExprKind::Concatenation(items) = &peel_parens(rhs).kind
+                    && items.is_empty()
+                {
+                    self.report(
+                        rhs.span,
+                        "'{ }' may only be used to initialize a queue or dynamic array, \
+                         not a scalar (IEEE 1800-2023 §10.10.1)"
+                            .into(),
+                    );
+                }
+            }
+        }
+        // An untyped assignment pattern that appears inside a UAC element
+        // position is illegal unless the element itself is an unpacked array
+        // (§10.9.1); the pattern `'{...}` wants an assignment-like context of
+        // its own.
+        if let ExprKind::Concatenation(items) = &peel_parens(rhs).kind {
+            for i in items {
+                if !matches!(peel_parens(i).kind, ExprKind::AssignmentPattern(_)) {
+                    continue;
+                }
+                let elem_unpacked = matches!(&lt, Ty::Unpacked { dims, .. } if dims.len() > 1);
+                if !elem_unpacked {
+                    self.report(
+                        i.span,
+                        "an untyped assignment pattern cannot appear inside an unpacked array \
+                         concatenation unless its element is itself an unpacked array \
+                         (IEEE 1800-2023 §10.9.1, §10.10.1)"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// How many elements of the enclosing UAC a single flat item contributes:
+    /// 1 for a scalar/literal, the array's declared length for a whole
+    /// fixed-size 1-D unpacked array operand (so `{a2, 3, 4, 5}` with `int
+    /// a2[2]` counts 5). None when the item is an unknown-size value (a
+    /// dynamic/queue/parameterized operand), which the caller takes as a
+    /// signal to fail open rather than reject.
+    fn uac_item_count(&mut self, e: &Expression) -> Option<u64> {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Concatenation(_) | ExprKind::AssignmentPattern(_) => return Some(1),
+            // A typed unpacked-array pattern `AI3_t'{...}` contributes the
+            // array's declared length, like an array operand (§10.10.1).
+            ExprKind::TypedPattern { ty, .. } => {
+                return match &*self.resolve(ty).flat() {
+                    Ty::Unpacked { dims, .. } => match dims.first() {
+                        Some(Dim::Fixed { len: Some(len), .. }) => Some(*len),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+            }
+            ExprKind::Replication { count, .. } => {
+                return match self.eval_const(count) {
+                    Some(CVal::Int(v)) if v > 0 => Some(v as u64),
+                    _ => None,
+                };
+            }
+            // A conditional contributes whichever branch the target takes.
+            ExprKind::Conditional { then_expr, else_expr, .. } => {
+                let a = self.uac_item_count(then_expr);
+                let b = self.uac_item_count(else_expr);
+                return match (a, b) {
+                    (Some(x), Some(y)) if x == y => Some(x),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+        match &*self.ty_of(e).flat() {
+            Ty::Unpacked { dims, .. } => match dims.first() {
+                Some(Dim::Fixed { len: Some(len), .. }) => Some(*len),
+                _ => None,
+            },
+            _ => Some(1),
         }
     }
 
