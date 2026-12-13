@@ -2666,7 +2666,16 @@ impl<'a> BytecodeCompiler<'a> {
                     && a.deferred.is_none()
                     && a.action.is_none()
                     && a.else_action.is_none();
-                if lowerable {
+                // A compiled predicate runs ahead of the §20.12 check, so one
+                // that writes (an assignment, `++` or `--`) keeps the fallback.
+                let mut writes = false;
+                crate::type_lint::visit_expr(&a.expr, &mut |e| {
+                    writes |= matches!(&e.kind, ExprKind::AssignExpr { .. } | ExprKind::Unary {
+                        op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
+                        ..
+                    });
+                });
+                if lowerable && !writes {
                     // The register-backed locals the statement names, when
                     // the fb machinery is live: only the two-state bridge
                     // cares (it must not re-run the statement); the
@@ -2678,6 +2687,7 @@ impl<'a> BytecodeCompiler<'a> {
                     };
                     if let Some(carried) = carried {
                         let mark = self.insns.len();
+                        let regs = self.next_reg;
                         if let Some(pred) = self.compile_expr(&a.expr, 0)
                             && !self.insns[mark..]
                                 .iter()
@@ -2700,6 +2710,10 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::AssertImm(pred, data));
                             return true;
                         }
+                        // Drop a rejected predicate's insns: left in place
+                        // they would run it again ahead of the fallback.
+                        self.truncate_insns(mark);
+                        self.next_reg = regs;
                     }
                 }
                 self.bail_reason = Some("Assertion");
