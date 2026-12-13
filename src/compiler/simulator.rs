@@ -866,6 +866,14 @@ pub struct Simulator {
     /// Nets released while a settle pass was running (the entry table is
     /// taken out then); re-driven when the pass ends.
     pending_release_ids: Vec<usize>,
+    /// Scratch boolean arrays reused across `refresh_active_forces` /
+    /// `refresh_proc_assigns` so a pass that runs on every settle (any entry
+    /// with an unresolved read defeats the epoch fast-exit) does not allocate
+    /// two fresh `Vec<bool>`s each call. Length tracks the active entry count.
+    #[serde(skip)]
+    refresh_scratch_a: Vec<bool>,
+    #[serde(skip)]
+    refresh_scratch_b: Vec<bool>,
     /// §10.6.2: the comb entries that write each signal, by entry index in
     /// table order, for re-driving a released net. Built at the first
     /// release from `comb_entries` (whose read and write lists are fixed once

@@ -4961,6 +4961,8 @@ impl Simulator {
             partial_forces: HashMap::default(),
             force_active_ids: HashSet::default(),
             pending_release_ids: Vec::new(),
+            refresh_scratch_a: Vec::new(),
+            refresh_scratch_b: Vec::new(),
             comb_writer_index: None,
             prop_raw_ty_cache: std::cell::RefCell::new(HashMap::default()),
             typedef_target_cache: std::cell::RefCell::new(HashMap::default()),

@@ -230,8 +230,16 @@ impl Simulator {
             return;
         }
         let entry_count = self.active_force_exprs.len();
-        let mut conservative_done = vec![false; entry_count];
-        let mut evaluated = vec![false; entry_count];
+        // Reuse the scratch buffers (no fresh allocation per call — any entry
+        // with an unresolved read defeats the epoch fast-exit above, so this
+        // runs on every settle while such an entry is active). \"Take\" them
+        // out so the loop can mutate `self` while holding the local vectors.
+        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
+        let mut evaluated = std::mem::take(&mut self.refresh_scratch_b);
+        conservative_done.resize(entry_count, false);
+        conservative_done.fill(false);
+        evaluated.resize(entry_count, false);
+        evaluated.fill(false);
         // Malformed cyclic overrides can keep changing forever. The normal
         // simulator settle loop also has a convergence limit; keep this local
         // work bounded and allow a later settle call to continue propagation.
@@ -355,6 +363,9 @@ impl Simulator {
             .enumerate()
             .filter(|(idx, entry)| !entry.has_unresolved_reads && !evaluated[*idx])
             .count() as u64;
+        // Return the scratch buffers for reuse on the next pass.
+        self.refresh_scratch_a = conservative_done;
+        self.refresh_scratch_b = evaluated;
     }
 
     /// §10.6.1: re-evaluate expression-backed procedural continuous assigns
@@ -372,7 +383,12 @@ impl Simulator {
             return;
         }
         let entry_count = self.proc_assign_exprs.len();
-        let mut conservative_done = vec![false; entry_count];
+        // Reuse a scratch buffer (no fresh allocation per call); a proc-assign
+        // with unresolved reads defeats the fast-exit above, so this runs on
+        // every settle while such an entry is active.
+        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
+        conservative_done.resize(entry_count, false);
+        conservative_done.fill(false);
         let budget = entry_count.saturating_mul(4).saturating_add(16);
         let mut work = 0usize;
 
@@ -471,6 +487,7 @@ impl Simulator {
             self.proc_assign_exprs[idx].read_epochs = self.force_read_epochs(&ids);
         }
         self.proc_assign_refresh_done_gen = self.force_epoch_gen;
+        self.refresh_scratch_a = conservative_done;
     }
 
     /// After a `force` on a target is released, re-establish a surviving
