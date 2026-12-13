@@ -5395,11 +5395,29 @@ impl Simulator {
         // each other (#1872 P1 item 5).
         if let Some(mask) = entry.mask {
             let live = &self.signal_table[id];
+            // #1872 P2 item 5: merge the masked runs from `val` into a copy
+            // of the live vector in SLICE ops, not one wide indirect
+            // get_bit_code/set_bit_code dispatch per bit. The full-width
+            // clone of `live` stays (the commit writes a dense vector), but
+            // the merge is now O(set mask bits), and for a contiguous
+            // partial of a wide vector it is one slice per run instead of
+            // width-many per-bit wide dispatches.
             let mut merged = live.clone();
             let bits = val.width.min(merged.width) as usize;
-            for i in 0..bits {
-                if mask.get_bit_code(i) == 1 {
-                    merged.set_bit_code(i, val.get_bit_code(i));
+            // Ensure the mask has enough bits to describe every `bits` slot
+            // (a narrower mask means trailing bits stay live).
+            let mbits = mask.width as usize;
+            let mut i = 0usize;
+            while i < bits {
+                if i < mbits && mask.get_bit_code(i) == 1 {
+                    let start = i;
+                    i += 1;
+                    while i < bits && i < mbits && mask.get_bit_code(i) == 1 {
+                        i += 1;
+                    }
+                    merged.copy_bits_from(start, &val, start, i - start);
+                } else {
+                    i += 1;
                 }
             }
             if merged.width != live.width {

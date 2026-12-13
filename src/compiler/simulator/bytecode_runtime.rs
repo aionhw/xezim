@@ -629,18 +629,21 @@ impl Simulator {
                         // change (else it would have been elided already);
                         // this update may or may not return to no-op state
                         // but apply_nba's slot check will catch it.
-                        let mut new_val = nba_out[i].value.clone();
+                        // Patch the accumulated value IN PLACE with a single
+                        // slice op (#1872 P2 item 5). The previous code cloned
+                        // the whole wide value once per partial write; for a
+                        // wide signal that made the merge O(width) in the bit
+                        // count and the dominant allocator cost in the
+                        // isolated-bytecode partial-NBA hot path.
                         let sig_w = signal_table[*sig_id].width;
-                        for bit_pos in low..=high {
-                            new_val
-                                .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
-                        }
+                        nba_out[i]
+                            .value
+                            .copy_bits_from(low as usize, &val, 0, (high - low + 1) as usize);
                         // A previous whole-vector entry already determines
                         // every bit, so a later partial to the same block
                         // just patches those bits (mask stays None).  A
                         // previous PARTIAL entry unions this range into its
                         // mask so the commit writes both sets of bits.
-                        nba_out[i].value = new_val;
                         if let Some(existing_mask) = &mut nba_out[i].mask {
                             if existing_mask.width != sig_w {
                                 *existing_mask = existing_mask.resize(sig_w);
@@ -698,9 +701,9 @@ impl Simulator {
                         let bit = vm_regs[*val_reg as usize].get_bit(0);
                         let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                         if let Some(i) = existing {
-                            let mut new_val = nba_out[i].value.clone();
-                            new_val.set_bit(idx, bit);
-                            nba_out[i].value = new_val;
+                            // In-place single-bit patch (#1872 P2 item 5): no
+                            // whole-wide clone on merge.
+                            nba_out[i].value.set_bit(idx, bit);
                             if let Some(existing_mask) = &mut nba_out[i].mask {
                                 if existing_mask.width != signal_table[*sig_id].width {
                                     *existing_mask =
@@ -1771,15 +1774,15 @@ impl Simulator {
                     let val = vm_regs[*val_reg as usize].resize(w);
                     let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                     if let Some(i) = existing {
-                        let mut new_val = nba_out[i].value.clone();
-                        for bit_pos in low..=high {
-                            new_val
-                                .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
-                        }
-                        nba_out[i].value = new_val;
+                        // In-place range patch (#1872 P2 item 5): no whole-wide
+                        // clone on merge.
+                        let sig_w = view[*sig_id].width;
+                        nba_out[i]
+                            .value
+                            .copy_bits_from(low as usize, &val, 0, (high - low + 1) as usize);
                         if let Some(existing_mask) = &mut nba_out[i].mask {
-                            if existing_mask.width != view[*sig_id].width {
-                                *existing_mask = existing_mask.resize(view[*sig_id].width);
+                            if existing_mask.width != sig_w {
+                                *existing_mask = existing_mask.resize(sig_w);
                             }
                             for bit_pos in low..=high {
                                 existing_mask.set_bit_code(bit_pos as usize, 1);
@@ -1828,9 +1831,9 @@ impl Simulator {
                         let bit = vm_regs[*val_reg as usize].get_bit(0);
                         let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                         if let Some(i) = existing {
-                            let mut new_val = nba_out[i].value.clone();
-                            new_val.set_bit(idx, bit);
-                            nba_out[i].value = new_val;
+                            // In-place single-bit patch (#1872 P2 item 5): no
+                            // whole-wide clone on merge.
+                            nba_out[i].value.set_bit(idx, bit);
                             if let Some(existing_mask) = &mut nba_out[i].mask {
                                 if existing_mask.width != view[*sig_id].width {
                                     *existing_mask = existing_mask.resize(view[*sig_id].width);
