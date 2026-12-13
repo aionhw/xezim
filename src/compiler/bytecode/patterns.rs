@@ -231,21 +231,30 @@ impl<'a> BytecodeCompiler<'a> {
         let mut slices: Vec<_> = plan.slices.iter().collect();
         slices.sort_by(|a, b| b.offset.cmp(&a.offset));
         let mut regs: Vec<RegId> = Vec::with_capacity(slices.len());
-        let mut pending: Option<Value> = None;
-        let flush = |c: &mut Self, pending: &mut Option<Value>, regs: &mut Vec<RegId>| {
-            if let Some(v) = pending.take() {
-                let r = c.alloc_reg();
-                c.emit(Insn::LoadConst(r, Box::new(v)));
-                regs.push(r);
+        // Adjacent constant slices are accumulated by bit position (MSB-first,
+        // matching the plan's offset sort) and flushed as ONE LoadConst: the
+        // old per-slice concat_with cloned the growing constant buffer every
+        // step, an O(n^2) rebuild on wide patterns with long constant runs
+        // (a `logic [1023:0]` packed array's all-constant tail).
+        let mut pending: Vec<Value> = Vec::new();
+        let flush = |c: &mut Self, pending: &mut Vec<Value>, regs: &mut Vec<RegId>| {
+            if pending.is_empty() {
+                return;
             }
+            let v = if pending.len() == 1 {
+                pending.pop().unwrap()
+            } else {
+                Value::concat(pending)
+            };
+            pending.clear();
+            let r = c.alloc_reg();
+            c.emit(Insn::LoadConst(r, Box::new(v)));
+            regs.push(r);
         };
         for s in slices {
             let r = match &s.src {
                 SliceSrc::Const(v) => {
-                    pending = Some(match pending.take() {
-                        Some(p) => p.concat_with(v),
-                        None => v.clone(),
-                    });
+                    pending.push(v.clone());
                     continue;
                 }
                 SliceSrc::Expr(e) => {

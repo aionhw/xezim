@@ -107,6 +107,26 @@ endmodule
 }
 
 #[test]
+fn packed_pattern_wide_constant_run_folding() {
+    // A concatenation-driven packed pattern with a long run of adjacent
+    // constant bytes must fold onto one LoadConst (not O(n^2) concat_with
+    // rebuilds) and still produce the same bits.
+    check(
+        "wide_const_run",
+        r#"
+module top;
+  logic [63:0] w;
+  assign w = {8'h00, 8'h11, 8'h22, 8'h33, 8'h44, 8'h55, 8'h66, 8'h77};
+  initial begin
+    #1 $display("R| w=%h", w);
+  end
+endmodule
+"#,
+        &["w=0011223344556677"],
+    );
+}
+
+#[test]
 fn cont_assign_member_unpacked_array_pattern() {
     // assign s.p = '{default:6};` on an unpacked-array struct member used to
     // collapse to one scalar (0,0,0,0); it must spread 6 to every element.
