@@ -5284,15 +5284,6 @@ impl Simulator {
     /// binding via normalize_call_args), real actuals (real->int
     /// coercion in the binding loop), and the tier threshold (the same
     /// counter `try_run_compiled_method` bumps).
-    pub(super) fn vm_try_direct_call(
-        &mut self,
-        handle: usize,
-        method: &str,
-        arg_base: usize,
-        n: usize,
-    ) -> Option<Value> {
-        self.vm_try_direct_call_from(handle, None, method, None, arg_base, n)
-    }
 
     fn is_pure_literal_default_expr(e: &Expression) -> bool {
         match &e.kind {

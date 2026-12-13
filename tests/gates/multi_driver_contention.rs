@@ -1198,7 +1198,7 @@ endmodule
 /// resolves as a multi-driver net.
 #[test]
 fn variable_array_element_and_struct_member_driver_conflicts() {
-    let mut rejects: Vec<(&str, &str)> = vec![
+    let rejects: Vec<(&str, &str)> = vec![
         (
             "a_2c_same",
             "logic [7:0] arr[0:1]; assign arr[0] = 8'h01; assign arr[0] = 8'h02;",
@@ -1231,7 +1231,7 @@ fn variable_array_element_and_struct_member_driver_conflicts() {
         );
     }
 
-    let mut accepts: Vec<(&str, &str, &str)> = vec![
+    let accepts: Vec<(&str, &str, &str)> = vec![
         (
             "a_disj",
             "logic [7:0] arr[0:1]; assign arr[0] = d; assign arr[1] = ~d; initial #1 $display(\"T|a=%h %h\", arr[0], arr[1]);",

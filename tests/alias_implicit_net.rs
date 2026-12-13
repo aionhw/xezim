@@ -28,17 +28,6 @@ fn run_xezim(src: &str, tag: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn check(src: &str, tag: &str, needles: &[&str]) {
-    let out = run_xezim(src, tag);
-    for n in needles {
-        assert!(
-            out.contains(n),
-            "[{tag}] expected output to contain {n:?}, got:\n{out}"
-        );
-    }
-    assert!(!out.contains("TAG_FAIL"), "[{tag}] got TAG_FAIL:\n{out}");
-}
-
 #[test]
 fn alias_undeclared_term_reads_z() {
     // b is undeclared; alias makes it an implicit net aliased to a.
