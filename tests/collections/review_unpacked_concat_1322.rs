@@ -257,3 +257,27 @@ endmodule
         &["T|ba=aa12 sq='{\"in1\", \"e3=x\"}"],
     );
 }
+
+#[test]
+fn concat_row_item_inside_multi_dim_pattern() {
+    // §10.9.1/§10.10.1: an unpacked-array concatenation as a non-default
+    // item of an assignment pattern fills its matched sub-array's elements
+    // in order (`'{ {1, 2, 3}, {4, 5, 6} }` on `int m[2][3]`). It was treated
+    // as a packed scalar and broadcast into every element of the row
+    // (#1875).
+    check(
+        r#"
+module top;
+  int m[2][3];
+  int qq[$][$];
+  initial begin
+    m = '{ {1, 2, 3}, {4, 5, 6} };
+    qq = '{ '{1, 2}, '{3, 4} };
+    $display("T|m=%0d,%0d,%0d/%0d,%0d,%0d qq=%p",
+             m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], qq);
+  end
+endmodule
+"#,
+        &[r"T|m=1,2,3/4,5,6 qq='{'{1, 2}, '{3, 4}}"]
+    );
+}

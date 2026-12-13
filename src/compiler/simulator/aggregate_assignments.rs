@@ -1238,15 +1238,20 @@ impl Simulator {
         if !self.has_coll_rows {
             return false;
         }
-        // By shape alone: the caller sizes a queue or dynamic parent after
-        // its items.
-        let is_str = match self.coll_shape_at(cell) {
+        // §7.4.5/§7.10: the caller sizes a queue or dynamic parent after its
+        // items. A row that is itself a QUEUE or DYNAMIC array (`q = '{'{1,2},…}`
+        // on `int q[$][$]`) must be routed through `assign_whole_coll` the same
+        // way an associative-of-array row is; it was skipped, so such a row fell
+        // to the scalar element fill (#1875).
+        let mut is_str = false;
+        match self.coll_shape_at(cell) {
             Some((shape, depth)) if depth >= 1 => match shape.dims.get(depth) {
-                Some(Dim::Assoc(k)) => *k == KeyKind::String,
+                Some(Dim::Assoc(k)) => is_str = *k == KeyKind::String,
+                Some(Dim::Queue | Dim::Dyn) => {}
                 _ => return false,
             },
             _ => return false,
-        };
+        }
         if !self.ensure_row(cell) {
             self.module.associative_arrays.insert(cell.to_string(), is_str);
         }
