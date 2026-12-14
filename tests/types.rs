@@ -1015,3 +1015,6 @@ mod ch07_bytecode_jit_coverage;
 
 #[path = "types/parameter_part_select_dimension.rs"]
 mod parameter_part_select_dimension;
+
+#[path = "types/block_local_param_dims.rs"]
+mod block_local_param_dims;
