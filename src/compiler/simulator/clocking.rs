@@ -1133,7 +1133,7 @@ impl Simulator {
         let default_error_scope =
             (action.is_none() && !passed && kind_tag != 2).then(|| self.m_path());
         // A report with no action still matures, to be counted then.
-        let ctl = self.imm_assert_ident(a);
+        let ctl = self.imm_assert_ident(a, label);
         self.deferred_asserts.push(DeferredReport {
             pid,
             kind,
@@ -1695,6 +1695,73 @@ impl Simulator {
         for sc in &self.m_scope_stack {
             out.push('.');
             out.push_str(sc.trim_start_matches(M_SUBR_MARK));
+        }
+        out
+    }
+
+    /// §20.12: the STATIC scope of the running statement — `m_path` with the
+    /// subroutine frames dropped. Assert-control scope selection matches the
+    /// scope an assertion is DECLARED in (an instance, a generate or a named
+    /// block); a function or task is not a selectable scope, so the dynamic
+    /// subroutine frames must not leak into the control identity (CTL02: a
+    /// `$assertoff` naming the function must select nothing). Labelled
+    /// assertions do not use this — their label's enclosing block may be the
+    /// subroutine itself, so they match on the full `m_path` (CTL06).
+    pub(super) fn static_m_path(&self) -> String {
+        if self.monitor_m_active {
+            return self.monitor_m_suffix.clone();
+        }
+        let first = self.m_scope_stack.first().map(|s| s.as_str());
+        // A subroutine declared in a package or another instance: its entry
+        // carries the absolute declaring path — keep the declaring scope,
+        // drop the subroutine leaf.
+        if let Some(root) = first.and_then(|f| f.strip_prefix(M_ROOT_MARK)) {
+            let mut out = root.to_string();
+            for sc in &self.m_scope_stack[1..] {
+                if sc.starts_with(M_SUBR_MARK) {
+                    continue;
+                }
+                out.push('.');
+                out.push_str(sc);
+            }
+            return out;
+        }
+        let in_subroutine = first.is_some_and(|f| f.starts_with(M_SUBR_MARK));
+        // A class method body: the class's declaring scope, without the
+        // method segment (a method is not a selectable scope either).
+        if !in_subroutine {
+            if let Some(Some(cname)) = self.class_context_stack.last() {
+                let mut out = self.class_m_root(cname);
+                for sc in &self.m_scope_stack {
+                    if sc.starts_with(M_SUBR_MARK) {
+                        continue;
+                    }
+                    out.push('.');
+                    out.push_str(sc);
+                }
+                return out;
+            }
+        }
+        // A comb/Edge block names its own instance (empty = the root); a
+        // process names the scope `run_process` installed.
+        let inst = if self.m_block_active || self.current_scope.is_empty() {
+            self.m_block_scope.as_str()
+        } else {
+            self.current_scope.as_str()
+        };
+        let mut out = self.hier_path(inst);
+        if !self.m_block_active && !in_subroutine && self.func_call_stack.is_empty() {
+            if let Some(l) = self.process_m_label.get(&self.current_pid) {
+                out.push('.');
+                out.push_str(l);
+            }
+        }
+        for sc in &self.m_scope_stack {
+            if sc.starts_with(M_SUBR_MARK) {
+                continue;
+            }
+            out.push('.');
+            out.push_str(sc);
         }
         out
     }

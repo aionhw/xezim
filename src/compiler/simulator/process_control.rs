@@ -457,6 +457,17 @@ impl Simulator {
         to_wake.sort_by(|a, b| b.cmp(a));
         for i in to_wake {
             let waiter = self.join_waiters.remove(i);
+            // #1991 (§16.4.2): a parent resuming from a blocked
+            // join is a same-time continuation of an activation that already
+            // ran in this slot — mark it exactly like the loop trampoline
+            // (`continue_stmts_or_trampoline`) so `run_scheduled_process`
+            // does not flush the deferred reports it queued before blocking
+            // (they must mature in this slot's Rejection region), and so a
+            // live parent context takes the snapshot path.
+            self.cont_pids.insert(waiter.parent_pid);
+            if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
+                self.trampolined_pids.insert(waiter.parent_pid);
+            }
             self.event_queue
                 .schedule(self.time, waiter.parent_pid, waiter.continuation);
         }
@@ -752,6 +763,17 @@ impl Simulator {
         finished_parents.sort_by(|a, b| b.cmp(a));
         for i in finished_parents {
             let waiter = self.join_waiters.remove(i);
+            // #1991 (§16.4.2): a parent resuming from a blocked
+            // join is a same-time continuation of an activation that already
+            // ran in this slot — mark it exactly like the loop trampoline
+            // (`continue_stmts_or_trampoline`) so `run_scheduled_process`
+            // does not flush the deferred reports it queued before blocking
+            // (they must mature in this slot's Rejection region), and so a
+            // live parent context takes the snapshot path.
+            self.cont_pids.insert(waiter.parent_pid);
+            if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
+                self.trampolined_pids.insert(waiter.parent_pid);
+            }
             self.event_queue
                 .schedule(self.time, waiter.parent_pid, waiter.continuation);
         }

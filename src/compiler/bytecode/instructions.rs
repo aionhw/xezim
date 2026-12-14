@@ -284,6 +284,18 @@ pub struct AssertImmData {
     /// The site's label (§16.5): the statement's own, or the name of the
     /// named block whose sole real statement it is (§9.3.1).
     pub label: Option<Box<str>>,
+    /// #1991 : the function/task-table key that won the inline of
+    /// the callee body this assertion was compiled inside — always the
+    /// WINNER of the two admission attempts (qualified name first, bare
+    /// leaf second), read from `inlining_stack.last()` at the moment the
+    /// `Assertion` arm ran. `None` when the assertion sits directly in a
+    /// compiled block. The runtime resolves the key to the callee's
+    /// DECLARING scope — the same chain the interpreter's
+    /// `subroutine_m_entry` builds — so the report names
+    /// `top.i0.f_bare` / `cpkg.pkg_fn`, not the caller-relative
+    /// `top.f_bare`.
+    #[serde(default)]
+    pub callee: Option<Box<str>>,
     /// The predicate reads register-backed locals (see `FbLocal`): the
     /// two-state bridge cannot re-run the statement — the interpreter would
     /// not see those registers — so its block stays on the four-state VM,
