@@ -1020,3 +1020,6 @@ mod parameter_part_select_dimension;
 
 #[path = "types/uac_legality_1875.rs"]
 mod uac_legality_1875;
+
+#[path = "types/packed_assoc_trailing_part_select_clip.rs"]
+mod packed_assoc_trailing_part_select_clip;

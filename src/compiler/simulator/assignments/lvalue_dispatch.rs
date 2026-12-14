@@ -1506,6 +1506,7 @@ impl Simulator {
                         (dims.len() > chain_mids.len()).then_some(dims)
                     });
                 let mut physical: Option<(i64, i64)> = None;
+                let mut physical_bounds: Option<(i64, i64)> = None;
                 if let Some(dims) = extra_dims.as_ref() {
                     // Flat bit range of `name[k][i0]...[i(n-1)][a:b]`: every
                     // index contributes its normalized label times its
@@ -1547,6 +1548,9 @@ impl Simulator {
                     if bad_mid {
                         return false;
                     }
+                    if matches!(kind, RangeKind::IndexedUp | RangeKind::IndexedDown) && ri <= 0 {
+                        return false;
+                    }
                     let t = chain_mids.len().min(dims.len() - 1);
                     let (a, b) = match kind {
                         RangeKind::Constant => (li, ri),
@@ -1568,14 +1572,17 @@ impl Simulator {
                         // wholly out of range -> no effect on the stored data
                         return false;
                     }
-                    // Keep the ORIGINAL source offset so a partial out-of-range
-                    // select stays position-aligned (the write loop clamps the
-                    // out-of-range end via msb/lsb, as the per-element path does).
+                    // Keep the ORIGINAL source span in `physical` so a partial
+                    // out-of-range select stays position-aligned, and record the
+                    // valid physical span `[dim_lo, dim_hi]` of dimension `t`
+                    // at `base_bit` so the write loop clips to in-range bits
+                    // even when OOB labels fall inside the surrounding element.
                     let bit = |i: i64| label_at(i, t) * st;
                     physical = Some((
                         base_bit + bit(a).min(bit(b)),
                         base_bit + bit(a).max(bit(b)) + st - 1,
                     ));
+                    physical_bounds = Some((base_bit, base_bit + sizes[t] * st - 1));
                 }
                 let class_dim = if physical.is_none() {
                     self.class_prop_select_dim(expr)
@@ -1714,8 +1721,9 @@ impl Simulator {
                 if let Some((lo, hi)) = physical {
                     src_base = lo;
                     msb_i = hi;
-                    lsb = lo.max(0) as usize;
-                    msb = hi.max(0) as usize;
+                    let (blo, bhi) = physical_bounds.unwrap_or((0, hi));
+                    lsb = lo.max(blo).max(0) as usize;
+                    msb = hi.min(bhi).max(0) as usize;
                     elem_scaled = true;
                 }
                 // Ascending packed vector part-write (`logic [0:7] pa; pa[0:3]=v`):
@@ -1872,7 +1880,25 @@ impl Simulator {
                             if oob_write_discard(msb_i, src_base, width as u32) {
                                 return false;
                             }
-                            let base_src = if src_base < 0 { src_base } else { lsb as i64 };
+                            let base_src = if physical.is_some() || src_base < 0 {
+                                src_base
+                            } else {
+                                lsb as i64
+                            };
+                            let sel_w = if physical.is_some() {
+                                let raw_w = (msb_i - src_base + 1).max(0);
+                                let cap = (hi as i64 - base_src + 1).max(1).max(val.width as i64);
+                                raw_w.min(cap.max(4096)) as u32
+                            } else {
+                                0
+                            };
+                            let fitted;
+                            let val: &Value = if sel_w > 0 && (val.width != sel_w || val.is_fill) {
+                                fitted = val.resize_for_assign(sel_w);
+                                &fitted
+                            } else {
+                                val
+                            };
                             if msb_i >= 0 && hi >= lsb {
                                 for bit in lsb..=hi {
                                     let source = bit as i64 - base_src;
@@ -1899,7 +1925,11 @@ impl Simulator {
                             if oob_write_discard(msb_i, src_base, width as u32) {
                                 return false;
                             }
-                            let base = if src_base < 0 { src_base } else { lsb as i64 };
+                            let base = if physical.is_some() || src_base < 0 {
+                                src_base
+                            } else {
+                                lsb as i64
+                            };
                             let two_state = self.name_is_two_state(&element_name)
                                 || element_name
                                     .split_once('#')
@@ -2050,7 +2080,11 @@ impl Simulator {
                     // above, which is what the loop always used. Only a
                     // NEGATIVE low bound needs the pre-clamp value, and those
                     // rewrites never apply to one (they clamp at 0).
-                    let base = if src_base < 0 { src_base } else { lsb as i64 };
+                    let base = if physical.is_some() || src_base < 0 {
+                        src_base
+                    } else {
+                        lsb as i64
+                    };
                     // `msb_i < 0` means the whole select sits below bit 0 —
                     // nothing is written (the clamped msb/lsb would otherwise
                     // both read 0 and clobber the low bit).
