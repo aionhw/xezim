@@ -69,8 +69,10 @@ endmodule
     text.push_str(&String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "run failed:\n{text}");
     assert!(!text.contains("FAIL x"), "{text}");
+    // There are ten clock edges. The first two fail the antecedent
+    // `cyc >= 2`, so only eight edges exercise the nested sample.
     assert!(
-        text.contains("c1 pass=10 fail=0 c3 pass=10 fail=0"),
+        text.contains("c1 pass=8 fail=0 c3 pass=8 fail=0"),
         "{text}"
     );
 }
