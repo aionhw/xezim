@@ -27,7 +27,7 @@ class C;
   rand bit [2:0] fixed[8];
   constraint c_up    { unique {up[2+:4]}; }
   constraint c_down  { unique {down[6-:2]}; }
-  constraint c_fixed { unique {fixed[5:3]}; }
+  constraint c_fixed { unique {fixed[3:5]}; }
 endclass
 
 module tb;

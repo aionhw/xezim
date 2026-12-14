@@ -40,7 +40,7 @@ module tb;
   initial begin
     C c = new();
     repeat (60) begin
-      int s = 0;
+      automatic int s = 0;
       if (c.randomize() != 1) failures++;
       if (c.pick < 1 || c.pick > 3 || c.probe != c.h[c.pick].x) failures++;
       foreach (c.w[i]) s += c.w[i] * i;

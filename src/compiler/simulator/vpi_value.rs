@@ -723,46 +723,36 @@ pub extern "C" fn vpi_put_value(
 }
 
 /// §38.34: a deposit changes the value without adding a driver.
-fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
+pub(super) fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
     if is_packed_id(sig_id) {
         sim.cell_write(sig_id, &value);
         return;
     }
-    // A forced net ignores the deposit (§10.6.2), on every one of its names.
-    let peers = (!sim.forced_signals.contains_key(&sig_id))
-        .then(|| vpi_api::port_net_peers(sim, sig_id))
-        .flatten()
-        .unwrap_or_default();
-    // Value-change callbacks wait until every name holds the new value.
-    let cbs = (!peers.is_empty()).then(|| std::mem::take(&mut sim.dpi_value_change_cbs));
-    for id in peers.iter().copied().filter(|&id| id != sig_id) {
+    let peers = vpi_api::port_net_peers(sim, sig_id);
+    let targets = peers.as_deref().unwrap_or(std::slice::from_ref(&sig_id));
+    // A force through any name applies to the port-connected net as a whole.
+    if targets.iter().any(|id| sim.forced_signals.contains_key(id)) {
+        return;
+    }
+
+    // Callbacks on a port-connected net must see the update on every name.
+    let callbacks = (targets.len() > 1 && !sim.dpi_value_change_cbs.is_empty())
+        .then(|| std::mem::take(&mut sim.dpi_value_change_cbs));
+    for &id in targets {
         write_sig!(sim, id, value.clone());
         sim.ctl_note_external_write(id);
+        // No HDL driver stands behind an external write, so schedule its
+        // readers and edge watchers from here.
         sim.after_signal_write(id);
         if id < sim.dirty_signals.len() && !sim.dirty_signals[id] {
             sim.dirty_signals[id] = true;
             sim.dirty_list.push(id);
         }
     }
-    // Normal write - write_sig! will skip if signal is forced
-    write_sig!(sim, sig_id, value);
-    sim.ctl_note_external_write(sig_id);
-    // A VPI deposit is an EXTERNAL write: no HDL driver stands behind
-    // it, so nothing else marks the signal dirty or re-snapshots it for
-    // edge detection. Without this a cocotb-driven clock landed in the
-    // signal table and propagated nowhere — `always @(posedge clk)` and
-    // even `always @(clk)` never fired, so the DUT sat at x while the
-    // Python side saw its own writes read back correctly.
-    sim.after_signal_write(sig_id);
-    if sig_id < sim.dirty_signals.len() && !sim.dirty_signals[sig_id] {
-        sim.dirty_signals[sig_id] = true;
-        sim.dirty_list.push(sig_id);
-    }
     sim.dirty_any = true;
-    // Report the change on every name of the net at once.
-    if let Some(cbs) = cbs {
-        sim.dpi_value_change_cbs = cbs;
-        for &id in peers.iter() {
+    if let Some(callbacks) = callbacks {
+        sim.dpi_value_change_cbs = callbacks;
+        for &id in targets {
             vpi_cb::vpi_vc_written(sim.vpi_self_ptr, id);
         }
     }

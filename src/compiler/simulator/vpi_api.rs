@@ -547,22 +547,6 @@ fn cell_two_state(sim: &Simulator, id: usize) -> bool {
     }
 }
 
-/// A VPI deposit (`vpi_put_value` with vpiNoDelay): the value lands and the
-/// signal's readers are woken, exactly as `vpi_put_value` does it.
-fn deposit(sim: &mut Simulator, id: usize, value: Value) {
-    if is_packed_id(id) {
-        sim.cell_write(id, &value);
-        return;
-    }
-    write_sig!(sim, id, value);
-    sim.after_signal_write(id);
-    if id < sim.dirty_signals.len() && !sim.dirty_signals[id] {
-        sim.dirty_signals[id] = true;
-        sim.dirty_list.push(id);
-    }
-    sim.dirty_any = true;
-}
-
 /// The nets `id` is one net with, `id` included. §23.3.3.7: a port that
 /// connects two nets by whole-net identifiers joins them into a single net,
 /// so a deposit on either name (§38.34) is seen through both. The simulator
@@ -1801,7 +1785,7 @@ pub extern "C" fn vpi_put_value_array(
                 if quiet {
                     deposit_quiet(sim, id, v);
                 } else {
-                    deposit(sim, id, v);
+                    super::vpi_value::deposit(sim, id, v);
                 }
             }
             Ok(())

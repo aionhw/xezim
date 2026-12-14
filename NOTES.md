@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Read coverpoint and cross options through a covergroup instance (§19.7).
+- Honor array slices in uniqueness constraints and include object-array
+  members selected by a random index in the joint solve (§18.5.5, §18.5.9).
+- Apply VPI deposits across port-connected nets and honor a force through
+  either name (§23.3.3.7, §38.34).
 - Inherit parameter defaults and port declarations from extern prototypes
   for wildcard module and interface headers (§23.5).
 - Preserve declared widths and signed wide constants when folding package
