@@ -105,3 +105,87 @@ endmodule
         "stdout:\n{stdout}"
     );
 }
+
+#[test]
+fn duplicate_sibling_block_label_is_rejected() {
+    // §3.13 / §9.3.1: two sibling blocks may not share a label. The
+    // reference simulator rejects the second `begin : dup` with "'dup'
+    // already exists; must not be redefined as a named block"; xezim matches.
+    let src = r#"
+module top;
+  initial begin
+    begin : dup
+      int a = 1;
+    end
+    begin : dup
+      int b = 2;
+    end
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("sibling_label", src);
+    assert!(
+        e.contains("'dup' already exists; must not be redefined as a named block"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn block_label_colliding_with_visible_name_is_rejected() {
+    // §9.3.1: a named block label may not shadow any name already visible in
+    // its enclosing scope — here a module variable `c`. The reference rejects
+    // with "'c' already exists; must not be redefined as a named block".
+    let src = r#"
+module top;
+  int c;
+  initial begin
+    begin : c
+      int a = 1;
+    end
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("alg_block_var", src);
+    assert!(
+        e.contains("'c' already exists; must not be redefined as a named block"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn variable_shadowing_outer_variable_still_legal() {
+    // A block-local variable with the same name as an enclosing variable is
+    // ordinary shadowing and stays legal — only labelled-block collisions are
+    // rejected. Guards the analyser against false positives.
+    let src = r#"
+module top;
+  int value = 5;
+  initial begin
+    for (int i = 0; i < 1; i++) begin
+      int value = 7;
+      $display("R| shadow %0d %0d", value, top.value);
+      while (0) begin
+        int value = 3;
+        $display("unused");
+      end
+    end
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("legal_shadow");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| shadow 7 5"),
+        "expected legal shadowing to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

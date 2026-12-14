@@ -356,6 +356,7 @@ fn check_unit<'a>(
         check_port_actuals(modules_by_name, u.items, errs);
     }
     check_generate_block_names(u.items, errs);
+    check_proc_block_name_collisions(u.items, errs);
     check_system_task_values(u.items, errs);
     check_wildcard_import_conflicts(u.name, u.ports, u.params, u.items, pkg_decls, errs);
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
@@ -5431,6 +5432,171 @@ fn check_generate_block_names(items: &[ModuleItem], errs: &mut Vec<String>) {
                      (LRM 1800-2017 §27.6)"
                 ));
             }
+        }
+    }
+}
+
+/// §9.3.1 / §3.13: a named `begin`/`fork` block declares its label in the
+/// scope that contains it, so two sibling blocks cannot share a label, and a
+/// label cannot also be a variable/net/parameter or other name declared in
+/// the same scope. The reference rejects both ("'dup' already exists; must
+/// not be redefined as a named block"); xezim accepted them, resolving the
+/// label to whichever declaration came first. (#1716 8c/8e)
+fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>) {
+    // Module-scope declared names: variables, nets, ports (as data decls),
+    // instances, parameters, subroutines and the like. A module-level named
+    // block cannot shadow these.
+    let mut module_names: HashSet<String> = HashSet::new();
+    for it in items {
+        match it {
+            ModuleItem::DataDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::NetDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::ModuleInstantiation(mi) => {
+                module_names.extend(mi.instances.iter().map(|i| i.name.name.clone()));
+            }
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                param_decl_names(p, &mut module_names);
+            }
+            ModuleItem::FunctionDeclaration(f) => {
+                module_names.insert(f.name.name.name.clone());
+            }
+            ModuleItem::TaskDeclaration(t) => {
+                module_names.insert(t.name.name.name.clone());
+            }
+            ModuleItem::TypedefDeclaration(td) => {
+                module_names.insert(td.name.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn param_decl_names(p: &ParameterDeclaration, out: &mut HashSet<String>) {
+        match &p.kind {
+            ParameterKind::Data { assignments, .. } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+            ParameterKind::Type { assignments } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+        }
+    }
+
+    /// Walk one statement at the current scope. `visible` is every name
+    /// (variables, parameters, block labels, subroutines — anything a named
+    /// block may not shadow, §9.3.1); `labels` holds the block labels among
+    /// the visible set, checked when a variable declaration would shadow a
+    /// labelled block (also illegal). A variable that merely shadows an outer
+    /// *variable* is legal. Each block / loop body descends into a fresh scope
+    /// that still sees the enclosing names.
+    fn walk_stmt(
+        st: &Statement,
+        visible: &mut HashSet<String>,
+        labels: &mut HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        match &st.kind {
+            StatementKind::SeqBlock { name, stmts }
+            | StatementKind::ParBlock { name, stmts, .. } => {
+                if let Some(n) = name {
+                    if !visible.insert(n.name.clone()) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            n.name
+                        ));
+                    } else {
+                        labels.insert(n.name.clone());
+                    }
+                }
+                // The block body is its own scope, but still sees the
+                // enclosing names (lexical scoping).
+                let mut inner_visible = visible.clone();
+                let mut inner_labels = labels.clone();
+                for s in stmts.iter() {
+                    walk_stmt(s, &mut inner_visible, &mut inner_labels, errs);
+                }
+            }
+            StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } => {
+                for d in declarators {
+                    // Shadowing an outer variable is fine; shadowing a named
+                    // block label is not.
+                    if labels.contains(&d.name.name) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            d.name.name
+                        ));
+                    }
+                    visible.insert(d.name.name.clone());
+                }
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk_stmt(then_stmt, visible, labels, errs);
+                if let Some(e) = else_stmt {
+                    walk_stmt(e, visible, labels, errs);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for it in items {
+                    walk_stmt(&it.stmt, visible, labels, errs);
+                }
+            }
+            StatementKind::For { init, body, .. } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                for ini in init {
+                    if let ForInit::VarDecl { name, .. } = ini {
+                        loop_visible.insert(name.name.clone());
+                    }
+                }
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::ForeverTail { body } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::TimingControl { stmt, .. } | StatementKind::Wait { stmt, .. } => {
+                walk_stmt(stmt, visible, labels, errs);
+            }
+            _ => {}
+        }
+    }
+
+    for it in items {
+        match it {
+            ModuleItem::InitialConstruct(i) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&i.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&a.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::FinalConstruct(f) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&f.stmt, &mut visible, &mut labels, errs);
+            }
+            // A module-level named `fork`/`begin` reached via a top-level
+            // timing/event wrapper.
+            _ => {}
         }
     }
 }
