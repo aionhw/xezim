@@ -113,3 +113,42 @@ endmodule
     );
     check_output(&source, &["child 11 12 int 105 106"]);
 }
+
+/// A WHOLE-ARRAY driver of a resolved nettype array in the TOP module: the
+/// eager path kept `assign d = r;` whole on the container key while the
+/// resolver keys are per element, so every element resolved empty (§6.7.3).
+/// Split the whole driver per element (full copies, slices, and patterns) so
+/// each element folds its own driver. Issue #1655; the expected lines are the
+/// reference simulator's.
+#[test]
+fn top_whole_array_driver_splits_per_element() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module top;
+  import p::*;
+  real rr[4] = '{1.0, 2.0, 3.0, 4.0};
+  N whole[4];
+  assign whole = rr;              // whole-array copy: fold each rr[i]
+  N sl[2];
+  assign sl = rr[1:2];            // slice driver: fold rr[1], rr[2]
+  N pat[2];
+  assign pat = '{5.0, 6.0};       // pattern driver: fold 5.0, fold 6.0
+  N ok[1];
+  assign ok[0] = 99.0;            // unrelated net must stay uncorrupted
+  initial begin
+    #1;
+    $display("whole %g %g %g %g", whole[0], whole[1], whole[2], whole[3]);
+    $display("sl %g %g", sl[0], sl[1]);
+    $display("pat %g %g", pat[0], pat[1]);
+    $display("ok %g", ok[0]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(
+        &source,
+        &["whole 11 12 13 14", "sl 12 13", "pat 15 16", "ok 109"],
+    );
+}
