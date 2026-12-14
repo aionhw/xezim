@@ -67,7 +67,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // ::has_extra_fixed_scalar.
 // §16.9.3: SampledWatch retains the assertion that clocks nested samples.
 // §32.4.4: SDF receiver-bit interconnect delays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x33";
+// §16.13: SvaClockedSite::sub_clocks, SvaNfa::clk and SvaEdge::Sync (multiclocked sequences).
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x34";
 
 #[derive(Default)]
 struct Session {
