@@ -1112,12 +1112,28 @@ impl Simulator {
         csp: &Csp,
         constraints: &[ClassConstraint],
         obj: &HashSet<String>,
+        subs: &[(String, usize)],
     ) -> Option<Vec<ClassConstraint>> {
+        // The element indices of each object array the solve holds.
+        let mut elems: HashMap<String, Vec<i64>> = HashMap::default();
+        for (p, _) in subs {
+            if let Some((arr, k)) = p
+                .split_once('[')
+                .and_then(|(a, r)| Some((a, r.strip_suffix(']')?.parse::<i64>().ok()?)))
+                && obj.contains(arr)
+            {
+                elems.entry(arr.to_string()).or_default().push(k);
+            }
+        }
         let mut out = Vec::with_capacity(constraints.len());
         for c in constraints {
             let mut items = Vec::with_capacity(c.items.len());
             for it in &c.items {
-                self.csp_unroll_item(csp.handle, Some((csp, obj)), it, &mut items)?;
+                let mut split = Vec::new();
+                Self::csp_obj_split_picks(it, &elems, &mut split);
+                for it in &split {
+                    self.csp_unroll_item(csp.handle, Some((csp, obj)), it, &mut items)?;
+                }
             }
             for it in &mut items {
                 if !Self::csp_item_exprs_mut(it, &mut |e| self.csp_obj_canon(e, obj)) {
@@ -1129,6 +1145,194 @@ impl Simulator {
             out.push(c2);
         }
         Some(out)
+    }
+
+    /// §18.5.9: an element of an object array picked by a variable
+    /// (`probe == h[pick].x`) is one implication per element the solve
+    /// holds (`pick == k -> probe == h[k].x`), and the picker stays within
+    /// those indices: any other index names no object, which no assignment
+    /// satisfies. Only a plain-identifier picker is split; anything else is
+    /// left for `csp_obj_canon` to refuse.
+    fn csp_obj_split_picks(
+        it: &ConstraintItem,
+        elems: &HashMap<String, Vec<i64>>,
+        out: &mut Vec<ConstraintItem>,
+    ) {
+        // A `foreach` index is a constant per unrolled copy, not a picker.
+        fn loop_vars(it: &ConstraintItem, out: &mut HashSet<String>) {
+            match it {
+                ConstraintItem::Foreach { vars, item, .. } => {
+                    out.extend(vars.iter().flatten().map(|v| v.name.clone()));
+                    loop_vars(item, out);
+                }
+                ConstraintItem::Implication { constraint: b, .. } | ConstraintItem::Soft(b) => {
+                    loop_vars(b, out)
+                }
+                ConstraintItem::IfElse {
+                    then_item,
+                    else_item,
+                    ..
+                } => {
+                    loop_vars(then_item, out);
+                    if let Some(e) = else_item {
+                        loop_vars(e, out);
+                    }
+                }
+                ConstraintItem::Block(items) => items.iter().for_each(|i| loop_vars(i, out)),
+                _ => {}
+            }
+        }
+        // The array and the picker of the first `arr[name]` in `e`.
+        fn find(
+            e: &mut Expression,
+            elems: &HashMap<String, Vec<i64>>,
+            skip: &HashSet<String>,
+        ) -> Option<(String, String)> {
+            let picked = |arr: &str, sel: &Expression| -> Option<(String, String)> {
+                let ExprKind::Ident(p) = &sel.kind else {
+                    return None;
+                };
+                let [s] = p.path.as_slice() else {
+                    return None;
+                };
+                (p.root.is_none()
+                    && s.selects.is_empty()
+                    && elems.contains_key(arr)
+                    && !skip.contains(&s.name.name))
+                    .then(|| (arr.to_string(), s.name.name.clone()))
+            };
+            let hit = match &e.kind {
+                ExprKind::Ident(h) if h.root.is_none() => h
+                    .path
+                    .iter()
+                    .take(if h.path[0].name.name == "this" { 2 } else { 1 })
+                    .find_map(|s| match s.selects.as_slice() {
+                        [sel] => picked(&s.name.name, sel),
+                        _ => None,
+                    }),
+                ExprKind::Index { expr, index } => match &expr.kind {
+                    ExprKind::Ident(h)
+                        if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) =>
+                    {
+                        h.path.last().and_then(|s| picked(&s.name.name, index))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            hit.or_else(|| {
+                Simulator::csp_children_mut(e)
+                    .into_iter()
+                    .find_map(|c| find(c, elems, skip))
+            })
+        }
+        // `arr[name]` -> `arr[k]` throughout `e`.
+        fn subst(e: &mut Expression, arr: &str, name: &str, k: i64) {
+            let is_picker = |sel: &Expression| {
+                matches!(&sel.kind, ExprKind::Ident(p)
+                    if p.root.is_none() && p.path.len() == 1 && p.path[0].selects.is_empty()
+                        && p.path[0].name.name == name)
+            };
+            match &mut e.kind {
+                ExprKind::Ident(h) if h.root.is_none() => {
+                    let n = if h.path[0].name.name == "this" { 2 } else { 1 };
+                    for s in h.path.iter_mut().take(n) {
+                        if s.name.name == arr && s.selects.len() == 1 && is_picker(&s.selects[0]) {
+                            s.selects[0] = Simulator::csp_int_lit(k, s.selects[0].span);
+                            h.cached_signal_id.set(None);
+                            h.cached_resolved_name = crate::ast::cache::NameCache::new();
+                            e.cached_width.set(None);
+                            break;
+                        }
+                    }
+                }
+                ExprKind::Index { expr, index }
+                    if is_picker(index)
+                        && matches!(&expr.kind, ExprKind::Ident(h)
+                            if h.path.last().is_some_and(|s| s.name.name == arr)) =>
+                {
+                    **index = Simulator::csp_int_lit(k, index.span);
+                }
+                _ => {}
+            }
+            for c in Simulator::csp_children_mut(e) {
+                subst(c, arr, name, k);
+            }
+        }
+        let mut skip = HashSet::default();
+        loop_vars(it, &mut skip);
+        let mut work = vec![it.clone()];
+        // Each round splits one picker; a few cover any real constraint.
+        for _ in 0..4 {
+            let mut next = Vec::with_capacity(work.len());
+            let mut split = false;
+            for item in work {
+                let mut probe = item.clone();
+                let mut pick = None;
+                Self::csp_item_exprs_mut(&mut probe, &mut |e| {
+                    if pick.is_none() {
+                        pick = find(e, elems, &skip);
+                    }
+                    true
+                });
+                let Some((arr, name)) = pick else {
+                    next.push(item);
+                    continue;
+                };
+                split = true;
+                let span = crate::ast::Span::dummy();
+                let picker = ident_expr(vec![seg(&name, span)], span);
+                let ks = &elems[&arr];
+                for &k in ks {
+                    let mut body = item.clone();
+                    Self::csp_item_exprs_mut(&mut body, &mut |e| {
+                        subst(e, &arr, &name, k);
+                        true
+                    });
+                    next.push(ConstraintItem::Implication {
+                        condition: Expression::new(
+                            ExprKind::Binary {
+                                op: BinaryOp::Eq,
+                                left: Box::new(picker.clone()),
+                                right: Box::new(Self::csp_int_lit(k, span)),
+                            },
+                            span,
+                        ),
+                        constraint: Box::new(body),
+                        span,
+                    });
+                }
+                next.push(ConstraintItem::Inside {
+                    expr: picker,
+                    range: ks
+                        .iter()
+                        .map(|&k| ConstraintRange::Value(Self::csp_int_lit(k, span)))
+                        .collect(),
+                    is_dist: false,
+                    dist_weights: Vec::new(),
+                    span,
+                });
+            }
+            work = next;
+            if !split {
+                break;
+            }
+        }
+        out.extend(work);
+    }
+
+    /// A 32-bit signed decimal literal, an `int` like a constant index.
+    fn csp_int_lit(k: i64, span: crate::ast::Span) -> Expression {
+        Expression::new(
+            ExprKind::Number(NumberLiteral::Integer {
+                size: Some(32),
+                signed: true,
+                base: NumberBase::Decimal,
+                value: k.to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }),
+            span,
+        )
     }
 
     /// Unroll the `foreach` loops of `it` into `out`. With `parent` (the
