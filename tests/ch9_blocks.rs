@@ -272,3 +272,60 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn ref_formal_in_static_task_or_function_is_rejected() {
+    // A `ref` formal requires an automatic subroutine: a static task or
+    // function with a `ref` argument is rejected (the reference simulator
+    // reports vlog-13300 "The task or function 'X' with ref argument 'Y'
+    // must be automatic"). An explicit `automatic` subroutine stays legal.
+    let src = r#"
+module top;
+  task t(ref int x);
+    x = 5;
+  endtask
+  function int f(ref int x);
+    x = x * 2;
+    return x;
+  endfunction
+  initial begin
+    int v = 1;
+    t(v);
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("static_ref_task", src);
+    assert!(
+        e.contains("must be automatic"),
+        "expected static ref task/function rejection; stderr: {e}"
+    );
+
+    // Explicitly automatic subroutines with a `ref` formal are legal.
+    let src = r#"
+module top;
+  task automatic t(ref int x);
+    x = 5;
+  endtask
+  initial begin
+    int v = 1;
+    t(v);
+    $display("R| auto-ref %0d", v);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("auto_ref_legal");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| auto-ref 5"),
+        "expected automatic ref task to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
