@@ -339,7 +339,7 @@ fn c16_12_property_operators() {
 // §16.14.2, §16.14.4, §16.17: multiclock sequences and properties
 #[test]
 fn c16_13_multiclock() {
-    // Known gap (§16.13): `16.13`: 2 reference lines differ from xezim's 3, e.g. reference `mc1 F t=21`, xezim `mc1 F t=25`
+    // Known gap (§16.13): `mc1`, a clock change after `|=>`, is not modelled: reference `mc1 F t=21`, xezim `mc1 F t=25`
     // Assertions that complete in the same time step report from separate processes; IEEE 1800 §4.7 leaves their order open.
     check(
         "c16_multi",
@@ -348,6 +348,8 @@ fn c16_13_multiclock() {
         Order::Multiset,
         &[
             "T|16.13|mc2 F t=5",
+            "T|16.13|mc2 F t=21",
+            "T|16.13|mc2 F t=25",
             "T|16.14.3|cover seq t=25",
             "T|16.17|expect P t=35",
             "T|16.17|after expect t=35",
@@ -368,8 +370,6 @@ fn c16_13_multiclock() {
         ],
         &[
             "T|16.13|mc1 F t=2",
-            "T|16.13|mc2 F t=21",
-            "T|16.13|mc2 F t=25",
             "T|16.13|mc2 F t=155",
         ],
     );
@@ -379,7 +379,6 @@ fn c16_13_multiclock() {
 #[test]
 fn c16_13_multiclock_next_clock() {
     // Known gap (§16.13): `mc1` reference `F t=21`, xezim `F t=25`
-    // Known gap (§16.13): `mc2`: 1 reference lines differ from xezim's 2, e.g. reference `F t=21`, xezim `F t=25`
     check(
         "16.13_multiclock_next_clock",
         include_str!("sv/16.13_multiclock_next_clock.sv"),
@@ -387,11 +386,13 @@ fn c16_13_multiclock_next_clock() {
         Order::Exact,
         &[
             "T|mc2|F t=5",
+            "T|mc2|F t=21",
+            "T|mc2|F t=25",
             "T|mc2|F t=35",
             "T|mc2|F t=45",
             "T|mc2|F t=55",
         ],
-        &["T|mc1|", "T|mc2|F t=21", "T|mc2|F t=25", "T|mc2|F t=65"],
+        &["T|mc1|", "T|mc2|F t=65"],
     );
 }
 
