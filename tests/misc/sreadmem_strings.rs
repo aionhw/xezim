@@ -53,3 +53,17 @@ fn address_marker_in_a_string() {
     $display("T|%h %h %h %h", m[0], m[1], m[2], m[3]);"#);
     assert_eq!(out, ["T|xx xx 11 22"], "{out:?}");
 }
+
+/// Annex D: string input uses the same linear addresses as file input.
+#[test]
+fn loads_multidimensional_memory() {
+    let src = r#"module t;
+  reg [7:0] m [0:1][0:1];
+  initial begin
+    $sreadmemh(m, 0, 3, "0A", "@2 0C 0D");
+    $display("T|%h %h %h %h", m[0][0], m[0][1], m[1][0], m[1][1]);
+    $finish;
+  end
+endmodule"#;
+    assert_eq!(output(src), ["T|0a xx 0c 0d"]);
+}
