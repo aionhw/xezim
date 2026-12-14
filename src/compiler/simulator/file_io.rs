@@ -1525,14 +1525,6 @@ impl Simulator {
             return Value::zero(32);
         }
         // §21.4.3: a multidimensional array, or a partially indexed one.
-        if let Some(mem) = self.nd_memory_target(&args[1]) {
-            return self.read_nd_memory_file(args, default_radix, mem);
-        }
-        let path = self.system_string_arg(&args[0]);
-        if text.is_none() && path.is_empty() {
-            sim_dbg_eprintln!("[DEBUG] $readmem*: empty path");
-            return Value::zero(32);
-        }
         let task = match (text.is_some(), default_radix) {
             (true, 2) => "$sreadmemb",
             (true, _) => "$sreadmemh",
@@ -1540,6 +1532,14 @@ impl Simulator {
             (false, 10) => "$readmemd",
             (false, _) => "$readmemh",
         };
+        if let Some(mem) = self.nd_memory_target(&args[1]) {
+            return self.read_nd_memory_file(args, default_radix, mem, task, text);
+        }
+        let path = self.system_string_arg(&args[0]);
+        if text.is_none() && path.is_empty() {
+            sim_dbg_eprintln!("[DEBUG] $readmem*: empty path");
+            return Value::zero(32);
+        }
         let Some(MemoryTaskTarget {
             name: mem_name,
             lo,
@@ -2013,14 +2013,11 @@ impl Simulator {
         args: &[Expression],
         default_radix: u32,
         mem: NdMemory,
+        task: &str,
+        text: Option<String>,
     ) -> Value {
-        let task = match default_radix {
-            2 => "$readmemb",
-            10 => "$readmemd",
-            _ => "$readmemh",
-        };
         let path = self.system_string_arg(&args[0]);
-        if path.is_empty() {
+        if text.is_none() && path.is_empty() {
             return Value::zero(32);
         }
         let (lo, hi) = mem.addr_range();
@@ -2033,7 +2030,7 @@ impl Simulator {
             None => hi,
         };
         let step: i64 = if start <= end_addr { 1 } else { -1 };
-        let content = match std::fs::read_to_string(&path) {
+        let content = match text.map(Ok).unwrap_or_else(|| std::fs::read_to_string(&path)) {
             Ok(c) => c,
             Err(e) => {
                 let m = format!(
