@@ -270,7 +270,9 @@ thread_local! {}
 // §6.18, §8.13, §8.25: a base-class type parameter bound by a subclass resolves from the
 // instance's class, so a member chain through such a property types at compile time.
 // §8.25, §7.2: a type-parameter formal bound to an unpacked struct declines.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a5;
+// §12.4, §12.7.5, §13.4: preserve X-condition branches and the packed
+// layout of an inlined callee's own variables.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a6;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

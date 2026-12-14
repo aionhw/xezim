@@ -10,6 +10,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Take the else branch for unknown conditions and end a do-while when
+  its condition is unknown (§12.4, §12.7.5).
+- Use the inlined callee's own packed layout and preserve sampled
+  clocking input struct members (§7.2, §13.4, §14.13).
+- Recognize parameter-sized unpacked dimensions in assignment checks and
+  subroutine formals (§7.4.2, §13.5).
+- Resolve constant-function calls and implicit generate port connections
+  in their declaring scopes, size struct member queries, and preserve
+  element widths in packed parameter part-selects (§7.4.6, §13.4.3, §20.6.2, §23.9).
 - `force` of a member of a packed-struct net (`force w.a = 1`, `force w.hdr.v = 3'b101`, a member of an interface net included) holds those bits against the net's drivers and leaves the other members to them, like a part-select of the net; `release` hands the member back to its drivers at once. The force was a plain write that the next driver change overwrote, and a release kept the forced value (§7.2.1, §10.6.2)
 - Read memory data directly from strings with `$sreadmemb` and `$sreadmemh` (Annex D).
 - A member of an unpacked-struct argument or local of the calling subroutine in an inline constraint (`it.randomize() with { it.a == rw.addr; }`) reads the caller's value; it read 0, so the constraint pinned the rand variable to 0. A class method's argument, one typed by a class type parameter, a `ref` argument, a module function's argument and a function local were all affected; a packed struct and an initial-block local were right (§18.7)

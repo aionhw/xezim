@@ -4531,19 +4531,27 @@ impl<'a> Ck<'a> {
                         type_args,
                         ..
                     } = kdt.as_ref()
-                        && !kname.has_scope()
                         && dimensions.is_empty()
                         && type_args.is_empty()
                     {
                         let kn = kname.name.name.as_str();
-                        let is_known_type =
-                            matches!(self.lookup_type(kn), Some(t) if !matches!(t, Ty::Unknown));
-                        if !is_known_type
-                            && !self.is_class_name(kn)
-                            && let Some(v) = self.lookup_const_val(kn)
-                        {
+                        if self.dim_name_reads_variable(kname) {
+                            self.report(
+                                *dspan,
+                                format!(
+                                    "unpacked array '{name}' dimension size must be a constant \
+                                     expression, but '{}' is a variable (IEEE 1800-2023 §7.4)",
+                                    kname.qualified(),
+                                ),
+                            );
+                            continue;
+                        }
+                        if let Some(len) = self.value_dim_len(kname) {
                             is_param_size = true;
-                            if v <= 0 {
+                            if len == Some(0)
+                                || (!kname.has_scope()
+                                    && self.lookup_const_val(kn).is_some_and(|v| v < 0))
+                            {
                                 self.report(
                                     *dspan,
                                     format!(
@@ -4600,6 +4608,9 @@ impl<'a> Ck<'a> {
     /// value rather than a type (§7.4.2): `Some(None)` for a value whose
     /// value is not known here, `None` when it is a type or unknown.
     fn value_dim_len(&self, name: &TypeName) -> Option<Option<u64>> {
+        if self.dim_name_reads_variable(name) {
+            return None;
+        }
         let n = name.name.name.as_str();
         if let Some(scope) = name.single_scope() {
             // §26.3: `p::N`, a parameter of package `p`.
@@ -4623,6 +4634,19 @@ impl<'a> Ck<'a> {
             return Some(u64::try_from(v).ok());
         }
         self.is_value_name(n).then_some(None)
+    }
+
+    fn dim_name_reads_variable(&self, name: &TypeName) -> bool {
+        let n = name.name.name.as_str();
+        if let Some(scope) = name.single_scope() {
+            return self.env.packages.get(&scope.name).is_some_and(|package| {
+                package.nonconst.contains(n) && !package.types.contains_key(n)
+            });
+        }
+        !name.has_scope()
+            && !matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown))
+            && !self.is_class_name(n)
+            && self.is_nonconst(n)
     }
 
     /// `n` names a value (a parameter, constant or variable) where it is

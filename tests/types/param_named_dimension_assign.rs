@@ -151,3 +151,22 @@ endmodule
     );
     assert!(e.contains("the arrays have 2 and 1 elements"), "{e}");
 }
+
+/// §7.4.2: a variable cannot specify the size of a fixed unpacked array.
+#[test]
+fn variable_named_dimension_requires_a_constant() {
+    let err = rejected(
+        r#"
+package p;
+    int n = 2;
+endpackage
+module top;
+    int n = 2;
+    int bare[n];
+    int scoped[p::n];
+endmodule
+"#,
+    );
+    assert!(err.contains("unpacked array 'bare' dimension size must be a constant expression"), "{err}");
+    assert!(err.contains("unpacked array 'scoped' dimension size must be a constant expression"), "{err}");
+}
