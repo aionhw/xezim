@@ -1554,17 +1554,23 @@ impl Simulator {
                         RangeKind::IndexedDown => (li, li - ri + 1),
                     };
                     let st = stride_at(t);
-                    // §7.4.6: the trailing select indexes the LAST dimension the
-                    // chain reaches; a label outside its declared range makes
-                    // the write do nothing, exactly as for a mid-chain index.
-                    // Verified against the reference for the whole-element
-                    // `m[k][a:b]` form: an entirely out-of-range select AND a
-                    // partially out-of-range one are both dropped (not clipped),
-                    // matching how a scalar part-select does not apply here.
+                    // §11.5.1 (packed-array index access): a trailing part-select
+                    // on the last dimension the chain reaches has no effect when
+                    // wholly out of the declared range (drop), and is clipped to
+                    // the bits that are in range when partially out of range. The
+                    // reported #1956 `m[0][1][k][7:0]` shape is a mid-chain SINGLE
+                    // index and stays under the §7.4.6 per-index no-operation rule
+                    // above; this select governs the `[a:b]`/`[b +: w]`/`[b -: w]`
+                    // form.
                     let (tlo, thi) = (dims[t].0.min(dims[t].1), dims[t].0.max(dims[t].1));
-                    if a < tlo || a > thi || b < tlo || b > thi {
+                    let (lo_lab, hi_lab) = (a.min(b), a.max(b));
+                    if lo_lab.max(tlo) > hi_lab.min(thi) {
+                        // wholly out of range -> no effect on the stored data
                         return false;
                     }
+                    // Keep the ORIGINAL source offset so a partial out-of-range
+                    // select stays position-aligned (the write loop clamps the
+                    // out-of-range end via msb/lsb, as the per-element path does).
                     let bit = |i: i64| label_at(i, t) * st;
                     physical = Some((
                         base_bit + bit(a).min(bit(b)),
