@@ -289,7 +289,7 @@ impl Simulator {
                         .collect();
                     if paths.is_empty() {
                         unmatched += 1;
-                        missed.push(format!("* ({})", cell.cell_type));
+                        keep_sdf_example(&mut missed, format!("* ({})", cell.cell_type));
                     }
                     paths
                         .into_iter()
@@ -321,7 +321,7 @@ impl Simulator {
                         vec![cell]
                     } else {
                         unmatched += 1;
-                        missed.push(format!("{} ({})", path, cell.cell_type));
+                        keep_sdf_example(&mut missed, format!("{} ({})", path, cell.cell_type));
                         Vec::new()
                     }
                 }
@@ -349,7 +349,7 @@ impl Simulator {
         for (name, arcs) in &ann.pin_delays {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 unmatched += arcs.len();
-                missed.push(name.clone());
+                keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
             if let Some(mp) = &mut self.module_paths
@@ -380,7 +380,7 @@ impl Simulator {
                     }
                     if !hit {
                         unmatched += 1;
-                        missed.push(format!("{} -> {}", arc.input.port, name));
+                        keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
                     }
                 }
                 self.sdf_delays[id] = mp.tables[table]
@@ -403,14 +403,14 @@ impl Simulator {
         for (name, arcs) in &ann.interconnect_delays {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 unmatched += arcs.len();
-                missed.push(name.clone());
+                keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
             for arc in arcs {
                 let src = self.sdf_interconnect_source(&arc.input.port);
                 if src.is_none() || src == Some(id) {
                     unmatched += 1;
-                    missed.push(format!("{} -> {}", arc.input.port, name));
+                    keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
                     continue;
                 }
                 let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
@@ -609,11 +609,17 @@ impl Simulator {
     }
 }
 
-/// Up to three of `missed`, sorted, for an SDF "matched no ..." line.
+/// Keep the first three examples in lexical order and one overflow marker.
+fn keep_sdf_example(missed: &mut Vec<String>, example: String) {
+    let slot = missed.partition_point(|s| s < &example);
+    if slot < 4 {
+        missed.insert(slot, example);
+        missed.truncate(4);
+    }
+}
+
 fn sdf_examples(missed: &[String]) -> String {
-    let mut sorted: Vec<&str> = missed.iter().map(String::as_str).collect();
-    sorted.sort_unstable();
-    let mut text = sorted[..sorted.len().min(3)].join(", ");
+    let mut text = missed[..missed.len().min(3)].join(", ");
     if missed.len() > 3 {
         text.push_str(", ...");
     }

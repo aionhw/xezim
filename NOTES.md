@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Honor non-ANSI output initializers and size array query results as `int`
+  (§23.2.2.4, §20.6.2, §20.7).
+- Size locals using procedural-block parameters, preserve checker event edges
+  and `first_match` items, and route wildcard-imported unpacked struct writes
+  to member storage (§6.20.1, §7.2, §16.10, §17.2, §26.3).
+- Report unmatched SDF annotation targets and accept IOPATH RETAIN groups.
+
 - A pulse narrower than an SDF `INTERCONNECT` (wire) delay is filtered at the receiving port, as a path delay filters one, through `$sdf_annotate` and `--sdf`, for scalar and vector ports. The receiver took the pulse's leading value and kept it: the return to the old value was dropped as no change while the leading edge was still pending. A delay put on a zero-delay gate or continuous assignment with `vpi_put_delays` filters the same way, and a gate driving one bit of a vector net joins the net's pending update instead of replacing the other bits' (§28.16, §30.7, §32.4.4, §38.32, #1941)
 - A method call through a class property whose name is also the name of a visible class (`scoreboard.add_item(...)` on a property `scoreboard`, while a class `scoreboard` is imported from another package) calls the method on the object the property holds, for an own or an inherited property, from a function or a task and in an expression; the call was taken for a class-scope call and rejected with "Illegal to access non-static method ... outside its class scope", and an inherited such property naming a parameterized class was reported as needing a parameter value list (§8.11, §8.13, §8.23)
 - Level-sensitive blocks that watch different bits of one vector (`always @(clk or w[0])` beside `always @(clk or w[1])`, a bit beside the whole vector, or a latch module instantiated once per bit of a bus) no longer merge into one edge block; the merged block woke only on the first member's bits, so a change on another member's bits alone was missed (§9.4.2)
