@@ -1502,6 +1502,14 @@ pub struct Simulator {
     sva_edge_counts: [u64; 3],
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
+    /// §16.13: while a multiclocked site steps its attempts, the clocks
+    /// that ticked (bit `k` for clock `k`); all ones otherwise.
+    #[serde(skip)]
+    sva_clk_mask: u64,
+    /// §16.13: while a multiclocked site compiles, its clocks (0 the
+    /// leading one, whose events the site holds).
+    #[serde(skip)]
+    sva_mc_clocks: Option<Vec<Vec<crate::ast::stmt::EventExpr>>>,
     /// §16.12.14: `sva_advance` runs in a time step without a tick of the
     /// site, so only asynchronous abort conditions are checked and nothing
     /// else advances (`sva_abort_step_site`).

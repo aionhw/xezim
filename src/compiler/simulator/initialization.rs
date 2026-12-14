@@ -5318,6 +5318,8 @@ impl Simulator {
             sva_preponed_sites: 0,
             sva_edge_counts: [0; 3],
             sva_owed: false,
+            sva_clk_mask: u64::MAX,
+            sva_mc_clocks: None,
             sva_abort_step: false,
             sva_post_nba_busy: false,
             vpi_slot_maturing: false,
