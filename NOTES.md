@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Inherit parameter defaults and port declarations from extern prototypes
+  for wildcard module and interface headers (§23.5).
+- Preserve declared widths and signed wide constants when folding package
+  and compilation-unit typedefs (§6.20.2, §11.4.12).
 - Take the else branch for unknown conditions and end a do-while when
   its condition is unknown (§12.4, §12.7.5).
 - Use the inlined callee's own packed layout and preserve sampled
