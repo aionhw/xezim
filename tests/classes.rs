@@ -1659,3 +1659,12 @@ mod rand_sub_object_dist_weight_scope;
 
 #[path = "classes/type_param_struct_formal_forward.rs"]
 mod type_param_struct_formal_forward;
+
+#[path = "classes/covergroup_item_options.rs"]
+mod covergroup_item_options;
+
+#[path = "classes/constraint_unique_slice_row.rs"]
+mod constraint_unique_slice_row;
+
+#[path = "classes/rand_object_array_variable_index.rs"]
+mod rand_object_array_variable_index;
