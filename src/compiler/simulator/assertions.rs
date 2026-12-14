@@ -4856,13 +4856,33 @@ impl Simulator {
         // failure report print, exactly as the interpreter's `%m` would.
         let mut pushed = 0usize;
         if self.assert_ctl_on || !passed {
-            for n in data.scope.iter() {
-                self.m_scope_stack.push(n.to_string());
-                pushed += 1;
+            // #1991 : an assertion compiled inside an INLINED
+            // callee names the callee's DECLARING scope, not the caller's
+            // instance. The winning inline key resolves to the same chain
+            // the interpreter's `subroutine_m_entry` builds (`top.i0` +
+            // `f_bare`, `cpkg` + `pkg_fn`); the named-block tail inside
+            // the body (A04/A05's `inner`/`mylbl`) still appends after it
+            // — the inliner-seeded leaf at `data.scope[0]` is superseded
+            // by the chain's own leaf.
+            if let Some(key) = data.callee.as_deref() {
+                for entry in self.subroutine_key_m_entry(key) {
+                    self.m_scope_stack.push(entry);
+                    pushed += 1;
+                }
+                for n in data.scope.iter().skip(1) {
+                    self.m_scope_stack.push(n.to_string());
+                    pushed += 1;
+                }
+            } else {
+                for n in data.scope.iter() {
+                    self.m_scope_stack.push(n.to_string());
+                    pushed += 1;
+                }
             }
         }
         let ctl = if self.assert_ctl_on {
-            let st = self.assert_ctl_state(&self.imm_assert_ident(a));
+            let st = self
+                .assert_ctl_state(&self.imm_assert_ident(a, data.label.as_deref()));
             if !st.enabled() {
                 for _ in 0..pushed {
                     self.m_scope_stack.pop();

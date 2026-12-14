@@ -2064,7 +2064,8 @@ impl Simulator {
                 }
                 // §20.12: an assertion that is off is not evaluated.
                 let ctl = if self.assert_ctl_on {
-                    let st = self.assert_ctl_state(&self.imm_assert_ident(a));
+                    let st = self
+                        .assert_ctl_state(&self.imm_assert_ident(a, site_label.as_deref()));
                     if !st.enabled() {
                         return;
                     }

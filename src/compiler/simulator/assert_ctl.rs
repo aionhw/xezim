@@ -587,11 +587,36 @@ impl Simulator {
     }
 
     /// The identity of the immediate or deferred assertion `a` executing now.
-    pub(super) fn imm_assert_ident(&self, a: &crate::ast::stmt::AssertionStatement) -> CtlIdent {
+    /// `label` is the site label the caller resolved — the statement's own
+    /// (a module assertion item) or the wrap label the parser's named-block
+    /// wrapper lent a labelled procedural assertion (§9.3.1); the AST copy a
+    /// compiled site carries has it cleared, so it cannot be read from `a`
+    /// alone.
+    pub(super) fn imm_assert_ident(
+        &self,
+        a: &crate::ast::stmt::AssertionStatement,
+        label: Option<&str>,
+    ) -> CtlIdent {
         use crate::ast::stmt::{AssertionKind, DeferredAssertion};
-        CtlIdent {
-            scope: self.instance_relative_scope(&self.m_path()),
-            label: a.label.as_ref().map(|l| l.name.clone()),
+        let id = CtlIdent {
+            // §20.12: scope selection matches the STATIC scope the
+            // assertion is declared in — an instance, generate or named
+            // block; a function or task is not a selectable scope, so the
+            // subroutine frames `m_path` renders are dropped (CTL02: a
+            // `$assertoff` naming the function must select nothing). A
+            // LABELLED procedural assertion keeps the full dynamic path —
+            // its label's enclosing block IS the function, so the label
+            // branch matches with the frames in place (CTL06).
+            scope: self.instance_relative_scope(&if a.label.is_some() || label.is_some() {
+                self.m_path()
+            } else {
+                self.static_m_path()
+            }),
+            label: a
+                .label
+                .as_ref()
+                .map(|l| l.name.clone())
+                .or_else(|| label.map(str::to_string)),
             atype: match a.deferred {
                 None => AT_SIMPLE_IMMEDIATE,
                 Some(DeferredAssertion::Observed) => AT_OBSERVED_DEFERRED,
@@ -602,7 +627,8 @@ impl Simulator {
                 AssertionKind::Cover => DT_COVER,
                 AssertionKind::Assume => DT_ASSUME,
             },
-        }
+        };
+        id
     }
 
     /// Whether a unique/unique0/priority violation check runs here.

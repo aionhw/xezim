@@ -743,6 +743,23 @@ impl<'a> BytecodeCompiler<'a> {
 
         let callee_pkg = self.inlined_callee_pkg(&name, sfd.span, false);
         self.inline_pkg_stack.push(callee_pkg);
+        // #1991 : same callee-scope attribution as the task
+        // path — the resolved key (`pkg::f`, `inst.f`, bare) — plus the
+        // leaf-named `%m` label that path seeds, so an assertion inside
+        // this body names the callee and a named block in it still
+        // appends to the chain.
+        let saved_labels = std::mem::replace(
+            &mut self.m_labels,
+            vec![crate::ast::Identifier {
+                name: name
+                    .rsplit(|c| c == '.' || c == ':')
+                    .next()
+                    .unwrap_or(name.as_str())
+                    .to_string(),
+                span: crate::ast::Span::dummy(),
+            }],
+        );
+        self.inline_attr_stack.push(name.clone());
         self.inlining_stack.push(name);
         let saved_fallback = self.allow_ast_fallback;
         self.allow_ast_fallback = false;
@@ -775,7 +792,9 @@ impl<'a> BytecodeCompiler<'a> {
         self.named_block_patches = saved_named_block_patches;
         self.allow_ast_fallback = saved_fallback;
         self.inlining_stack.pop();
+        self.inline_attr_stack.pop();
         self.inline_pkg_stack.pop();
+        self.m_labels = saved_labels;
         self.local_var_regs = saved_locals;
         self.local_var_is_string = saved_local_strings;
         self.local_var_is_real = saved_local_reals;
@@ -1558,6 +1577,20 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let callee_pkg = self.inlined_callee_pkg(&name, fd.span, false);
         self.inline_pkg_stack.push(callee_pkg);
+        // #1991 : same callee-scope attribution and leaf-named
+        // `%m` label as the task path (see `compile_struct_call_multi`).
+        let saved_labels = std::mem::replace(
+            &mut self.m_labels,
+            vec![crate::ast::Identifier {
+                name: name
+                    .rsplit(|c| c == '.' || c == ':')
+                    .next()
+                    .unwrap_or(name.as_str())
+                    .to_string(),
+                span: crate::ast::Span::dummy(),
+            }],
+        );
+        self.inline_attr_stack.push(name.clone());
         self.inlining_stack.push(name);
         // AST fallback MUST be off inside an inlined body. `emit_fallback`
         // defers a statement to the AST interpreter, which resolves names
@@ -1597,7 +1630,9 @@ impl<'a> BytecodeCompiler<'a> {
         self.named_block_patches = saved_named_block_patches;
         self.allow_ast_fallback = saved_fallback;
         self.inlining_stack.pop();
+        self.inline_attr_stack.pop();
         self.inline_pkg_stack.pop();
+        self.m_labels = saved_labels;
         self.local_var_regs = saved_locals;
         self.local_var_is_string = saved_local_strings;
         self.local_var_is_real = saved_local_reals;
@@ -2207,7 +2242,7 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn try_inline_task(&mut self, task_name: &str) -> bool {
-        self.try_inline_task_args(task_name, &[])
+        self.try_inline_task_args(task_name, &[], None)
     }
 
     /// Inline a non-blocking task call, arguments included. Input formals
@@ -2221,7 +2256,15 @@ impl<'a> BytecodeCompiler<'a> {
     /// (`sub_bytes(); shift_rows(); mix_columns(); add_round_key(round+1);`)
     /// was ONE interpreted 280µs block per clock because a single call with
     /// an argument bailed the whole always_ff.
-    pub(super) fn try_inline_task_args(&mut self, task_name: &str, args: &[Expression]) -> bool {
+    /// `raw`, when given, is the call's source spelling (the hierarchical
+    /// name as written, e.g. `i0.f_bare`); it feeds the callee-scope
+    /// attribution recorded on `inline_attr_stack` — see that field.
+    pub(super) fn try_inline_task_args(
+        &mut self,
+        task_name: &str,
+        args: &[Expression],
+        raw: Option<&str>,
+    ) -> bool {
         if self.inlining_stack.len() >= MAX_INLINE_DEPTH {
             return false;
         }
@@ -2438,6 +2481,24 @@ impl<'a> BytecodeCompiler<'a> {
                 .and_then(|t| t.get(task_name))
                 .and_then(|td| self.inlined_callee_pkg(task_name, td.span, true));
             self.inline_pkg_stack.push(callee_pkg);
+            // #1991 : the spelling this call was reached through.
+            // A dotted raw names the target itself (its prefix is the
+            // declaring instance or package); the bare attempt that wins
+            // after a dotted raw failed keeps the raw for the same reason.
+            // A bare call resolves in the scope the body runs in, so it
+            // inherits the enclosing inline's spelling prefix; with none,
+            // the caller's own scope renders it (caller-relative).
+            let attr = match raw {
+                Some(r) if r != task_name => r.to_string(),
+                Some(r) if r.contains('.') => r.to_string(),
+                _ => self
+                    .inline_attr_stack
+                    .last()
+                    .and_then(|a| a.rsplit_once('.').or_else(|| a.rsplit_once("::")))
+                    .map(|(p, _)| format!("{p}.{task_name}"))
+                    .unwrap_or_else(|| task_name.to_string()),
+            };
+            self.inline_attr_stack.push(attr);
             self.inlining_stack.push(task_name.to_string());
             let saved_ret = self.inline_ret;
             let saved_ret_jumps = std::mem::take(&mut self.inline_ret_jumps);
@@ -2464,6 +2525,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.loop_continue_patches = saved_continue_patches;
             self.named_block_patches = saved_named_block_patches;
             self.inlining_stack.pop();
+            self.inline_attr_stack.pop();
             self.inline_pkg_stack.pop();
             self.inline_foreign -= foreign as u32;
             self.m_labels = saved_labels;

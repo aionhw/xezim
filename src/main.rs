@@ -1427,8 +1427,11 @@ fn tee_stdio_to_log(path: &str) -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     let pid = unsafe { libc::fork() };
-    unsafe {
-        libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+    // Only the parent restores its mask; the helper keeps the blocked one.
+    if pid != 0 {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        }
     }
     if pid < 0 {
         return Err(std::io::Error::last_os_error());
