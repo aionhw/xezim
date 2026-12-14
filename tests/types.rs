@@ -1029,3 +1029,6 @@ mod packed_assoc_cousin_dispatch;
 
 #[path = "types/package_wildcard_struct_member_write.rs"]
 mod package_wildcard_struct_member_write;
+
+#[path = "types/block_local_param_dims.rs"]
+mod block_local_param_dims;
