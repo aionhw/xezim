@@ -44,8 +44,8 @@ impl Simulator {
     /// §19.7 `<covergroup>.<item>.option.<name>`: an option of a coverpoint
     /// or a cross of the covergroup instance named by the path before
     /// `<item>`. The value set in the item's body, else the default
-    /// (`weight` 1, `goal` 100) or, for the options an item inherits, the
-    /// covergroup's value. `None` unless `<item>` names a coverpoint or
+    /// (`weight` 1, `goal` 100, `comment` "") or, for the options an item
+    /// inherits (Table 19-2), the covergroup's value. `None` unless `<item>` names a coverpoint or
     /// cross of that instance's covergroup, so the three-and-more-segment
     /// forms that name a covergroup handle are left to `cg_option_target`.
     pub(super) fn cg_item_option_read(&mut self, hier: &HierarchicalIdentifier) -> Option<Value> {
@@ -84,9 +84,13 @@ impl Simulator {
         if let Some(e) = set {
             return self.cg_eval_in_inst_scope(idx, &e);
         }
+        // Table 19-2: `weight`, `goal`, `comment` and `per_instance` set at
+        // the covergroup level are not defaults for its coverpoints and
+        // crosses; the others (`at_least`, `auto_bin_max`, ...) are.
         match field {
             "weight" => Some(Value::from_u64(1, 32)),
             "goal" => Some(Value::from_u64(100, 32)),
+            "comment" => Some(Value::from_string("")),
             _ => self.cg_option_read(idx, field),
         }
     }
