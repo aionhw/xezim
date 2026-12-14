@@ -22,7 +22,7 @@ fn posedge_and_negedge_actuals_tick_the_block() {
         r#"
 checker ck(event clk, logic a);
   int n = 0;
-  always_ff @clk n++;
+  always_ff @clk n <= n + 1;
 endchecker
 module t;
   bit clk = 0, a = 1;
@@ -47,7 +47,7 @@ fn plain_event_actual_ticks_on_any_change() {
         r#"
 checker ck(event clk, logic a);
   int n = 0;
-  always_ff @clk n++;
+  always_ff @clk n <= n + 1;
 endchecker
 module t;
   bit clk = 0, a = 1;
@@ -72,7 +72,7 @@ fn parenthesized_event_control_ticks_on_the_edge() {
         r#"
 checker ck(event clk, logic a);
   int n = 0;
-  always_ff @(clk) n++;
+  always_ff @(clk) n <= n + 1;
 endchecker
 module t;
   bit clk = 0, a = 1;
