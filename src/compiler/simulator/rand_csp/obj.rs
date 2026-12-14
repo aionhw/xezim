@@ -1199,7 +1199,7 @@ impl Simulator {
                     && s.selects.is_empty()
                     && elems.contains_key(arr)
                     && !skip.contains(&s.name.name))
-                    .then(|| (arr.to_string(), s.name.name.clone()))
+                .then(|| (arr.to_string(), s.name.name.clone()))
             };
             let hit = match &e.kind {
                 ExprKind::Ident(h) if h.root.is_none() => h
