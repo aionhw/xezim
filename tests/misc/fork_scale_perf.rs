@@ -67,13 +67,13 @@ fn deep_call_frames_fork_cow_and_unmodified_skip_is_fast_and_exact() {
 module top;
   int shared_sum = 0;
 
-  task automatic deep_fork(int depth, ref int acc);
+  task automatic deep_fork(int depth);
     int v0 = depth * 10 + 0, v1 = depth * 10 + 1, v2 = depth * 10 + 2, v3 = depth * 10 + 3;
     int v4 = depth * 10 + 4, v5 = depth * 10 + 5, v6 = depth * 10 + 6, v7 = depth * 10 + 7;
     int v8 = depth * 10 + 8, v9 = depth * 10 + 9, v10 = depth * 10 + 10, v11 = depth * 10 + 11;
     int v12 = depth * 10 + 12, v13 = depth * 10 + 13, v14 = depth * 10 + 14, v15 = depth * 10 + 15;
     if (depth > 0) begin
-      deep_fork(depth - 1, acc);
+      deep_fork(depth - 1);
     end else begin
       int leaf_flag = 1;
       for (int i = 0; i < 400; i++) begin
@@ -82,7 +82,7 @@ module top;
             #1;
             #1;
             if ((v0 + v15 + v8 + leaf_flag) == (0 + 15 + 8 + 2)) begin
-              acc++;
+              shared_sum++;
             end
           end
         join_none
@@ -90,12 +90,12 @@ module top;
       #1;
       leaf_flag = 2; // Parent mutates after children parked: must be visible via sync & CoW-isolated from baseline
       wait fork;
-      $display("T|acc=%0d v=%0d", acc, v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15);
+      $display("T|acc=%0d v=%0d", shared_sum, v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15);
     end
   endtask
 
   initial begin
-    deep_fork(10, shared_sum);
+    deep_fork(10);
     $display("T|final_sum=%0d", shared_sum);
     $finish;
   end
