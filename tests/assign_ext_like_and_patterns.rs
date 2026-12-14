@@ -435,3 +435,46 @@ endmodule
     let got = run("item5_legal", src);
     assert_eq!(got, vec!["s=1,2 t=3,4 r=15"]);
 }
+
+#[test]
+fn array_pattern_illegal_index_keys_rejected() {
+    // Item 11 (§10.9.2): assignment-pattern index keys over an unpacked array
+    // must be unique constant expressions. The reference simulator rejects a
+    // duplicate index key ("Same index is specified more than once") and an
+    // index key that is a runtime variable ("Array pattern key should be
+    // constant expression"); xezim now reports the same two categories.
+    let dup = r#"
+module top;
+  int a[3] = '{0: 1, 0: 2, default: 0};
+  initial begin $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("item11_arrdup", dup);
+    assert!(
+        e.contains("duplicate index key 0"),
+        "stderr: {e}"
+    );
+
+    let nk = r#"
+module top;
+  int k;
+  int a[3] = '{k: 5, default: 0};
+  initial begin $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("item11_nonconst", nk);
+    assert!(
+        e.contains("index key 'k' is not a constant expression"),
+        "stderr: {e}"
+    );
+
+    // A parameter (or localparam) index key is legal and must NOT be flagged.
+    let ok = r#"
+module top;
+  localparam int LK = 1;
+  int a[3] = '{LK: 7, default: 0};
+  initial begin $display("R| a=%0d,%0d,%0d", a[0], a[1], a[2]); $finish; end
+endmodule
+"#;
+    assert_eq!(run("item11_param_ok", ok), vec!["a=0,7,0"]);
+}

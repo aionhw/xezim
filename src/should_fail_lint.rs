@@ -4560,21 +4560,60 @@ fn check_array_pattern_index_keys(
         let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
             return;
         };
+        let mut seen: HashMap<i64, ()> = HashMap::default();
         for p in pat {
-            let AssignmentPatternItem::Keyed(k, _) = p else {
-                continue;
+            // §10.9.2: over an unpacked array every pattern key is an index
+            // key, and it must be a constant expression.
+            let (key_display, is_constant): (String, bool) = match p {
+                AssignmentPatternItem::Keyed(k, _) => {
+                    let display = xezim_core::elaborate::const_eval_i64_with_params(
+                        k,
+                        Some(&elab.parameters),
+                    );
+                    match display {
+                        Some(kv) => {
+                            if kv < 0 || kv >= n {
+                                errs.push(format!(
+                                    "array assignment pattern index key {kv} for '{target}' is \
+                                     out of range [0, {n}) (LRM 1800-2023 §10.9.2)"
+                                ));
+                            }
+                            if seen.insert(kv, ()).is_some() {
+                                errs.push(format!(
+                                    "duplicate index key {kv} in the assignment pattern for \
+                                     '{target}' §10.9.2"
+                                ));
+                            }
+                            (kv.to_string(), false)
+                        }
+                        None => {
+                            // Non-constant numeric key — only the bare-ident
+                            // case below reports; complex expressions that
+                            // cannot fold are left to the runtime.
+                            (String::new(), false)
+                        }
+                    }
+                }
+                // `'{k: v, default: 0}` on an unpacked array parses a bare
+                // identifier as a `Named` member-style key. A name that
+                // resolves to a typedef is a type key (§10.9.1) and is not an
+                // index key.
+                AssignmentPatternItem::Named(k, _)
+                    if k.type_key.is_none()
+                        && !elab.typedef_types.contains_key(k.ident.name.as_str()) =>
+                {
+                    (k.ident.name.clone(), true)
+                }
+                _ => continue,
             };
-            // A constant integral key must sit in [0, n). Wide/X/Z or
-            // non-constant keys are left to the runtime.
-            if let Some(kv) = xezim_core::elaborate::const_eval_i64_with_params(
-                k,
-                Some(&elab.parameters),
-            ) && (kv < 0 || kv >= n)
-            {
-                errs.push(format!(
-                    "array assignment pattern index key {kv} for '{target}' is out of range \
-                     [0, {n}) (LRM 1800-2023 §10.9.2)"
-                ));
+            if is_constant {
+                let name = &key_display;
+                if !elab.declared_parameters.contains(name) {
+                    errs.push(format!(
+                        "array assignment pattern index key '{name}' is not a constant \
+                         expression (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
             }
         }
     };
