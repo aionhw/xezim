@@ -460,6 +460,7 @@ module top;
   import "DPI-C" context function void watch(input string path, input string other);
   logic clk = 0;
   wire [7:0] n, f, peer_forced;
+  logic [31:0] before_deposit;
   child u(.clk(clk), .o(n));
   child v(.clk(clk), .o(f));
   child w(.clk(clk), .o(peer_forced));
@@ -467,11 +468,14 @@ module top;
     watch("top.u.o", "top.n");
     #1 deposit_bits("top.n");
     force_bits("top.f");
-    deposit_bits("top.f");
     force_bits("top.w.o");
+    #1 before_deposit = {f, v.o, peer_forced, w.o};
+    deposit_bits("top.f");
+    deposit_bits("top.v.o");
     deposit_bits("top.peer_forced");
-    #1 $display("T|forced %h %b %h %b", f, v.o === 8'h4a,
-               peer_forced, w.o === 8'h4a);
+    deposit_bits("top.w.o");
+    #1 $display("T|forced %b %b %b", f === 8'h33, w.o === 8'h33,
+               {f, v.o, peer_forced, w.o} === before_deposit);
     $finish;
   end
 endmodule
@@ -482,7 +486,7 @@ endmodule
 /// net (`f`) ignores a deposit on all of its names (`v.o`).
 #[test]
 fn deposit_on_a_port_connected_net_is_one_event() {
-    check_deposit(PORT_NET_EVENTS, &["callback 4a 4a", "forced 33 0 33 0"]);
+    check_deposit(PORT_NET_EVENTS, &["callback 4a 4a", "forced 1 1 1"]);
 }
 
 /// §38.34: apply a scheduled deposit to both names when its delay expires.
