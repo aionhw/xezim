@@ -645,10 +645,18 @@ impl Simulator {
             // §24.7 `$exit` ends the calling program only: its processes (and
             // their descendants) terminate, the other programs run on, and
             // the run ends by the implicit `$finish` once every program has
-            // exited. Outside a program there is nothing to end, so it
-            // behaves as `$finish`.
-            "$exit" if self.program_exit(self.current_pid) => {}
-            "$finish" | "$stop" | "$exit" => {
+            // exited. Called from a thread that does not originate in a
+            // program's initial procedure it "shall be ignored", and a
+            // warning may say so.
+            "$exit" => {
+                if !self.program_exit(self.current_pid) {
+                    self.warn_system_task_once(
+                        name,
+                        "Warning: $exit ignored — it was not called from a program initial procedure (IEEE 1800-2023 §24.7)",
+                    );
+                }
+            }
+            "$finish" | "$stop" => {
                 // §20.2: xezim has no interactive mode; `$stop` ends the batch
                 // run, reports cbEnterInteractive to VPI, and marks `saw_stop`
                 // so the CLI distinguishes it from `$finish`.

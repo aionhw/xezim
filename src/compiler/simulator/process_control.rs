@@ -761,8 +761,8 @@ impl Simulator {
     /// calling program, and their descendants, is terminated; the other
     /// programs go on, and the run ends by the implicit `$finish` once every
     /// program has exited. Returns `false` when `pid` is not part of a
-    /// program (a fork child is traced to its program through its parents),
-    /// so the caller falls back to `$finish`.
+    /// program (a fork child is traced to its program through its parents):
+    /// the call is then ignored (§24.7).
     pub(super) fn program_exit(&mut self, pid: usize) -> bool {
         let mut cur = pid;
         let mut scope = None;
