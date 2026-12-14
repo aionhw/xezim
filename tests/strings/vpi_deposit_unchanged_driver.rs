@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEPOSIT_C: &str = r#"
+#include <stddef.h>
 #include "vpi_user.h"
 
 static void deposit(const char *path, s_vpi_value *value) {
