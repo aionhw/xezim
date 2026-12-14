@@ -5,9 +5,11 @@
 //! below has the shape of one in an open-source I3C target FSM. It was a
 //! parse error ("expected RParen, found At") at the `@` after `##1 ##1`.
 //!
-//! This pins only that the design parses and runs. Clock changes inside a
-//! sequence are accepted but not modelled (see the §16.13 known gaps in
-//! `tests/lrm/ch16_assertions.rs`), so no cover or assert outcome is checked.
+//! This pins only that the design parses and runs. A clock change inside an
+//! implication or after a leading delay is accepted but not modelled (see the
+//! §16.13 known gaps in `tests/lrm/ch16_assertions.rs`), so no cover or
+//! assert outcome is checked; `multiclock_sequence.rs` covers the sequences
+//! whose clock changes are modelled.
 
 use xezim::simulate;
 
