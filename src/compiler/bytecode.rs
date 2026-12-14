@@ -745,6 +745,10 @@ pub struct BytecodeCompiler<'a> {
     /// Named blocks enclosing the statement being compiled, outermost first.
     /// A fallback that can print its scope runs inside them (`emit_fallback`).
     m_labels: Vec<crate::ast::Identifier>,
+    /// The label a named block lends the assertion that is its sole real
+    /// statement (§9.3.1) — the compiler-side mirror of the interpreter's
+    /// `assert_wrap_label`, taken by the `Assertion` arm when it lowers one.
+    assert_wrap_label: Option<String>,
     /// Hierarchical scope for resolving unqualified identifiers. An Ident
     /// with a bare local name (`mem_valid`) is first tried verbatim, then
     /// with this prefix applied (`testbench.mem_valid`).
@@ -1374,6 +1378,7 @@ impl<'a> BytecodeCompiler<'a> {
             bail_reason: None,
             allow_ast_fallback: false,
             m_labels: Vec::new(),
+            assert_wrap_label: None,
             scope_hint: None,
             pkg_enum_consts_ref: None,
             method_enum_constants: HashMap::default(),
@@ -2023,11 +2028,16 @@ impl<'a> BytecodeCompiler<'a> {
         // `shrink_to_fit` per finish reclaims it.
         self.insns.shrink_to_fit();
         // A dynamic element store runs the interpreter's store: as opaque to
-        // the signal-level analyses as a statement fallback.
-        let has_fallback = self
-            .insns
-            .iter()
-            .any(|i| matches!(i, Insn::StmtFallback(..) | Insn::StoreDynElem(..)));
+        // the signal-level analyses as a statement fallback. #1920: so is a
+        // lowered immediate assertion — its tally and report read the
+        // executing block's scope (see `vm_assert_imm`), so every
+        // has_fallback-gated context install must cover it too.
+        let has_fallback = self.insns.iter().any(|i| {
+            matches!(
+                i,
+                Insn::StmtFallback(..) | Insn::StoreDynElem(..) | Insn::AssertImm(..)
+            )
+        });
         // Any signal written nonblockingly twice — counting the partial forms,
         // since `v[3:0] <= ..; v <= ..` is the same hazard as two whole writes.
         let mut nba_targets: Vec<u32> = Vec::new();

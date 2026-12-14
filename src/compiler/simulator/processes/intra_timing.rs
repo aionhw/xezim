@@ -145,71 +145,55 @@ impl Simulator {
     /// A blocking assignment's rvalue carries an intra-assignment delay or
     /// event control (the pre-parse markers), so executing it suspends.
     pub(in crate::compiler::simulator) fn intra_timing_suspends(rvalue: &Expression) -> bool {
-        Self::intra_delay_marker(rvalue).is_some()
-            || Self::intra_event_list_marker(rvalue)
-            || matches!(&rvalue.kind, ExprKind::SystemCall { name, args }
-                if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4)
+        Self::intra_delay_marker(rvalue).is_some() || Self::intra_event_shape(rvalue).is_some()
     }
 
-    /// True when `rvalue` is the multi-term / `iff` intra-assignment event
-    /// marker (`$__xz_intra_evl`).
-    pub(in crate::compiler::simulator) fn intra_event_list_marker(rvalue: &Expression) -> bool {
-        matches!(&rvalue.kind, ExprKind::SystemCall { name, .. }
-            if name == crate::intra_delay::INTRA_EVENT_LIST_MARKER)
-    }
-
-    /// §9.4.5 (#1717): decode a multi-term / `iff` intra-assignment event
-    /// control — `$__xz_intra_evl(count, n_terms, iff_flag, edge1, sig1, ...,
-    /// [iff], rhs)`, the list-marker form the pre-pass emits for
-    /// `lhs = @(posedge a or negedge b) rhs` and `lhs = @(posedge clk iff en)
-    /// rhs` — into the repeat count, the ordered event terms (each with the
-    /// shared `iff`), and the RHS. The caller builds `repeat`-count chained
-    /// waits from the terms exactly as it does for the single-term marker.
-    pub(in crate::compiler::simulator) fn intra_event_list<'a>(
-        &mut self,
-        rvalue: &'a Expression,
-    ) -> Option<(u64, Vec<EventExpr>, &'a Expression)> {
+    /// For an intra-assignment event marker `$__xz_intra_ev(n, edge, sig,
+    /// rhs)` (compact single-term form) or the generalized list marker
+    /// `$__xz_intra_evl(n, rhs, N, e0,s0,i0, …)` (multi-term / `edge` /
+    /// `iff`), return `(rhs_arg, terms)` where `terms` is one repeat's
+    /// `(edge_arg_index, sig_expr, iff_expr)` list and `rhs_arg` is the arg
+    /// holding the pre-saved RHS to assign. `edge_arg` values: 0 = plain
+    /// level change (`@(sig)`), 1 = posedge, 2 = negedge, 3 = `edge`. An
+    /// `iff` with no source guard is the `1'b1` always-true sentinel.
+    pub(in crate::compiler::simulator) fn intra_event_shape(
+        rvalue: &Expression,
+    ) -> Option<(usize, Vec<(usize, Expression, Option<Expression>)>)> {
         let ExprKind::SystemCall { name, args } = &rvalue.kind else {
             return None;
         };
-        if name != crate::intra_delay::INTRA_EVENT_LIST_MARKER || args.len() < 4 {
-            return None;
-        }
-        let n_terms = self.eval_expr(&args[1]).to_u64().unwrap_or(0) as usize;
-        let iff_flag = self.eval_expr(&args[2]).to_u64().unwrap_or(0) != 0;
-        let base = 3usize;
-        if args.len() < base + n_terms * 2 + usize::from(iff_flag) + 1 {
-            return None;
-        }
-        let mut terms = Vec::with_capacity(n_terms);
-        for t in 0..n_terms {
-            let edge_code = self.eval_expr(&args[base + t * 2]).to_u64().unwrap_or(0);
-            let edge = match edge_code {
-                1 => Some(Edge::Posedge),
-                2 => Some(Edge::Negedge),
-                _ => None,
-            };
-            terms.push(EventExpr {
-                edge,
-                expr: args[base + t * 2 + 1].clone(),
-                iff: None,
-                span: args[base + t * 2 + 1].span,
-            });
-        }
-        let mut iff = base + n_terms * 2;
-        if iff_flag {
-            for t in terms.iter_mut() {
-                t.iff = Some(args[iff].clone());
-            }
-            iff += 1;
-        }
-        let nv = self.eval_expr(&args[0]);
-        let n = if nv.has_xz() {
-            0
-        } else {
-            nv.to_i64().unwrap_or(0).max(0) as u64
+        let n = Self::read_int_lit(args.get(2));
+        let len = match name.as_str() {
+            crate::intra_delay::INTRA_EVENT_MARKER => 4,
+            crate::intra_delay::INTRA_EVENT_LIST_MARKER => 3 + 3 * n,
+            _ => return None,
         };
-        Some((n, terms, &args[iff]))
+        if args.len() != len {
+            return None;
+        }
+        if name == crate::intra_delay::INTRA_EVENT_MARKER {
+            // (n, edge, sig, rhs)
+            return Some((3, vec![(1, args[2].clone(), None)]));
+        }
+        // (n, rhs, N, e0,s0,i0, …)
+        let mut terms = Vec::with_capacity(n);
+        for k in 0..n {
+            let base = 3 + 3 * k;
+            terms.push((base, args[base + 1].clone(), Some(args[base + 2].clone())));
+        }
+        Some((1, terms))
+    }
+
+    /// Read a decimal integer `NumberLiteral`, or fall back to `0` (used for
+    /// the list marker's term count `N` and edge codes, which the rewriter
+    /// always emits as plain integer literals).
+    fn read_int_lit(arg: Option<&Expression>) -> usize {
+        match arg.map(|e| &e.kind) {
+            Some(ExprKind::Number(NumberLiteral::Integer { value, .. })) => {
+                value.parse::<usize>().unwrap_or(0)
+            }
+            _ => 0,
+        }
     }
 
     pub(in crate::compiler::simulator) fn intra_delay_marker(
@@ -285,14 +269,19 @@ impl Simulator {
             return None;
         }
         let mut items = Vec::new();
+        // §10.10.3: only the OUTER `{}` of an unpacked-array concatenation
+        // delimits elements. A nested `{...}` — which is what each inner item
+        // is, for a packed vector or a string — is a self-determined
+        // concatenation that is a single element and must NOT be re-flattened
+        // (that split a packed `{4'h1, 4'h2}` into two bytes and a string
+        // `{"e3=", s}` into two elements, #1875).
         fn flatten<'a>(e: &'a Expression, out: &mut Vec<&'a Expression>) {
             match &e.kind {
-                ExprKind::Concatenation(xs) => {
-                    for x in xs {
-                        flatten(x, out);
-                    }
-                }
-                ExprKind::Paren(x) => flatten(x, out),
+                ExprKind::Concatenation(xs) => out.extend(xs.iter()),
+                ExprKind::Paren(x) => match &x.kind {
+                    ExprKind::Concatenation(xs) => out.extend(xs.iter()),
+                    _ => out.push(x),
+                },
                 _ => out.push(e),
             }
         }
@@ -462,17 +451,81 @@ impl Simulator {
         intra: &PendingIntraWrite,
     ) {
         if intra.is_nba {
+            let mut pushed_this = false;
+            let mut pushed_cls = false;
+            let mut pushed_root = false;
+            let mut pushed_dyn = false;
+            let mut saved_hint: Option<Option<String>> = None;
+            let mut static_key: Option<String> = None;
+            if let Some(ctx) = intra.nba_ctx.as_deref() {
+                if let Some(ref hint) = ctx.scope_hint {
+                    saved_hint = Some(self.name_resolve_hint.replace(Some(hint.clone())));
+                }
+                if let Some(h) = ctx.this_handle {
+                    self.this_stack.push(Some(h));
+                    pushed_this = true;
+                }
+                if let Some(ref cls) = ctx.class_context {
+                    self.class_context_stack.push(Some(cls.clone()));
+                    pushed_cls = true;
+                }
+                if let Some((ref name, ref val, ref declared)) = ctx.root_frame {
+                    let class = declared.clone().or_else(|| {
+                        val.to_u64()
+                            .and_then(|h| self.heap.get(h as usize))
+                            .and_then(|o| o.as_ref())
+                            .map(|o| o.class_name.to_string())
+                    });
+                    let mut frame: HashMap<String, Value> = HashMap::default();
+                    let mut types = self.take_pooled_types();
+                    if let Some(c) = class {
+                        types.0.insert(name.clone(), c);
+                    }
+                    frame.insert(name.clone(), val.clone());
+                    self.push_local_frame_typed(frame, types);
+                    pushed_root = true;
+                }
+                if let Some((ref bare, ref mapped)) = ctx.local_rename {
+                    self.local_dyn.push(vec![(bare.clone(), mapped.clone())]);
+                    pushed_dyn = true;
+                }
+                static_key = ctx.static_key.clone();
+            }
             match &intra.rhs {
                 PendingIntraRhs::Value(val) => {
                     let val = self.fill_into_real_target(&intra.target, val.clone());
-                    self.exec_nba_value_assign(
-                        &intra.target,
-                        &intra.target,
-                        val,
-                        Some(0),
-                        None,
-                        intra.rhs_is_string,
-                    );
+                    if let Some(key) = static_key {
+                        let w = self.infer_lhs_width(&intra.target);
+                        self.enqueue_context_nba(
+                            NbaEntry {
+                                value: val.resize_for_assign(w),
+                                resolved_id: None,
+                                slow: Some(Box::new(NbaSlow {
+                                    elements: None,
+                                    lhs: None,
+                                    static_key: Some(key),
+                                    static_slice: None,
+                                    this_handle: None,
+                                    class_context: None,
+                                    root_frame: intra
+                                        .nba_ctx
+                                        .as_deref()
+                                        .and_then(|c| c.root_frame.clone()),
+                                    local_rename: None,
+                                })),
+                            },
+                            0,
+                        );
+                    } else {
+                        self.exec_nba_value_assign(
+                            &intra.target,
+                            &intra.target,
+                            val,
+                            Some(0),
+                            None,
+                            intra.rhs_is_string,
+                        );
+                    }
                 }
                 PendingIntraRhs::Expr { expr, release } => {
                     let dummy = Statement::new(
@@ -497,6 +550,24 @@ impl Simulator {
                         self.exec_system_task(name, args);
                     }
                 }
+            }
+            if pushed_dyn {
+                self.local_dyn.pop();
+            }
+            if pushed_root {
+                self.pop_local_frame();
+            }
+            if pushed_cls {
+                self.class_context_stack.pop();
+            }
+            if pushed_this {
+                self.this_stack.pop();
+            }
+            if let Some(prev) = saved_hint {
+                Self::recycle_string(
+                    &mut self.hint_string_pool,
+                    self.name_resolve_hint.replace(prev),
+                );
             }
             return;
         }
@@ -580,43 +651,41 @@ impl Simulator {
         rvalue: &'e Expression,
         span: crate::ast::Span,
     ) -> Option<(u64, crate::ast::stmt::EventControl, &'e Expression)> {
-        if let Some((n, terms, rhs)) = self.intra_event_list(rvalue) {
-            return Some((
-                n as u64,
-                crate::ast::stmt::EventControl::EventExpr(terms),
-                rhs,
-            ));
-        }
-        if let ExprKind::SystemCall { name, args } = &rvalue.kind
-            && name == crate::intra_delay::INTRA_EVENT_MARKER
-            && args.len() == 4
-        {
-            // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as if there is
-            // no repeat construct (signed i64, never zero-extending negative
-            // 32-bit values to ~4.29B).
-            let nv = self.eval_expr(&args[0]);
-            let n_val = if nv.has_xz() {
-                0
-            } else {
-                nv.to_i64().unwrap_or(0)
-            };
-            let edge_code = self.eval_expr(&args[1]).to_u64().unwrap_or(0);
-            let edge = match edge_code {
-                1 => Some(Edge::Posedge),
-                2 => Some(Edge::Negedge),
-                _ => None,
-            };
-            let event = crate::ast::stmt::EventControl::EventExpr(vec![
-                crate::ast::stmt::EventExpr {
-                    edge,
-                    expr: args[2].clone(),
-                    iff: None,
+        let (rhs_arg, terms) = Self::intra_event_shape(rvalue)?;
+        let ExprKind::SystemCall { args, .. } = &rvalue.kind else {
+            return None;
+        };
+        // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as if there is
+        // no repeat construct (signed i64, never zero-extending negative
+        // 32-bit values to ~4.29B).
+        let nv = self.eval_expr(&args[0]);
+        let n_val = if nv.has_xz() {
+            0
+        } else {
+            nv.to_i64().unwrap_or(0)
+        };
+        let expr_list: Vec<EventExpr> = terms
+            .into_iter()
+            .map(|(edge_arg, sig, iff)| {
+                let edge_code = self.eval_expr(&args[edge_arg]).to_u64().unwrap_or(0);
+                EventExpr {
+                    edge: match edge_code {
+                        1 => Some(Edge::Posedge),
+                        2 => Some(Edge::Negedge),
+                        3 => Some(Edge::Edge),
+                        _ => None,
+                    },
+                    expr: sig,
+                    iff,
                     span,
-                },
-            ]);
-            return Some((n_val.max(0) as u64, event, &args[3]));
-        }
-        None
+                }
+            })
+            .collect();
+        Some((
+            n_val.max(0) as u64,
+            crate::ast::stmt::EventControl::EventExpr(expr_list),
+            &args[rhs_arg],
+        ))
     }
 
     /// Re-park a `ProcCont` carrying a multi-event `PendingIntraWrite` that

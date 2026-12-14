@@ -21,7 +21,7 @@ use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind,
 };
-use xezim_core::ast::stmt::{Statement, StatementKind, VarDeclarator};
+use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, UnpackedDimension,
 };
@@ -315,6 +315,40 @@ fn check_unit<'a>(
     check_pattern_counts(unit_typedefs, u.items, elab, is_top, errs);
     if xezim_core::sv_parser::strict_checks() {
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
+    }
+    check_array_pattern_index_keys(u.items, elab, errs);
+    for item in u.items {
+        if let ModuleItem::DataDeclaration(d) = item {
+            for v in &d.declarators {
+                if let Some(init) = &v.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = item {
+            for (_, r) in &ca.assignments {
+                scan_ap_context(r, true, errs);
+            }
+        }
+        if let ModuleItem::InitialConstruct(i) = item {
+            check_proc_ap_contexts(&i.stmt, errs);
+        }
+        if let ModuleItem::AlwaysConstruct(a) = item {
+            check_proc_ap_contexts(&a.stmt, errs);
+        }
+        if let ModuleItem::FinalConstruct(f) = item {
+            check_proc_ap_contexts(&f.stmt, errs);
+        }
+        if let ModuleItem::FunctionDeclaration(func) = item {
+            for s in &func.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        if let ModuleItem::TaskDeclaration(task) = item {
+            for s in &task.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
     }
     check_foreach_dims(u.items, errs);
     check_select_depth(u.items, errs);
@@ -758,6 +792,11 @@ fn visit_proc_net_writes<'a>(
         | K::ProceduralContinuous(ProceduralContinuous::Assign { lvalue, rvalue }) => {
             proc_net_write_target(lvalue, locals, emit);
             proc_net_expr_writes(rvalue, locals, emit);
+        }
+        K::ProceduralContinuous(ProceduralContinuous::Deassign(lvalue)) => {
+            // §10.6.1: `deassign` targets a variable like procedural
+            // `assign`; an LHS that names a net is illegal.
+            proc_net_write_target(lvalue, locals, emit);
         }
         K::Expr(expr) => proc_net_expr_writes(expr, locals, emit),
         K::If {
@@ -4215,6 +4254,384 @@ fn check_pattern_counts(
     }
 }
 
+/// IEEE 1800-2023 §10.9 (item 5 of #1874): an untyped assignment pattern
+/// `'{...}` is only legal where the context provides its type — the RHS of an
+/// assignment/initializer/continuous assign/`return`, the operand of a typed
+/// cast or `typename'{...}` pattern, a direct pass-by-value call argument
+/// (the callee formal types it), or the value of an item inside another legal
+/// pattern. Anywhere else (a binary/ternary/unary operand, an `if`/`while`/
+/// `case` condition, a `$display`/`$write` argument, a comparison operand)
+/// the reference simulators reject it.
+///
+/// `allowed` is true when this node's value sits in a type-carrying position;
+/// an untyped pattern found there is legal (and we stop descending into its
+/// items).
+fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
+    if let ExprKind::AssignmentPattern(_) = &e.kind {
+        if !allowed {
+            errs.push(format!(
+                "assignment pattern is not allowed in this non-assignment-like context \
+                 (LRM 1800-2023 §10.9)"
+            ));
+        }
+        // An allowed pattern is fine as a whole; its items are values of a
+        // legal pattern, so we need not descend.
+        return;
+    }
+    match &e.kind {
+        ExprKind::TypedPattern { pattern, .. } => {
+            scan_ap_context(pattern, true, errs);
+        }
+        ExprKind::Paren(x) => scan_ap_context(x, allowed, errs),
+        ExprKind::SystemCall { name, args } => {
+            // A type-cast wrapper types its value operand; intra-assignment
+            // `#delay`/`@event`/`##cycle` markers carry the real RHS in their
+            // last argument (except `$__xz_intra_evl(n, rhs, N, ...)`, which
+            // carries it in arg 1); any other system call (print/index/etc.)
+            // takes ordinary value arguments.
+            let is_cast = name == "$__xz_type_cast" || name == "$__xz_named_cast";
+            let is_evl = name == "$__xz_intra_evl";
+            let is_intra = matches!(
+                name.as_str(),
+                "$__xz_intra_delay"
+                    | "$__xz_intra_ev"
+                    | "$__xz_intra_cycle"
+                    | "$__xz_intra_saved"
+                    | "$__xz_intra_kept"
+                    | "$__xz_intra_release"
+            );
+            for (i, a) in args.iter().enumerate() {
+                let last = i + 1 == args.len();
+                scan_ap_context(a, (is_cast || is_evl) && i == 1 || is_intra && last, errs);
+            }
+        }
+        ExprKind::Call { func, args } => {
+            scan_ap_context(func, false, errs);
+            for a in args {
+                // A user function call formal types its arguments, so a bare
+                // pattern argument is legal (reference-accepted).
+                scan_ap_context(a, true, errs);
+            }
+        }
+        ExprKind::AssignExpr { lvalue, rvalue } => {
+            scan_ap_context(lvalue, false, errs);
+            scan_ap_context(rvalue, true, errs);
+        }
+        ExprKind::Unary { operand, .. } => scan_ap_context(operand, false, errs),
+        ExprKind::Binary { op, left, right } => {
+            // Comparison operators (`==`, `<`, `===`, …) infer a per-operand
+            // type, so a shape-matching pattern operand is reference-accepted
+            // (`ar.a.min() == '{1}`). Arithmetic/bitwise/logic/shift operators
+            // never type a pattern operand (`'{1,2} + 1` is rejected).
+            use crate::ast::expr::BinaryOp;
+            let cmp = matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::CaseEq
+                    | BinaryOp::CaseNeq
+                    | BinaryOp::WildcardEq
+                    | BinaryOp::WildcardNeq
+                    | BinaryOp::Lt
+                    | BinaryOp::Leq
+                    | BinaryOp::Gt
+                    | BinaryOp::Geq
+            );
+            scan_ap_context(left, cmp, errs);
+            scan_ap_context(right, cmp, errs);
+        }
+        ExprKind::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            // A `?:` result is context-typed: if the whole conditional is in an
+            // assignment-like spot (the `st = sel ? '{s4} : '{s4}` shape), both
+            // branches are type-carrying too; the condition itself is a value.
+            scan_ap_context(condition, false, errs);
+            scan_ap_context(then_expr, allowed, errs);
+            scan_ap_context(else_expr, allowed, errs);
+        }
+        ExprKind::Inside { expr, ranges } => {
+            scan_ap_context(expr, false, errs);
+            for r in ranges {
+                scan_ap_context(r, false, errs);
+            }
+        }
+        // Concatenation/replication items are element values: they inherit the
+        // surrounding position, so `x = {'{1,2}, '{3,4}}` (a concat RHS holding
+        // row patterns) is legal while `'{1,2} + 1` (binary) still rejects.
+        ExprKind::Concatenation(xs) => {
+            for x in xs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::Replication { count, exprs } => {
+            scan_ap_context(count, false, errs);
+            for x in exprs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::MemberAccess { expr, .. } => scan_ap_context(expr, false, errs),
+        ExprKind::Index { expr, index } => {
+            // The index/selector of an associative-array access is itself a
+            // valid key slot, so a struct-key pattern there is reference-
+            // accepted (`ad.exists('{0, 9})`, `ad['{1, 3}]`); the container
+            // operand is not type-carrying for a pattern.
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(index, true, errs);
+        }
+        ExprKind::RangeSelect {
+            expr, left, right, ..
+        } => {
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(left, true, errs);
+            scan_ap_context(right, true, errs);
+        }
+        ExprKind::Range(a, b) => {
+            scan_ap_context(a, false, errs);
+            scan_ap_context(b, false, errs);
+        }
+        // Leave expressions with no pattern-bearing children (idents,
+        // literals, types, etc.) untouched.
+        _ => {}
+    }
+}
+
+/// Walk a procedural statement tree, feeding each expression its position's
+/// `allowed` flag: assignment RHS / initializer / `return` are type-carrying;
+/// loop conditions, bare-expression statements, and case subjects are not.
+fn check_proc_ap_contexts(stmt: &Statement, errs: &mut Vec<String>) {
+    match &stmt.kind {
+        StatementKind::Expr(e) => scan_ap_context(e, false, errs),
+        StatementKind::BlockingAssign { rvalue, .. }
+        | StatementKind::NonblockingAssign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+        StatementKind::VarDecl { declarators, .. } => {
+            for d in declarators {
+                if let Some(init) = &d.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        StatementKind::If {
+            condition, then_stmt, else_stmt, ..
+        } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(then_stmt, errs);
+            if let Some(e) = else_stmt {
+                check_proc_ap_contexts(e, errs);
+            }
+        }
+        StatementKind::Case { expr, items, .. } => {
+            scan_ap_context(expr, false, errs);
+            for it in items {
+                for ce in &it.patterns {
+                    scan_ap_context(ce, false, errs);
+                }
+                check_proc_ap_contexts(&it.stmt, errs);
+            }
+        }
+        StatementKind::For {
+            init, condition, step, body, ..
+        } => {
+            for i in init {
+                match i {
+                    // ForInit enum variants; see ast::stmt::ForInit.
+                    ForInit::VarDecl { init, .. } => scan_ap_context(init, true, errs),
+                    ForInit::Assign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+                }
+            }
+            if let Some(c) = condition {
+                scan_ap_context(c, false, errs);
+            }
+            for s in step {
+                scan_ap_context(s, false, errs);
+            }
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::While { condition, body, .. } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::DoWhile { body, condition } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Repeat { count, body, .. } => {
+            scan_ap_context(count, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Forever { body } => check_proc_ap_contexts(body, errs),
+        StatementKind::TimingControl { stmt, .. } => check_proc_ap_contexts(stmt, errs),
+        StatementKind::Wait { condition, stmt } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(stmt, errs);
+        }
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            for s in stmts {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        StatementKind::Return(Some(e)) => scan_ap_context(e, true, errs),
+        StatementKind::RandCase { items } => {
+            for (_, s) in items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        // Timing/waits/covers and sentinel kinds have no pattern-bearing value
+        // operands worth flagging.
+        _ => {}
+    }
+}
+
+/// IEEE 1800-2023 §10.9.2: a constant integer index key of an unpacked-array
+/// assignment pattern must lie within the array's unpacked bounds
+/// (`array[2] = '{9: 1, default: 0}` is out of range). Non-constant or foreign
+/// keys (a typedef type key on a struct, a string assoc key) are left to the
+/// runtime. Checks module-scope array targets on whole-array writes.
+fn check_array_pattern_index_keys(
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::types::UnpackedDimension;
+    // name -> the flattened unpacked element count of the module-scope array.
+    let mut sizes: HashMap<&str, i64> = HashMap::default();
+    for it in items {
+        let ModuleItem::DataDeclaration(d) = it else {
+            continue;
+        };
+        let elem_is_leaf = match xezim_core::elaborate::resolve_typedef_chain(
+            &d.data_type,
+            &elab.typedef_types,
+        ) {
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Enum(_)
+            | DataType::Real { .. } => true,
+            _ => false,
+        };
+        if !elem_is_leaf {
+            continue;
+        }
+        for v in &d.declarators {
+            let size = match v.dimensions.as_slice() {
+                // Element keying is meaningful for a single unpacked dim.
+                // `a[N]` is `a[N-1:0]` (size N); `a[L:R]` has |L-R|+1 elems.
+                [UnpackedDimension::Range { left, right, .. }] => {
+                    let p = Some(&elab.parameters);
+                    match (
+                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                        xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                    ) {
+                        (Some(l), Some(r)) if l >= r => Some(l - r + 1),
+                        _ => None,
+                    }
+                }
+                [UnpackedDimension::Expression { expr, .. }] => xezim_core::elaborate::
+                    const_eval_i64_with_params(expr, Some(&elab.parameters)),
+                _ => None,
+            };
+            if let Some(n) = size {
+                sizes.insert(v.name.name.as_str(), n);
+            }
+        }
+    }
+    if sizes.is_empty() {
+        return;
+    }
+    // The size reached by writing a whole-array LHS (a bare identifier, or an
+    // index-free member chain whose root is a module-scope array).
+    let lhs_size = |lhs: &Expression| -> Option<i64> {
+        let mut cur = lhs;
+        loop {
+            match &cur.kind {
+                ExprKind::MemberAccess { expr, .. } => cur = expr,
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    return sizes.get(h.path[0].name.name.as_str()).copied();
+                }
+                _ => return None,
+            }
+        }
+    };
+    let check_keys = |rhs: &Expression, target: &str, n: i64, errs: &mut Vec<String>| {
+        let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
+            return;
+        };
+        for p in pat {
+            let AssignmentPatternItem::Keyed(k, _) = p else {
+                continue;
+            };
+            // A constant integral key must sit in [0, n). Wide/X/Z or
+            // non-constant keys are left to the runtime.
+            if let Some(kv) = xezim_core::elaborate::const_eval_i64_with_params(
+                k,
+                Some(&elab.parameters),
+            ) && (kv < 0 || kv >= n)
+            {
+                errs.push(format!(
+                    "array assignment pattern index key {kv} for '{target}' is out of range \
+                     [0, {n}) (LRM 1800-2023 §10.9.2)"
+                ));
+            }
+        }
+    };
+
+    // Data-declaration initializers address the declared array by name;
+    // continuous assign and procedural writes use the LHS root name.
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            for v in &d.declarators {
+                if let Some(init) = &v.init
+                    && let Some(&n) = sizes.get(v.name.name.as_str())
+                {
+                    check_keys(init, v.name.name.as_str(), n, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = it {
+            for (l, r) in &ca.assignments {
+                if let Some(n) = lhs_size(l) {
+                    check_keys(r, &bare_lhs_name(l), n, errs);
+                }
+            }
+        }
+        let stmt = if let ModuleItem::InitialConstruct(i) = it {
+            Some(&i.stmt)
+        } else if let ModuleItem::AlwaysConstruct(a) = it {
+            Some(&a.stmt)
+        } else {
+            None
+        };
+        if let Some(stmt) = stmt {
+            for_each_stmt(stmt, &mut |st| {
+                if let StatementKind::BlockingAssign { lvalue, rvalue, .. }
+                | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &st.kind
+                {
+                    if let Some(n) = lhs_size(lvalue) {
+                        check_keys(rvalue, &bare_lhs_name(lvalue), n, errs);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// The bare root identifier of a whole-array LHS expression (which `lhs_size`
+/// has already accepted as index-free); used only for the message text.
+fn bare_lhs_name(lhs: &Expression) -> String {
+    let mut cur = lhs;
+    loop {
+        match &cur.kind {
+            ExprKind::MemberAccess { expr, .. } => cur = expr,
+            ExprKind::Ident(h) => return h.path[0].name.name.clone(),
+            _ => return String::new(),
+        }
+    }
+}
+
 /// IEEE 1800-2023 §10.9.2 (#1864): an assignment pattern targeting a struct
 /// must cover every member (unless a `default:` or type key is present).
 /// Checked consistently across initializers, procedural assignments, continuous
@@ -4320,11 +4737,28 @@ fn check_struct_pattern_coverage(
             let Some(k) = key else {
                 return;
             };
-            // A key not naming any member may be a typedef type key (`u8_t: 0`).
+            // A key that is not a member may be a typedef type key
+            // (`u8_t: 0` in place of a member of that type). Any other
+            // bare name is an unknown member — reject it (§10.9.2).
             if !members.iter().any(|m| m == k) {
+                if !local_typedefs
+                    .contains_key(k)
+                    && !unit_typedefs.contains_key(k)
+                    && !elab.typedef_types.contains_key(k)
+                {
+                    errs.push(format!(
+                        "unknown struct member '{k}' in assignment pattern for '{target}' \
+                         (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
                 return;
             }
-            covered.insert(k);
+            if !covered.insert(k) {
+                errs.push(format!(
+                    "duplicate struct member '{k}' in assignment pattern for '{target}' \
+                     (LRM 1800-2023 §10.9.2)"
+                ));
+            }
         }
         if let Some(missing) = members.iter().find(|m| !covered.contains(m.as_str())) {
             errs.push(format!(
@@ -4379,6 +4813,19 @@ fn check_struct_pattern_coverage(
                       vars: &HashMap<String, (usize, Vec<String>)>,
                       shadowed: &HashSet<String>,
                       errs: &mut Vec<String>| {
+        // IEEE 1800-2023 §10.9/§10.8: an assignment pattern is not a valid
+        // target for a continuous or procedural assignment unless it carries a
+        // cast (`st'{...}`), which the reference simulators reject otherwise.
+        if matches!(
+            lhs.peel_typed_pattern().kind,
+            ExprKind::AssignmentPattern(..)
+        ) {
+            errs.push(format!(
+                "assignment pattern is not allowed on the left-hand side of an assignment \
+                 (LRM 1800-2023 §10.9)"
+            ));
+            return;
+        }
         check_typed_in_expr(rhs, errs);
         let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
             return;
@@ -4418,14 +4865,20 @@ fn check_struct_pattern_coverage(
         }
     }
 
+    // All statement lists at module scope: initial/always/final constructs, and
+    // the bodies of functions and tasks, whose assignments address module-scope
+    // struct vars the same way (procedural bodies are walked below).
     let procs: Vec<&Statement> = items
         .iter()
-        .filter_map(|it| match it {
-            ModuleItem::InitialConstruct(i) => Some(&i.stmt),
-            ModuleItem::AlwaysConstruct(a) => Some(&a.stmt),
-            ModuleItem::FinalConstruct(f) => Some(&f.stmt),
+        .flat_map(|it| match it {
+            ModuleItem::InitialConstruct(i) => Some(std::slice::from_ref(&i.stmt)),
+            ModuleItem::AlwaysConstruct(a) => Some(std::slice::from_ref(&a.stmt)),
+            ModuleItem::FinalConstruct(f) => Some(std::slice::from_ref(&f.stmt)),
+            ModuleItem::FunctionDeclaration(func) => Some(func.items.as_slice()),
+            ModuleItem::TaskDeclaration(task) => Some(task.items.as_slice()),
             _ => None,
         })
+        .flatten()
         .collect();
     for s in &procs {
         for_each_stmt(s, &mut |st| {
@@ -5837,6 +6290,11 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => nets_in(&g.items, is_nettype, out),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        nets_in(&arm.items, is_nettype, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5871,6 +6329,16 @@ fn check_nettype_partial_drivers(
             ExprKind::Concatenation(xs) => {
                 xs.iter().find_map(|x| partial_target(x, nets, 0, false))
             }
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                partial_target(e, nets, 0, false)
+            }),
             _ => None,
         }
     }
@@ -5903,6 +6371,174 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => walk(&g.items, nets, elab, errs),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk(&arm.items, nets, elab, errs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Instance name -> module def name, per def, plus every def's own UDN nets,
+    // to resolve a hierarchical LHS (`assign u.nt.field = v;`) that selects into
+    // a user-defined-nettype net under an instance.
+    let def_name = |d: &&SourceDefinition| -> String {
+        match d {
+            SourceDefinition::Module(m) => m.name.name.clone(),
+            SourceDefinition::Interface(m) => m.name.name.clone(),
+            SourceDefinition::Program(m) => m.name.name.clone(),
+            _ => String::new(),
+        }
+    };
+    let mut module_nets: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for d in defs {
+        let (ports, items) = match d {
+            SourceDefinition::Module(m) => (&m.ports, &m.items),
+            SourceDefinition::Interface(m) => (&m.ports, &m.items),
+            SourceDefinition::Program(m) => (&m.ports, &m.items),
+            _ => continue,
+        };
+        let mut nets = HashMap::new();
+        if let PortList::Ansi(ps) = ports {
+            for p in ps {
+                if p.data_type.as_ref().is_some_and(|dt| is_nettype(dt)) {
+                    nets.insert(p.name.name.clone(), p.dimensions.len());
+                }
+            }
+        }
+        nets_in(items, &is_nettype, &mut nets);
+        if !nets.is_empty() {
+            module_nets.insert(def_name(&d), nets);
+        }
+    }
+    fn instance_module<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+    ) -> Option<&'a str> {
+        // A bare single-segment instance reference (`u`), not a net/channel
+        // name, resolves to the module it instantiates.
+        match &e.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                instances.get(&h.path[0].name.name.as_str()).copied()
+            }
+            _ => None,
+        }
+    }
+    fn hier_partial<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        root: bool,
+    ) -> Option<String> {
+        // A hierarchical LHS selects into a UDN net under an instance when a
+        // member/index/range access is applied on top of the `instance.net`
+        // reference (`u.p.V`, `u.p[0]`), as opposed to driving the whole net
+        // `u.p` (`root` designates the outermost drive expression).
+        match &e.kind {
+            ExprKind::MemberAccess { expr, member } => {
+                if let Some(n) = hier_partial(expr, instances, module_nets, false) {
+                    return Some(n);
+                }
+                // `expr` is the instance; `member` a net of the module it
+                // instantiates. Selecting into it (`u.p.V`) is partial; the bare
+                // whole-net `u.p` (written at the root) is not.
+                if !root {
+                    if let Some(m) = instance_module(expr, instances) {
+                        if let Some(net_nets) = module_nets.get(m) {
+                            if net_nets.contains_key(&member.name) {
+                                return Some(member.name.clone());
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                hier_partial(expr, instances, module_nets, false)
+            }
+            ExprKind::Concatenation(xs) => xs
+                .iter()
+                .find_map(|x| hier_partial(x, instances, module_nets, false)),
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                hier_partial(e, instances, module_nets, false)
+            }),
+            _ => None,
+        }
+    }
+    fn instances_in(items: &[ModuleItem]) -> HashMap<&str, &str> {
+        // Instance name -> module definition name it instantiates.
+        let mut out = HashMap::new();
+        for it in items {
+            if let ModuleItem::ModuleInstantiation(mi) = it {
+                for h in &mi.instances {
+                    out.insert(h.name.name.as_str(), mi.module_name.name.as_str());
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        out.extend(instances_in(b));
+                    }
+                }
+                ModuleItem::GenerateFor(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        out.extend(instances_in(&arm.items));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    fn hier_walk_hier(
+        items: &[ModuleItem],
+        instances: &HashMap<&str, &str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        for it in items {
+            if let ModuleItem::ContinuousAssign(ca) = it {
+                for (l, _) in &ca.assignments {
+                    if let Some(n) = hier_partial(l, instances, module_nets, true) {
+                        let at = xezim_core::elaborate::span_location(elab, l.span)
+                            .map(|a| format!(" (at {a})"))
+                            .unwrap_or_default();
+                        errs.push(format!(
+                            "continuous assignment to net '{n}' of a user-defined nettype \
+                             selects part of it; it shall drive the whole net (IEEE \
+                             1800-2017 §10.3){at}"
+                        ));
+                    }
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        hier_walk_hier(b, instances, module_nets, elab, errs);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        hier_walk_hier(&arm.items, instances, module_nets, elab, errs);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5925,6 +6561,12 @@ fn check_nettype_partial_drivers(
         nets_in(items, &is_nettype, &mut nets);
         if !nets.is_empty() {
             walk(items, &nets, elab, errs);
+        }
+        // Hierarchical partial drives don't need the def to have UDN nets of
+        // its own (the net lives under an instance it instantiates).
+        let instances = instances_in(items);
+        if !instances.is_empty() {
+            hier_walk_hier(items, &instances, &module_nets, elab, errs);
         }
     }
 }

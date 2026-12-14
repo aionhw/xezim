@@ -3487,6 +3487,12 @@ impl Simulator {
                 }
             }
         }
+        // The false-positive filter `resolve_hier_name` consults before paying
+        // a hash of `pkg_ambiguous_names` for every bare name it resolves.
+        let pkg_ambiguous_filter = pkg_ambiguous_names
+            .iter()
+            .map(|n| crate::compiler::simulator::write_tracking::name_bit(n))
+            .fold(0u64, |acc, bits| acc | bits);
 
         // §9.7: register built-in `process::state` / `std::process::state`
         // enum members so enum reflection (`.name()`, `.num()`, `.first()`,
@@ -3541,6 +3547,7 @@ impl Simulator {
         let mut leaf_name_to_ids: HashMap<Arc<str>, Vec<usize>> = HashMap::default();
         let mut id_to_name = IdNames::with_capacity(n);
         let mut signal_table: Vec<Value> = Vec::with_capacity(n);
+        let mut signal_default_values: Vec<Option<Value>> = Vec::with_capacity(n);
         let mut signal_widths_vec: Vec<u32> = Vec::with_capacity(n);
         let mut signal_signed_vec: Vec<bool> = Vec::with_capacity(n);
         let mut signal_real_vec: Vec<bool> = Vec::with_capacity(n);
@@ -3621,6 +3628,12 @@ impl Simulator {
                     val.to_dec_string(),
                     sig.is_signed
                 );
+                let natural = if module.nets.contains(name) {
+                    Some(val.clone())
+                } else {
+                    None
+                };
+                signal_default_values.push(natural);
                 signal_table.push(val);
                 signal_widths_vec.push(sig.width);
                 signal_signed_vec.push(sig.is_signed || is_proc_state);
@@ -3645,12 +3658,14 @@ impl Simulator {
                     val.is_signed
                 );
                 signal_table.push(val.clone());
+                signal_default_values.push(None);
                 signal_widths_vec.push(val.width);
                 signal_signed_vec.push(val.is_signed);
                 signal_real_vec.push(false);
             } else {
                 // Should not happen — name came from one of the two maps.
                 signal_table.push(Value::new(1));
+                signal_default_values.push(None);
                 signal_widths_vec.push(1);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
@@ -3693,6 +3708,7 @@ impl Simulator {
                 signal_name_to_id.insert(arc_name.clone(), id);
                 id_to_name.push(arc_name);
                 signal_table.push(Value::new(width));
+                signal_default_values.push(None);
                 signal_widths_vec.push(width);
                 signal_signed_vec.push(false);
                 signal_real_vec.push(false);
@@ -4159,6 +4175,7 @@ impl Simulator {
                 // discarded; array_first_id still gives each cell a stable
                 // contiguous signal_id.
                 signal_table.extend(std::iter::repeat_n(array_init(w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -4440,6 +4457,7 @@ impl Simulator {
                 }
             } else {
                 signal_table.extend(std::iter::repeat_n(array_init(w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -4566,6 +4584,7 @@ impl Simulator {
                 });
             } else {
                 signal_table.extend(std::iter::repeat_n(array_init(*w), count));
+                signal_default_values.extend(std::iter::repeat_n(None, count));
                 signal_widths_vec.extend(std::iter::repeat_n(*w, count));
                 signal_signed_vec.extend(std::iter::repeat_n(false, count));
                 signal_real_vec.extend(std::iter::repeat_n(false, count));
@@ -5165,7 +5184,10 @@ impl Simulator {
             annex_n_seed: 0,
             has_coll_rows: false,
             partial_forces: HashMap::default(),
+            force_active_ids: HashSet::default(),
             pending_release_ids: Vec::new(),
+            refresh_scratch_a: Vec::new(),
+            refresh_scratch_b: Vec::new(),
             comb_writer_index: None,
             prop_raw_ty_cache: std::cell::RefCell::new(HashMap::default()),
             typedef_target_cache: std::cell::RefCell::new(HashMap::default()),
@@ -5178,6 +5200,11 @@ impl Simulator {
             pattern_scratch_free: Vec::new(),
             force_epoch_gen: 0,
             force_refresh_done_gen: 0,
+            proc_assign_signals: HashMap::default(),
+            proc_assign_names: HashSet::default(),
+            proc_assign_exprs: Vec::new(),
+            proc_assign_refresh_done_gen: 0,
+            unresolved_proc_assign_count: 0,
             class_coll_index: std::cell::RefCell::new(HashMap::default()),
             class_non_member_cache: std::cell::RefCell::new(HashMap::default()),
             member_coll_cache: std::cell::RefCell::new(HashMap::default()),
@@ -5213,6 +5240,7 @@ impl Simulator {
             jit_nba_side_queue: Vec::new(),
             jit_nba_side_len: 0,
             signal_table,
+            signal_default_values,
             packed: packed_mem_arena,
             signal_name_to_id,
             scope_parents_by_leaf,
@@ -5244,6 +5272,7 @@ impl Simulator {
             port_formal_two_state,
             collapse_settled: None,
             deferred_always,
+            deferred_always_static_hoists: Vec::new(),
             shortreal_signals,
             signal_type_names,
             time: 0,
@@ -5383,12 +5412,14 @@ impl Simulator {
             sdf_select: None,
             sdf_delays: Vec::new(),
             preserve_sdf_wiring,
-            delayed_updates: Vec::new(),
+            delayed_updates: super::delayed_queue::DelayedQueue::new(),
             delayed_slice_chains: false,
-            delayed_nba: Vec::new(),
-            delayed_nba_queue: Vec::new(),
+            delayed_nba_map: std::collections::BTreeMap::new(),
+            nba_seq_counter: 0,
             packed_nba: Vec::new(),
+            packed_nba_index: HashMap::default(),
             packed_wide_nba: Vec::new(),
+            packed_wide_nba_index: HashMap::default(),
             packed_seg_deps: Vec::new(),
             packed_seg_dirty: Vec::new(),
             dirty_packed_segs: Vec::new(),
@@ -5616,6 +5647,7 @@ impl Simulator {
                 v.parse().ok().map(|t| (t, t))
             }),
             timescale_scope_override: None,
+            strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
             pending_call_static_class: None,
             vm_ret_coll: None,
@@ -5634,6 +5666,7 @@ impl Simulator {
             pkg_scope_stack: Vec::new(),
             pending_pkg_scope: None,
             pkg_ambiguous_names,
+            pkg_ambiguous_filter,
             pkg_enum_consts,
             contested_pkg_vars,
             m_scope_stack: Vec::new(),
@@ -6267,6 +6300,7 @@ impl Simulator {
             armed_input_blocks: Vec::new(),
             armed_input_masks: Vec::new(),
             edge_block_armed: Vec::new(),
+            edge_block_write_pairs: Vec::new(),
             edge_block_retired: Vec::new(),
             armed_fast_skips: 0,
             armed_shadow_checks: 0,

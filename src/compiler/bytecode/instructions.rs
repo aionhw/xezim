@@ -269,6 +269,28 @@ pub struct FbLocal {
 /// sees no register at all.
 pub type FbLocals = Box<[FbLocal]>;
 
+/// Payload of `Insn::AssertImm` (#1920): an immediate
+/// `assert`/`assume`/`cover` whose predicate the compiler evaluated into a
+/// register.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AssertImmData {
+    /// The assertion statement itself: `$assertcontrol` reads its identity
+    /// (§20.12) and the two-state bridge re-runs it on the interpreter.
+    pub stmt: Arc<Statement>,
+    /// Named blocks around the statement, outermost first (§21.2.1.7): the
+    /// failure report prints its scope inside them, exactly the chain the
+    /// interpreter's `%m` would name.
+    pub scope: Box<[Box<str>]>,
+    /// The site's label (§16.5): the statement's own, or the name of the
+    /// named block whose sole real statement it is (§9.3.1).
+    pub label: Option<Box<str>>,
+    /// The predicate reads register-backed locals (see `FbLocal`): the
+    /// two-state bridge cannot re-run the statement — the interpreter would
+    /// not see those registers — so its block stays on the four-state VM,
+    /// exactly as a locals-carrying `StmtFallback` gates today.
+    pub reads_local_regs: bool,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Insn {
     /// Load a constant value into a register. `Box<Value>` keeps the
@@ -457,6 +479,16 @@ pub enum Insn {
     /// the enclosing block stays frame-free-eligible. The payload mirrors the
     /// StmtFallback shape: (synthetic VarDecl statement, reason, local regs).
     InitLocalColl(Box<(Arc<Statement>, Arc<str>)>),
+    /// Immediate `assert`/`assume`/`cover (pred);` with no action blocks,
+    /// lowered out of the AST fallback (#1920): the predicate was compiled
+    /// into `pred` by ordinary register insns, and this insn keeps the
+    /// site's §16.5 tally (`assertion_stats`) and, on failure, prints the
+    /// default `$error` report inside the statement's named-block scope.
+    /// Property (§16.5), deferred (§16.4) and action-block forms stay on
+    /// `StmtFallback`. Not an interpreter escape — it reads no statement
+    /// locals — so the fast-path admission gates do not treat it as a
+    /// fallback (the `InitLocalColl` precedent).
+    AssertImm(RegId, Box<AssertImmData>),
     /// Expression-level AST escape hatch: interpret ONE sub-expression the
     /// compiler can't handle (unresolvable ident, member access, impure
     /// call, ...) into a register, keeping the REST of the statement
@@ -787,6 +819,17 @@ pub enum Insn {
     /// index and the value are computed in compiled code. Main executor
     /// only: every other executor and lowering treats it like `StmtFallback`.
     StoreDynElem(Box<DynStoreOp>, RegId, RegId),
+    /// Delayed whole-signal write for a pure explicit-`#N` continuous
+    /// assignment (`assign #N sig = expr;`, §10.3.3): the compiled RHS is
+    /// scheduled through the runtime's delayed-update scheduler (inertial
+    /// cancellation + transition selection) at exec time instead of
+    /// committing immediately. Kept last so the persisted method-cache
+    /// discriminants of every earlier variant stay stable. The RHS value's
+    /// width is read from `signal_widths[id]` by `fit_value_to_signal`, so
+    /// no explicit width operand is needed (keeps the enum ≤ 24 bytes).
+    /// Rust store target only — every other executor/optimizer treats it
+    /// as unsupported (falls back to the AST `ContAssign` path).
+    BlockingAssignDelayed(SigId, RegId, u64), // (signal_id, value_reg, delay)
 }
 
 /// The element a `StoreDynElem` writes.
@@ -968,6 +1011,7 @@ impl Insn {
                 | NbaAssignRangeDyn(..)
                 | NbaAssignBitDyn(..)
                 | BlockingAssign(..)
+                | BlockingAssignDelayed(..)
                 | BlockingAssignRange(..)
                 | BlockingAssignRangeDyn(..)
                 | BlockingAssignBitDyn(..)
@@ -1086,6 +1130,7 @@ impl Insn {
             | LoadSignalRange(a, _, _, _)
             | LoadSignalBit(a, _, _)
             | BlockingAssign(_, a, _)
+            | BlockingAssignDelayed(_, a, _)
             | BlockingAssignRange(_, _, _, a)
             | BlockingAssignString(_, a) => *a += rb,
             LoadSignalRangeDyn(a, _, b, _) => {
@@ -1247,7 +1292,8 @@ impl Insn {
             | CallFreeFunction(..)
             | QueuePop(..)
             | StoreDynElem(..)
-            | AssignPendingColl(..) => return false,
+            | AssignPendingColl(..)
+            | AssertImm(..) => return false,
         }
         true
     }
@@ -1259,6 +1305,7 @@ impl Insn {
 pub fn insn_opcode_name(i: &Insn) -> &'static str {
     match i {
         Insn::LoadConst(..) => "Const",
+        Insn::AssertImm(..) => "AssertImm",
         Insn::LoadSignal(..) => "Load",
         Insn::LoadSignalSigned(..) => "LoadS",
         Insn::LoadProcessLocal(..) => "LoadLocal",
@@ -1349,6 +1396,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::LoadArrayElem(..) => "LoadArr",
         Insn::LoadDynElem(..) => "LoadDynElem",
         Insn::BlockingAssign(..) => "Assign",
+        Insn::BlockingAssignDelayed(..) => "AssignDly",
         Insn::BlockingAssignRange(..) => "AssignRng",
         Insn::BlockingAssignRangeDyn(..) => "AssignRngDyn",
         Insn::BlockingAssignBitDyn(..) => "AssignBitDyn",

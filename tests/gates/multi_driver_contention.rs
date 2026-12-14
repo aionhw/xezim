@@ -1188,3 +1188,88 @@ endmodule
     assert_eq!(lines, ["T|v=1"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("[xezim][warning] Variable 'v'"));
 }
+
+/// §6.5 one-driver rule on a variable ARRAY ELEMENT or STRUCT MEMBER: a
+/// continuously-driven `logic arr[0:1]` element (`arr[i]`) and a variable
+/// struct's member (`s.m`) are each a separate writable unit. Two drivers of
+/// the SAME element/member conflict (two continuous assigns, a continuous
+/// assign beside a procedural write), but writes of DISJOINT elements or
+/// members of one container do not, and a bundled `wire`/UDN net array always
+/// resolves as a multi-driver net.
+#[test]
+fn variable_array_element_and_struct_member_driver_conflicts() {
+    let rejects: Vec<(&str, &str)> = vec![
+        (
+            "a_2c_same",
+            "logic [7:0] arr[0:1]; assign arr[0] = 8'h01; assign arr[0] = 8'h02;",
+        ),
+        (
+            "a_cp_same",
+            "logic [7:0] arr[0:1]; assign arr[0] = 8'h01; always @* arr[0] = 8'h02;",
+        ),
+        (
+            "m_2c_same",
+            "typedef struct { logic a; } st; st s; assign s.a = 1'b1; assign s.a = 1'b0;",
+        ),
+        (
+            "m_cp_same",
+            "typedef struct { logic a; } st; st s; assign s.a = 1'b1; always @* s.a = 1'b0;",
+        ),
+        (
+            "p_2c_same",
+            "typedef struct packed { logic a; } st; st s; assign s.a = 1'b1; assign s.a = 1'b0;",
+        ),
+        (
+            "a_2cp",
+            "logic [7:0] arr[0:1]; always_comb arr[0] = 8'h01; always_comb arr[0] = 8'h02;",
+        ),
+    ];
+    for (tag, body) in &rejects {
+        let src = format!("module {tag}; {body} initial #1 $display(\"T|x=%b\", 0); endmodule\n");
+        let (lines, code, stderr) = run(tag, &src, tag);
+        assert_eq!(code, 1, "{tag}: exit code, stderr:\n{stderr}");
+        assert!(lines.is_empty(), "{tag}: simulated anyway: {lines:?}");
+        assert!(
+            stderr.contains("Variable '") && stderr.contains("--relax-driver-conflicts"),
+            "{tag}: no driver diagnostic in:\n{stderr}"
+        );
+    }
+
+    let accepts: Vec<(&str, &str, &str)> = vec![
+        (
+            "a_disj",
+            "logic [7:0] arr[0:1]; assign arr[0] = d; assign arr[1] = ~d; initial #1 $display(\"T|a=%h %h\", arr[0], arr[1]);",
+            "T|a=01 fe",
+        ),
+        (
+            "m_disj",
+            "typedef struct { logic a; logic b; } st; st s; assign s.a = d; assign s.b = ~d; initial #1 $display(\"T|m=%b%b\", s.a, s.b);",
+            "T|m=10",
+        ),
+        (
+            "w_arr",
+            "wire [7:0] arr[0:1]; assign arr[0] = d; assign arr[0] = ~d; initial #1 $display(\"T|w=%h\", arr[0]);",
+            "T|w=0X",
+        ),
+        (
+            "a_2p",
+            "logic [7:0] arr[0:1]; initial arr[0] = 8'h01; initial #1 arr[0] = 8'h02; initial #2 $display(\"T|a=%h\", arr[0]);",
+            "T|a=02",
+        ),
+    ];
+    for (tag, body, want) in accepts {
+        let src = format!("module {tag}; logic d = 1; {body} endmodule\n");
+        let (got, code, stderr) = run(tag, &src, tag);
+        assert_eq!(code, 0, "{tag}: exit code, stderr:\n{stderr}");
+        assert_eq!(got, [want], "{tag}: output");
+    }
+
+    // Also pin the ACCEPT verdict when the rejected shapes are allowed with
+    // `--relax-driver-conflicts`, which the reference also treats as
+    // suppressible rather than hard errors.
+    for (tag, body) in &rejects {
+        let src = format!("module {tag}; {body} initial #1 $display(\"T|x=1\"); endmodule\n");
+        let (_, code, stderr) = run_with(tag, &src, tag, &["--relax-driver-conflicts"]);
+        assert_eq!(code, 0, "{tag} relaxed: {stderr}");
+    }
+}

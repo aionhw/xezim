@@ -483,6 +483,7 @@ impl Simulator {
             if self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty()
                 && self.inactive_queue.is_empty()
@@ -521,6 +522,7 @@ impl Simulator {
                 && self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty()
             {
@@ -538,6 +540,7 @@ impl Simulator {
             && !(self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
+                && self.packed_wide_nba.is_empty()
                 && self.pending_nba_triggers.is_empty()
                 && self.pending_nba_instance_triggers.is_empty())
             && !self.finished
@@ -1773,6 +1776,7 @@ impl Simulator {
                     // NBA region even when no NBA DATA is queued.
                     || !self.pending_nba_triggers.is_empty()
                     || !self.packed_nba.is_empty()
+                    || !self.packed_wide_nba.is_empty()
                     || !self.pending_nba_instance_triggers.is_empty()
                     || self.delayed_nba_due())
             {
@@ -2112,6 +2116,7 @@ impl Simulator {
             && (!self.nba_fast.is_empty()
                 || !self.nba_queue.is_empty()
                 || !self.packed_nba.is_empty()
+                || !self.packed_wide_nba.is_empty()
                 || !self.pending_nba_triggers.is_empty()
                 || !self.pending_nba_instance_triggers.is_empty()
                 || self.delayed_nba_due())
@@ -2164,6 +2169,7 @@ impl Simulator {
             // region even when no NBA DATA is queued.
             || !self.pending_nba_triggers.is_empty()
                 || !self.packed_nba.is_empty()
+            || !self.packed_wide_nba.is_empty()
             || !self.pending_nba_instance_triggers.is_empty()
             || self.delayed_nba_due()
         {
@@ -2866,8 +2872,7 @@ impl Simulator {
                 && !has_waiters
                 && !has_clocks
                 && self.delayed_updates.is_empty()
-                && self.delayed_nba.is_empty()
-                && self.delayed_nba_queue.is_empty()
+                && self.delayed_nba_map.is_empty()
                 && !has_reactive
                 // A pending VPI timer (cbAfterDelay, a future cbReadWriteSynch,
                 // ...) is real future work even when the HDL side is idle — a
@@ -2891,8 +2896,7 @@ impl Simulator {
                 && !has_timed
                 && !has_clocks
                 && self.delayed_updates.is_empty()
-                && self.delayed_nba.is_empty()
-                && self.delayed_nba_queue.is_empty()
+                && self.delayed_nba_map.is_empty()
                 && !self.vpi_timed_future()
                 && !start
             {
@@ -2916,6 +2920,7 @@ impl Simulator {
             let next_nba_time = if !self.nba_fast.is_empty()
                 || !self.nba_queue.is_empty()
                 || !self.packed_nba.is_empty()
+                || !self.packed_wide_nba.is_empty()
                 || !self.nba_region_waiters.is_empty()
             {
                 Some(self.time)
@@ -3165,8 +3170,8 @@ impl Simulator {
             // Per-entry heap (read/write id vecs, scope_hint strings).
             let mut entry_heap = 0usize;
             for e in &self.comb_entries {
-                entry_heap += e.cold.read_signal_ids.capacity() * 8
-                    + e.cold.write_signal_ids.capacity() * 8
+                entry_heap += e.cold.read_signal_ids.capacity() * 4
+                    + e.cold.write_signal_ids.capacity() * 4
                     + e.cold.scope_hint.as_ref().map_or(0, |s| s.capacity());
             }
             let st = self.signal_table.capacity() * vs;
@@ -3288,6 +3293,10 @@ impl Simulator {
         );
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
+        chatter!(
+            "[PROF] delayed_queue_visits={}",
+            self.delayed_updates.visits()
+        );
         chatter!(
             "[PROF] sva_site_visits={} sva_event_evals={} sva_guard_evals={}",
             self.sva_edge_counts[0],

@@ -120,7 +120,7 @@ impl Simulator {
             &self.pending_nba_triggers,
             &self.pending_nba_instance_triggers,
             &self.delayed_updates,
-            &self.delayed_nba_queue,
+            &self.delayed_nba_map,
         ));
         d.value(&(
             &self.clocking_output_pending,

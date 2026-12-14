@@ -2707,12 +2707,27 @@ impl Simulator {
                 false
             }
             ExprKind::Concatenation(parts) => {
-                let tw: u32 = parts.iter().map(|p| self.infer_width(p)).sum();
-                let rv = val.resize_for_assign(tw);
+                // A concat LHS is assigned MSB-first (leftmost part is the
+                // highest slice). Widths must come from `infer_lhs_width`
+                // (the lvalue ladder: locals, class props, ambiguous leafs)
+                // rather than self-determined `infer_width` (#1872 P1 item 4,
+                // §10.4.1/§10.7). A real RHS is converted with the concat's
+                // total width; a 0-width part (e.g. an empty slice) would
+                // underflow `off + pw - 1` at offset 0 and is skipped with no
+                // write.
+                let tw: u32 = parts.iter().map(|p| self.infer_lhs_width(p)).sum();
+                let rv = if val.is_real {
+                    Self::real_to_int(val.to_f64(), tw.max(1))
+                } else {
+                    val.resize_for_assign(tw)
+                };
                 let mut off = 0usize;
                 let mut changed = false;
                 for part in parts.iter().rev() {
-                    let pw = self.infer_width(part);
+                    let pw = self.infer_lhs_width(part);
+                    if pw == 0 {
+                        continue;
+                    }
                     let pv = rv.range_select(off + pw as usize - 1, off);
                     if self.assign_value(part, &pv) {
                         changed = true;

@@ -1031,13 +1031,24 @@ impl Simulator {
             return;
         }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
-        let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
-        let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
         let (lo, hi, _w) = self.array_bounds_opt(lname)
             .unwrap_or((0, -1, 32));
-        let n_vals = all_vals.len();
         let descending = self.is_descending_array(lname);
-        for (i, v) in all_vals.into_iter().enumerate() {
+        // §15.5/§25.7: an event or virtual-interface array element is a bind
+        // through `event_aliases` / a vif token, not a numeric signal value.
+        // `eq = {e1, e2}` was silent because the aliases were never set, and
+        // `vq = {i1, null, i2}` wrote no vif tokens (#1875).
+        if self.is_event_collection(lname) || self.is_vif_collection(lname) {
+            self.assign_unpacked_concat_handles(lname, &items, lo, hi, descending);
+            return;
+        }
+        let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
+        let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
+        // §7.10.5: drop elements above a bounding queue's bound before
+        // writing, so out-of-bound cells never land in signals (#1875).
+        let write_n = usize::try_from(self.bounded_write_len(lname, all_vals.len()))
+            .unwrap_or(all_vals.len());
+        for (i, v) in all_vals.into_iter().take(write_n).enumerate() {
             let idx = if descending { hi - i as i64 } else { lo + i as i64 };
             // Dynamic arrays/queues grow to fit; only fixed
             // arrays are bounded by their declared range.
@@ -1053,7 +1064,86 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{}[{}]", lname, idx), v);
         }
         if is_dyn {
-            self.set_queue_size(lname, n_vals as u64);
+            self.set_queue_size(lname, write_n as u64);
+        }
+    }
+
+    fn is_event_collection(&self, name: &str) -> bool {
+        let root = name.split('[').next().unwrap_or(name);
+        self.module.events.contains(root)
+    }
+    fn is_vif_collection(&self, name: &str) -> bool {
+        let root = name.split('[').next().unwrap_or(name);
+        self.vif_collection(root)
+    }
+
+    /// §15.5/§25.10: assign the elements of a QUEUE or DYNAMIC (or fixed)
+    /// array of EVENT or VIRTUAL-INTERFACE handles from an unpacked-array
+    /// concatenation (`eq = {e1, e2}`, `vq = {i1, null, i2}`): each element
+    /// is a bind, not a numeric value. Events re-alias `event_aliases[
+    /// <elem>]` to the operand's canonical key so `@(elem)` / `->` cross-
+    /// wake; virtual-interface elements store the instance's handle token
+    /// (0 = null).
+    fn assign_unpacked_concat_handles(
+        &mut self,
+        lname: &str,
+        items: &[&Expression],
+        lo: i64,
+        hi: i64,
+        descending: bool,
+    ) {
+        let is_event = self.is_event_collection(lname);
+        let is_vif = self.is_vif_collection(lname);
+        let is_dyn = self.has_dynamic_array(lname) || self.class_queue_prop(lname);
+        for (i, e) in items.iter().enumerate() {
+            let idx = if descending { hi - i as i64 } else { lo + i as i64 };
+            if !is_dyn && (idx < lo || idx > hi) {
+                break;
+            }
+            let cell = format!("{}[{}]", lname, idx);
+            if is_event {
+                let lkey = cell.clone();
+                if let Some(target) = self.event_handle_capture_key(e) {
+                    note_event_trigger();
+                    if *target == lkey {
+                        self.event_aliases.remove(&lkey);
+                    } else {
+                        self.event_aliases.insert(lkey, target);
+                    }
+                } else {
+                    // `null` / a handle value: mirror `try_event_handle_assign`.
+                    let v = self.eval_expr(e);
+                    let canon = Self::decode_event_handle_value(&v).or_else(|| {
+                        let sv = v.to_sv_string();
+                        (sv == Self::EVENT_NULL_KEY)
+                            .then(|| Self::EVENT_NULL_KEY.to_string())
+                    });
+                    if let Some(canon) = canon {
+                        note_event_trigger();
+                        if canon.as_str() == lkey {
+                            self.event_aliases.remove(&lkey);
+                        } else {
+                            self.event_aliases.insert(lkey, canon);
+                        }
+                    }
+                }
+                continue;
+            }
+            if is_vif {
+                let bound = self.vif_operand(e).flatten().or_else(|| {
+                    if matches!(e.kind, ExprKind::Null) {
+                        None
+                    } else {
+                        self.resolve_vif_rhs_name_strict(e)
+                    }
+                });
+                let token = bound.as_deref().map_or(0, Self::iface_handle_token);
+                self.set_signal_value_by_name(&cell, Value::from_u64(token, 32));
+                continue;
+            }
+        }
+        if is_dyn {
+            self.set_queue_size(lname, items.len() as u64);
         }
     }
 

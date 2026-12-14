@@ -65,7 +65,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x31";
 
 #[derive(Default)]
 struct Session {
@@ -1102,12 +1102,15 @@ impl Simulator {
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
-        if !self.active_force_exprs.is_empty()
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && self.active_force_signal_epochs.len() < self.signal_table.len()
         {
             self.active_force_signal_epochs
                 .resize(self.signal_table.len(), 0);
         }
+        self.unresolved_proc_assign_count = self.proc_assign_exprs.iter()
+            .filter(|entry| entry.has_unresolved_reads).count();
+        self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
         // Caches keyed by an address in the run that wrote the checkpoint.
@@ -1451,8 +1454,7 @@ checkpoint_state!(
     deferred_proc_entries,
     delay_pids,
     delay_resumed,
-    delayed_nba,
-    delayed_nba_queue,
+    delayed_nba_map,
     delayed_slice_chains,
     delayed_updates,
     dirty_any,
@@ -1470,6 +1472,7 @@ checkpoint_state!(
     dynamic_assoc_dims,
     edge_block_arm_only,
     edge_block_armed,
+    edge_block_write_pairs,
     edge_block_change_streak,
     edge_block_epoch_probe_left,
     edge_block_exec_counts,
@@ -1528,6 +1531,12 @@ checkpoint_state!(
     force_refresh_done_gen,
     forced_names,
     forced_signals,
+    proc_assign_exprs,
+    proc_assign_names,
+    proc_assign_refresh_done_gen,
+    proc_assign_signals,
+    unresolved_force_count,
+    unresolved_proc_assign_count,
     forever_cont_cache,
     forever_sens_cache,
     fork_baselines,
@@ -1625,6 +1634,7 @@ checkpoint_state!(
     nba_fast,
     nba_fast_index,
     nba_queue,
+    nba_seq_counter,
     nba_touched_edge_non_clock,
     nested_run_epoch,
     next_dpi_task,
@@ -1641,6 +1651,8 @@ checkpoint_state!(
     p_top_level,
     packed,
     packed_wide_nba,
+    packed_wide_nba_index,
+    packed_nba_index,
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
@@ -1651,6 +1663,7 @@ checkpoint_state!(
     par_cal_seq_ns,
     par_cal_ticks,
     partial_forces,
+    force_active_ids,
     pattern_scratch_free,
     pattern_scratch_seq,
     pending_local_shape,
@@ -1771,6 +1784,7 @@ checkpoint_state!(
     signal_has_xz,
     signal_inline_bits,
     signal_table,
+    signal_default_values,
     signal_toggle_count,
     signals,
     signed_class_colls,

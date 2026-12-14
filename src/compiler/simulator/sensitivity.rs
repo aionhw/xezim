@@ -2150,20 +2150,14 @@ impl Simulator {
             ExprKind::SystemCall { name, args } => {
                 // §9.4.2.2 (#1717): `@*` / `always_comb` sensitivity for an
                 // intra-assignment event control (`a = @(e) b`, lowered to
-                // `$__xz_intra_ev(n, edge, e, b)`) reads only the RHS `b`,
+                // `$__xz_intra_ev(n, edge, e, b)` / the generalized list marker
+                // `$__xz_intra_evl(n, b, N, …)`) reads only the RHS `b`,
                 // never the intra-assignment event identifier `e`.
-                if name == crate::intra_delay::INTRA_EVENT_MARKER && args.len() == 4 {
-                    Self::collect_expr_reads(&args[3], module, reads);
-                    return;
-                }
-                // §9.4.2.2 / §9.4.5 (#1717): same for the multi-term `or` /
-                // `iff` form (`$__xz_intra_evl`): the last arg is the RHS, the
-                // preceding event terms must not enter `@*` sensitivity.
-                if name == crate::intra_delay::INTRA_EVENT_LIST_MARKER {
-                    if let Some(rhs) = args.last() {
-                        Self::collect_expr_reads(rhs, module, reads);
+                if let Some((rhs_arg, _)) = Self::intra_event_shape(expr) {
+                    if let ExprKind::SystemCall { args, .. } = &expr.kind {
+                        Self::collect_expr_reads(&args[rhs_arg], module, reads);
+                        return;
                     }
-                    return;
                 }
                 // A named cast `some_type_e'(x)` lowers to
                 // `$__xz_named_cast(some_type_e, x)`, where arg 0 is a TYPE
@@ -3365,6 +3359,23 @@ impl Simulator {
             // MEMBER read ("req.vld") that resolves to no signal falls back
             // to its '.'-base prefixes — without this, a block whose only
             // reads of a struct are member-granular had no sensitivity to it.
+            if let Some(WholeArrayRead::Signals { first_id, count }) =
+                self.resolve_whole_array_read(r, &[hint.as_deref()], &top_prefix)
+                && count <= 256
+            {
+                for id in first_id..first_id + count {
+                    let elem = self.name_for_id(id);
+                    if !elem.is_empty() && seen.insert(elem.to_string()) {
+                        out.push(Sensitivity {
+                            signal_name: elem.to_string(),
+                            edge: EdgeKind::AnyEdge,
+                            iff: None,
+                            value_of: None,
+                        });
+                    }
+                }
+                continue;
+            }
             let mut matched = false;
             let mut base: &str = r.as_str();
             loop {
@@ -3430,24 +3441,6 @@ impl Simulator {
                     });
                     matched = true;
                 }
-            }
-            if !matched
-                && let Some(WholeArrayRead::Signals { first_id, count }) =
-                    self.resolve_whole_array_read(r, &[hint.as_deref()], &top_prefix)
-                && count <= 256
-            {
-                for id in first_id..first_id + count {
-                    let elem = self.name_for_id(id);
-                    if !elem.is_empty() && seen.insert(elem.to_string()) {
-                        out.push(Sensitivity {
-                            signal_name: elem.to_string(),
-                            edge: EdgeKind::AnyEdge,
-                            iff: None,
-                            value_of: None,
-                        });
-                    }
-                }
-                matched = true;
             }
             if !matched
                 && let Some((_, proxy)) = self.lookup_static_read_proxy(r, hint.as_deref())
@@ -4730,7 +4723,7 @@ impl Simulator {
         }
         // Combinational entry writing it: reads are the fan-in.
         for e in &self.comb_entries {
-            if !e.cold.write_signal_ids.contains(&sig_id) {
+            if !e.cold.write_signal_ids.contains(&(sig_id as u32)) {
                 continue;
             }
             found = true;
@@ -4739,7 +4732,7 @@ impl Simulator {
                 .read_signal_ids
                 .iter()
                 .take(6)
-                .map(|&r| format!("{}={}", self.name_for_id(r), self.hang_sig_value(r)))
+                .map(|&r| format!("{}={}", self.name_for_id(r as usize), self.hang_sig_value(r as usize)))
                 .collect();
             eprintln!(
                 "[xezim][hang-report]{}'{}' (now {}) driven combinationally from: {}{}",
@@ -4754,7 +4747,7 @@ impl Simulator {
                 }
             );
             for &r in e.cold.read_signal_ids.iter().take(4) {
-                self.describe_driver_chain(r, indent + 4, depth - 1, visited);
+                self.describe_driver_chain(r as usize, indent + 4, depth - 1, visited);
             }
             break;
         }
@@ -4841,14 +4834,14 @@ impl Simulator {
         // A continuous assign / combinational entry writing it is live iff any
         // of its read fan-in is live — it recomputes when an input changes.
         for e in &self.comb_entries {
-            if !e.cold.write_signal_ids.contains(&sig_id) {
+            if !e.cold.write_signal_ids.contains(&(sig_id as u32)) {
                 continue;
             }
             driven = true;
             if e.cold
                 .read_signal_ids
                 .iter()
-                .any(|&r| self.has_live_driver(r, visited))
+                .any(|&r| self.has_live_driver(r as usize, visited))
             {
                 return true;
             }

@@ -10,11 +10,23 @@ pub struct SimOutput {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct NbaEntry {
+    pub(super) value: Value,
+    pub(super) resolved_id: Option<usize>,
+    /// §10.4.2 / §6.21 / §8.14 / §7.8.6 / §10.10: cold context for a
+    /// partial / selected / collection / class-property or whole-unpacked
+    /// NBA. Boxed so the common whole-signal NBA (only `value` +
+    /// `resolved_id`) stays ~64–80 B instead of ~350 B inline. A fast NBA
+    /// (see `NbaEntry::value`/`resolved_id`) leaves this `None`.
+    pub(super) slow: Option<Box<NbaSlow>>,
+}
+
+/// The cold, rarely-simultaneously-set fields of an `NbaEntry`, boxed behind
+/// it so a hot whole-signal NBA does not carry ~280 B of `Option`s inline.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct NbaSlow {
     /// §10.10: captured elements of a whole unpacked-array assignment.
     pub(super) elements: Option<Vec<Value>>,
     pub(super) lhs: Option<Expression>,
-    pub(super) value: Value,
-    pub(super) resolved_id: Option<usize>,
     /// §6.21: persistent-store key when the target is a `static` subroutine
     /// local, resolved AT SCHEDULE TIME.
     ///
@@ -66,6 +78,26 @@ pub(super) struct NbaEntry {
     /// for the apply resolves the associative store, exactly as `root_frame`
     /// pins an object-handle root.
     pub(super) local_rename: Option<(String, String)>,
+}
+
+/// A future-time (§4.9.4) delayed NBA stored in the single
+/// `Simulator::delayed_nba_map`, keyed by `(due_time, nba_seq_counter)`.
+/// Whole-signal writes (`v <= #d x` of a resolved signal) commit directly
+/// through `signal_table`; partial / selected / collection / class-property
+/// / unpacked writes carry a full slow `NbaEntry`. Unifying both streams into
+/// ONE ordered map restores §4.6/§10.4.2 FIFO-of-scheduling order across them
+/// (the key's `seq` is monotonic across every NBA, whole or partial) and
+/// makes `next_delayed_time`/`delayed_nba_due` O(1) rather than linear scans
+/// of two disjoint `Vec`s omitted for byte-for-byte equivalence (#1872 P2
+/// item 2).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum DelayedNba {
+    /// A whole-signal NBA (`v <= #d x`) of a resolved signal:
+    /// `(signal_id, value)`.
+    Whole { id: usize, val: Value },
+    /// A partial / selected / collection / class-property / unpacked NBA
+    /// whose commit needs its captured declaration context.
+    Partial(NbaEntry),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -149,6 +181,14 @@ pub(super) const EDGE_HOLD: u8 = 2;
 pub(super) struct NbaFast {
     pub(super) signal_id: usize,
     pub(super) value: Value,
+    /// Bit mask of the affected bits, for a PARTIAL (bit/range select) NBA.
+    /// `None` means the whole vector is written (§10.4.2: the value
+    /// snapshot is authoritative). A partial NBA commits only the masked
+    /// bits, merged against the LIVE vector in the NBA region, so a same-
+    /// region blocking write to the vector's other bits survives (#1872 P1
+    /// item 5): without a mask a partial write snapshotted the whole
+    /// pre-edge vector and wiped unrelated bits on commit.
+    pub(super) mask: Option<Value>,
     /// Source block index. Used by the parallel-dispatch merge to
     /// recover sequential block-evaluation order before applying NBAs;
     /// without it the partition path could re-order writes across

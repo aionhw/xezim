@@ -11,6 +11,13 @@ impl Simulator {
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
                 ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                // `void'($value$plusargs(...))` parses with a Paren around
+                // the call; the wrapper is semantically transparent, and the
+                // fallback runs the same statement the AST path would.
+                ExprKind::Paren(inner) => match &inner.kind {
+                    ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                    _ => None,
+                },
                 _ => None,
             },
             StatementKind::SeqBlock {
@@ -145,8 +152,8 @@ impl Simulator {
         let snap = &mut self.deferred_comb[slot].1;
         snap.clear();
         for id in entry.cold.write_signal_ids.iter() {
-            if *id < self.signal_table.len() {
-                snap.push((*id, self.signal_table[*id].clone()));
+            if (*id as usize) < self.signal_table.len() {
+                snap.push((*id as usize, self.signal_table[*id as usize].clone()));
             }
         }
         if snap.is_empty() {

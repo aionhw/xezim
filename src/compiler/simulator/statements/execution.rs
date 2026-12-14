@@ -7,6 +7,230 @@ impl Simulator {
     /// stays small: this arm's locals inflated every call's frame (the
     /// dispatcher recursed with a 7.8 KB frame per level).
     #[inline(never)]
+
+    /// §10.6.1/§10.6.2 concatenation LHS on `assign`/`deassign`/
+    /// `force`/`release` (#1873 item 2): a concat target is decomposed into
+    /// its member signals, each driven by the corresponding bit slice of the
+    /// RHS (fitted to the concat's total width, MSB-first). Each member is
+    /// tracked as its own override so a change to the source re-slices and
+    /// re-drives every member on refresh (mirroring the plain `assign_value`
+    /// concat fill), and `deassign`/`release` on the concat releases every
+    /// member. Returns `true` if `lvalue` was a concatenation and every
+    /// member was handled here.
+    fn apply_concat_override(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        is_force: bool,
+    ) -> bool {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            return false;
+        };
+        let tw: u32 = parts.iter().map(|p| self.infer_lhs_width(p)).sum();
+        if tw == 0 {
+            return true;
+        }
+        let mut rv = if Self::rhs_takes_context(rvalue) {
+            self.eval_target_rhs(lvalue, rvalue)
+        } else {
+            self.eval_expr(rvalue)
+        };
+        if rv.width != tw {
+            rv = if rv.is_real {
+                Value::from_real_wrapped(rv.to_f64(), tw.max(1))
+            } else {
+                rv.resize_for_assign(tw)
+            };
+        }
+        self.decompose_apply_concat_lhs(lvalue, &rv, rvalue, tw as usize - 1, 0, tw, is_force);
+        true
+    }
+
+    /// Recursively apply concat members, drilling into nested concatenations
+    /// down to individual signals so each leaf is armed as its own override
+    /// (releasing/overwriting a prior entry with the same name). `hi`/`lo`
+    /// are the absolute bit range of `lvalue` within the whole top-level
+    /// concat (fitted to `tw`); a leaf is applied with slice `(hi, lo, tw)`.
+    fn decompose_apply_concat_lhs(
+        &mut self,
+        lvalue: &Expression,
+        rv: &Value,
+        rvalue: &Expression,
+        hi: usize,
+        lo: usize,
+        tw: u32,
+        is_force: bool,
+    ) {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            let pv = rv.range_select(hi, lo);
+            self.apply_single_pc_override(
+                lvalue,
+                &pv,
+                rvalue,
+                Some((hi as u32, lo as u32, tw)),
+                is_force,
+            );
+            return;
+        };
+        let mut off = lo; // cursor walks upward, LSB-first across the concat
+        for part in parts.iter().rev() {
+            let pw = self.infer_lhs_width(part);
+            if pw == 0 {
+                continue;
+            }
+            let p_hi = off + pw as usize - 1;
+            let p_lo = off;
+            if let ExprKind::Concatenation(_) = &part.kind {
+                self.decompose_apply_concat_lhs(part, rv, rvalue, p_hi, p_lo, tw, is_force);
+            } else {
+                let pv = rv.range_select(p_hi, p_lo);
+                self.apply_single_pc_override(
+                    part,
+                    &pv,
+                    rvalue,
+                    Some((p_hi as u32, p_lo as u32, tw)),
+                    is_force,
+                );
+            }
+            off += pw as usize;
+        }
+    }
+
+    /// Apply one member override of a concat (or a whole-target override
+    /// with `slice = None`) through the two-layer proc-assign/force model.
+    #[inline(never)]
+    fn apply_single_pc_override(
+        &mut self,
+        lvalue: &Expression,
+        v: &Value,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+        is_force: bool,
+    ) {
+        let target = self.force_target(lvalue);
+        let vpi_target = target.as_ref().map(|(_, id)| *id);
+
+        if is_force {
+            if let Some((_, Some(id))) = &target {
+                let id = *id;
+                self.unforce_cell(id);
+                self.partial_forces.remove(&id);
+                self.force_active_ids.insert(id);
+            }
+            if let Some((name, _)) = &target {
+                self.forced_names.remove(name);
+            }
+            self.assign_value(lvalue, v);
+            self.ctl_note_deposit(lvalue);
+            match &target {
+                Some((name, Some(id))) => {
+                    self.force_cell(*id, v.clone());
+                    self.arm_force_expr_slice(name.clone(), lvalue, rvalue, slice);
+                }
+                Some((name, None)) => {
+                    self.forced_names.insert(name.clone());
+                    self.arm_force_expr_slice(name.clone(), lvalue, rvalue, slice);
+                }
+                None => {}
+            }
+        } else {
+            if let Some((_, Some(id))) = &target {
+                let id = *id;
+                self.proc_assign_signals.insert(id, v.clone());
+                if !self.force_active_ids.contains(&id)
+                    && !self.partial_forces.contains_key(&id)
+                {
+                    self.unforce_cell(id);
+                    self.partial_forces.remove(&id);
+                    self.assign_value(lvalue, v);
+                    self.ctl_note_deposit(lvalue);
+                    if is_packed_id(id) {
+                        self.packed.release_forced(id);
+                        self.forced_signals.insert(id, v.clone());
+                    } else {
+                        let stored = self.signal_table.get(id).cloned().unwrap_or(v.clone());
+                        self.forced_signals.insert(id, stored);
+                    }
+                }
+            } else if let Some((name, None)) = &target {
+                self.proc_assign_names.insert(name.clone());
+                if !self.forced_names.contains(name) {
+                    self.forced_names.remove(name);
+                    self.assign_value(lvalue, v);
+                    self.ctl_note_deposit(lvalue);
+                    self.forced_names.insert(name.clone());
+                }
+            } else {
+                self.assign_value(lvalue, v);
+            }
+            self.arm_proc_assign_expr_slice(
+                target.as_ref().map(|(n, _)| n.clone()).unwrap_or_default(),
+                lvalue,
+                rvalue,
+                slice,
+            );
+        }
+        if let Some(sig) = vpi_target {
+            if self.vpi_cb_mask != 0 {
+                let reason = if is_force { vpi_cb::CB_FORCE } else { vpi_cb::CB_ASSIGN };
+                self.vpi_notify_override(reason, sig);
+            }
+        }
+    }
+
+    /// §10.6.1/§10.6.2 concatenation LHS on `deassign`/`release`: release
+    /// every member signal of the concat. Returns `true` when `lvalue` is a
+    /// concatenation. (Release of a variable keeps its last value, so the
+    /// members are simply removed from the override layer.)
+    fn release_concat_override(&mut self, lvalue: &Expression, is_release: bool) -> bool {
+        let ExprKind::Concatenation(parts) = &lvalue.kind else {
+            return false;
+        };
+        for part in parts {
+            if let ExprKind::Concatenation(_) = &part.kind {
+                self.release_concat_override(part, is_release);
+                continue;
+            }
+            let target = self.force_target(part);
+            if is_release {
+                let proc_assign_was_active = match &target {
+                    Some((_, Some(id))) => self.proc_assign_signals.contains_key(id),
+                    Some((name, None)) => self.proc_assign_names.contains(name),
+                    None => false,
+                };
+                self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                if proc_assign_was_active {
+                    self.reestablish_proc_assign(&target);
+                }
+            } else {
+                let force_still_active = match &target {
+                    Some((_, Some(id))) => {
+                        self.force_active_ids.contains(id)
+                            || self.partial_forces.contains_key(id)
+                    }
+                    Some((name, None)) => self.forced_names.contains(name),
+                    None => false,
+                };
+                match &target {
+                    Some((_, Some(id))) => {
+                        self.proc_assign_signals.remove(id);
+                    }
+                    Some((name, None)) => {
+                        self.proc_assign_names.remove(name);
+                    }
+                    None => {}
+                }
+                self.remove_active_proc_assign(
+                    target.as_ref().map(|(n, _)| n.as_str()).unwrap_or(""),
+                );
+                if !force_still_active {
+                    self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                }
+            }
+        }
+        true
+    }
+
     /// A statement-coverage marker inserted by `--code-coverage`.
     fn is_cov_marker(s: &Statement) -> bool {
         matches!(&s.kind, StatementKind::Expr(e)
@@ -1035,6 +1259,22 @@ impl Simulator {
                 {
                     return;
                 }
+                // §13.4.1: `return {x, y}` returning a queue/array of
+                // unpacked structs. The struct elements have no packed
+                // transport, so the concatenation is assembled member-by-
+                // member into the reserved return store (#1875). The return
+                // is fully handled here (store + pending flag): `return_value`
+                // marks it complete so `exec_function_call_body` does not
+                // re-snapshot the (absent) return variable and zero the store.
+                if let Some(rhs) = expr
+                    && let ExprKind::Concatenation(parts) = &Self::unparen(rhs).kind
+                    && self.return_struct_concat(parts.iter().collect())
+                {
+                    self.return_value = Some(Value::zero(32));
+                    self.break_flag = true;
+                    self.return_flag = true;
+                    return;
+                }
 
                 if let Some(e) = expr {
                     // Parentheses do not change an unpacked return's shape.
@@ -1209,6 +1449,16 @@ impl Simulator {
                                 .and_then(|dt| self.fn_ret_coll_dims(dt))
                                 .is_none_or(|dims| dims.len() == 1);
                             self.store_queue_literal(RET_SNAP, e, dt.as_ref(), width, expand_rows);
+                            // §7.10.5: a bounded-queue return is truncated at
+                            // the value boundary; the reserved store is a plain
+                            // queue, so clamp its size to the declared bound
+                            // (#1875).
+                            if let Some(max) = dt
+                                .as_ref()
+                                .and_then(|dt| self.ret_queue_max_size(dt))
+                            {
+                                self.set_queue_size(RET_SNAP, u64::from(max));
+                            }
                             self.pending_ret_collection = Some(RET_SNAP.to_string());
                         }
                     }
@@ -1875,17 +2125,39 @@ impl Simulator {
                     ) {
                         return;
                     }
-                    // LRM §10.6.2 `force` / §10.6.1 procedural continuous
-                    // `assign`: the override supersedes ordinary procedural
-                    // assignments and continuous drivers until the matching
-                    // release/deassign. We register the target in
-                    // `forced_signals` (compact-table id) or `forced_names`
-                    // (runtime-map storage); every central write path
-                    // (`write_sig!`, the comb-settle direct-copy items, the
-                    // name-keyed fallbacks) drops writes to registered
-                    // targets.
-                    let v = self.eval_expr(rvalue);
-                    let partial_sel = if matches!(pc, ProceduralContinuous::Force { .. })
+                    // §10.6.1/§10.6.2 concatenation LHS (#1873 item 2):
+                    // decompose into per-member overrides (each member is a
+                    // tracked slice of the concat RHS) rather than a one-time
+                    // untracked plain write.
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        let is_force = matches!(pc, ProceduralContinuous::Force { .. });
+                        self.apply_concat_override(lvalue, rvalue, is_force);
+                        self.settle_after_proc_write();
+                        return;
+                    }
+                    // LRM §10.6.2 `force` and §10.6.1 procedural continuous
+                    // `assign` are TWO INDEPENDENT override layers: the
+                    // force sits ABOVE the procedural assign. The central
+                    // write guard (`forced_signals`) holds the EFFECTIVE
+                    // value (force wins over assign); each layer keeps its
+                    // own state so `release` re-establishes a surviving
+                    // `assign`, `assign` can't clobber an active `force`,
+                    // and `deassign` can't touch an active `force`.
+                    let is_force = matches!(pc, ProceduralContinuous::Force { .. });
+                    // §10.6/§10.7: evaluate the RHS with the target's width
+                    // context so an unfitted operation (e.g. `x + y` into a
+                    // wider target) keeps its carry/extension bits. Without
+                    // this, `force/assign` would use the self-determined width.
+                    // Scope the width-aware eval to RHS that actually take the
+                    // target's context (binary/select ops); for literals and
+                    // aggregate patterns this equals self-determined eval and a
+                    // struct target must keep its own pattern path.
+                    let v = if Self::rhs_takes_context(rvalue) {
+                        self.eval_target_rhs(lvalue, rvalue)
+                    } else {
+                        self.eval_expr(rvalue)
+                    };
+                    let partial_sel = if is_force
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -1900,45 +2172,104 @@ impl Simulator {
                     }
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
-                    // A second force/assign on an already-overridden target
-                    // REPLACES the previous override (§10.6.1/§10.6.2), so
-                    // lift the old one first — the guarded write paths would
-                    // otherwise drop this very write — then re-arm below.
-                    if let Some((ref name, id)) = target {
-                        if let Some(id) = id {
+
+                    if is_force {
+                        // Force wins over any existing procedural assign:
+                        // record it as the effective override. If a proc-
+                        // assign is active underneath (same id), it stays
+                        // tracked but stops driving until release. A force
+                        // also REPLACES a prior force on the same target
+                        // (§10.6.2), so lift the previous override first —
+                        // the guarded write paths would drop this very write.
+                        // (The proc-assign layer is NOT lifted here: a force
+                        // merely supersedes a surviving procedural assign,
+                        // which resumes on release — §10.6.1/§10.6.2.)
+                        if let Some((_, Some(id))) = &target {
+                            let id = *id;
                             self.unforce_cell(id);
                             self.partial_forces.remove(&id);
+                            self.force_active_ids.insert(id);
                         }
-                        self.forced_names.remove(name);
-                    }
-                    self.assign_value(lvalue, &v);
-                    // A net's gate must see the override (and, for a shape
-                    // degraded to a plain write, overwrite it on the next
-                    // input change exactly as before).
-                    self.ctl_note_deposit(lvalue);
-                    match target {
-                        Some((ref name, Some(id))) => {
-                            self.force_cell(id, v);
-                            self.arm_force_expr(name.clone(), lvalue, rvalue);
+                        if let Some((name, _)) = &target {
+                            self.forced_names.remove(name);
                         }
-                        Some((name, None)) => {
-                            self.forced_names.insert(name.clone());
-                            self.arm_force_expr(name, lvalue, rvalue);
+                        self.assign_value(lvalue, &v);
+                        self.ctl_note_deposit(lvalue);
+                        match &target {
+                            Some((name, Some(id))) => {
+                                self.force_cell(*id, v);
+                                self.arm_force_expr(name.clone(), lvalue, rvalue);
+                            }
+                            Some((name, None)) => {
+                                self.forced_names.insert(name.clone());
+                                self.arm_force_expr(name.clone(), lvalue, rvalue);
+                            }
+                            None => {}
                         }
-                        // Unsupported lvalue shape (part-select, concat, …):
-                        // degrade to a plain write, as before.
-                        None => {}
+                    } else {
+                        // Procedural continuous `assign`: record in the assign
+                        // layer (below force). If a force holds this target,
+                        // the force's value stays effective; the assign value
+                        // is stashed and will drive once the force releases.
+                        if let Some((_, Some(id))) = &target {
+                            let id = *id;
+                            self.proc_assign_signals.insert(id, v.clone());
+                            if !self.force_active_ids.contains(&id)
+                                && !self.partial_forces.contains_key(&id)
+                            {
+                                self.unforce_cell(id);
+                                self.partial_forces.remove(&id);
+                                self.assign_value(lvalue, &v);
+                                // A net's gate must see the override.
+                                self.ctl_note_deposit(lvalue);
+                                if is_packed_id(id) {
+                                    self.packed.release_forced(id);
+                                    self.forced_signals.insert(id, v);
+                                } else {
+                                    let stored =
+                                        self.signal_table.get(id).cloned().unwrap_or(v);
+                                    self.forced_signals.insert(id, stored);
+                                }
+                            }
+                        } else if let Some((name, None)) = &target {
+                            self.proc_assign_names.insert(name.clone());
+                            if !self.forced_names.contains(name) {
+                                self.forced_names.remove(name);
+                                self.assign_value(lvalue, &v);
+                                self.ctl_note_deposit(lvalue);
+                                self.forced_names.insert(name.clone());
+                            }
+                        } else {
+                            // Unsupported lvalue shape (part-select, concat,
+                            // …): degrade to a plain write, as before.
+                            self.assign_value(lvalue, &v);
+                        }
+                        self.arm_proc_assign_expr(
+                            target
+                                .as_ref()
+                                .map(|(n, _)| n.clone())
+                                .unwrap_or_default(),
+                            lvalue,
+                            rvalue,
+                        );
                     }
                     // §38.36.1 cbForce / cbAssign, after the override took hold.
                     if let Some(sig) = vpi_target {
                         if self.vpi_cb_mask != 0 {
-                            let reason = match pc {
-                                ProceduralContinuous::Force { .. } => vpi_cb::CB_FORCE,
-                                _ => vpi_cb::CB_ASSIGN,
+                            let reason = if is_force {
+                                vpi_cb::CB_FORCE
+                            } else {
+                                vpi_cb::CB_ASSIGN
                             };
                             self.vpi_notify_override(reason, sig);
                         }
                     }
+                    // §10.6: a force/assign that changed the target must let
+                    // downstream combinational logic re-settle so a read in
+                    // the statement after it sees the propagated value (e.g.
+                    // `force q=1; s1 = w;` with `wire w = q;`). Mirrors what a
+                    // normal procedural write does.
+                    self.settle_after_proc_write();
                 }
                 ProceduralContinuous::Release(lvalue) | ProceduralContinuous::Deassign(lvalue) => {
                     if self.try_release_unpacked_struct(
@@ -1947,14 +2278,19 @@ impl Simulator {
                     ) {
                         return;
                     }
-                    // LRM §10.6.2 `release`: a VARIABLE keeps the forced
-                    // value until the next procedural assignment — so we
-                    // only lift the override and leave the stored value
-                    // untouched. A NET returns to its continuous drivers —
-                    // mark the source signals of every comb entry driving it
-                    // dirty so the next settle re-evaluates the drivers.
-                    // §10.6.1 `deassign` likewise retains the last value.
-                    if matches!(pc, ProceduralContinuous::Release(_))
+                    // §10.6.1/§10.6.2 concatenation LHS (#1873 item 2):
+                    // release/deassign every member signal.
+                    let is_release = matches!(pc, ProceduralContinuous::Release(_));
+                    if matches!(lvalue.kind, ExprKind::Concatenation(_)) {
+                        self.release_concat_override(lvalue, is_release);
+                        return;
+                    }
+                    // §10.6.1 `deassign` removes a procedural continuous
+                    // assign; §10.6.2 `release` removes a `force`. They act
+                    // on INDEPENDENT layers (§10.6.1/§10.6.2): `deassign`
+                    // never touches an active force, and `release` re-
+                    // establishes a surviving procedural `assign`.
+                    if is_release
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -1966,18 +2302,75 @@ impl Simulator {
                         }
                     }
                     let target = self.force_target(lvalue);
-                    self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
+                    let vpi_target = target.as_ref().map(|(_, id)| *id);
+
+                    if is_release {
+                        // Lift the FORCE layer. The proc-assign layer (if
+                        // any) survives and resumes driving now.
+                        let proc_assign_was_active = match &target {
+                            Some((_, Some(id))) => self.proc_assign_signals.contains_key(id),
+                            Some((name, None)) => self.proc_assign_names.contains(name),
+                            None => false,
+                        };
+                        self.release_override(
+                            target.as_ref().map(|(n, id)| (n.as_str(), *id)),
+                        );
+                        if proc_assign_was_active {
+                            // Re-establish the procedural assign as the new
+                            // effective override. Its value is current (the
+                            // assign layer kept re-evaluating while forced),
+                            // or re-derive it from the expression below.
+                            self.reestablish_proc_assign(&target);
+                        }
+                    } else {
+                        // Remove the PROC-ASSIGN layer. If a force still
+                        // holds the target it is untouched (release is the
+                        // only thing that lifts a force).
+                        let force_still_active = match &target {
+                            Some((_, Some(id))) => {
+                                self.force_active_ids.contains(id)
+                                    || self.partial_forces.contains_key(id)
+                            }
+                            Some((name, None)) => self.forced_names.contains(name),
+                            None => false,
+                        };
+                        match &target {
+                            Some((_, Some(id))) => {
+                                let id = *id;
+                                self.proc_assign_signals.remove(&id);
+                            }
+                            Some((name, None)) => {
+                                self.proc_assign_names.remove(name);
+                            }
+                            None => {}
+                        }
+                        self.remove_active_proc_assign(
+                            target.as_ref().map(|(n, _)| n.as_str()).unwrap_or(""),
+                        );
+                        if !force_still_active {
+                            self.release_override(
+                                target.as_ref().map(|(n, id)| (n.as_str(), *id)),
+                            );
+                        }
+                    }
                     // §38.36.1 cbRelease / cbDeassign, reported once the
                     // released net has been re-driven.
-                    if let Some((_, sig)) = target {
+                    if let Some(sig) = vpi_target {
                         if self.vpi_cb_mask != 0 {
-                            let reason = match pc {
-                                ProceduralContinuous::Release(_) => vpi_cb::CB_RELEASE,
-                                _ => vpi_cb::CB_DEASSIGN,
+                            let reason = if is_release {
+                                vpi_cb::CB_RELEASE
+                            } else {
+                                vpi_cb::CB_DEASSIGN
                             };
                             self.vpi_queue_release(reason, sig);
                         }
                     }
+                    // Release/deassign lets the natural deferred re-drive
+                    // (`redrive_released_signal` -> `pending_release_ids`)
+                    // return the net to its drivers' value; an eager settle
+                    // here would bypass that and leave a released net at its
+                    // forced value (e.g. a constant driver released inside an
+                    // `always_comb`). No immediate settle.
                 }
             },
             StatementKind::RandCase { items } => {
@@ -2317,6 +2710,32 @@ impl Simulator {
             let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
             let rhs_is_string = self.operand_has_string_type(rhs);
             let captured = self.capture_pending_intra_rhs(packed_lvalue, rhs, rvalue.span);
+            let nba_ctx = if n > 0 {
+                let this_handle = self.this_stack.last().copied().flatten();
+                let class_context = self.class_context_stack.last().cloned().flatten();
+                let scope_hint = self.process_scope_hint.get(&self.current_pid).cloned();
+                let root_frame = self.nba_root_frame(&frozen_lvalue);
+                let local_rename = self.nba_local_rename_for_lvalue(&frozen_lvalue);
+                let static_key = self.nba_static_key_for_lvalue(&frozen_lvalue);
+                (this_handle.is_some()
+                    || class_context.is_some()
+                    || scope_hint.is_some()
+                    || root_frame.is_some()
+                    || local_rename.is_some()
+                    || static_key.is_some())
+                .then(|| {
+                    Box::new(PendingIntraNbaCtx {
+                        this_handle,
+                        class_context,
+                        scope_hint,
+                        root_frame,
+                        local_rename,
+                        static_key,
+                    })
+                })
+            } else {
+                None
+            };
             let intra = PendingIntraWrite {
                 target: frozen_lvalue,
                 rhs: captured,
@@ -2324,6 +2743,7 @@ impl Simulator {
                 rhs_is_string,
                 remaining_events: n.max(1),
                 rearm_event: None,
+                nba_ctx,
                 span: stmt.span,
             };
             if n == 0 {
@@ -2373,16 +2793,18 @@ impl Simulator {
             let local_rename = self.nba_local_rename_for_lvalue(lvalue);
             self.enqueue_context_nba(
                 NbaEntry {
-                    elements: Some(elements),
-                    lhs: Some(frozen),
                     value: Value::zero(1),
                     resolved_id: None,
-                    static_key: None,
-                    static_slice: None,
-                    this_handle: self.this_stack.last().copied().flatten(),
-                    class_context: self.class_context_stack.last().cloned().flatten(),
-                    root_frame,
-                    local_rename,
+                    slow: Some(Box::new(NbaSlow {
+                        elements: Some(elements),
+                        lhs: Some(frozen),
+                        static_key: None,
+                        static_slice: None,
+                        this_handle: self.this_stack.last().copied().flatten(),
+                        class_context: self.class_context_stack.last().cloned().flatten(),
+                        root_frame,
+                        local_rename,
+                    })),
                 },
                 d,
             );
@@ -2434,7 +2856,7 @@ impl Simulator {
                     let d = intra_d.unwrap_or_else(|| {
                         delay
                             .as_ref()
-                            .map(|e| self.eval_expr(e).to_u64().unwrap_or(0))
+                            .map(|e| self.eval_delay_ticks(e))
                             .unwrap_or(0)
                     });
                     for (name, value) in leaves {
@@ -2459,7 +2881,7 @@ impl Simulator {
                 Some(d) => d,
                 None => delay
                     .as_ref()
-                    .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                    .map(|de| self.eval_delay_ticks(de))
                     .unwrap_or(0),
             };
             for (leaf_lvalue, v) in leaf_nbas {
@@ -2501,7 +2923,7 @@ impl Simulator {
             Some(d) => d,
             None => delay
                 .as_ref()
-                .map(|de| self.eval_expr(de).to_u64().unwrap_or(0))
+                .map(|de| self.eval_delay_ticks(de))
                 .unwrap_or(0),
         };
         self.exec_nba_value_assign(
@@ -2709,16 +3131,18 @@ impl Simulator {
         if let Some(key) = self.nba_static_key_for_lvalue(lvalue) {
             self.enqueue_context_nba(
                 NbaEntry {
-                    elements: None,
-                    lhs: None,
                     value: val.resize_for_assign(w),
                     resolved_id: None,
-                    static_key: Some(key),
-                    static_slice: None,
-                    this_handle: None,
-                    class_context: None,
-                    root_frame: self.nba_root_frame(lvalue),
-                    local_rename: None,
+                    slow: Some(Box::new(NbaSlow {
+                        elements: None,
+                        lhs: None,
+                        static_key: Some(key),
+                        static_slice: None,
+                        this_handle: None,
+                        class_context: None,
+                        root_frame: self.nba_root_frame(lvalue),
+                        local_rename: None,
+                    })),
                 },
                 d,
             );
@@ -2733,16 +3157,9 @@ impl Simulator {
                 && self.nba_behind_queued_partial(id)
             {
                 self.nba_queue.push(NbaEntry {
-                    elements: None,
-                    lhs: None,
                     value: val.resize_for_assign(w),
                     resolved_id: Some(id),
-                    static_key: None,
-                    static_slice: None,
-                    this_handle: None,
-                    class_context: None,
-                    root_frame: None,
-                    local_rename: None,
+                    slow: None,
                 });
             } else if let Some(id) = id_opt {
                 self.nba_fast_index.insert(id, self.nba_fast.len());
@@ -2750,6 +3167,7 @@ impl Simulator {
                     block_index: 0,
                     signal_id: id,
                     value: val.resize_for_assign(w),
+                    mask: None,
                 });
             } else if self.try_schedule_packed_index_nba(lvalue, &val) {
             } else if matches!(&lvalue.kind, ExprKind::Ident(h)
@@ -2768,22 +3186,30 @@ impl Simulator {
                 let this_handle = self.this_stack.last().copied().flatten();
                 let class_context = self.class_context_stack.last().cloned().flatten();
                 self.nba_queue.push(NbaEntry {
-                    elements: None,
-                    lhs: Some(frozen),
                     value: qval,
                     resolved_id: None,
-                    static_key,
-                    static_slice: None,
-                    this_handle,
-                    class_context,
-                    root_frame: self.nba_root_frame(lvalue),
-                    local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                    slow: Some(Box::new(NbaSlow {
+                        elements: None,
+                        lhs: Some(frozen),
+                        static_key,
+                        static_slice: None,
+                        this_handle,
+                        class_context,
+                        root_frame: self.nba_root_frame(lvalue),
+                        local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                    })),
                 });
             }
-        } else if let Some(id) = self.resolve_nba_target(lvalue) {
-            let mut v = val.resize_for_assign(w);
-            v.is_signed = self.signal_signed[id];
-            self.delayed_nba.push((self.time + d, id, v));
+        } else if let Some(id) = self.resolve_nba_target(lvalue)
+            && !is_packed_id(id)
+        {
+            let v = self.fit_value_to_signal(id, &val);
+            let seq = self.nba_seq_counter;
+            self.nba_seq_counter += 1;
+            self.delayed_nba_map.insert(
+                (self.time + d, seq),
+                DelayedNba::Whole { id, val: v },
+            );
         } else {
             let frozen = self.freeze_lvalue_indices(lvalue);
             let qval = if self.nba_target_is_assoc_elem(lvalue) {
@@ -2796,16 +3222,18 @@ impl Simulator {
             let class_context = self.class_context_stack.last().cloned().flatten();
             self.enqueue_context_nba(
                 NbaEntry {
-                    elements: None,
-                    lhs: Some(frozen),
                     value: qval,
                     resolved_id: None,
-                    static_key,
-                    static_slice: None,
-                    this_handle,
-                    class_context,
-                    root_frame: self.nba_root_frame(lvalue),
-                    local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                    slow: Some(Box::new(NbaSlow {
+                        elements: None,
+                        lhs: Some(frozen),
+                        static_key,
+                        static_slice: None,
+                        this_handle,
+                        class_context,
+                        root_frame: self.nba_root_frame(lvalue),
+                        local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                    })),
                 },
                 d,
             );

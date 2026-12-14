@@ -561,11 +561,16 @@ impl Simulator {
 
         if fast.execute_body {
             if let Some(compiled) = &fast.compiled_body {
+                // Same window-length discipline as `exec_bytecode_interp`:
+                // restore the length so a later process-FSM wake can take
+                // `push_vec_frame`'s O(1) swap instead of cloning its frame.
+                let saved_len = self.vm_regs.len();
                 if self.vm_regs.len() < compiled.num_regs as usize {
                     self.vm_regs
                         .resize(compiled.num_regs as usize, Value::zero(1));
                 }
                 self.exec_insns(&compiled.instructions);
+                self.vm_regs.restore_len(saved_len);
                 // AST blocking assignments settle immediately outside edge
                 // blocks. The VM marks the same dirty cone; preserve that
                 // scheduling boundary explicitly.
@@ -584,11 +589,13 @@ impl Simulator {
             prec_exp - Self::secs_to_exp(self.tick_s)
         });
         let delay = if let Some((compiled, result_reg)) = &fast.compiled_delay {
+            let saved_len = self.vm_regs.len();
             if self.vm_regs.len() < compiled.num_regs as usize {
                 self.vm_regs
                     .resize(compiled.num_regs as usize, Value::zero(1));
             }
             self.exec_insns(&compiled.instructions);
+            self.vm_regs.restore_len(saved_len);
             let value = self.vm_regs[*result_reg as usize].clone();
             self.delay_value_to_ticks(&value, &fast.delay, precision_diff)
         } else {

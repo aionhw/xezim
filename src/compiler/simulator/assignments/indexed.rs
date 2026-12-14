@@ -1117,7 +1117,7 @@ impl Simulator {
                         }
                         if let Some(&id) = self.signal_name_to_id.get(elem.as_str()) {
                             if let Some(changed) =
-                                self.store_unpacked_elem_select(&base_name, &elem, id, index, val)
+                                self.store_unpacked_elem_select(&base_name, id, index, val)
                             {
                                 return changed;
                             }
@@ -1193,7 +1193,7 @@ impl Simulator {
                     let elem = format!("{}[{}]", name, i);
                     if let Some(&id) = self.signal_name_to_id.get(elem.as_str()) {
                         if let Some(changed) =
-                            self.store_unpacked_elem_select(&name, &elem, id, index, val)
+                            self.store_unpacked_elem_select(&name, id, index, val)
                         {
                             return changed;
                         }

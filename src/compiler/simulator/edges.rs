@@ -148,6 +148,7 @@ impl Simulator {
         let mut writer_count: Vec<u32> = vec![0u32; nsig];
         for entry in &self.comb_entries {
             for &d in &entry.cold.write_signal_ids {
+                let d = d as usize;
                 if d < nsig {
                     writer_count[d] = writer_count[d].saturating_add(1);
                 }
@@ -386,7 +387,7 @@ impl Simulator {
         let mut rank: HashMap<usize, u8> = HashMap::default();
         for e in entries.iter() {
             for &w in &e.cold.write_signal_ids {
-                rank.insert(w, u8::MAX);
+                rank.insert(w as usize, u8::MAX);
             }
         }
         // Shortest weighted distance from the undriven signals, one bucket
@@ -401,6 +402,7 @@ impl Simulator {
                      rank: &mut HashMap<usize, u8>,
                      buckets: &mut Vec<Vec<usize>>| {
             for &w in &entries[ei].cold.write_signal_ids {
+                let w = w as usize;
                 let nr = (rs as usize + step_of(s, rs, w) as usize).min(CAP);
                 if let Some(cur) = rank.get_mut(&w) {
                     if nr < *cur as usize {
@@ -418,7 +420,7 @@ impl Simulator {
                 e.cold
                     .read_signal_ids
                     .iter()
-                    .copied()
+                    .map(|&r| r as usize)
                     .find(|r| !rank.contains_key(r))
             };
             if let Some(s) = free {

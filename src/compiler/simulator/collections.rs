@@ -3239,6 +3239,9 @@ impl Simulator {
             ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
                 Self::lvalue_has_incdec_index(expr)
             }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
+            }
             _ => false,
         }
     }
@@ -3315,6 +3318,24 @@ impl Simulator {
                 ))
             }
             ExprKind::Paren(expr) => self.rewrite_lvalue_index_side_effects(expr),
+            ExprKind::Concatenation(parts) => {
+                let mut new_parts: Vec<Expression> = Vec::with_capacity(parts.len());
+                let mut changed = false;
+                for p in parts {
+                    match self.rewrite_lvalue_index_side_effects(p) {
+                        Some(np) => {
+                            changed = true;
+                            new_parts.push(np);
+                        }
+                        None => new_parts.push(p.clone()),
+                    }
+                }
+                if changed {
+                    Some(Expression::new(ExprKind::Concatenation(new_parts), lhs.span))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -3777,7 +3798,17 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.make_mut().insert(name.to_string(), fitted);
+                    // #1872 P2 item 6: `get_mut` on an already-present local
+                    // avoids the (repeated) key String allocation + rehash
+                    // that `insert(name.to_string(), …)` pays on every
+                    // overwrite. The fallback `insert` keeps a first-time
+                    // definition allocating the String exactly as before.
+                    let frame = frame.make_mut();
+                    if let Some(slot) = frame.get_mut(name) {
+                        *slot = fitted;
+                    } else {
+                        frame.insert(name.to_string(), fitted);
+                    }
                 }
                 // §13.5.2: an aliased leaf of a `ref` struct formal.
                 if let Some((storage, v)) = through {
@@ -4614,9 +4645,14 @@ impl Simulator {
     /// local frame, so slicing a member into it through `set_signal_value_by_name`
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
-        if self.local_stack.last().is_some_and(|f| f.contains_key(name)) {
-            if let Some(frame) = self.local_stack.last_mut() {
-                frame.make_mut().insert(name.to_string(), v);
+        if let Some(frame) = self.local_stack.last_mut()
+            && frame.contains_key(name)
+        {
+            // #1872 P2 item 6: `get_mut` folds the `contains_key` + `insert`
+            // into a single probe and avoids the key String allocation on
+            // the (common) overwrite of an already-present local.
+            if let Some(slot) = frame.make_mut().get_mut(name) {
+                *slot = v;
                 return;
             }
         }
@@ -5002,7 +5038,15 @@ impl Simulator {
 
     pub(super) fn set_loop_var(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            frame.make_mut().insert(name.to_string(), v);
+            // #1872 P2 item 6: loop counters are over/written every
+            // iteration; `get_mut` avoids the per-iteration key String
+            // allocation + rehash that `insert(name.to_string(), …)` paid.
+            let frame = frame.make_mut();
+            if let Some(slot) = frame.get_mut(name) {
+                *slot = v;
+            } else {
+                frame.insert(name.to_string(), v);
+            }
             if let Some(aliases) = self
                 .local_iface_aliases
                 .last_mut()

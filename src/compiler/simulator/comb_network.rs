@@ -51,6 +51,26 @@ pub(super) enum CombItem {
         // §10.3.3: expressions are evaluated when the right-hand side changes.
         delay_exprs: Option<Box<[Option<Expression>; 3]>>,
     },
+    /// §28.16 fused VECTOR net delay (issue #1871, P2.2): one node replaces
+    /// the W per-bit `net$netbit{i}` delayed cont-assign stages that the
+    /// vector net-delay lowering elaborates (each an AST-interpreted
+    /// `CombItem::ContAssign` doing `net$netdrv >> i` + its own schedule).
+    /// This single node is dispatched once on `src` change and schedules the
+    /// per-bit `netbit` signals through the same whole-signal inertive
+    /// `schedule_delayed_transition` path the stages used, so per-bit
+    /// rise/fall/turn-off and pulse filtering are preserved by construction.
+    /// The reassembly concat that gathers the netbit signals back into `net`
+    /// remains a normal entry.
+    NetDelay {
+        /// The driver-side whole-net copy (`net$netdrv`) feeding the stages.
+        src: usize,
+        /// The per-bit delayed 1-bit signals (`net$netbit{i}`), lsb-first.
+        dst_bits: Box<[usize]>,
+        /// The net-declaration rise delay (§28.16). Fall / turn-off delays are
+        /// recovered per netbit from `gate_fall_delay_by_id` / `gate_off_…` at
+        /// eval time — the same maps the replaced per-bit stages consulted.
+        rise: u64,
+    },
     /// Fast path: direct signal-to-signal copy (assign b = a) with pre-resolved IDs.
     DirectCopy {
         dst_id: usize,
@@ -672,7 +692,10 @@ impl CombEntry {
                 self.cold
                     .write_signal_ids
                     .iter()
-                    .any(|&w| w >= lo && w < hi)
+                    .any(|&w| {
+                        let w = w as usize;
+                        w >= lo && w < hi
+                    })
             }))
     }
 }
@@ -686,13 +709,16 @@ pub(super) struct CombEntryCold {
     /// Preferred hierarchical scope for resolving unqualified identifiers.
     pub(super) scope_hint: Option<String>,
     /// Pre-resolved signal IDs for reads (for fast dependency lookup).
-    pub(super) read_signal_ids: Vec<usize>,
+    /// Stored as u32 — a simulator cannot address >4G signals, and halving
+    /// the per-element cost (8 B -> 4 B) trims ~50% of the entry-heap for
+    /// the r/w lists at SoC scale (~467K entries x ~6 IDs each).
+    pub(super) read_signal_ids: Vec<u32>,
     /// Pre-resolved signal IDs for writes. The original layout
     /// stored a `(usize, String)` tuple but every read site
     /// destructures the String with `_` — name was dead weight.
     /// At c910 scale (~467K entries × ~5 writes each) the dropped
     /// String per write reclaims tens of MB.
-    pub(super) write_signal_ids: Vec<usize>,
+    pub(super) write_signal_ids: Vec<u32>,
     /// Source span of the originating construct (cont-assign LHS or always
     /// block statement) so diagnostics — notably the settle-limit warning —
     /// can name file:line for a non-converging driver. `Span::dummy()` when

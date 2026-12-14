@@ -13,6 +13,16 @@ impl Simulator {
         });
     }
 
+    pub(in crate::compiler::simulator) fn remove_active_proc_assign(&mut self, key: &str) {
+        self.proc_assign_exprs.retain(|entry| {
+            if entry.key != key {
+                return true;
+            }
+            self.unresolved_proc_assign_count -= usize::from(entry.has_unresolved_reads);
+            false
+        });
+    }
+
     fn push_active_force_expr(&mut self, entry: ActiveForceExpr) {
         if self.active_force_signal_epochs.len() < self.signal_table.len() {
             self.active_force_signal_epochs
@@ -22,26 +32,26 @@ impl Simulator {
         self.active_force_exprs.push(entry);
     }
 
-    /// Resolve a `force`/`release`/`assign`/`deassign` lvalue (LRM §10.6,
-    /// §10.6.1) to its override-tracking key: the flattened signal name plus
-    /// the compact-table id (`None` when the value lives only in the runtime
-    /// `signals` map). Only whole-signal identifiers are tracked; §10.6 also
-    /// allows bit/part-selects and concatenations on nets — those return
-    /// `None` and degrade to an untracked plain write.
-    /// Track an active force/procedural-assign whose RHS reads any signal,
-    /// replacing a previous entry for the same target (§10.6.1/§10.6.2).
-    pub(in crate::compiler::simulator) fn arm_force_expr(
+    fn push_active_proc_assign(&mut self, entry: ActiveForceExpr) {
+        if self.active_force_signal_epochs.len() < self.signal_table.len() {
+            self.active_force_signal_epochs
+                .resize(self.signal_table.len(), 0);
+        }
+        self.unresolved_proc_assign_count += usize::from(entry.has_unresolved_reads);
+        self.proc_assign_exprs.push(entry);
+    }
+
+    /// Resolve the signal-read set of a force/assign RHS expression to
+    /// compact ids (plus an unresolved flag), under the current resolution
+    /// hint (shared by the force layer and the procedural-assign layer).
+    fn resolve_override_reads(
         &mut self,
-        key: String,
-        lvalue: &Expression,
         rvalue: &Expression,
-    ) {
-        self.remove_active_force_expr(&key);
-        // A constant RHS never changes — no need to track it.
+    ) -> (Vec<usize>, bool) {
         let mut reads: HashSet<String> = HashSet::default();
         Self::collect_expr_reads(rvalue, &self.module, &mut reads);
         if reads.is_empty() {
-            return;
+            return (Vec::new(), false);
         }
         let hint = self.name_resolve_hint.borrow().clone();
         let top_prefix = format!("{}.", self.module.name);
@@ -49,11 +59,6 @@ impl Simulator {
         let mut has_unresolved_reads = false;
         for read in reads {
             let mut id = self.resolve_read_name(&read, &top_prefix);
-            // A procedural assignment is armed while its process's instance
-            // scope is active. Bare RHS names therefore need the same scoped
-            // lookup as expression evaluation. Walk parent scopes as a
-            // conservative aid for nested blocks whose hint includes a block
-            // label below the declaring instance.
             if id.is_none()
                 && let Some(scope_hint) = hint.as_deref()
             {
@@ -78,15 +83,56 @@ impl Simulator {
         }
         read_signal_ids.sort_unstable();
         read_signal_ids.dedup();
-        let read_epochs = read_signal_ids
-            .iter()
+        (read_signal_ids, has_unresolved_reads)
+    }
+
+    fn force_read_epochs(&mut self, ids: &[usize]) -> Vec<u64> {
+        ids.iter()
             .map(|&id| {
                 self.active_force_signal_epochs
                     .get(id)
                     .copied()
                     .unwrap_or(0)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Resolve a `force`/`release`/`assign`/`deassign` lvalue (LRM §10.6,
+    /// §10.6.1) to its override-tracking key: the flattened signal name plus
+    /// the compact-table id (`None` when the value lives only in the runtime
+    /// `signals` map). Only whole-signal identifiers are tracked; §10.6 also
+    /// allows bit/part-selects and concatenations on nets — those return
+    /// `None` and degrade to an untracked plain write.
+    /// Track an active force/procedural-assign whose RHS reads any signal,
+    /// replacing a previous entry for the same target (§10.6.1/§10.6.2).
+    pub(in crate::compiler::simulator) fn arm_force_expr(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) {
+        self.arm_force_expr_slice(key, lvalue, rvalue, None);
+    }
+
+    /// `arm_force_expr` with an optional concat-member bit slice (see
+    /// `ActiveForceExpr::slice`).
+    pub(in crate::compiler::simulator) fn arm_force_expr_slice(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+    ) {
+        self.remove_active_force_expr(&key);
+        // A constant RHS never changes — no need to track it.
+        let mut reads: HashSet<String> = HashSet::default();
+        Self::collect_expr_reads(rvalue, &self.module, &mut reads);
+        if reads.is_empty() {
+            return;
+        }
+        let hint = self.name_resolve_hint.borrow().clone();
+        let (read_signal_ids, has_unresolved_reads) = self.resolve_override_reads(rvalue);
+        let read_epochs = self.force_read_epochs(&read_signal_ids);
         self.push_active_force_expr(ActiveForceExpr {
             key,
             lvalue: lvalue.clone(),
@@ -96,6 +142,53 @@ impl Simulator {
             read_epochs,
             has_unresolved_reads,
             partial: false,
+            slice,
+        });
+    }
+
+    /// Like `arm_force_expr`, but for the procedural continuous assign layer
+    /// (§10.6.1) BELOW `force`. A proc-assign with a constant RHS only needs
+    /// its value recorded once; an expression-RHS is tracked so it can re-
+    /// evaluate (and re-drive) after any enclosing force is released.
+    pub(in crate::compiler::simulator) fn arm_proc_assign_expr(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) {
+        self.arm_proc_assign_expr_slice(key, lvalue, rvalue, None);
+    }
+
+    /// `arm_proc_assign_expr` with an optional concat-member bit slice. A
+    /// concat `assign {a, b} = src` arms one entry per member; each carries
+    /// the whole `src` as its rvalue plus the member's `[msb:lsb]` slice, so
+    /// refreshing re-fits `src` and re-slices on every operand change.
+    pub(in crate::compiler::simulator) fn arm_proc_assign_expr_slice(
+        &mut self,
+        key: String,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+    ) {
+        self.remove_active_proc_assign(&key);
+        // Unlike forces, a proc-assign entry is always kept (even with no
+        // operand reads) because it carries the lvalue needed to re-drive
+        // the assign when an enclosing force is later released (§10.6.1).
+        let mut reads: HashSet<String> = HashSet::default();
+        Self::collect_expr_reads(rvalue, &self.module, &mut reads);
+        let hint = self.name_resolve_hint.borrow().clone();
+        let (read_signal_ids, has_unresolved_reads) = self.resolve_override_reads(rvalue);
+        let read_epochs = self.force_read_epochs(&read_signal_ids);
+        self.push_active_proc_assign(ActiveForceExpr {
+            key,
+            lvalue: lvalue.clone(),
+            rvalue: rvalue.clone(),
+            hint,
+            read_signal_ids,
+            read_epochs,
+            has_unresolved_reads,
+            partial: false,
+            slice,
         });
     }
 
@@ -104,6 +197,25 @@ impl Simulator {
     /// so reverse-ordered dependency chains reach a fixpoint in one settle.
     /// Expressions containing non-signal reads retain the conservative prior
     /// behavior and run once per refresh.
+    ///
+    /// §10.6.2 concat-member: fit `v` to the concat's total width and range-
+    /// select the member's `[msb:lsb]` slice before applying it.
+    #[inline]
+    pub(super) fn apply_concat_slice(v: &Value, slice: Option<(u32, u32, u32)>) -> Value {
+        match slice {
+            None => v.clone(),
+            Some((msb, lsb, total)) => {
+                let fitted = if v.width == total {
+                    v.clone()
+                } else if v.is_real {
+                    Value::from_real_wrapped(v.to_f64(), total.max(1))
+                } else {
+                    v.resize(total)
+                };
+                fitted.range_select(msb as usize, lsb as usize)
+            }
+        }
+    }
     pub(in crate::compiler::simulator) fn refresh_active_forces(&mut self) {
         if self.active_force_exprs.is_empty() {
             return;
@@ -118,8 +230,16 @@ impl Simulator {
             return;
         }
         let entry_count = self.active_force_exprs.len();
-        let mut conservative_done = vec![false; entry_count];
-        let mut evaluated = vec![false; entry_count];
+        // Reuse the scratch buffers (no fresh allocation per call — any entry
+        // with an unresolved read defeats the epoch fast-exit above, so this
+        // runs on every settle while such an entry is active). \"Take\" them
+        // out so the loop can mutate `self` while holding the local vectors.
+        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
+        let mut evaluated = std::mem::take(&mut self.refresh_scratch_b);
+        conservative_done.resize(entry_count, false);
+        conservative_done.fill(false);
+        evaluated.resize(entry_count, false);
+        evaluated.fill(false);
         // Malformed cyclic overrides can keep changing forever. The normal
         // simulator settle loop also has a convergence limit; keep this local
         // work bounded and allow a later settle call to continue propagation.
@@ -156,12 +276,13 @@ impl Simulator {
             self.active_force_evals += 1;
             evaluated[idx] = true;
 
-            let (lvalue, rvalue, hint, is_conservative) = {
+            let (lvalue, rvalue, hint, slice, is_conservative) = {
                 let entry = &self.active_force_exprs[idx];
                 (
                     entry.lvalue.clone(),
                     entry.rvalue.clone(),
                     entry.hint.clone(),
+                    entry.slice,
                     entry.has_unresolved_reads,
                 )
             };
@@ -186,7 +307,15 @@ impl Simulator {
             }
             let saved_hint = self.name_resolve_hint.borrow().clone();
             *self.name_resolve_hint.borrow_mut() = hint;
-            let v = self.eval_expr(&rvalue);
+            // §10.7: re-evaluate with the target's width context so a wider
+            // target keeps carry bits.
+            let mut v = if Self::rhs_takes_context(&rvalue) {
+                self.eval_target_rhs(&lvalue, &rvalue)
+            } else {
+                self.eval_expr(&rvalue)
+            };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
             let target = self.force_target(&lvalue);
             match target {
                 Some((_, Some(id))) if is_packed_id(id) => {
@@ -234,6 +363,194 @@ impl Simulator {
             .enumerate()
             .filter(|(idx, entry)| !entry.has_unresolved_reads && !evaluated[*idx])
             .count() as u64;
+        // Return the scratch buffers for reuse on the next pass.
+        self.refresh_scratch_a = conservative_done;
+        self.refresh_scratch_b = evaluated;
+    }
+
+    /// §10.6.1: re-evaluate expression-backed procedural continuous assigns
+    /// whose operands changed. This is the layer BELOW `force`: a target
+    /// that is currently forced keeps the force's value, so the re-evaluation
+    /// records the fresh assign value in `proc_assign_signals` but does NOT
+    /// write it through — it will drive once the force is released.
+    pub(in crate::compiler::simulator) fn refresh_proc_assigns(&mut self) {
+        if self.proc_assign_exprs.is_empty() {
+            return;
+        }
+        if self.force_epoch_gen == self.proc_assign_refresh_done_gen
+            && self.unresolved_proc_assign_count == 0
+        {
+            return;
+        }
+        let entry_count = self.proc_assign_exprs.len();
+        // Reuse a scratch buffer (no fresh allocation per call); a proc-assign
+        // with unresolved reads defeats the fast-exit above, so this runs on
+        // every settle while such an entry is active.
+        let mut conservative_done = std::mem::take(&mut self.refresh_scratch_a);
+        conservative_done.resize(entry_count, false);
+        conservative_done.fill(false);
+        let budget = entry_count.saturating_mul(4).saturating_add(16);
+        let mut work = 0usize;
+
+        while work < budget {
+            let mut next = None;
+            for (idx, entry) in self.proc_assign_exprs.iter().enumerate() {
+                let needs_eval = if entry.has_unresolved_reads {
+                    !conservative_done[idx]
+                } else {
+                    entry
+                        .read_signal_ids
+                        .iter()
+                        .zip(entry.read_epochs.iter())
+                        .any(|(&id, &seen)| {
+                            self.active_force_signal_epochs
+                                .get(id)
+                                .copied()
+                                .unwrap_or(0)
+                                != seen
+                        })
+                };
+                if needs_eval {
+                    next = Some(idx);
+                    break;
+                }
+            }
+            let Some(idx) = next else {
+                break;
+            };
+            work += 1;
+
+            if self.proc_assign_exprs[idx].has_unresolved_reads {
+                conservative_done[idx] = true;
+            }
+            let (lvalue, rvalue, hint, slice) = {
+                let entry = &self.proc_assign_exprs[idx];
+                (
+                    entry.lvalue.clone(),
+                    entry.rvalue.clone(),
+                    entry.hint.clone(),
+                    entry.slice,
+                )
+            };
+            let saved_hint = self.name_resolve_hint.borrow().clone();
+            *self.name_resolve_hint.borrow_mut() = hint;
+            // §10.7: re-evaluate with the target's width context (same rule
+            // as the initial `assign`), so a wider target keeps carry bits.
+            let mut v = if Self::rhs_takes_context(&rvalue) {
+                self.eval_target_rhs(&lvalue, &rvalue)
+            } else {
+                self.eval_expr(&rvalue)
+            };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
+            let blocked = {
+                // A force on this target owns the value while it is active;
+                // the assign records its fresh value for when the force
+                // releases. `force_active_ids` distinguishes a real force
+                // from the assign's own effective override in
+                // `forced_signals`.
+                let target = self.force_target(&lvalue);
+                target.as_ref().and_then(|(_, id)| *id).is_some_and(|id| {
+                    self.force_active_ids.contains(&id)
+                        || self.partial_forces.contains_key(&id)
+                })
+            };
+            match self.force_target(&lvalue) {
+                Some((_, Some(id))) => {
+                    if blocked {
+                        self.proc_assign_signals.insert(id, v);
+                    } else if is_packed_id(id) {
+                        self.packed.release_forced(id);
+                        self.proc_assign_signals.insert(id, v.clone());
+                        self.assign_value(&lvalue, &v);
+                        self.forced_signals.insert(id, v);
+                    } else {
+                        self.proc_assign_signals.insert(id, v.clone());
+                        self.forced_signals.remove(&id);
+                        self.ctl_note_external_write(id);
+                        self.assign_value(&lvalue, &v);
+                        let stored = self.signal_table.get(id).cloned().unwrap_or(v);
+                        self.forced_signals.insert(id, stored);
+                    }
+                }
+                Some((name, None)) => {
+                    self.proc_assign_names.insert(name.clone());
+                    self.forced_names.remove(&name);
+                    self.assign_value(&lvalue, &v);
+                    self.forced_names.insert(name);
+                }
+                None => {}
+            }
+            *self.name_resolve_hint.borrow_mut() = saved_hint;
+
+            let ids = self.proc_assign_exprs[idx].read_signal_ids.clone();
+            self.proc_assign_exprs[idx].read_epochs = self.force_read_epochs(&ids);
+        }
+        self.proc_assign_refresh_done_gen = self.force_epoch_gen;
+        self.refresh_scratch_a = conservative_done;
+    }
+
+    /// After a `force` on a target is released, re-establish a surviving
+    /// procedural continuous `assign` (the layer below the force) as the new
+    /// effective override (§10.6.1/§10.6.2). `target` is the resolved key
+    /// of the just-released force. If the assign has an expression RHS it is
+    /// re-evaluated fresh (it kept tracking while forced but its value was
+    /// not written through); a constant-RHS assign uses its stashed value.
+    pub(in crate::compiler::simulator) fn reestablish_proc_assign(
+        &mut self,
+        target: &Option<(String, Option<usize>)>,
+    ) {
+        let Some((name, None)) = target else {
+            // id-keyed target (below).
+            return self.reestablish_proc_assign_id(target);
+        };
+        if self.proc_assign_names.contains(name) {
+            self.forced_names.insert(name.clone());
+            self.dirty_any = true;
+        }
+    }
+
+    fn reestablish_proc_assign_id(
+        &mut self,
+        target: &Option<(String, Option<usize>)>,
+    ) {
+        let Some((name, Some(id))) = target else {
+            return;
+        };
+        let id = *id;
+        // Every proc-assign is registered (even constant-RHS), carrying the
+        // lvalue and rvalue needed to re-drive. For an expression-RHS the
+        // assign kept tracking while forced but did not write through, so
+        // re-evaluate it fresh; a constant-RHS entry resolves to the same
+        // constant each time, so evaluating is equally cheap and correct.
+        let entry = self.proc_assign_exprs.iter().find(|e| e.key == *name).cloned();
+        if let Some(entry) = entry {
+            let (lv, rv, hint, slice) = (entry.lvalue, entry.rvalue, entry.hint, entry.slice);
+            let saved_hint = self.name_resolve_hint.borrow().clone();
+            *self.name_resolve_hint.borrow_mut() = hint;
+            // §10.7: re-evaluate with the target's width context so a wider
+            // target keeps carry bits after a force releases.
+            let mut v = if Self::rhs_takes_context(&rv) {
+                self.eval_target_rhs(&lv, &rv)
+            } else {
+                self.eval_expr(&rv)
+            };
+            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
+            v = Self::apply_concat_slice(&v, slice);
+            *self.name_resolve_hint.borrow_mut() = saved_hint;
+            self.proc_assign_signals.insert(id, v.clone());
+            if is_packed_id(id) {
+                self.packed.release_forced(id);
+                self.assign_value(&lv, &v);
+            } else {
+                self.forced_signals.remove(&id);
+                self.ctl_note_external_write(id);
+                self.assign_value(&lv, &v);
+            }
+            let stored = self.signal_table.get(id).cloned().unwrap_or(v);
+            self.forced_signals.insert(id, stored);
+        }
+        self.dirty_any = true;
     }
 
     /// §10.6.2 `release` / §10.6.1 `deassign` of `target` (the name and table
@@ -245,6 +562,7 @@ impl Simulator {
         if let Some((name, id)) = target {
             if let Some(id) = id {
                 self.partial_forces.remove(&id);
+                self.force_active_ids.remove(&id);
             }
             self.forced_names.remove(name);
             self.remove_active_force_expr(name);
@@ -259,6 +577,16 @@ impl Simulator {
                 // comb entry writes it, so the scan finds nothing and the
                 // value is retained.
                 self.redrive_released_signal(id);
+                // A NET with no continuous driver has nothing to re-drive it
+                // after a release, so it falls back to its natural undriven
+                // value (`z`, or the 0/1 pull of a tri0/tri1) — §6.6.1/§10.6.2.
+                if !is_packed_id(id)
+                    && self.comb_writers_of(id).is_empty()
+                    && id < self.signal_default_values.len()
+                    && let Some(default) = self.signal_default_values[id].clone()
+                {
+                    write_sig!(self, id, default);
+                }
                 // The net takes its drivers' value at once: the reference
                 // reads the driven value in the statement after `release`.
                 if !self.settling && !self.in_edge_block {
@@ -278,17 +606,158 @@ impl Simulator {
         // A released signal that is a gateable flop's output (`q` in
         // `always @(posedge clk) q<=d`) may no longer equal its data input —
         // the force broke the "Q provably unchanged" invariant the EVENT_EDGE
-        // skip relies on. Invalidate every flop snapshot so the next edge
+        // skip relies on. Re-arm the affected flop(s) so the next edge
         // actually re-fires and re-drives the released output, instead of
         // being skipped for "no data change" and leaving Q stuck at the forced
-        // value. Release is rare, so a one-shot re-fire of all flops is cheap.
+        // value. Normally only the blocks whose clock/data/output depends on
+        // the released signal need it; when that dependency can't be bounded
+        // precisely (settling, legacy mode, unresolved target) it falls back
+        // to a one-shot re-fire of all flops.
+        self.invalidate_edge_blocks_for_release(target.and_then(|(_, id)| id));
+        self.dirty_any = true;
+    }
+
+    /// Re-arm edge-block snapshots that a §10.6.2 `release` may have
+    /// invalidated. The released signal's value changed outside normal edge
+    /// processing, breaking the "Q provably unchanged" EVENT_EDGE skip
+    /// invariant for any flop whose clock, data-input, or output depends on it
+    /// (directly or via combinational logic). Invalidate exactly those blocks
+    /// (bounded comb-fanout BFS) instead of every block in the design;
+    /// waterfall to a full flood whenever the dependency can't be bounded
+    /// precisely (`target` unresolved, packed cell, settling, legacy
+    /// non-armed-edge mode, or the fanout budget overflows).
+    pub(in crate::compiler::simulator) fn invalidate_edge_blocks_for_release(
+        &mut self,
+        released_id: Option<usize>,
+    ) {
+        if self.edge_block_snap_valid.is_empty() && self.edge_block_armed.is_empty() {
+            return;
+        }
+        let must_flood = released_id.is_none()
+            || released_id.is_some_and(is_packed_id)
+            || !self.armed_edge
+            || self.settling
+            || (self.comb_dep_offsets.is_empty() && !self.comb_entries.is_empty());
+        if must_flood {
+            self.flood_edge_blocks();
+            return;
+        }
+        let Some(id) = released_id else {
+            self.flood_edge_blocks();
+            return;
+        };
+        // Bounded combinational-fanout closure seeded with `id` plus any fused
+        // region outputs that write it (region fusion drops internal links from
+        // `comb_dep_offsets`).
+        const MAX_FANOUT: usize = 4096;
+        let mut visited: HashSet<usize> = HashSet::default();
+        let mut queue: Vec<usize> = Vec::new();
+        let push = |s: usize, visited: &mut HashSet<usize>, queue: &mut Vec<usize>| -> bool {
+            if visited.insert(s) {
+                if visited.len() > MAX_FANOUT {
+                    return false;
+                }
+                queue.push(s);
+            }
+            true
+        };
+        if !push(id, &mut visited, &mut queue) {
+            self.flood_edge_blocks();
+            return;
+        }
+        for eidx in self.comb_writers_of(id) {
+            let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
+            for w in ws {
+                if !push(w as usize, &mut visited, &mut queue) {
+                    self.flood_edge_blocks();
+                    return;
+                }
+            }
+        }
+        let mut head = 0usize;
+        while head < queue.len() {
+            let sid = queue[head];
+            head += 1;
+            if head >= MAX_FANOUT {
+                self.flood_edge_blocks();
+                return;
+            }
+            if sid + 1 < self.comb_dep_offsets.len() {
+                let lo = self.comb_dep_offsets[sid] as usize;
+                let hi = self.comb_dep_offsets[sid + 1] as usize;
+                for k in lo..hi {
+                    let eidx = self.comb_dep_entries[k] as usize;
+                    let ws = self.comb_entries[eidx].cold.write_signal_ids.clone();
+                    for w in ws {
+                        if !push(w as usize, &mut visited, &mut queue) {
+                            self.flood_edge_blocks();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let mut to_invalidate: Vec<usize> = Vec::new();
+        for sid in visited {
+            // 1. Edge blocks SENSITIVE to this signal (clock/reset/event terms).
+            if sid < self.sig_to_edge_pos.len() {
+                let pos = self.sig_to_edge_pos[sid];
+                if pos >= 0 {
+                    if let Some(fanout) = self.edge_blocks_by_sig.get(pos as usize) {
+                        for chunk in [
+                            &fanout.posedge,
+                            &fanout.negedge,
+                            &fanout.anyedge,
+                            &fanout.lsbedge,
+                        ] {
+                            to_invalidate.extend(chunk.iter().map(|&bi| bi as usize));
+                        }
+                    }
+                }
+            }
+            // 2. Gateable blocks reading this signal as data / arm-only element.
+            if (sid >> 6) < self.armed_input_bitmap.len()
+                && (self.armed_input_bitmap[sid >> 6] >> (sid & 63)) & 1 != 0
+            {
+                let (lo, hi, _) = self.armed_input_ranges[sid];
+                to_invalidate
+                    .extend(self.armed_input_blocks[lo as usize..hi as usize].iter().map(|&b| b as usize));
+            }
+            // 3. Gateable blocks WRITING this signal (a flop output forced then
+            //    released retains its forced value until the next edge re-drives it).
+            if let Ok(sid32) = u32::try_from(sid) {
+                let start = self.edge_block_write_pairs.partition_point(|&(w, _)| w < sid32);
+                for idx in start..self.edge_block_write_pairs.len() {
+                    let (w, bi) = self.edge_block_write_pairs[idx];
+                    if w != sid32 {
+                        break;
+                    }
+                    to_invalidate.push(bi as usize);
+                }
+            }
+        }
+        for bi in to_invalidate {
+            self.invalidate_edge_block(bi);
+        }
+    }
+
+    fn flood_edge_blocks(&mut self) {
         self.edge_block_snap_valid
             .iter_mut()
             .for_each(|v| *v = false);
         self.edge_block_armed
             .iter_mut()
             .for_each(|v| *v |= EDGE_ARMED);
-        self.dirty_any = true;
+    }
+
+    #[inline]
+    fn invalidate_edge_block(&mut self, bi: usize) {
+        if bi < self.edge_block_snap_valid.len() {
+            self.edge_block_snap_valid[bi] = false;
+        }
+        if bi < self.edge_block_armed.len() {
+            self.edge_block_armed[bi] |= EDGE_ARMED;
+        }
     }
 
     /// IEEE 1800-2023 §10.6.2: a constant bit- or part-select of a whole
@@ -394,6 +863,10 @@ impl Simulator {
         }
         self.arm_partial_force(id, &base);
         self.refresh_partial_force(id, &base);
+        // Merging overlapping force ranges can leave prior pieces dead (every
+        // bit they covered is now driven by a later force). Drop them so
+        // `pieces` stays bounded across many force/release cycles on a net.
+        self.prune_partial_pieces(id);
     }
 
     /// §10.6.2 `release` of a net bit/part-select: those bits return to the
@@ -417,6 +890,39 @@ impl Simulator {
             return;
         }
         self.refresh_partial_force(id, &base);
+        self.prune_partial_pieces(id);
+    }
+
+    /// §10.6.2: drop forcing-expression pieces that no bit of the net still
+    /// references. `bits[i] == Some((piece, k))`; a piece referenced by no
+    /// slot is dead (fully overwritten by a later overlapping force, or
+    /// released). Also remaps surviving pieces so the vec stays compact —
+    /// without this, repeated overlapping force/release cycles grow `pieces`
+    /// without bound. Called after `force_partial`/`release_partial` mutate
+    /// `bits`; O(width) on the affected net.
+    fn prune_partial_pieces(&mut self, id: usize) {
+        let Some(pf) = self.partial_forces.get_mut(&id) else {
+            return;
+        };
+        let old_len = pf.pieces.len();
+        if old_len <= 1 {
+            return; // a single piece can never be dead
+        }
+        let mut remap = vec![usize::MAX; old_len];
+        let mut live_pieces: Vec<(Expression, u32, Option<String>)> = Vec::new();
+        for b in pf.bits.iter().flatten() {
+            if remap[b.0] == usize::MAX {
+                remap[b.0] = live_pieces.len();
+                live_pieces.push(pf.pieces[b.0].clone());
+            }
+        }
+        if live_pieces.len() == old_len {
+            return; // nothing to prune
+        }
+        pf.pieces = live_pieces;
+        for b in pf.bits.iter_mut().flatten() {
+            b.0 = remap[b.0];
+        }
     }
 
     /// Track the reads a partial force depends on: the net's drivers and its
@@ -435,7 +941,7 @@ impl Simulator {
         // part of the net.
         let mut ids: Vec<usize> = Vec::new();
         for eidx in self.comb_writers_of(id) {
-            ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().copied());
+            ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().map(|&x| x as usize));
         }
         let mut reads: HashSet<String> = HashSet::default();
         if let Some(pf) = self.partial_forces.get(&id) {
@@ -483,6 +989,7 @@ impl Simulator {
             read_epochs,
             has_unresolved_reads,
             partial: true,
+            slice: None,
         });
     }
 

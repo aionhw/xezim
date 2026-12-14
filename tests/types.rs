@@ -1015,3 +1015,6 @@ mod ch07_bytecode_jit_coverage;
 
 #[path = "types/parameter_part_select_dimension.rs"]
 mod parameter_part_select_dimension;
+
+#[path = "types/uac_legality_1875.rs"]
+mod uac_legality_1875;

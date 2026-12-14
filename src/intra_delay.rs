@@ -27,12 +27,14 @@ pub const INTRA_DELAY_MARKER: &str = "$__xz_intra_delay";
 /// 1 (posedge) or 2 (negedge).
 pub const INTRA_EVENT_MARKER: &str = "$__xz_intra_ev";
 
-/// Marker for §9.4.5 intra-assignment EVENT controls carrying a multi-term
-/// edge list and/or an `iff` qualifier (#1717):
-/// `$__xz_intra_evl(count, n_terms, iff_flag, edge1, sig1, ..., [iff], rhs)`.
-/// The simple `$__xz_intra_ev` form above covers the common single-term,
-/// no-`iff` control; this form covers `@(posedge a or negedge b)` and
-/// `@(posedge clk iff en)`.
+/// Marker for a §9.4.5 intra-assignment EVENT control with a multi-term
+/// event list, an `edge` (any-transition) keyword, or an `iff` guard:
+/// `lhs = @(posedge clk or posedge rst) rhs` becomes
+/// `$__xz_intra_evl(n, rhs, N, e1, s1, i1, …, eN, sN, iN)`.
+/// Each term is `(edge_code, sig, iff)`; edge_code 0 = plain level change,
+/// 1 = posedge, 2 = negedge, 3 = `edge`; `iff` is `1'b1` when the term has no
+/// guard (always true). The simulator expands it to a single
+/// `TimingControl::Event` whose event list waits on any of the N terms.
 pub const INTRA_EVENT_LIST_MARKER: &str = "$__xz_intra_evl";
 
 /// Marker for §14.16 intra-assignment CYCLE delay on a clocking-block drive:
@@ -198,110 +200,30 @@ fn extract_delay_and_rhs(b: &[u8], i: usize) -> Option<(usize, usize)> {
     Some((delay_end, semi))
 }
 
-/// A §9.4.5 intra-assignment event control extracted from source text: one
-/// or more edge terms (the `or` list; a single term is the common case) and an
-/// optional `iff` conditional.
-struct IntraEventDesc {
-    terms: Vec<(u8, String)>,
-    iff: Option<String>,
-    rhs_start: usize,
-    semi: usize,
-}
-
-/// Split `ev` (the trimmed text inside `@(...)`) into edge terms joined by
-/// top-level ` or `, plus any trailing top-level ` iff <expr>`. Keeps the
-/// existing single-term fast path byte-identical. A nested ` or `/`iff`
-/// inside a parenthesized sub-expression does not split (event terms are
-/// normally simple identifiers/edges, and this pass already tokenizes the
-/// control text by hand).
-fn parse_event_terms(ev: &str) -> (Vec<(u8, String)>, Option<String>) {
-    // Split on top-level ` iff ` first; the qualifier, if any, is last.
-    let mut iff: Option<String> = None;
-    let mut body = ev;
-    if let Some(idx) = top_level_word(ev, " iff ") {
-        let tail = ev[idx + " iff ".len()..].trim();
-        if !tail.is_empty() {
-            iff = Some(tail.to_string());
-            body = &ev[..idx];
-        }
-    }
-    // Then split the remaining body on top-level ` or ` into terms.
-    let mut terms = Vec::new();
-    let mut rest = body;
-    while let Some(idx) = top_level_word(rest, " or ") {
-        let term = rest[..idx].trim();
-        if !term.is_empty() {
-            terms.push(split_edge_term(term));
-        }
-        rest = &rest[idx + " or ".len()..];
-    }
-    if !rest.trim().is_empty() {
-        terms.push(split_edge_term(rest.trim()));
-    }
-    (terms, iff)
-}
-
-/// (edge_code, sig_text) for one `posedge X` / `negedge X` / plain `X` term.
-fn split_edge_term(term: &str) -> (u8, String) {
-    if let Some(r) = term.strip_prefix("posedge ") {
-        (1u8, r.trim().to_string())
-    } else if let Some(r) = term.strip_prefix("negedge ") {
-        (2u8, r.trim().to_string())
-    } else {
-        (0u8, term.trim().to_string())
-    }
-}
-
-/// Index of the first top-level occurrence of `needle` (a word like ` or ` or
-/// ` iff `, which is not inside a `(...)`/`[...]`/`{...}` group). `None` if
-/// absent.
-fn top_level_word(s: &str, needle: &str) -> Option<usize> {
-    let needle = needle.as_bytes();
-    let b = s.as_bytes();
-    let mut depth = 0i32;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b'"' => {
-                i = skip_string_bytes(b, i);
-                continue;
-            }
-            _ if depth == 0 && i + needle.len() <= b.len() && &b[i..i + needle.len()] == needle => {
-                return Some(i);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Index just past a `"..."` literal starting at `i` (byte slice version of
-/// `skip_string`, used by the word scanner).
-fn skip_string_bytes(b: &[u8], mut i: usize) -> usize {
-    i += 1;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 2,
-            b'"' => return i + 1,
-            _ => i += 1,
-        }
-    }
-    b.len()
-}
-
-/// Given `i` at the `@` of an intra-assignment event control, return the
-/// event's terms, optional `iff`, and the RHS span. `None` -> leave unchanged
-/// (unparseable or empty RHS).
-fn extract_event_and_rhs(b: &[u8], src: &str, i: usize) -> Option<IntraEventDesc> {
+/// Parse the event control beginning at `i` (the `@` of an intra-assignment
+/// event control) into one or more event terms. Returns
+/// `(terms, rhs_start, semi)` where `terms` is a list of `(edge_code, sig,
+/// iff)` triples (edge_code: 0 = plain level change, 1 = posedge, 2 =
+/// negedge, 3 = `edge`/any-transition; `iff` is `None` when absent), and
+/// `rhs_start..semi` is the RHS-to-assign text. `None` means "leave
+/// unchanged". Supports multi-term event lists (`or`/`,`), `posedge`/
+/// `negedge`/`edge` keywords, and `iff` guards — the constructs a pre-parse
+/// pass may not simply bracket as a whole expression.
+fn extract_event_and_rhs(
+    b: &[u8],
+    src: &str,
+    i: usize,
+) -> Option<(Vec<(u8, String, Option<String>)>, usize, usize)> {
     let j = skip_ws_comments(b, i + 1);
     if j >= b.len() {
         return None;
     }
-    // §9.4.2 `@ hierarchical_event_identifier` without parentheses.
+    // A single term is "term +  optional iff"; split the list on top-level
+    // `or` / `,` separators that are not inside parens/brackets.
+    let (terms, semi);
     if b[j] != b'(' {
+        // §9.4.2 `@ hierarchical_event_identifier` without parentheses — a
+        // single term, no iff.
         if !(b[j].is_ascii_alphabetic() || b[j] == b'_') {
             return None;
         }
@@ -309,16 +231,12 @@ fn extract_event_and_rhs(b: &[u8], src: &str, i: usize) -> Option<IntraEventDesc
         while k < b.len() && (b[k].is_ascii_alphanumeric() || matches!(b[k], b'_' | b'$' | b'.')) {
             k += 1;
         }
-        let semi = find_stmt_semi(b, k)?;
-        if b[k..semi].iter().all(|c| c.is_ascii_whitespace()) {
+        let s = find_stmt_semi(b, k)?;
+        if b[k..s].iter().all(|c| c.is_ascii_whitespace()) {
             return None;
         }
-        return Some(IntraEventDesc {
-            terms: vec![(0, src[j..k].to_string())],
-            iff: None,
-            rhs_start: k,
-            semi,
-        });
+        terms = vec![(0u8, src[j..k].to_string(), None)];
+        return Some((terms, k, s));
     }
     let mut k = j + 1;
     let mut depth = 1i32;
@@ -337,32 +255,132 @@ fn extract_event_and_rhs(b: &[u8], src: &str, i: usize) -> Option<IntraEventDesc
     if depth != 0 {
         return None;
     }
-    let ev = src[j + 1..k - 1].trim();
-    // §9.4.2.1 the event must be a value/event: bail (leave unchanged) if a
-    // term is not just an identifier/path/select.
-    let (terms, iff) = parse_event_terms(ev);
-    if terms.is_empty() {
-        return None;
-    }
-    for (_, sig) in &terms {
-        if sig.is_empty()
-            || !sig
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$' | b'.' | b'[' | b']'))
-        {
-            return None;
-        }
-    }
-    let semi = find_stmt_semi(b, k)?;
+    let body = &src[j + 1..k - 1];
+    semi = find_stmt_semi(b, k)?;
     if b[k..semi].iter().all(|c| c.is_ascii_whitespace()) {
         return None;
     }
-    Some(IntraEventDesc {
-        terms,
-        iff,
-        rhs_start: k,
-        semi,
-    })
+    // Split the event list on top-level `,` and the keyword `or`.
+    let mut terms: Vec<(u8, String, Option<String>)> = Vec::new();
+    let bb = body.as_bytes();
+    let is_ident_cont = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
+    let mut seg_start = 0usize;
+    let mut list_done = false;
+    while !list_done && seg_start <= bb.len() {
+        // End of this segment: a top-level comma, or a top-level `or`.
+        let mut seg_end = bb.len();
+        let mut d = 0i32;
+        let mut m = seg_start;
+        while m < bb.len() {
+            let ch = bb[m];
+            if matches!(ch, b'(' | b'[' | b'{') {
+                d += 1;
+                m += 1;
+                continue;
+            }
+            if matches!(ch, b')' | b']' | b'}') {
+                d -= 1;
+                m += 1;
+                continue;
+            }
+            if d == 0 {
+                if ch == b',' {
+                    seg_end = m;
+                    m += 1;
+                    break;
+                }
+                if ch == b'o'
+                    && bb[m..].starts_with(b"or")
+                    && (m == 0 || !is_ident_cont(bb[m - 1]))
+                    && !bb.get(m + 2).copied().is_some_and(is_ident_cont)
+                {
+                    seg_end = m;
+                    m += 3;
+                    break;
+                }
+            }
+            m += 1;
+        }
+        if m > bb.len() {
+            break;
+        }
+        let seg = body[seg_start..seg_end].trim();
+        if seg.is_empty() {
+            return None;
+        }
+        let (edge_code, sig, iff) = parse_event_term(seg);
+        terms.push((edge_code, sig, iff));
+        if m >= bb.len() {
+            list_done = true;
+        }
+        seg_start = m;
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    Some((terms, k, semi))
+}
+
+/// Parse one event term (a string like `posedge clk iff rst` / `edge sig` /
+/// `sig`) into `(edge_code, sig, iff)`.
+fn parse_event_term(term: &str) -> (u8, String, Option<String>) {
+    let is_kw_sep = |r: &str| r.starts_with(|c: char| c.is_ascii_whitespace() || c == '(');
+    let mut rest = term;
+    let edge_code = if let Some(r) = rest.strip_prefix("posedge").filter(|r| is_kw_sep(r)) {
+        rest = r;
+        1
+    } else if let Some(r) = rest.strip_prefix("negedge").filter(|r| is_kw_sep(r)) {
+        rest = r;
+        2
+    } else if let Some(r) = rest.strip_prefix("edge").filter(|r| is_kw_sep(r)) {
+        rest = r;
+        3
+    } else {
+        0
+    };
+    let rest = rest.trim();
+    // Split on the top-level `iff` keyword (the guard is the remainder).
+    let (sig, iff) = match split_top_level_iff(rest) {
+        Some((s, i)) => (s, Some(i)),
+        None => (rest.to_string(), None),
+    };
+    (edge_code, sig.to_string(), iff)
+}
+
+/// Split `rest` at the first top-level `iff` keyword into the owned
+/// `(signal, guard)` strings. `None` if there is no `iff`.
+fn split_top_level_iff(rest: &str) -> Option<(String, String)> {
+    let bb = rest.as_bytes();
+    let is_ident_cont = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$');
+    let mut d = 0i32;
+    let mut m = 0usize;
+    while m < bb.len() {
+        let ch = bb[m];
+        if matches!(ch, b'(' | b'[' | b'{') {
+            d += 1;
+        } else if matches!(ch, b')' | b']' | b'}') {
+            d -= 1;
+        } else if d == 0
+            && ch == b'i'
+            && bb[m..].starts_with(b"iff")
+            && m > 0
+            && !is_ident_cont(bb[m - 1])
+            && !bb.get(m + 3).copied().is_some_and(is_ident_cont)
+        {
+            // The signal must be non-empty to its left.
+            let sig = rest[..m].trim();
+            if sig.is_empty() {
+                return None;
+            }
+            let guard = rest[m + 3..].trim();
+            if guard.is_empty() {
+                return None;
+            }
+            return Some((sig.to_string(), guard.to_string()));
+        }
+        m += 1;
+    }
+    None
 }
 
 /// Rewrite `= #d rhs;` / `<= #d rhs;` into the `$__xz_intra_delay(d, rhs)`
@@ -471,52 +489,50 @@ pub fn rewrite_intra_assignment_delays_cow(src: &str) -> std::borrow::Cow<'_, st
                     }
                 }
                 if ok {
-                    if let Some(desc) = extract_event_and_rhs(b, src, at_pos) {
-                        if define_end.is_none_or(|e| desc.semi < e) {
+                    if let Some((terms, rhs_start, semi)) =
+                        extract_event_and_rhs(b, src, at_pos)
+                    {
+                        if define_end.is_none_or(|e| semi < e) {
                             let buf = out.get_or_insert_with(|| String::with_capacity(n + 64));
                             buf.push_str(&src[copied..i]);
-                            // §9.4.5 (#1717): the common single-term, no-`iff`
-                            // control keeps the compact `$__xz_intra_ev`
-                            // marker; a multi-term `or` list or an `iff`
-                            // qualifier uses the list marker, whose args are
-                            // decoded into an `EventControl::EventExpr` by the
-                            // simulator.
-                            if desc.terms.len() == 1 && desc.iff.is_none() {
-                                let (edge, sig) = &desc.terms[0];
+                            // A single plain/posedge/negedge term with no
+                            // `iff` keeps the compact 4-arg marker;
+                            // multi-term lists, `edge`, and `iff` guards use
+                            // the generalized list marker.
+                            let simple = terms.len() == 1
+                                && terms[0].0 <= 2
+                                && terms[0].2.is_none();
+                            if simple {
                                 buf.push_str(INTRA_EVENT_MARKER);
                                 buf.push('(');
                                 buf.push_str(&count_txt);
                                 buf.push(',');
-                                buf.push_str(&edge.to_string());
+                                buf.push_str(&terms[0].0.to_string());
                                 buf.push(',');
-                                buf.push_str(sig);
+                                buf.push_str(&terms[0].1);
                                 buf.push(',');
-                                buf.push_str(&src[desc.rhs_start..desc.semi]);
+                                buf.push_str(&src[rhs_start..semi]);
                                 buf.push(')');
                             } else {
                                 buf.push_str(INTRA_EVENT_LIST_MARKER);
                                 buf.push('(');
                                 buf.push_str(&count_txt);
                                 buf.push(',');
-                                buf.push_str(&desc.terms.len().to_string());
+                                buf.push_str(&src[rhs_start..semi]);
                                 buf.push(',');
-                                buf.push(if desc.iff.is_some() { '1' } else { '0' });
-                                for (edge, sig) in &desc.terms {
+                                buf.push_str(&terms.len().to_string());
+                                for (ec, sig, iff) in &terms {
                                     buf.push(',');
-                                    buf.push_str(&edge.to_string());
+                                    buf.push_str(&ec.to_string());
                                     buf.push(',');
                                     buf.push_str(sig);
-                                }
-                                if let Some(cond) = &desc.iff {
                                     buf.push(',');
-                                    buf.push_str(cond);
+                                    buf.push_str(iff.as_deref().unwrap_or("1'b1"));
                                 }
-                                buf.push(',');
-                                buf.push_str(&src[desc.rhs_start..desc.semi]);
                                 buf.push(')');
                             }
-                            copied = desc.semi;
-                            i = desc.semi; // main loop copies the `;`
+                            copied = semi;
+                            i = semi; // main loop copies the `;`
                             continue;
                         }
                     }
@@ -698,6 +714,28 @@ mod tests {
         assert_eq!(
             r,
             "v = $__xz_intra_ev(1,0,ev, 4'h5);\nw = $__xz_intra_ev(5,0,top.ev, 1'b1 && 1'b1);\n"
+        );
+    }
+
+    #[test]
+    fn rewrites_multi_term_edge_iff() {
+        let r = rewrite_intra_assignment_delays(
+            "a = @(posedge clk or posedge rst) 42;\n",
+        );
+        assert_eq!(r, "a = $__xz_intra_evl(1, 42,2,1,clk,1'b1,1,rst,1'b1);\n");
+
+        let r = rewrite_intra_assignment_delays("b = @(edge sig) 55;\n");
+        assert_eq!(r, "b = $__xz_intra_evl(1, 55,1,3,sig,1'b1);\n");
+
+        let r = rewrite_intra_assignment_delays("c = @(posedge clk iff en) 66;\n");
+        assert_eq!(r, "c = $__xz_intra_evl(1, 66,1,1,clk,en);\n");
+
+        let r = rewrite_intra_assignment_delays(
+            "d = repeat(2) @(negedge rst or posedge clk iff en) 77;\n",
+        );
+        assert_eq!(
+            r,
+            "d = $__xz_intra_evl(2, 77,2,2,rst,1'b1,1,clk,en);\n"
         );
     }
 

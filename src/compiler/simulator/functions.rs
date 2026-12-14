@@ -1041,7 +1041,16 @@ impl Simulator {
                     self.snapshot_ret_structs(&n, &idx, &su);
                 } else {
                     const RET_SNAP: &str = "__xz_ret_coll__";
+                    // §7.10.5: a bounded-queue function return is truncated
+                    // at the value boundary (a whole-queue copy would keep
+                    // the bound). The reserved store is a plain queue, so
+                    // clamp its size here; `copy_whole_queue` reads that
+                    // size, so the caller sees the bound, not the overflow
+                    // (#1875).
                     self.copy_whole_queue(RET_SNAP, &n);
+                    if let Some(max) = self.queue_max_size_for(&n) {
+                        self.set_queue_size(RET_SNAP, u64::from(max));
+                    }
                     self.pending_ret_collection = Some(RET_SNAP.to_string());
                 }
                 self.return_value = Some(Value::zero(32));
@@ -1555,6 +1564,27 @@ impl Simulator {
     /// (`return '{a,b}` / `return '{}`) through the whole-collection snapshot
     /// so the caller's `q = f()` copies the full queue (an empty `'{}` must
     /// yield size 0, and `'{a,b}` must keep both elements).
+    /// §7.10.5: the bounded-queue capacity (element count) implied by a
+    /// function return type's leading `[$:N]` dimension, if any. `None` for
+    /// an unbounded queue, a fixed array, or a non-collection type.
+    pub(super) fn ret_queue_max_size(&self, dt: &DataType) -> Option<u32> {
+        use crate::ast::types::UnpackedDimension as UD;
+        let dims = self.fn_ret_coll_dims(dt)?;
+        let Some(UD::Queue {
+            max_size: Some(bound),
+            ..
+        }) = dims.first()
+        else {
+            return None;
+        };
+        // The bound is a constant expression (usually an integer literal).
+        let b = crate::elaborate::const_eval_i64_with_params(
+            bound,
+            Some(&self.module.parameters),
+        )?;
+        Self::bounded_queue_capacity(b)
+    }
+
     /// The unpacked dimensions of a function return type that names a
     /// queue, dynamic or associative array typedef, or a one-dimensional
     /// fixed unpacked array; `None` otherwise.

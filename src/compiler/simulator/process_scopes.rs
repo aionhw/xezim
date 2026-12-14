@@ -1772,7 +1772,11 @@ impl Simulator {
             };
             module.static_init_blocks.insert(0, block(allocate));
             if !initialize.is_empty() {
-                module.static_init_blocks.push(block(initialize));
+                // §10.5: subroutine-static initializers may read module/package
+                // non-constant decl inits (`static int fs = m + 100;`), so run
+                // them AFTER the module decl inits — not in the leading static
+                // block, which executes before them (#1872 §10.5).
+                module.late_static_init_blocks.push(block(initialize));
             }
         }
         (names, routines)
@@ -1922,40 +1926,8 @@ impl Simulator {
         }
     }
 
-    /// Does `stmt` declare a typedef in one of its blocks?
-    pub(super) fn stmt_has_local_typedef(stmt: &Statement) -> bool {
-        match &stmt.kind {
-            StatementKind::Typedef(_) => true,
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                stmts.iter().any(Self::stmt_has_local_typedef)
-            }
-            StatementKind::If {
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                Self::stmt_has_local_typedef(then_stmt)
-                    || else_stmt
-                        .as_deref()
-                        .is_some_and(Self::stmt_has_local_typedef)
-            }
-            StatementKind::Case { items, .. } => items
-                .iter()
-                .any(|it| Self::stmt_has_local_typedef(&it.stmt)),
-            StatementKind::For { body, .. }
-            | StatementKind::While { body, .. }
-            | StatementKind::DoWhile { body, .. }
-            | StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::Foreach { body, .. }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => Self::stmt_has_local_typedef(body),
-            _ => false,
-        }
-    }
-
-    /// The declarations of `stmt`'s static block variables (§6.21: any
-    /// block variable of a process not declared `automatic`), in order.
+    /// Collect the declarations of `stmt`'s static block variables (§6.21:
+    /// any block variable of a process not declared `automatic`), in order.
     pub(super) fn collect_static_decls(stmt: &Statement, out: &mut Vec<Statement>) {
         let mut walk = |c: &Statement| Self::collect_static_decls(c, out);
         match &stmt.kind {
@@ -2024,17 +1996,117 @@ impl Simulator {
     /// on its first event. Run a process body's static declarations in a
     /// static-initializer process of its scope; the block's own declaration
     /// then finds them done (`static_block_decls`).
+    /// A statement-level `typedef` also declares a type used by later
+    /// declarations in the same block; the type does not exist until the
+    /// block has run that typedef, so per-`stmt_has_local_typedef` a hoist
+    /// of the whole block would be unsafe. But a static typed by a STANDARD
+    /// type in a block that merely contains some typedef is fine to hoist.
+    /// Collect the typedef names declared within `stmt`.
+    pub(super) fn collect_local_typedef_names(stmt: &Statement, out: &mut std::collections::HashSet<String>) {
+        let mut walk = |c: &Statement| Self::collect_local_typedef_names(c, out);
+        match &stmt.kind {
+            StatementKind::Typedef(td) => {
+                out.insert(td.name.name.clone());
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().for_each(walk)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk(then_stmt);
+                if let Some(e) = else_stmt {
+                    walk(e);
+                }
+            }
+            StatementKind::Case { items, .. } => items.iter().for_each(|it| walk(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => walk(body),
+            _ => {}
+        }
+    }
+
+    /// Drop static declaration statements whose type is one of the given
+    /// local typedef names — those types do not exist until the block has
+    /// run its typedef, so they cannot be hoisted. Standard-typed statics in
+    /// the same block survive.
+    pub(super) fn drop_typedef_static_decls(
+        decls: Vec<Statement>,
+        local: &std::collections::HashSet<String>,
+    ) -> Vec<Statement> {
+        if local.is_empty() {
+            return decls;
+        }
+        decls
+            .into_iter()
+            .filter(|s| match &s.kind {
+                StatementKind::VarDecl { data_type, .. } => match data_type {
+                    crate::ast::types::DataType::TypeReference {
+                        name: tn, ..
+                    } if tn.scopes.is_empty() && local.contains(&tn.name.name) => false,
+                    _ => true,
+                },
+                _ => true,
+            })
+            .collect()
+    }
+
     pub(super) fn hoist_static_decls(&mut self, stmt: &Statement, scope: &str) {
         let mut decls = Vec::new();
         Self::collect_static_decls(stmt, &mut decls);
-        // A declaration typed by a typedef local to the process exists only
-        // once the block has run that typedef: leave the process alone.
-        if decls.is_empty() || Self::stmt_has_local_typedef(stmt) {
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
             return;
         }
         let span = stmt.span;
         self.module
             .static_init_blocks
+            .push(super::elaborate::InitialBlock {
+                stmt: Statement::new(
+                    StatementKind::SeqBlock {
+                        name: None,
+                        stmts: decls.into(),
+                    },
+                    span,
+                ),
+                scope: scope.to_string(),
+            });
+    }
+
+    /// Like [`hoist_static_decls`], but for always-block-local `static`
+    /// declaration initializers. These must run AFTER module/package
+    /// non-constant declaration initializers (so a block-local
+    /// `static int s = b + 1;` sees module-level `int b = a + 5;`), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Collected here, then flushed into `static_init_blocks` by the compile
+    /// phase once it has extracted the synthesized module decl inits.
+    pub(super) fn hoist_static_decls_deferred(&mut self, stmt: &Statement, scope: &str) {
+        let mut decls = Vec::new();
+        Self::collect_static_decls(stmt, &mut decls);
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
+            return;
+        }
+        let span = stmt.span;
+        self.deferred_always_static_hoists
             .push(super::elaborate::InitialBlock {
                 stmt: Statement::new(
                     StatementKind::SeqBlock {
@@ -4232,7 +4304,42 @@ impl Simulator {
                     e.span,
                 )
             }
-            // §10.4.2: a MEMBER of an indexed element (`arr[t].hi <= v`) needs
+            // §10.4.2 [#1872 P1 item 8]: a CONCATENATION lvalue (`{a[i], b[j]}`)
+            // must freeze every element's indices now, not at NBA-apply time —
+            // the catch-all previously cloned the whole concat unfrozen, so a
+            // loop variable incremented after scheduling retargeted the split
+            // writes during the NBA region (`i=0;j=1; {a[i],b[j]} <= 8'hAB;`
+            // then `i=2;j=3;` wrote a[2]/b[3] and left a[0]/b[1] = x).
+            ExprKind::Concatenation(items) => Expression::new(
+                ExprKind::Concatenation(
+                    items.iter().map(|it| self.freeze_lvalue_indices(it)).collect(),
+                ),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a parenthesized lvalue recurses into
+            // the inner expression so its indices freeze too.
+            ExprKind::Paren(inner) => Expression::new(
+                ExprKind::Paren(Box::new(self.freeze_lvalue_indices(inner))),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a path segment's `selects` are a rare
+            // in-lvalue form (`.name[i]`), but the catch-all previously cloned
+            // them unfrozen. Freeze each embedded index here too.
+            ExprKind::Ident(h) => {
+                if h.path.iter().all(|seg| seg.selects.is_empty()) {
+                    e.clone()
+                } else {
+                    let mut nh = h.clone();
+                    for seg in &mut nh.path {
+                        seg.selects = seg
+                            .selects
+                            .iter()
+                            .map(|s| freezable(self, s).unwrap_or_else(|| s.clone()))
+                            .collect();
+                    }
+                    Expression::new(ExprKind::Ident(nh), e.span)
+                }
+            }
             // its element index captured NOW too — the catch-all cloned the
             // lvalue unfrozen, so a loop-variable index was stale (or gone) by
             // the NBA region and every such write was silently dropped.
@@ -4609,8 +4716,12 @@ impl Simulator {
         if delay == 0 {
             self.nba_queue.push(entry);
         } else {
-            self.delayed_nba_queue
-                .push((self.time.saturating_add(delay), entry));
+            let seq = self.nba_seq_counter;
+            self.nba_seq_counter += 1;
+            self.delayed_nba_map.insert(
+                (self.time.saturating_add(delay), seq),
+                DelayedNba::Partial(entry),
+            );
         }
     }
 
@@ -4655,16 +4766,18 @@ impl Simulator {
         }
         self.enqueue_context_nba(
             NbaEntry {
-                elements: None,
-                root_frame: None,
-                lhs: key.is_none().then(|| root.into_owned()),
                 value,
                 resolved_id: None,
-                static_key: key,
-                static_slice: Some((dst as u32, src as u32, len as u32)),
-                this_handle: None,
-                class_context: None,
-                local_rename: None,
+                slow: Some(Box::new(NbaSlow {
+                    elements: None,
+                    root_frame: None,
+                    lhs: key.is_none().then(|| root.into_owned()),
+                    static_key: key,
+                    static_slice: Some((dst as u32, src as u32, len as u32)),
+                    this_handle: None,
+                    class_context: None,
+                    local_rename: None,
+                })),
             },
             delay,
         );
@@ -4732,19 +4845,30 @@ impl Simulator {
             self.nba_fast[entry_index]
                 .value
                 .copy_bits_from(low, &piece, 0, elem_width as usize);
+            super::bytecode_runtime::nba_mask_union_range(
+                &mut self.nba_fast[entry_index],
+                self.signal_widths[id],
+                low as i64,
+                (low + elem_width as usize - 1) as i64,
+            );
             return true;
         }
         let mut pending = self.signal_table[id].clone();
-        if pending.copy_bits_from(low, &piece, 0, elem_width as usize) {
-            self.nba_fast_index.insert(id, self.nba_fast.len());
-            self.nba_fast.push(NbaFast {
-                block_index: 0,
-                signal_id: id,
-                value: pending,
-            });
-        } else {
-            self.prof_nba_elided += 1;
-        }
+        pending.copy_bits_from(low, &piece, 0, elem_width as usize);
+        // §10.4.2: NBA is the last assignment in the time step — always queue
+        // (commit-time elision drops a no-op), carrying the bit-mask.
+        let nba_mask = super::bytecode_runtime::nba_range_mask(
+            self.signal_widths[id],
+            low as i64,
+            (low + elem_width as usize - 1) as i64,
+        );
+        self.nba_fast_index.insert(id, self.nba_fast.len());
+        self.nba_fast.push(NbaFast {
+            block_index: 0,
+            signal_id: id,
+            value: pending,
+            mask: Some(nba_mask),
+        });
         true
     }
 
@@ -4769,24 +4893,32 @@ impl Simulator {
             let mut ids = Vec::new();
             for entry in &queue[self.nba_queue_noted..] {
                 // The signal walk evaluates the lvalue's indices, which the
-                // queued entry froze to constants.
-                let Some(lhs) = &entry.lhs else { continue };
-                if entry.static_key.is_some() || !Self::cond_expr_is_effect_free(lhs, false) {
+                // queued entry froze to constants. Fast whole-signal entries
+                // carry no lvalue.
+                let (Some(slow), Some(lhs)) = (
+                    entry.slow.as_ref(),
+                    entry.slow.as_ref().and_then(|s| s.lhs.as_ref()),
+                ) else {
+                    continue;
+                };
+                if slow.static_key.is_some()
+                    || !Self::cond_expr_is_effect_free(lhs, false)
+                {
                     continue;
                 }
                 // The scheduling `this`, for a property naming a virtual
                 // interface (see NbaEntry::this_handle).
-                if let Some(h) = entry.this_handle {
+                if let Some(h) = slow.this_handle {
                     self.this_stack.push(Some(h));
                 }
-                if let Some(ref cls) = entry.class_context {
+                if let Some(ref cls) = slow.class_context {
                     self.class_context_stack.push(Some(cls.clone()));
                 }
                 self.partial_nba_signal_ids(lhs, &mut ids);
-                if entry.class_context.is_some() {
+                if slow.class_context.is_some() {
                     self.class_context_stack.pop();
                 }
-                if entry.this_handle.is_some() {
+                if slow.this_handle.is_some() {
                     self.this_stack.pop();
                 }
             }
@@ -5031,7 +5163,8 @@ impl Simulator {
                 block_index: 0,
                 signal_id: id,
                 value: val,
-            });
+             mask: None,
+});
         }
         self.jit_nba_side_len = 0;
     }
@@ -5056,6 +5189,7 @@ impl Simulator {
         // no dirty/edge bookkeeping applies.
         if !self.packed_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_nba);
+            self.packed_nba_index.clear();
             for (eid, v, x) in &entries {
                 self.packed_store(*eid, *v, *x);
             }
@@ -5065,6 +5199,7 @@ impl Simulator {
         }
         if !self.packed_wide_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_wide_nba);
+            self.packed_wide_nba_index.clear();
             for (eid, val) in &entries {
                 self.packed_store_value(*eid, val);
             }
@@ -5075,20 +5210,51 @@ impl Simulator {
 
         // §4.9.4: commit matured future-time NBAs first — they were scheduled
         // in an earlier slot, so they precede this slot's freshly queued NBAs.
-        if !self.delayed_nba.is_empty() {
-            // §4.6: nonblocking writes from one process take effect in execution
-            // order. Keep that order for both the due writes and the future ones.
-            let mut pending = std::mem::take(&mut self.delayed_nba);
+        // §4.6/§10.4.2: nonblocking updates to one variable commit in the
+        // order they were scheduled (#1872 P1 item 6). The single unified map
+        // `delayed_nba_map`, keyed by `(due_time, seq)`, holds whole writes
+        // and partial/context writes TOGETHER — so entries due at/before the
+        // current time form a SORTED PREFIX, and draining them in map order
+        // is exactly the merged schedule order. Splitting the still-future
+        // suffix off in one O(log M) step replaces the old per-queue linear
+        // scan + by-stamp merge of two disjoint `Vec`s (#1872 P2 item 2).
+        // (Without this, a partial scheduled FIRST and a whole scheduled
+        // AFTER it matured from disjoint vectors and had to be re-merged —
+        // `a[0] <= #8 1; a <= #4 0;` would commit `a=1` instead of `a=0`.)
+        if !self.delayed_nba_map.is_empty() {
             let now = self.time;
-            for (_, id, mut val) in pending.extract_if(.., |(due, _, _)| *due <= now) {
-                val.is_signed = self.signal_signed[id];
-                if self.signal_table[id] != val {
-                    write_sig!(self, id, val);
-                    self.mark_dirty_id(id);
-                    self.table_modified = true;
+            // Retain entries with `(due, seq) <= (now, u64::MAX)` — all
+            // due-at/before-`now` entries — and split the strictly-later
+            // suffix (every due > now, plus any normalized-overflow key)
+            // into `pending`. Overflow-safe: never computes `now + 1`.
+            let pending = self.delayed_nba_map.split_off(&(now, u64::MAX));
+            let matured = std::mem::take(&mut self.delayed_nba_map);
+            self.delayed_nba_map = pending;
+            for (_, payload) in matured {
+                match payload {
+                    DelayedNba::Whole { id, mut val } => {
+                        val.is_signed = self.signal_signed[id];
+                        if self.signal_table[id] != val {
+                            write_sig!(self, id, val);
+                            self.mark_dirty_id(id);
+                            self.table_modified = true;
+                            // Clocks-only fast-path bookkeeping
+                            // (#1872 P1 item 7): a matured delayed NBA
+                            // writing a non-clock edge signal must set the
+                            // same flag the per-slot commit sets.
+                            if self
+                                .is_edge_signal_non_clock
+                                .get(id)
+                                .copied()
+                                .unwrap_or(false)
+                            {
+                                self.nba_touched_edge_non_clock = true;
+                            }
+                        }
+                    }
+                    DelayedNba::Partial(entry) => self.drain_nba_entry(entry),
                 }
             }
-            self.delayed_nba = pending;
         }
         // JIT Stage 4 Path C1: drain any JIT-emitted inline NBA writes
         // into nba_fast BEFORE clearing the per-window index, so
@@ -5112,111 +5278,9 @@ impl Simulator {
         // pattern existed because we needed to release the borrow on
         // `self.nba_queue` before calling `self.assign_value(&self, &mut self)`;
         // mem::take achieves the same release without the clones.
-        if !self.delayed_nba_queue.is_empty() {
-            let immediate = std::mem::take(&mut self.nba_queue);
-            let pending = std::mem::take(&mut self.delayed_nba_queue);
-            for (time, entry) in pending {
-                if time <= self.time {
-                    self.nba_queue.push(entry);
-                } else {
-                    self.delayed_nba_queue.push((time, entry));
-                }
-            }
-            self.nba_queue.extend(immediate);
-        }
         let queue = std::mem::take(&mut self.nba_queue);
         for entry in queue {
-            // A `static` subroutine local commits to the key captured when the
-            // NBA was SCHEDULED; re-resolving here would consult whichever call
-            // frame is current in the NBA region (see NbaEntry::static_key).
-            if let Some(key) = entry.static_key {
-                if let Some((dst, src, len)) = entry.static_slice {
-                    if let Some(stored) = self.static_local_vars.get_mut(&key) {
-                        stored.copy_bits_from(
-                            dst as usize,
-                            &entry.value,
-                            src as usize,
-                            len as usize,
-                        );
-                    }
-                } else {
-                    self.static_local_vars.insert(key, entry.value);
-                }
-                continue;
-            }
-            if let Some(lhs) = entry.lhs {
-                // Re-establish the scheduling context so a class-property
-                // target resolves (see NbaEntry::this_handle), and the
-                // object the target's root NAMED when it was scheduled
-                // (see NbaEntry::root_frame).
-                if let Some(h) = entry.this_handle {
-                    self.this_stack.push(Some(h));
-                }
-                if let Some(ref cls) = entry.class_context {
-                    self.class_context_stack.push(Some(cls.clone()));
-                }
-                // The frame declares the root's class (its declared one, else
-                // the object's own), so a member write resolves without
-                // whichever call frame the event loop still holds (#613).
-                let pushed_root = if let Some((name, val, declared)) = entry.root_frame {
-                    let class = declared.or_else(|| {
-                        val.to_u64()
-                            .and_then(|h| self.heap.get(h as usize))
-                            .and_then(|o| o.as_ref())
-                            .map(|o| o.class_name.to_string())
-                    });
-                    let mut frame: HashMap<String, Value> = HashMap::default();
-                    let mut types = self.take_pooled_types();
-                    if let Some(c) = class {
-                        types.0.insert(name.clone(), c);
-                    }
-                    frame.insert(name, val);
-                    self.push_local_frame_typed(frame, types);
-                    true
-                } else {
-                    false
-                };
-                // §7.8.6 / §10.4: a collection local's storage rename, so
-                // `bagel[32][15:8] <= v` in a task commits to the task's own
-                // associative table rather than resolving to nothing (write
-                // dropped) or to a same-named module variable.
-                let pushed_dyn = if let Some((bare, mapped)) = entry.local_rename.clone() {
-                    self.local_dyn.push(vec![(bare, mapped)]);
-                    true
-                } else {
-                    false
-                };
-                let value = if let Some((dst, src, len)) = entry.static_slice {
-                    let mut stored = self.eval_expr(&lhs);
-                    stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
-                    stored
-                } else {
-                    entry.value
-                };
-                if let Some(elements) = entry.elements {
-                    let rhs = self.saved_array_pattern(elements, lhs.span);
-                    let stmt = Statement::new(StatementKind::BlockingAssign {
-                        lvalue: lhs.clone(), rvalue: rhs.clone(),
-                    }, lhs.span);
-                    self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
-                } else {
-                    self.assign_value(&lhs, &value);
-                }
-                if pushed_dyn {
-                    self.local_dyn.pop();
-                }
-                if pushed_root {
-                    self.pop_local_frame();
-                }
-                if entry.class_context.is_some() {
-                    self.class_context_stack.pop();
-                }
-                if entry.this_handle.is_some() {
-                    self.this_stack.pop();
-                }
-            } else if let Some(id) = entry.resolved_id {
-                self.apply_queued_whole_nba(id, entry.value);
-            }
+            self.drain_nba_entry(entry);
         }
         // §15.5.2 deferred `->>` triggers fire with the NBA flush.
         if !self.pending_nba_triggers.is_empty() {
@@ -5234,6 +5298,112 @@ impl Simulator {
             for key in ievs {
                 self.fire_instance_event(key);
             }
+        }
+    }
+
+    /// Apply a single queued NBA commit. Extracted from the `nba_queue` drain
+    /// so the matured-future-time path (§4.9.4) can interleave closed whole
+    /// writes and context-captured partials in schedule order (#1872 P1
+    /// item 6) instead of committing whole-drains first.
+    fn drain_nba_entry(&mut self, entry: NbaEntry) {
+        // Whole-signal fast NBA: commit directly, no AST/context work.
+        if entry.slow.is_none() {
+            if let Some(id) = entry.resolved_id {
+                self.apply_queued_whole_nba(id, entry.value);
+            }
+            return;
+        }
+        let slow = entry.slow.unwrap();
+        // A `static` subroutine local commits to the key captured when the
+        // NBA was SCHEDULED; re-resolving here would consult whichever call
+        // frame is current in the NBA region (see NbaEntry::static_key).
+        if let Some(key) = slow.static_key {
+            if let Some((dst, src, len)) = slow.static_slice {
+                if let Some(stored) = self.static_local_vars.get_mut(&key) {
+                    stored.copy_bits_from(
+                        dst as usize,
+                        &entry.value,
+                        src as usize,
+                        len as usize,
+                    );
+                }
+            } else {
+                self.static_local_vars.insert(key, entry.value);
+            }
+            return;
+        }
+        if let Some(lhs) = slow.lhs {
+            // Re-establish the scheduling context so a class-property
+            // target resolves (see NbaEntry::this_handle), and the
+            // object the target's root NAMED when it was scheduled
+            // (see NbaEntry::root_frame).
+            if let Some(h) = slow.this_handle {
+                self.this_stack.push(Some(h));
+            }
+            if let Some(ref cls) = slow.class_context {
+                self.class_context_stack.push(Some(cls.clone()));
+            }
+            // The frame declares the root's class (its declared one, else
+            // the object's own), so a member write resolves without
+            // whichever call frame the event loop still holds (#613).
+            let pushed_root = if let Some((name, val, declared)) = slow.root_frame {
+                let class = declared.or_else(|| {
+                    val.to_u64()
+                        .and_then(|h| self.heap.get(h as usize))
+                        .and_then(|o| o.as_ref())
+                        .map(|o| o.class_name.to_string())
+                });
+                let mut frame: HashMap<String, Value> = HashMap::default();
+                let mut types = self.take_pooled_types();
+                if let Some(c) = class {
+                    types.0.insert(name.clone(), c);
+                }
+                frame.insert(name, val);
+                self.push_local_frame_typed(frame, types);
+                true
+            } else {
+                false
+            };
+            // §7.8.6 / §10.4: a collection local's storage rename, so
+            // `bagel[32][15:8] <= v` in a task commits to the task's own
+            // associative table rather than resolving to nothing (write
+            // dropped) or to a same-named module variable.
+            let pushed_dyn = if let Some((bare, mapped)) = slow.local_rename.clone() {
+                self.local_dyn.push(vec![(bare, mapped)]);
+                true
+            } else {
+                false
+            };
+            let value = if let Some((dst, src, len)) = slow.static_slice {
+                let mut stored = self.eval_expr(&lhs);
+                stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
+                stored
+            } else {
+                entry.value
+            };
+            if let Some(elements) = slow.elements {
+                let rhs = self.saved_array_pattern(elements, lhs.span);
+                let stmt = Statement::new(StatementKind::BlockingAssign {
+                    lvalue: lhs.clone(), rvalue: rhs.clone(),
+                }, lhs.span);
+                self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
+            } else {
+                self.assign_value(&lhs, &value);
+            }
+            if pushed_dyn {
+                self.local_dyn.pop();
+            }
+            if pushed_root {
+                self.pop_local_frame();
+            }
+            if slow.class_context.is_some() {
+                self.class_context_stack.pop();
+            }
+            if slow.this_handle.is_some() {
+                self.this_stack.pop();
+            }
+        } else if let Some(id) = entry.resolved_id {
+            self.apply_queued_whole_nba(id, entry.value);
         }
     }
 
@@ -5295,13 +5465,17 @@ impl Simulator {
     #[inline]
     /// Queue an NBA into a packed-arena cell: §10.4.2 last-write-wins against
     /// the pending entry first, then eval-time elision against the cell.
+    /// O(1) via `packed_nba_index` instead of a linear scan (#1872 P2 item 3).
     pub(super) fn queue_packed_nba(&mut self, eid: usize, v: u64, x: u64) {
-        if let Some(e) = self.packed_nba.iter_mut().find(|(i, _, _)| *i == eid) {
+        if let Some(&pos) = self.packed_nba_index.get(&eid) {
+            let e = &mut self.packed_nba[pos as usize];
+            debug_assert_eq!(e.0, eid, "packed_nba_index points at the wrong cell");
             e.1 = v;
             e.2 = x;
         } else {
             let (cv, cx, _) = self.packed.raw(eid);
             if cv != v || cx != x {
+                self.packed_nba_index.insert(eid, self.packed_nba.len() as u32);
                 self.packed_nba.push((eid, v, x));
             } else {
                 self.prof_nba_elided += 1;
@@ -5309,11 +5483,14 @@ impl Simulator {
         }
     }
 
-    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell.
+    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell. O(1) via
+    /// `packed_wide_nba_index` (#1872 P2 item 3).
     pub(super) fn queue_packed_wide_nba(&mut self, eid: usize, val: Value) {
-        if let Some(e) = self.packed_wide_nba.iter_mut().find(|(i, _)| *i == eid) {
-            e.1 = val;
+        if let Some(&pos) = self.packed_wide_nba_index.get(&eid) {
+            self.packed_wide_nba[pos as usize].1 = val;
         } else if self.packed.read(eid) != val {
+            self.packed_wide_nba_index
+                .insert(eid, self.packed_wide_nba.len() as u32);
             self.packed_wide_nba.push((eid, val));
         } else {
             self.prof_nba_elided += 1;
@@ -5330,7 +5507,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value,
-        });
+         mask: None,
+});
     }
 
     #[inline(always)]
@@ -5370,6 +5548,46 @@ impl Simulator {
         if val.is_signed != signed {
             val.is_signed = signed;
         }
+        // §10.4.2: a PARTIAL NBA (bit / range select) commits only its
+        // masked bits, merged against the LIVE vector at commit time. The
+        // snapshot carried the pre-edge value, so committing it wholesale
+        // wiped a same-region blocking write to the vector's other bits
+        // (`v[0] <= 1; v[7:4] = 4'hF;` left `v=01` instead of `v=f1`) and
+        // let concurrent partial NBAs from separate partitions overwrite
+        // each other (#1872 P1 item 5).
+        if let Some(mask) = entry.mask {
+            let live = &self.signal_table[id];
+            // #1872 P2 item 5: merge the masked runs from `val` into a copy
+            // of the live vector in SLICE ops, not one wide indirect
+            // get_bit_code/set_bit_code dispatch per bit. The full-width
+            // clone of `live` stays (the commit writes a dense vector), but
+            // the merge is now O(set mask bits), and for a contiguous
+            // partial of a wide vector it is one slice per run instead of
+            // width-many per-bit wide dispatches.
+            let mut merged = live.clone();
+            let bits = val.width.min(merged.width) as usize;
+            // Ensure the mask has enough bits to describe every `bits` slot
+            // (a narrower mask means trailing bits stay live).
+            let mbits = mask.width as usize;
+            let mut i = 0usize;
+            while i < bits {
+                if i < mbits && mask.get_bit_code(i) == 1 {
+                    let start = i;
+                    i += 1;
+                    while i < bits && i < mbits && mask.get_bit_code(i) == 1 {
+                        i += 1;
+                    }
+                    merged.copy_bits_from(start, &val, start, i - start);
+                } else {
+                    i += 1;
+                }
+            }
+            if merged.width != live.width {
+                merged = merged.resize(live.width);
+            }
+            merged.is_signed = signed;
+            val = merged;
+        }
         if self.signal_table[id] != val {
             if !self.dirty_signals[id] {
                 self.dirty_signals[id] = true;
@@ -5396,13 +5614,16 @@ impl Simulator {
     /// Apply delayed signal updates that are due at or before the current time.
     /// Returns true if any updates were applied.
     pub(super) fn apply_delayed_updates(&mut self) -> bool {
-        if self.delayed_updates.is_empty() {
+        if !self.delayed_updates.may_be_due(self.time) {
             return false;
         }
+        self.delayed_updates.note_visits(self.delayed_updates.len());
         let mut applied = false;
         let mut i = 0;
+        let mut later = u64::MAX;
         while i < self.delayed_updates.len() {
-            if self.delayed_updates[i].0 <= self.time {
+            let t = self.delayed_updates[i].0;
+            if t <= self.time {
                 let (_, id, mut val, mask) = self.delayed_updates.swap_remove(i);
                 if let Some(mask) = mask {
                     // Merge at maturity, not when the driver first schedules.
@@ -5424,11 +5645,14 @@ impl Simulator {
                     applied = true;
                 }
             } else {
+                later = later.min(t);
                 i += 1;
             }
         }
         if self.delayed_updates.is_empty() {
             self.delayed_slice_chains = false;
+        } else {
+            self.delayed_updates.set_min(later);
         }
         applied
     }
@@ -5479,13 +5703,10 @@ impl Simulator {
 
     /// Get the next time a delayed update is due (for time advancement).
     pub(super) fn next_delayed_time(&self) -> Option<u64> {
-        let a = self.delayed_updates.iter().map(|(t, _, _, _)| *t).min();
-        let b = self
-            .delayed_nba
-            .iter()
-            .map(|(t, _, _)| *t)
-            .chain(self.delayed_nba_queue.iter().map(|(t, _)| *t))
-            .min();
+        let a = self.delayed_updates.next_time();
+        // The unified delayed-NBA map is ordered by due time, so the earliest
+        // due is its first key — no linear scan (#1872 P2 item 2).
+        let b = self.delayed_nba_map.keys().next().map(|(t, _)| *t);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -5520,8 +5741,10 @@ impl Simulator {
 
     /// Any future-time NBA matured at (or before) the current time?
     pub(super) fn delayed_nba_due(&self) -> bool {
-        self.delayed_nba.iter().any(|(t, _, _)| *t <= self.time)
-            || self.delayed_nba_queue.iter().any(|(t, _)| *t <= self.time)
+        self.delayed_nba_map
+            .keys()
+            .next()
+            .is_some_and(|(t, _)| *t <= self.time)
     }
 
     /// Schedule a delayed signal update (inertial delay model).
@@ -5535,7 +5758,7 @@ impl Simulator {
     /// the pulse was narrower than the delay — the pending update must be
     /// dropped (no visible glitch), not left to fire.
     pub(super) fn cancel_delayed(&mut self, id: usize) {
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
     }
 
     /// §10.3.3 inertial delay: is an update of `id` to exactly `val` already
@@ -5544,9 +5767,7 @@ impl Simulator {
     /// update keeps its time. Rescheduling it pushed the change a whole delay
     /// later for every such re-evaluation.
     pub(super) fn delayed_update_pending_is(&self, id: usize, val: &Value) -> bool {
-        self.delayed_updates
-            .iter()
-            .any(|(_, sid, v, _)| *sid == id && v == val)
+        self.delayed_updates.pending_is(id, val)
     }
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).
@@ -5649,7 +5870,7 @@ impl Simulator {
         };
         let target_time = self.time + delay;
         // Inertial delay: remove any pending update for this signal
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
         self.delayed_updates.push((target_time, id, val, None));
     }
 
@@ -5679,24 +5900,8 @@ impl Simulator {
         delay: u64,
     ) {
         let target = self.time + delay;
-        let mut first = None;
-        let mut more = false;
-        if self.delayed_slice_chains {
-            for (k, (_, sid, _, _)) in self.delayed_updates.iter().enumerate() {
-                if *sid == id {
-                    if first.is_some() {
-                        more = true;
-                        break;
-                    }
-                    first = Some(k);
-                }
-            }
-        } else {
-            first = self
-                .delayed_updates
-                .iter()
-                .position(|(_, sid, _, _)| *sid == id);
-        }
+        let first = self.delayed_updates.first_of(id);
+        let more = self.delayed_slice_chains && self.delayed_updates.count_of(id) > 1;
         // One pending update that only this slice changes (its own earlier
         // change, the usual inertial reschedule) or that is due at `target`
         // merges as before; anything else is a chain of updates.
@@ -5754,9 +5959,9 @@ impl Simulator {
         } else {
             self.schedule_delayed_with_delay(id, merged, delay);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
-                for entry in &mut self.delayed_updates {
-                    if entry.1 == id {
-                        entry.3 = mask.clone();
+                for k in 0..self.delayed_updates.len() {
+                    if self.delayed_updates[k].1 == id {
+                        *self.delayed_updates.mask_mut(k) = mask.clone();
                     }
                 }
             }
@@ -5799,14 +6004,14 @@ impl Simulator {
         let current = self.signal_table[id].clone();
         let mut base = current.clone();
         for &(t, k) in &chain {
-            if let Some(mask) = &mut self.delayed_updates[k].3 {
+            if let Some(mask) = self.delayed_updates.mask_mut(k) {
                 // Cancel this slice's old event; only its new due time owns
                 // these bits. Later snapshots retain values for composition.
                 for bit in lo..lo + sel_w {
                     mask.set_bit_code(bit, u8::from(t == target));
                 }
             }
-            let v = &mut self.delayed_updates[k].2;
+            let v = self.delayed_updates.value_mut(k);
             for i in 0..sel_w {
                 let bit = if t < target {
                     current.get_bit_code(lo + i)

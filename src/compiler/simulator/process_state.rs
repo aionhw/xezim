@@ -530,6 +530,19 @@ pub(super) enum PendingIntraRhs {
     },
 }
 
+/// Captured parent scheduling context for a deferred nonblocking
+/// intra-assignment event write (`INTRA_NBA_PID`), which executes after the
+/// issuing method/task frame may have returned.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct PendingIntraNbaCtx {
+    pub(super) this_handle: Option<usize>,
+    pub(super) class_context: Option<String>,
+    pub(super) scope_hint: Option<String>,
+    pub(super) root_frame: Option<(String, Value, Option<String>)>,
+    pub(super) local_rename: Option<(String, String)>,
+    pub(super) static_key: Option<String>,
+}
+
 /// §9.4.5 deferred write carried directly by `ProcCont` instead of
 /// synthesizing `$__xz_intra_saved` AST nodes and cloned timing statements.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -540,6 +553,8 @@ pub(super) struct PendingIntraWrite {
     pub(super) rhs_is_string: bool,
     pub(super) remaining_events: u64,
     pub(super) rearm_event: Option<Box<crate::ast::stmt::EventControl>>,
+    #[serde(default)]
+    pub(super) nba_ctx: Option<Box<PendingIntraNbaCtx>>,
     pub(super) span: crate::ast::Span,
 }
 

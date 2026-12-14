@@ -183,6 +183,8 @@ mod intra_assignment_array_capture;
 mod intra_assignment_delay;
 #[path = "scheduling/intra_assignment_event_identifier.rs"]
 mod intra_assignment_event_identifier;
+#[path = "scheduling/intra_event_list_multiterm.rs"]
+mod intra_event_list_multiterm;
 #[path = "scheduling/intra_delay_assignment_pattern.rs"]
 mod intra_delay_assignment_pattern;
 #[path = "scheduling/intra_delay_unpacked_array_shapes.rs"]
@@ -280,6 +282,8 @@ mod sva_multiclock_delay_then_clock;
 mod sva_time0_default_samples;
 #[path = "scheduling/task_body_delay_scaling.rs"]
 mod task_body_delay_scaling;
+#[path = "scheduling/task_delay_stimulus_fsm.rs"]
+mod task_delay_stimulus_fsm;
 #[path = "scheduling/time0_process_order.rs"]
 mod time0_process_order;
 #[path = "scheduling/timing_check_delayed_nets_singlelimit.rs"]

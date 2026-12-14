@@ -260,7 +260,11 @@ thread_local! {}
 // element type folds every select label against its own declared dimension; a collection local
 // hides a same-named class property; and a nonblocking part-select write to a collection local
 // commits through the rename its storage carried in the scheduling frame.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a2;
+// §9.4.2 (#1920): the process-FSM For gate admits only bodies that suspend on `#` delays —
+// an `@`/`wait` body keeps the AST path — and the task-called delay-loop gate requires an
+// `automatic` callee that holds the loop. §16.3 (#1920): a bare immediate
+// assert/assume/cover lowers to `AssertImm` instead of a statement fallback.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a3;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -428,7 +432,7 @@ macro_rules! write_sig_done {
         // assignment path to one branch; only real value changes advance
         // the generation.
         if __wsig_changed
-            && !$self.active_force_exprs.is_empty()
+            && (!$self.active_force_exprs.is_empty() || !$self.proc_assign_exprs.is_empty())
             && __wsig_id < $self.active_force_signal_epochs.len()
         {
             $self.active_force_signal_epochs[__wsig_id] =
@@ -745,6 +749,7 @@ mod enum_receivers;
 mod event_waiters;
 mod event_loop;
 mod stall_progress;
+mod delayed_queue;
 mod expression_types;
 mod expressions;
 mod file_io;
@@ -842,8 +847,26 @@ mod erased_size {
 pub struct Simulator {
     pub signals: SignalMap,
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
-    /// Signals currently under force/release control (LRM §9.3.1).
+    /// Signals currently under force/release control (LRM §9.3.1). This is
+    /// the EFFECTIVE override layer — the value that drives the target right
+    /// now (a `force` wins over a procedural `assign` until release).
     forced_signals: HashMap<usize, Value>,
+    /// Targets under procedural continuous `assign`/`deassign` (§10.6.1),
+    /// the layer BELOW `force`. Values here are what would drive the target
+    /// once any active force is released. Kept separate from
+    /// `forced_signals` so `assign`/`assign`/`deassign` and
+    /// `force`/`release` maintain independent override state.
+    proc_assign_signals: HashMap<usize, Value>,
+    /// Name-keyed targets under procedural continuous `assign` (§10.6.1).
+    proc_assign_names: HashSet<String>,
+    /// Expression-backed procedural continuous assigns (§10.6.1). Parallel
+    /// to `active_force_exprs`, but for the assign layer below `force`.
+    proc_assign_exprs: Vec<ActiveForceExpr>,
+    /// Whether `proc_assign_exprs` still needs a refresh scan, and its
+    /// unresolved-expression tally (mirrors `force_refresh_done_gen` /
+    /// `unresolved_force_count` for the assign layer).
+    proc_assign_refresh_done_gen: u64,
+    unresolved_proc_assign_count: usize,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]
@@ -866,9 +889,23 @@ pub struct Simulator {
     /// also in `forced_signals` (so ordinary writes drop) and has a
     /// `partial` `active_force_exprs` entry that re-merges the drivers.
     partial_forces: HashMap<usize, PartialForce>,
+    /// §10.6.2 ids holding an active whole-value `force` (the layer ABOVE
+    /// any procedural `assign`). `forced_signals` holds the EFFECTIVE
+    /// override (which includes a re-established proc-assign after a
+    /// release); this set distinguishes a genuine force so a proc-assign
+    /// refresh knows when its value is suppressed by a force above it.
+    force_active_ids: HashSet<usize>,
     /// Nets released while a settle pass was running (the entry table is
     /// taken out then); re-driven when the pass ends.
     pending_release_ids: Vec<usize>,
+    /// Scratch boolean arrays reused across `refresh_active_forces` /
+    /// `refresh_proc_assigns` so a pass that runs on every settle (any entry
+    /// with an unresolved read defeats the epoch fast-exit) does not allocate
+    /// two fresh `Vec<bool>`s each call. Length tracks the active entry count.
+    #[serde(skip)]
+    refresh_scratch_a: Vec<bool>,
+    #[serde(skip)]
+    refresh_scratch_b: Vec<bool>,
     /// §10.6.2: the comb entries that write each signal, by entry index in
     /// table order, for re-driving a released net. Built at the first
     /// release from `comb_entries` (whose read and write lists are fixed once
@@ -1056,6 +1093,12 @@ pub struct Simulator {
     active_force_skips: u64,
     /// Fast signal table: indexed by signal_id for O(1) access.
     signal_table: Vec<Value>,
+    /// The natural/undriven value each NET was registered with (`z`, or the
+    /// 0/1 pull of a tri0/tri1), `None` for non-net signals. Parallel to
+    /// `signal_table`. A `release` of a net with no continuous driver returns
+    /// it to this value (§6.6.1/§10.6.2), since nothing else would re-drive
+    /// it.
+    signal_default_values: Vec<Option<Value>>,
     /// Packed byte storage for admitted large narrow arrays; cells addressed
     /// by ids at or above `PACKED_BASE` (see `PackedMem`). Empty unless
     /// `XEZIM_PACKED_MEM=1`.
@@ -1230,6 +1273,15 @@ pub struct Simulator {
     /// `DeferredAlways`); empty once `classify_always_blocks` has run.
     #[serde(skip)]
     deferred_always: Vec<DeferredAlways>,
+    /// `static`-variable declaration hoists collected from always blocks during
+    /// `classify_always_blocks`. Kept separate from `module.static_init_blocks`
+    /// so the always-block statics run AFTER module/package non-constant
+    /// declaration initializers (they must observe module-level inits), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Flushed into `static_init_blocks` once module decl inits are extracted
+    /// at compile time, so it is always empty by the first checkpoint.
+    #[serde(skip, default)]
+    deferred_always_static_hoists: Vec<super::elaborate::InitialBlock>,
     /// Sparse: signal_id → declared user type name (e.g. class/struct
     /// type for `MyClass h;`). Only populated for signals where the
     /// elaborator recorded a non-None `type_name` on the source
@@ -1754,18 +1806,28 @@ pub struct Simulator {
     sdf_delays: Vec<u64>,
     /// Pending delayed signal updates: (time, signal_id, value)
     // A mask limits a delayed update to the bits its driver owns (§10.3.3).
-    delayed_updates: Vec<(u64, usize, Value, Option<Value>)>,
+    delayed_updates: delayed_queue::DelayedQueue,
     /// §10.3.3 / §28.16: some net may hold more than one pending update in
     /// `delayed_updates` (select drivers due at different times, see
     /// `schedule_delayed_slice_chain`). Cleared when no update is pending.
     delayed_slice_chains: bool,
-    /// §4.9.4: future-time NBA updates (`a <= #d v`). Kept SEPARATE from
-    /// `delayed_updates` (gate/CA transport, an ACTIVE-region event at
-    /// maturity): these commit in the target slot's NBA region, after that
-    /// slot's Active reads.
-    delayed_nba: Vec<(u64, usize, Value)>,
-    /// Future NBA writes whose targets require captured declaration context.
-    delayed_nba_queue: Vec<(u64, NbaEntry)>,
+    /// §4.9.4 ENTRIES: future-time NBA updates (`a <= #d v`). Kept
+    /// SEPARATE from `delayed_updates` (gate/CA transport, an ACTIVE-region
+    /// event at maturity): these commit in the target slot's NBA region,
+    /// after that slot's Active reads. ONE ordered map for whole writes and
+    /// partial/context writes (see `DelayedNba`) so the §4.6/§10.4.2
+    /// FIFO-of-scheduling order is the map's natural `(due_time, seq)`
+    /// iteration order and `next_delayed_time`/`delayed_nba_due` are O(1)
+    /// instead of linear scans of two disjoint `Vec`s (#1872 P2 item 2).
+    delayed_nba_map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
+    /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
+    /// stamped with the next value when it is scheduled so the NBA region
+    /// can restore §4.6/§10.4.2 FIFO order across the unified delayed map
+    /// (the key `(due_time, seq)` orders whole writes and partial writes by
+    /// due time then scheduling order). Current-slot (`nba_fast`/`nba_queue`)
+    /// order is already insertion order, so only the delayed stream needs
+    /// the stamp.
+    nba_seq_counter: u64,
     /// NBA writes into PACKED-ARENA cells (issue #147). A packed cell has no
     /// `signal_table` slot, so it cannot ride `nba_fast` (apply indexes the
     /// per-signal tables) — and committing immediately gave NBAs into big
@@ -1774,8 +1836,17 @@ pub struct Simulator {
     /// entries exist only between an edge exec and the same tick's NBA
     /// region. Last-write-wins by linear scan.
     packed_nba: Vec<(usize, u64, u64)>,
+    /// O(1) `eid -> packed_nba` position, mirroring `NbaFastIndex`, so the
+    /// last-write-wins probe is a hash lookup instead of a linear scan — the
+    /// queue can hold thousands of pending cells between edge-exec and the
+    /// NBA region, turning the old `.iter_mut().find()` into O(N^2)
+    /// insertion (#1872 P2 item 3). Wiped whenever `packed_nba` is drained.
+    packed_nba_index: HashMap<usize, u32>,
     /// Wide (`> 64`-bit) NBA writes into `PackedMem` cells.
     packed_wide_nba: Vec<(usize, Value)>,
+    /// O(1) `eid -> packed_wide_nba` position (#1872 P2 item 3); see
+    /// `packed_nba_index`.
+    packed_wide_nba_index: HashMap<usize, u32>,
     /// Combinational entries reading each `PackedMem` segment (indexed by `packed_seg_idx`).
     packed_seg_deps: Vec<Vec<u32>>,
     /// Per-segment dirty flags & queue for waking `packed_seg_deps` readers.
@@ -2399,6 +2470,12 @@ pub struct Simulator {
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
     pending_ret_collection: Option<String>,
+    /// Reusable per-eval buffer for the strength drivers of a `$__sres*`
+    /// resolved net. A strength-resolved continuous assign re-evaluates its
+    /// folded RHS on every settle of its drivers, so keeping this one Vec
+    /// (the `Value`s it holds are heap-allocated beyond the first few words)
+    /// avoids two fresh allocations per strength-net evaluation (#1871 P2.3).
+    strength_resolve_scratch: Vec<(i8, i8, Option<bool>, Value)>,
     /// Static receiver class of an in-flight virtual method call so omitted
     /// default arguments evaluate using the static handle type (§8.20).
     pending_call_static_class: Option<String>,
@@ -2582,6 +2659,12 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
+    /// (see [`write_tracking::name_bit`]). A leaf whose two bits are not both
+    /// set in this word names no ambiguous package name, so `resolve_hier_name`
+    /// may take its memo without hashing the set. Only ever a false-positive
+    /// filter: a saturated word falls back to the exact `contains` lookup.
+    pkg_ambiguous_filter: u64,
     /// §26.3: every package enum member as `pkg::member` -> (value, width),
     /// for the bytecode compiler. The inliner spells a member two packages
     /// both declare as `pkg.member`; compiled blocks used to resolve that to
@@ -4698,6 +4781,11 @@ pub struct Simulator {
     armed_input_blocks: Vec<u32>,
     armed_input_masks: Vec<u64>,
     edge_block_armed: Vec<u8>,
+    /// Sorted `(written_sig_id, edge_block_idx)` pairs for gateable edge
+    /// blocks, enabling targeted snapshot invalidation on §10.6.2 `release`
+    /// of a flop output variable (the block that WRITES the forced output must
+    /// be re-armed so it re-drives `q` on the next clock edge).
+    edge_block_write_pairs: Vec<(u32, u32)>,
     /// Edge blocks whose work was folded into a merged block: their
     /// sensitivities are cleared, so they never fire again. The skip census
     /// must ignore them wholesale — counting their ORIGINAL statement's
@@ -4796,8 +4884,12 @@ pub struct Simulator {
     settle_inject_sum: Vec<u64>,
     /// A `return <virtual interface>` left this bound instance name for the next assignment.
     pending_vif_return: Option<String>,
-    /// Static lvalue widths of bare-leaf identifiers, per identifier span (see infer_lhs_width).
-    lhs_leaf_width_cache: HashMap<(usize, usize), u32>,
+    /// Static lvalue widths of bare-leaf identifiers, per identifier span AND
+    /// resolved hierarchical name (see infer_lhs_width). The name discriminator
+    /// stops a cross-file span collision from returning one file's width for
+    /// another's same-offset identifier (#1872 P1 item 4): each source parses
+    /// in its own 0-based byte space, so unrelated nodes can share spans.
+    lhs_leaf_width_cache: HashMap<(usize, usize, String), u32>,
     /// See `blocking_cont_frame`. Keyed by `(node_addr, kind)` and retains
     /// the owning `Arc<[Statement]>` alongside the prepared continuation frame
     /// so the AST node address stays valid and cannot be recycled, while all

@@ -71,6 +71,31 @@ impl Simulator {
                 }
                 continue;
             }
+            // §10.10.1: a typed unpacked-array assignment pattern
+            // (`AI3'{5, 6, 7}`) contributes its element values in order, as
+            // an array operand's elements do. Holding it in pattern storage
+            // types the items in the declared type and lays the leaves out
+            // like an array variable, so each is read back by name. Without
+            // this arm a typed pattern fell through to its packed value and
+            // collapsed to a single scalar (#1875).
+            if let ExprKind::TypedPattern { ty, .. } = &expr.kind
+                && let Some((dt, dims)) = self.unpacked_type_shape(ty)
+                && let Some(idx_lists) = self.member_dim_indices(&dims)
+                && self
+                    .with_formal_value_storage(expr, &dt, &dims, |sim, name| {
+                        let total: u64 = idx_lists.iter().map(|l| l.len() as u64).product();
+                        for j in 0..total {
+                            if let Some(v) =
+                                sim.get_signal_value_by_name(&format!("{name}[{j}]"))
+                            {
+                                all_vals.push(v);
+                            }
+                        }
+                    })
+                    .is_some()
+            {
+                continue;
+            }
             if let ExprKind::RangeSelect { expr: base, .. } = &expr.kind {
                 // A computed object receiver must be resolved only once.
                 let computed = Self::recv_chain_call(base).is_some();

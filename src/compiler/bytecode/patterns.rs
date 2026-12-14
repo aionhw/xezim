@@ -231,26 +231,49 @@ impl<'a> BytecodeCompiler<'a> {
         let mut slices: Vec<_> = plan.slices.iter().collect();
         slices.sort_by(|a, b| b.offset.cmp(&a.offset));
         let mut regs: Vec<RegId> = Vec::with_capacity(slices.len());
-        let mut pending: Option<Value> = None;
-        let flush = |c: &mut Self, pending: &mut Option<Value>, regs: &mut Vec<RegId>| {
-            if let Some(v) = pending.take() {
-                let r = c.alloc_reg();
-                c.emit(Insn::LoadConst(r, Box::new(v)));
-                regs.push(r);
+        // Adjacent constant slices are accumulated by bit position (MSB-first,
+        // matching the plan's offset sort) and flushed as ONE LoadConst: the
+        // old per-slice concat_with cloned the growing constant buffer every
+        // step, an O(n^2) rebuild on wide patterns with long constant runs
+        // (a `logic [1023:0]` packed array's all-constant tail).
+        let mut pending: Vec<Value> = Vec::new();
+        let flush = |c: &mut Self, pending: &mut Vec<Value>, regs: &mut Vec<RegId>| {
+            if pending.is_empty() {
+                return;
             }
+            let v = if pending.len() == 1 {
+                pending.pop().unwrap()
+            } else {
+                Value::concat(pending)
+            };
+            pending.clear();
+            let r = c.alloc_reg();
+            c.emit(Insn::LoadConst(r, Box::new(v)));
+            regs.push(r);
         };
         for s in slices {
             let r = match &s.src {
                 SliceSrc::Const(v) => {
-                    pending = Some(match pending.take() {
-                        Some(p) => p.concat_with(v),
-                        None => v.clone(),
-                    });
+                    pending.push(v.clone());
                     continue;
                 }
                 SliceSrc::Expr(e) => {
                     flush(self, &mut pending, &mut regs);
                     let src = self.compile_expr(e, s.width)?;
+                    let r = self.alloc_reg();
+                    self.emit(Insn::Move(r, src));
+                    self.emit(Insn::Resize(r, s.width));
+                    if s.two_state {
+                        self.emit(Insn::DropXz(r));
+                    }
+                    r
+                }
+                SliceSrc::SelfDterm(e) => {
+                    flush(self, &mut pending, &mut regs);
+                    // A default correspondence is not an assignment-like
+                    // context (§10.8): evaluate the item self-determined, then
+                    // fit it to the slice's width.
+                    let src = self.compile_expr(e, 0)?;
                     let r = self.alloc_reg();
                     self.emit(Insn::Move(r, src));
                     self.emit(Insn::Resize(r, s.width));
@@ -305,7 +328,9 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> bool {
         use crate::compiler::packed_assignment_pattern_plan::SliceSrc;
         plan.slices.iter().any(|s| match &s.src {
-            SliceSrc::Expr(e) | SliceSrc::Repeat { expr: e, .. } => Self::expr_has_effect(e),
+            SliceSrc::Expr(e) | SliceSrc::SelfDterm(e) | SliceSrc::Repeat { expr: e, .. } => {
+                Self::expr_has_effect(e)
+            }
             SliceSrc::Const(_) => false,
             SliceSrc::Cond { cond, then, els } => {
                 Self::expr_has_effect(cond)

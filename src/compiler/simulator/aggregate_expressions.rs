@@ -4712,11 +4712,20 @@ impl Simulator {
                     let code = self.eval_expr(c).to_u64().unwrap_or(54) as u8;
                     drv.push((code, k, v));
                 }
-                let ds =
-                    self.eval_strength_drivers(w, drv.into_iter().map(|(c, k, v)| (c, Some(k), v)));
+                // Reuse the simulator's strength-resolve buffer (#1871 P2.3):
+                // a strength-resolved continuous assign re-evaluates this
+                // folded RHS each settle, and the resolved `Value`s are the
+                // only heap-heavy part of the result.
+                let mut scratch = std::mem::take(&mut self.strength_resolve_scratch);
+                self.eval_strength_drivers(
+                    w,
+                    drv.iter().map(|&(c, k, v)| (c, Some(k), v)),
+                    &mut scratch,
+                );
+                self.strength_resolve_scratch = scratch;
                 let mut out = Value::zero(w);
                 for i in 0..w as usize {
-                    let strength = Self::resolve_strength_bit(&ds, i, wired_and);
+                    let strength = Self::resolve_strength_bit(&self.strength_resolve_scratch, i, wired_and);
                     out.set_bit(i, Self::strength_value_bit(strength));
                 }
                 out
@@ -5385,7 +5394,7 @@ impl Simulator {
                 let mut out = if v.is_real {
                     Self::real_to_int(v.to_f64(), w)
                 } else {
-                    v.resize(w)
+                    v.resize_for_assign(w)
                 };
                 // §6.24.1: a 2-state target type takes x/z bits as 0.
                 if super::elaborate::is_type_two_state_resolved(&dt, &self.module.typedef_types) {
@@ -5417,7 +5426,7 @@ impl Simulator {
                         Some(a) => self.eval_expr(a),
                         None => Value::zero(w),
                     };
-                    return v.resize(w);
+                    return v.resize_for_assign(w);
                 }
                 // §6.24.1: an integral target (typedef, enum, or a constant
                 // size) is the operand's context width — see the type-cast

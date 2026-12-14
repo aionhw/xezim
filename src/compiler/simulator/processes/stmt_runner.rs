@@ -1245,6 +1245,7 @@ impl Simulator {
                     rhs_is_string,
                     remaining_events: n.max(1),
                     rearm_event: None,
+                    nba_ctx: None,
                     span: stmt.span,
                 };
                 if n == 0 {
@@ -1284,6 +1285,7 @@ impl Simulator {
                         rhs_is_string,
                         remaining_events: 1,
                         rearm_event: None,
+                        nba_ctx: None,
                         span: stmt.span,
                     },
                 );
