@@ -26,6 +26,15 @@ void deposit_bits(const char *path) {
     deposit(path, &value);
 }
 
+void deposit_delayed_bits(const char *path) {
+    s_vpi_vecval bits = { .aval = 0x4a, .bval = 0 };
+    s_vpi_value value = { .format = vpiVectorVal, .value.vector = &bits };
+    s_vpi_time delay = { .type = vpiScaledRealTime, .real = 2.0 };
+    vpiHandle net = vpi_handle_by_name((PLI_BYTE8 *)path, NULL);
+    vpi_put_value(net, &value, &delay, vpiInertialDelay);
+    vpi_free_object(net);
+}
+
 void force_bits(const char *path) {
     s_vpi_vecval bits = { .aval = 0x33, .bval = 0 };
     s_vpi_value value = { .format = vpiVectorVal, .value.vector = &bits };
@@ -474,4 +483,34 @@ endmodule
 #[test]
 fn deposit_on_a_port_connected_net_is_one_event() {
     check_deposit(PORT_NET_EVENTS, &["callback 4a 4a", "forced 33 0 33 0"]);
+}
+
+/// §38.34: apply a scheduled deposit to both names when its delay expires.
+#[test]
+fn delayed_deposit_reaches_the_port_connected_net() {
+    check_deposit(
+        r#"
+`timescale 1ns/1ps
+module child(input logic clk, output wire [7:0] o);
+  logic [7:0] r;
+  assign o = r;
+  always @(posedge clk) r <= 8'h11;
+endmodule
+module top;
+  import "DPI-C" context function void deposit_delayed_bits(input string path);
+  logic clk = 0;
+  wire [7:0] n;
+  child u(.clk(clk), .o(n));
+  initial begin
+    #1 deposit_delayed_bits("top.n");
+    #1 $display("T|queued %h %h", n, u.o);
+    #2 $display("T|landed %h %h", n, u.o);
+    clk = 1;
+    #1 $display("T|driver changed %h %h", n, u.o);
+    $finish;
+  end
+endmodule
+"#,
+        &["queued xx xx", "landed 4a 4a", "driver changed 11 11"],
+    );
 }
