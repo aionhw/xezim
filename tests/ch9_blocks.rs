@@ -189,3 +189,86 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn ref_formal_used_in_fork_join_any_none_is_rejected() {
+    // §9.3.2: a `ref` formal may not be used inside a `fork..join_any` or
+    // `fork..join_none` block (the fork may outlive the call frame, leaving
+    // the reference dangling). The reference simulator rejects this with
+    // vlog-13219; xezim matches.
+    let src = r#"
+module top;
+  task automatic t(ref int x);
+    fork #1 x = 5; join_none
+  endtask
+  initial begin
+    int v = 1;
+    t(v);
+    #2;
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("ref_join_none", src);
+    assert!(
+        e.contains("cannot be used within a fork-join_any or fork_join_none block"),
+        "stderr: {e}"
+    );
+
+    // Also caught with join_any.
+    let src = r#"
+module top;
+  task automatic t(ref int x);
+    fork #1 x = 5; join_any
+  endtask
+  initial begin
+    int v = 1;
+    t(v);
+    #2;
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("ref_join_any", src);
+    assert!(
+        e.contains("cannot be used within a fork-join_any or fork_join_none block"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn ref_formal_in_plain_join_or_no_fork_still_legal() {
+    // The prohibition is specific to join_any/join_none: a `ref` formal used
+    // inside a plain `fork..join`, or anywhere outside a fork, stays legal.
+    let src = r#"
+module top;
+  task automatic t(ref int x);
+    fork #1 x = 5; join
+    $display("R| join %0d", x);
+  endtask
+  task automatic u(ref int x);
+    x = 7;
+  endtask
+  initial begin
+    int a = 1, b = 1;
+    t(a);
+    u(b);
+    $display("R| final %0d %0d", a, b);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("ref_legal");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| join 5") && stdout.contains("R| final 5 7"),
+        "expected legal ref usage to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
