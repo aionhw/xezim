@@ -2333,33 +2333,36 @@ impl Simulator {
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
                 });
-            let item = if has_transition_delay || packed_array_copy || annotatable_path {
-                let cont_delay_exprs = ca.take_delay_exprs();
-                CombItem::ContAssign {
-                    lhs: Box::new(ca.lhs),
-                    rhs: Box::new(ca.rhs),
-                    delay: explicit_delay,
-                    delay_target: delay_target.map(Box::new),
-                    delay_exprs: cont_delay_exprs,
-                }
-            } else if let Some(op) = fused {
-                CombItem::FusedGate { op }
-            } else if let Some(dc_val) = direct_copy {
-                dc_val
-            } else if wids.len() == 1
+            // A pure explicit-`#N` whole-net continuous assignment (no
+            // rise/fall/off, no delay_exprs, no select / part-select target,
+            // no SDF or gate per-driver maps, no vector-net coalescing stage)
+            // can drive its destination through the `BlockingAssignDelayed`
+            // bytecode store instead of the AST interpreter: the RHS is
+            // compiled exactly as for the immediate form and the run-time
+            // handler schedules the write through the delayed-update
+            // scheduler (inertial cancellation + transition selection).
+            // Everything else keeps the correct AST delayed path.
+            let simple_delayed = explicit_delay > 0
+                && !matches!(std::env::var("XEZIM_DELAYED_CA_BYTECODE").as_deref(), Ok("0"))
+                && !primitive_fall
+                && ca.delay_fall().is_none()
+                && ca.delay_off().is_none()
+                && ca.delay_exprs().is_none()
+                && !select_target
+                && delay_target.is_none()
+                && !annotatable_path
+                && !packed_array_copy
+                && wids.len() == 1
                 && lhs_is_bare_ident
                 && struct_member_base_id.is_none()
-                // A specify/SDF path delay on the destination must route the
-                // write through the delayed-update scheduler. The bytecode's
-                // writeback commits immediately, so compiling here dropped the
-                // delay for any non-trivial RHS: the DirectCopy/fused-gate
-                // paths already refuse a delayed dst, but a cell whose output
-                // is `assign y = a & b;` (every behavioral gate model) took
-                // this branch and its `(a => y) = 3` specify was ignored.
                 && self.sdf_delays.get(wids[0]).copied().unwrap_or(0) == 0
-            {
-                let dst_id = wids[0];
-                let width = self.signal_widths[dst_id];
+                && !self.gate_fall_delay_by_id.contains_key(&wids[0])
+                && !self.gate_off_delay_by_id.contains_key(&wids[0])
+                && !self.name_for_id(wids[0]).contains("$netbit");
+            // Shared bytecode-compiler construction for the immediate and
+            // simple-delayed whole-net paths. Captures `&self` immutably;
+            // `scope_hint`/`cov_counter` are cloned/copied into it.
+            let new_compiler = || {
                 let mut compiler = super::bytecode::BytecodeCompiler::new(
                     &self.signal_name_to_id,
                     &self.signal_signed,
@@ -2407,7 +2410,58 @@ impl Simulator {
                 if let Some(c) = cov_counter {
                     compiler.emit_cov_hit(c);
                 }
-                if compiler.compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width) {
+                compiler
+            };
+            let item = if simple_delayed {
+                let dst_id = wids[0];
+                let width = self.signal_widths[dst_id];
+                let mut compiler = new_compiler();
+                let comp_delay = explicit_delay as u64;
+                if compiler
+                    .compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, comp_delay)
+                {
+                    CombItem::CompiledContAssign {
+                        compiled: compiler.finish(),
+                    }
+                } else {
+                    let cont_delay_exprs = ca.take_delay_exprs();
+                    CombItem::ContAssign {
+                        lhs: Box::new(ca.lhs),
+                        rhs: Box::new(ca.rhs),
+                        delay: explicit_delay,
+                        delay_target: delay_target.map(Box::new),
+                        delay_exprs: cont_delay_exprs,
+                    }
+                }
+            } else if has_transition_delay || packed_array_copy || annotatable_path {
+                let cont_delay_exprs = ca.take_delay_exprs();
+                CombItem::ContAssign {
+                    lhs: Box::new(ca.lhs),
+                    rhs: Box::new(ca.rhs),
+                    delay: explicit_delay,
+                    delay_target: delay_target.map(Box::new),
+                    delay_exprs: cont_delay_exprs,
+                }
+            } else if let Some(op) = fused {
+                CombItem::FusedGate { op }
+            } else if let Some(dc_val) = direct_copy {
+                dc_val
+            } else if wids.len() == 1
+                && lhs_is_bare_ident
+                && struct_member_base_id.is_none()
+                // A specify/SDF path delay on the destination must route the
+                // write through the delayed-update scheduler. The bytecode's
+                // writeback commits immediately, so compiling here dropped the
+                // delay for any non-trivial RHS: the DirectCopy/fused-gate
+                // paths already refuse a delayed dst, but a cell whose output
+                // is `assign y = a & b;` (every behavioral gate model) took
+                // this branch and its `(a => y) = 3` specify was ignored.
+                && self.sdf_delays.get(wids[0]).copied().unwrap_or(0) == 0
+            {
+                let dst_id = wids[0];
+                let width = self.signal_widths[dst_id];
+                let mut compiler = new_compiler();
+                if compiler.compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, 0) {
                     CombItem::CompiledContAssign {
                         compiled: compiler.finish(),
                     }
@@ -4248,7 +4302,18 @@ impl Simulator {
                     )
                     && !match &e.item {
                         CombItem::CompiledContAssign { compiled }
-                        | CombItem::CompiledAlwaysBlock { compiled, .. } => compiled.has_fallback,
+                        | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                            compiled.has_fallback
+                                || compiled.instructions.iter().any(|i| {
+                                    matches!(
+                                        i,
+                                        // A delayed store schedules lazily; the
+                                        // fused chain would drop the linking
+                                        // write and mis-schedule it.
+                                        super::bytecode::Insn::BlockingAssignDelayed(..)
+                                    )
+                                })
+                        }
                         _ => false,
                     }
             };
@@ -5853,6 +5918,7 @@ impl Simulator {
                             | RIns::CaseJump(..)
                             | RIns::CaseMaskJump(..)
                             | RIns::NbaAssign(..)
+                            | RIns::BlockingAssignDelayed(..)
                             | RIns::NbaAssignConst(..)
                             | RIns::NbaAssignRange(..)
                             | RIns::NbaAssignRangeDyn(..)

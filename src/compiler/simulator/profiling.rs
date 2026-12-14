@@ -1009,6 +1009,7 @@ impl Simulator {
                             | Insn::StoreDynElem(..)
                             | Insn::BlockingAssignArray(..)
                             | Insn::BlockingAssignArrayRange(..)
+                            | Insn::BlockingAssignDelayed(..)
                             | Insn::BlockingAssignRangeDyn(..) => unsupported = true,
                             // A packed-arena memory has no slot in the
                             // isolated evaluator's signal view.
@@ -1228,6 +1229,7 @@ impl Simulator {
                                 r.push(whole(*src as usize));
                             }
                             Insn::BlockingAssign(s, _, _)
+                            | Insn::BlockingAssignDelayed(s, _, _)
                             | Insn::NbaAssign(s, _, _)
                             | Insn::NbaAssignConst(s, _, _)
                             | Insn::BlockingAssignString(s, _)
@@ -4835,6 +4837,7 @@ impl Simulator {
             Insn::NbaAssignRangeDyn(..) => "NbaAssignRangeDyn",
             Insn::NbaAssignBitDyn(..) => "NbaAssignBitDyn",
             Insn::BlockingAssign(..) => "BlockingAssign",
+            Insn::BlockingAssignDelayed(..) => "BlockingAssignDelayed",
             Insn::BlockingAssignRange(..) => "BlockingAssignRange",
             Insn::BlockingAssignRangeDyn(..) => "BlockingAssignRangeDyn",
             Insn::BlockingAssignBitDyn(..) => "BlockingAssignBitDyn",

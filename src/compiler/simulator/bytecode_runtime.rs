@@ -928,6 +928,7 @@ impl Simulator {
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
                 | Insn::BlockingAssign(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignString(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
@@ -1910,6 +1911,7 @@ impl Simulator {
                 // this match is the safety net for porting the exec loops to a
                 // new instruction representation, so it must not have a hole.
                 Insn::NbaAssignRangeDyn(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
@@ -4907,6 +4909,33 @@ impl Simulator {
                             write_sig!(self, id, val);
                             self.table_modified = true;
                         }
+                    }
+                }
+                Insn::BlockingAssignDelayed(sig_id, val_reg, delay) => {
+                    // §10.3.3 pure explicit-`#N` whole-net continuous
+                    // assignment, compiled to bytecode. Mirror the AST
+                    // delayed branch exactly: normalize real<->integral, then
+                    // compare against the CURRENT committed value for
+                    // glitch/termination detection and either schedule the
+                    // inertial transition or cancel a pending one (the
+                    // scheduler owns the actual commit + downstream
+                    // re-evaluation when it matures). No forced-signal check:
+                    // a delayed CA never drives a forced target.
+                    let id = *sig_id as usize;
+                    let src = &self.vm_regs[*val_reg as usize];
+                    let val = if self.signal_real[id] {
+                        self.fit_value_to_signal(id, src)
+                    } else if src.is_real {
+                        Self::real_to_int(src.to_f64(), self.signal_widths[id])
+                    } else {
+                        src.clone()
+                    };
+                    if self.signal_table[id] != val {
+                        if !self.delayed_update_pending_is(id, &val) {
+                            self.schedule_delayed_transition(id, val, *delay, None, None);
+                        }
+                    } else {
+                        self.cancel_delayed(id);
                     }
                 }
                 Insn::BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {

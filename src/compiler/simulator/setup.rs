@@ -4587,6 +4587,7 @@ impl Simulator {
                             w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
                         }
                         Insn::BlockingAssign(sg, _, _)
+                        | Insn::BlockingAssignDelayed(sg, _, _)
                         | Insn::NbaAssign(sg, _, _)
                         | Insn::NbaAssignConst(sg, _, _)
                         | Insn::BlockingAssignString(sg, _)

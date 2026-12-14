@@ -2839,12 +2839,20 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Compile a continuous assign: evaluate RHS, write to pre-resolved LHS.
     /// Returns true if compiled successfully.
+    ///
+    /// `delay > 0` compiles a pure explicit-`#N` whole-net assignment to a
+    /// `BlockingAssignDelayed` store, whose runtime handler schedules the
+    /// write through the delayed-update scheduler instead of committing
+    /// immediately. The RHS is compiled exactly as for the immediate form:
+    /// the real<->int normalization and the glitch/termination comparison all
+    /// happen at schedule time against `signal_table`.
     pub fn compile_cont_assign(
         &mut self,
         lhs: &Expression,
         rhs: &Expression,
         dst_id: usize,
         width: u32,
+        delay: u64,
     ) -> bool {
         // Verilog context width = max(LHS width, RHS self-determined width).
         // Using just the LHS width truncates intermediates when operands
@@ -2873,7 +2881,15 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             self.emit(Insn::Resize(val_reg, width));
-            self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
+            if delay > 0 {
+                self.emit(Insn::BlockingAssignDelayed(
+                    as_sig_id(dst_id),
+                    val_reg,
+                    delay,
+                ));
+            } else {
+                self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
+            }
             true
         } else {
             false
