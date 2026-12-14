@@ -1646,6 +1646,12 @@ impl Simulator {
                             self.module.associative_arrays,
                             insert(name.clone(), is_string_key)
                         );
+                        if w > 0 {
+                            class_metadata!(
+                                self.module.assoc_elem_widths,
+                                insert(name.clone(), w)
+                            );
+                        }
                         self.widths.insert(name.clone(), w);
                         // §7.8.2 / §7.9: the key's width and signedness, as
                         // elaboration records them for a module-scope array.

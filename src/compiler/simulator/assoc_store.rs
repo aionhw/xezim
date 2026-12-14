@@ -704,6 +704,52 @@ impl Simulator {
         self.assoc_key_from_val(name, &iv)
     }
 
+    pub(super) fn eval_assoc_key_for_dim(
+        &mut self,
+        storage: &str,
+        dim: Option<&crate::compiler::elaborate::Dim>,
+        index: &Expression,
+    ) -> Option<AssocKey> {
+        use crate::compiler::elaborate::{Dim, KeyKind};
+        if self.is_associative_array(storage)
+            && (self.module.assoc_index_widths.contains_key(storage)
+                || self.module.associative_arrays.contains_key(storage)
+                || self.assoc_struct_key_type(storage).is_some()
+                || storage.contains('#')
+                || storage.contains("::"))
+        {
+            return self.eval_assoc_key(storage, index);
+        }
+        if let Some(Dim::Assoc(kk)) = dim {
+            let iv = self.eval_expr(index);
+            return match kk {
+                KeyKind::String => Some(AssocKey::Str(iv.to_sv_string())),
+                KeyKind::Wildcard => {
+                    if iv.has_xz() {
+                        return None;
+                    }
+                    let words = AssocKey::extract_words(&iv, iv.width.max(1));
+                    Some(AssocKey::from_unsigned_words(words))
+                }
+                KeyKind::Integral { width, signed } => {
+                    if iv.has_xz() {
+                        return None;
+                    }
+                    let kw = (*width).max(1);
+                    let fitted = iv.resize_for_assign(kw);
+                    let words = AssocKey::extract_words(&fitted, kw);
+                    if *signed {
+                        Some(AssocKey::from_signed_words(kw, words))
+                    } else {
+                        Some(AssocKey::from_unsigned_words(words))
+                    }
+                }
+                _ => self.eval_assoc_key(storage, index),
+            };
+        }
+        self.eval_assoc_key(storage, index)
+    }
+
     /// Convert an already-evaluated index [`Value`] into a typed [`AssocKey`].
     /// Returns `None` for non-string keys containing X/Z bits (§7.8).
     pub(super) fn assoc_key_from_val(&self, name: &str, val: &Value) -> Option<AssocKey> {

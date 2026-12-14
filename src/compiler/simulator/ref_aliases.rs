@@ -276,17 +276,17 @@ impl Simulator {
         self.assoc_set_scalar(bname, key, fitted);
     }
 
-    fn qref_parts(storage: &str) -> Option<(&str, u64)> {
+    pub(super) fn qref_parts(storage: &str) -> Option<(&str, u64)> {
         let rest = storage.strip_prefix(REF_QELEM_PREFIX)?;
         let (qname, id_str) = rest.split_once('\x1f')?;
         Some((qname, id_str.parse::<u64>().ok()?))
     }
 
-    fn aref_parts(storage: &str) -> Option<(&str, &str)> {
+    pub(super) fn aref_parts(storage: &str) -> Option<(&str, &str)> {
         storage.strip_prefix(REF_AELEM_PREFIX)?.split_once('\x1f')
     }
 
-    fn qref_live_cell(&self, qname: &str, id: u64) -> Option<String> {
+    pub(super) fn qref_live_cell(&self, qname: &str, id: u64) -> Option<String> {
         let pos = self
             .queue_elem_ids
             .get(qname)?

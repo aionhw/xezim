@@ -1023,3 +1023,6 @@ mod uac_legality_1875;
 
 #[path = "types/packed_assoc_trailing_part_select_clip.rs"]
 mod packed_assoc_trailing_part_select_clip;
+
+#[path = "types/packed_assoc_cousin_dispatch.rs"]
+mod packed_assoc_cousin_dispatch;

@@ -1460,7 +1460,7 @@ impl Simulator {
 
     /// The shape of property `member` as declared by `class` or the nearest
     /// class it extends.
-    fn class_prop_shape(&self, class: &str, member: &str) -> Option<&CollShape> {
+    pub(super) fn class_prop_shape(&self, class: &str, member: &str) -> Option<&CollShape> {
         let mut cd = self.module.classes.get(class)?;
         for _ in 0..64 {
             if let Some(shape) = cd.prop_coll_shapes.get(member) {
