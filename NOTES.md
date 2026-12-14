@@ -513,6 +513,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   declarations, including when the base parameters come from an expression in
   the extends clause (§6.18, §8.13, §8.25, §13.5.1).
 - A class object's queue, dynamic, associative and fixed array properties, and the collections inside its struct properties, are stored with the object and released with it. A shallow copy (`b = new a`) owns its own nested rows, so a `delete` or write through the copy no longer reached the source's rows (`int v[][int][string]`, `st.d[0]`); `$bits` and streaming of an associative member of a struct property (`$bits(o.st.aa)`) use its entries; and a compiled method whose return type is a type parameter bound to `string` returns the whole string, not its last four bytes (§7.2, §7.8, §7.10, §8.12, §8.25, §11.4.14, §20.6.2, #1714, contributed by Thomasb81)
+- An assignment-pattern index key over an unpacked array is rejected when it is duplicated (`'{0: 1, 0: 2, ...}` — "Same index is specified more than once") or is not a constant expression (`'{k: v, ...}` for a runtime variable `k` — "Array pattern key should be constant expression"). Both were silently accepted before; a parameter, localparam or typedef `row_t:` type key stays legal (§10.9.1, §10.9.2, #1874)
+- A `begin`/`fork` block that declares the same variable twice (`int x = 1; int x = 2;`) is now rejected under the default strict checks ("x already declared in this block", §3.13); the second declaration was silently accepted in a block while it was already an error in a subroutine body (§3.13, §9.3.1, #1716)
 
 **Performance**
 
