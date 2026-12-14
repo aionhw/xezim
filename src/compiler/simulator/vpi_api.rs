@@ -563,6 +563,59 @@ fn deposit(sim: &mut Simulator, id: usize, value: Value) {
     sim.dirty_any = true;
 }
 
+/// The nets `id` is one net with, `id` included. §23.3.3.7: a port that
+/// connects two nets by whole-net identifiers joins them into a single net,
+/// so a deposit on either name (§38.34) is seen through both. The simulator
+/// keeps an output connect as its own propagation step
+/// (`collapse_identity_port_nets`), so a deposit on the driven side would
+/// stop there. A variable on either side is a continuous assignment instead
+/// (§23.3.3.2) and is left out.
+pub(super) fn port_net_peers(sim: &mut Simulator, id: usize) -> Option<Rc<[usize]>> {
+    if sim.port_net_peers.is_none() {
+        fn root(up: &HashMap<usize, usize>, mut x: usize) -> usize {
+            while let Some(&p) = up.get(&x) {
+                x = p;
+            }
+            x
+        }
+        let mut up: HashMap<usize, usize> = HashMap::default();
+        let mut members: Vec<usize> = Vec::new();
+        for (formal, actual) in &sim.module.port_aliases {
+            let (Some(&f), Some(&a)) = (
+                sim.signal_name_to_id.get(formal.as_str()),
+                sim.signal_name_to_id.get(actual.as_str()),
+            ) else {
+                continue;
+            };
+            if f == a
+                || !sim.module.nets.contains(formal.as_str())
+                || !sim.module.nets.contains(actual.as_str())
+                || sim.signal_widths.get(f) != sim.signal_widths.get(a)
+            {
+                continue;
+            }
+            members.extend([f, a]);
+            let (rf, ra) = (root(&up, f), root(&up, a));
+            if rf != ra {
+                up.insert(rf, ra);
+            }
+        }
+        members.sort_unstable();
+        members.dedup();
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
+        for &x in &members {
+            groups.entry(root(&up, x)).or_default().push(x);
+        }
+        let mut peers: HashMap<usize, Rc<[usize]>> = HashMap::default();
+        for group in groups.into_values() {
+            let group: Rc<[usize]> = group.into();
+            peers.extend(group.iter().map(|&x| (x, Rc::clone(&group))));
+        }
+        sim.port_net_peers = Some(peers);
+    }
+    sim.port_net_peers.as_ref()?.get(&id).cloned()
+}
+
 /// `vpiPropagateOff`: the value lands, but nothing that reads the signal is
 /// told (§38.35) — no wake-ups, no value-change callbacks.
 fn deposit_quiet(sim: &mut Simulator, id: usize, value: Value) {
