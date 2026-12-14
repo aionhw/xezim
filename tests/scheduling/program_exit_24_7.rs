@@ -2,8 +2,9 @@
 //!
 //! Its processes and their descendants terminate; the other programs keep
 //! running, and the run ends by the implicit `$finish` of §24.3 once every
-//! program has exited. Outside a program `$exit` has nothing to end and
-//! behaves as `$finish`. Tracks #1923.
+//! program has exited. Called from a thread that does not originate in a
+//! program's initial procedure it "shall be ignored" (§24.7). Tracks
+//! #1923.
 
 use xezim::simulate;
 
@@ -71,7 +72,7 @@ endprogram
 }
 
 #[test]
-fn exit_outside_a_program_behaves_as_finish() {
+fn exit_outside_a_program_is_ignored() {
     let out = output(
         r#"
 module top;
@@ -80,5 +81,5 @@ module top;
 endmodule
 "#,
     );
-    assert_eq!(out, ["before"], "{out:?}");
+    assert_eq!(out, ["before", "after", "late"], "{out:?}");
 }

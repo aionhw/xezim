@@ -58,8 +58,11 @@ endmodule
 
 // ---------------------------------------------------------------- group 2
 
+/// §24.7: `$exit` called from a thread that does not originate in a program's
+/// initial procedure "shall be ignored", and a warning may be issued. It does
+/// not behave as `$finish` there.
 #[test]
-fn exit_terminates_like_finish() {
+fn exit_outside_a_program_is_ignored_with_a_warning() {
     let src = r#"
 module tb;
   initial begin
@@ -74,16 +77,16 @@ endmodule
     let outs: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(outs.contains(&"before"), "outs: {:?}", outs);
     assert!(
-        !outs.contains(&"after"),
-        "$exit must stop the process: {:?}",
+        outs.contains(&"after"),
+        "$exit outside a program is ignored: {:?}",
         outs
     );
     assert!(
-        !outs.contains(&"late"),
-        "$exit must end simulation: {:?}",
+        outs.contains(&"late"),
+        "the run goes on after an ignored $exit: {:?}",
         outs
     );
-    assert!(sim.warned_system_task_names().is_empty());
+    assert_eq!(sim.warned_system_task_names(), ["$exit"]);
 }
 
 // ---------------------------------------------------------------- group 3
