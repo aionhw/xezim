@@ -1,4 +1,6 @@
-//! §19.7 `<covergroup>.option.<name>` on a covergroup held by a class.
+//! §19.7 `<covergroup>.option.<name>` on a covergroup held by a class, and
+//! `<covergroup>.<coverpoint>.option.<name>` on one of its coverpoints or
+//! crosses.
 //!
 //! Inside the class, `cc.option.goal` and `this.cc.option.goal` parse as
 //! member accesses, not as one hierarchical name; through a handle,
@@ -37,6 +39,56 @@ impl Simulator {
         }
         let h = self.eval_expr(recv).to_u64()? as usize;
         Some((self.cg_index(h)?, member.name.clone()))
+    }
+
+    /// §19.7 `<covergroup>.<item>.option.<name>`: an option of a coverpoint
+    /// or a cross of the covergroup instance named by the path before
+    /// `<item>`. The value set in the item's body, else the default
+    /// (`weight` 1, `goal` 100) or, for the options an item inherits, the
+    /// covergroup's value. `None` unless `<item>` names a coverpoint or
+    /// cross of that instance's covergroup, so the three-and-more-segment
+    /// forms that name a covergroup handle are left to `cg_option_target`.
+    pub(super) fn cg_item_option_read(&mut self, hier: &HierarchicalIdentifier) -> Option<Value> {
+        let n = hier.path.len();
+        if n < 4
+            || hier.path[n - 2].name.name != "option"
+            || hier.path.iter().any(|s| !s.selects.is_empty())
+        {
+            return None;
+        }
+        let item = hier.path[n - 3].name.name.as_str();
+        let field = hier.path[n - 1].name.name.as_str();
+        let head = Expression::new(
+            ExprKind::Ident(HierarchicalIdentifier {
+                root: hier.root.clone(),
+                path: hier.path[..n - 3].to_vec(),
+                span: hier.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            }),
+            hier.span,
+        );
+        let h = self.eval_expr(&head).to_u64()? as usize;
+        let idx = self.cg_index(h)?;
+        let inst = self.cg_heap.get(idx)?.as_ref()?;
+        let def = self.module.covergroups.get(&inst.cg_name)?;
+        let options = def.items.iter().find_map(|it| match it {
+            CovergroupItem::Coverpoint(cp) if Self::cg_point_name(cp) == item => Some(&cp.options),
+            CovergroupItem::Cross(cr) if Self::cg_cross_name(cr) == item => Some(&cr.options),
+            _ => None,
+        })?;
+        let set = options
+            .iter()
+            .find_map(|(name, e)| (name == field).then(|| e.clone()));
+        if let Some(e) = set {
+            return self.cg_eval_in_inst_scope(idx, &e);
+        }
+        match field {
+            "weight" => Some(Value::from_u64(1, 32)),
+            "goal" => Some(Value::from_u64(100, 32)),
+            _ => self.cg_option_read(idx, field),
+        }
     }
 
     fn cg_plain_path(e: &Expression) -> bool {
