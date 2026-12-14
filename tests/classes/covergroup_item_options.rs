@@ -82,3 +82,31 @@ endmodule
     );
     assert_eq!(out, ["70 30"], "{out:?}");
 }
+
+#[test]
+fn covergroup_weight_goal_and_comment_are_not_defaults_for_an_item() {
+    // Table 19-2: set at the covergroup level they do not reach its
+    // coverpoints, which keep weight 1, goal 100 and an empty comment; the
+    // other options (here at_least) do.
+    let out = output(
+        r#"
+module t;
+  bit [1:0] v;
+  covergroup cg;
+    option.weight = 9;
+    option.goal = 70;
+    option.comment = "group";
+    option.at_least = 4;
+    cp: coverpoint v;
+  endgroup
+  cg g = new;
+  initial begin
+    $display("%0d %0d [%s] %0d", g.cp.option.weight, g.cp.option.goal, g.cp.option.comment, g.cp.option.at_least);
+    $display("%0d %0d [%s]", g.option.weight, g.option.goal, g.option.comment);
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["1 100 [] 4", "9 70 [group]"], "{out:?}");
+}
