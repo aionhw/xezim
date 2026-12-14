@@ -87,6 +87,38 @@ module top (inout wire [3:0] pad);
 endmodule
 "#;
 
+/// Same as `PAD` but the `inout` pad is routed through a submodule, so the
+/// net the testbench deposits on (`top.pad`) and the pin the design actually
+/// drives (`child c`'s internal driver) are two names of a port-joined net.
+/// The tri-state bits are left by the design inside `c`, so the sticky entry
+/// must hold when that driver changes, not one at `top`'s level.
+const PAD_SUB: &str = r#"
+`timescale 1ns/1ps
+module child(inout wire [3:0] pad);
+  logic [1:0] drive;
+  assign pad = {drive, 2'bzz};
+endmodule
+module top (inout wire [3:0] pad);
+  import "DPI-C" context function void deposit_pad_zero(input string path);
+  import "DPI-C" context function void release_pad(input string path);
+
+  logic [3:0] seen;
+  buf b_pad (seen, pad);
+  child c(.pad(pad));
+
+  initial begin
+    #1 $display("T|undriven %b", seen);
+    deposit_pad_zero("top.pad");
+    #1 $display("T|deposited %b", seen);
+    c.drive = 2'b11;
+    #1 $display("T|driven %b", seen);
+    release_pad("top.pad");
+    #1 $display("T|released %b", seen);
+    $finish;
+  end
+endmodule
+"#;
+
 fn scratch() -> PathBuf {
     let made = Command::new("mktemp")
         .arg("-d")
@@ -97,11 +129,12 @@ fn scratch() -> PathBuf {
     PathBuf::from(String::from_utf8(made.stdout).unwrap().trim_end())
 }
 
-/// Run `PAD` with `deposit_sticky` set or unset, returning its `T|` lines.
-fn run_pad(deposit_sticky: bool) -> Vec<String> {
+/// Run `sv` (a module named `top`) with `deposit_sticky` set or unset,
+/// returning its `T|` lines.
+fn run(sv: &str, deposit_sticky: bool) -> Vec<String> {
     let dir = scratch();
     std::fs::write(dir.join("pad.c"), PAD_C).unwrap();
-    std::fs::write(dir.join("top.sv"), PAD).unwrap();
+    std::fs::write(dir.join("top.sv"), sv).unwrap();
 
     let mut cc = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()));
     cc.args(["-shared", "-fPIC"]);
@@ -146,7 +179,7 @@ fn check(actual: &[String], expected: [&str; 4]) {
 #[test]
 fn deposit_ends_when_a_driver_changes_the_net() {
     check(
-        &run_pad(false),
+        &run(PAD, false),
         ["undriven zzzz", "deposited 0000", "driven 11zz", "released 11zz"],
     );
 }
@@ -156,7 +189,28 @@ fn deposit_ends_when_a_driver_changes_the_net() {
 #[test]
 fn sticky_deposit_keeps_the_bits_the_design_tri_states() {
     check(
-        &run_pad(true),
+        &run(PAD, true),
         ["undriven zzzz", "deposited 0000", "driven 1100", "released 11zz"],
+    );
+}
+
+/// Default: a deposit routed through a submodule's `inout` also ends with a
+/// driver update, wherever that driver lives.
+#[test]
+fn deposit_through_a_submodule_inout_ends_at_the_driver_update() {
+    check(
+        &run(PAD_SUB, false),
+        ["undriven xxzz", "deposited 0000", "driven 11zz", "released 11zz"],
+    );
+}
+
+/// Sticky across a port-joined net: the driver is inside the submodule, but
+/// the sticky entry (recorded when the testbench deposited on `top.pad`)
+/// holds the tri-stated bits the design leaves, through that driver's update.
+#[test]
+fn sticky_deposit_holds_through_a_submodule_inout_driver() {
+    check(
+        &run(PAD_SUB, true),
+        ["undriven xxzz", "deposited 0000", "driven 1100", "released 11zz"],
     );
 }
