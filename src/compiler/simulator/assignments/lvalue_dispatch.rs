@@ -1245,7 +1245,12 @@ impl Simulator {
                             // §6.12.2: round to the nearest, not truncate.
                             Self::real_to_int(val.to_f64(), w.max(1))
                         } else {
-                            let mut r = val.resize_for_assign(w);
+                            // §6.16: a `string` member of an unpacked struct
+                            // keeps a longer text whole. The name-keyed copy
+                            // (no table slot) is a cell the elaborator did not
+                            // flag, so the resize below would cut it to the
+                            // 1024-bit placeholder — the last 128 characters.
+                            let mut r = self.fit_member_cell(&dotted_name, w, val);
                             if r.has_xz() && self.name_is_two_state(&dotted_name) {
                                 r = r.to_two_state();
                             }
