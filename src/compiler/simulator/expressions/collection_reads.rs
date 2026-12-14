@@ -175,10 +175,7 @@ impl Simulator {
         first_row: Option<&str>,
         ctx_width: u32,
     ) -> Option<Value> {
-        if !self.has_extra_class_colls
-            || self.heap.len() <= 1
-            || self.expr_root_is_frame_local(expr)
-        {
+        if self.heap.len() <= 1 || self.expr_root_is_frame_local(expr) {
             return None;
         }
         if let Some(row) = first_row

@@ -140,9 +140,10 @@ impl Simulator {
                     let mut matched: Option<ItemShape> = None;
                     for (_, mdt, sh) in &all_members {
                         let DataType::TypeReference { name, .. } = key_dt else {
-                            if std::mem::discriminant(&self.resolve_dt(mdt))
-                                == std::mem::discriminant(&self.resolve_dt(key_dt))
-                            {
+                            // §6.24: match by actual type (width-aware), not by
+                            // enum discriminant — `byte`/`int`/`longint` and
+                            // different `logic [n:0]` widths are distinct.
+                            if self.resolved_types_match(mdt, key_dt) {
                                 matched = Some(sh.clone());
                             }
                             continue;
@@ -213,6 +214,83 @@ impl Simulator {
         match leaf {
             Some(dt) => self.eval_pattern_leaf_value(&dt, e, None),
             None => self.eval_expr(e),
+        }
+    }
+
+    /// §6.24: whether `a` and `b` denote the same packed element type —
+    /// width/state/signedness aware, so `byte` ≠ `int` ≠ `longint` and
+    /// `logic [3:0]` ≠ `logic [7:0]` (a type key whose Rust enum discriminant
+    /// alone would conflate them). Only `&self` resolution is used so the
+    /// enclosing shape-closures stay borrow-friendly.
+    fn resolved_types_match(&self, a: &DataType, b: &DataType) -> bool {
+        use crate::ast::types::{DataType, IntegerAtomType};
+        let sig = |d: &DataType| -> Option<(u8, bool, u32)> {
+            // (state: 2/4, signed, width) of the innermost leaf type.
+            let (state, signed) = match d {
+                DataType::IntegerVector { kind, signing, .. } => (
+                    if matches!(kind, crate::ast::types::IntegerVectorType::Bit) {
+                        2
+                    } else {
+                        4
+                    },
+                    matches!(signing, Some(crate::ast::types::Signing::Signed)),
+                ),
+                // All integer-atom kinds are 2-state (§6.11.1).
+                DataType::IntegerAtom { signing, .. } => (
+                    2,
+                    matches!(signing, Some(crate::ast::types::Signing::Signed)),
+                ),
+                DataType::Implicit { signing, .. } => (
+                    4,
+                    matches!(signing, Some(crate::ast::types::Signing::Signed)),
+                ),
+                _ => return None,
+            };
+            let width = super::super::elaborate::resolve_type_width(
+                d,
+                Some(&self.module.parameters),
+                Some(&self.module.typedefs),
+            );
+            // An atom's fixed width, or `[w-1:0]`-style packed width.
+            if let DataType::IntegerAtom { kind, .. } = d
+                && matches!(
+                    kind,
+                    IntegerAtomType::Byte
+                        | IntegerAtomType::ShortInt
+                        | IntegerAtomType::Int
+                        | IntegerAtomType::Integer
+                        | IntegerAtomType::LongInt
+                        | IntegerAtomType::Time
+                )
+            {
+                let w = match kind {
+                    IntegerAtomType::Byte => 8,
+                    IntegerAtomType::ShortInt => 16,
+                    IntegerAtomType::Int | IntegerAtomType::Integer => 32,
+                    _ => 64,
+                };
+                Some((state, signed, w))
+            } else if width > 0 {
+                Some((state, signed, width))
+            } else {
+                None
+            }
+        };
+        let ra = self.resolve_dt_ref(a);
+        let rb = self.resolve_dt_ref(b);
+        match (sig(ra), sig(rb)) {
+            (Some(x), Some(y)) => x == y,
+            _ => {
+                // Fall back to a name comparison for non-leaf types that
+                // resolved no further (struct/enum/array keys): matching the
+                // original struct-ref name is a safe approximation.
+                match (ra, rb) {
+                    (DataType::TypeReference { name: x, .. }, DataType::TypeReference { name: y, .. }) => {
+                        x.name.name == y.name.name
+                    }
+                    _ => false,
+                }
+            }
         }
     }
 }

@@ -1538,6 +1538,8 @@ mod class_scope_const_bits;
 mod class_scope_port_pkg_var;
 #[path = "classes/class_struct_array_property_members.rs"]
 mod class_struct_array_property_members;
+#[path = "classes/class_static_package_ordering.rs"]
+mod class_static_package_ordering;
 #[path = "classes/class_static_struct_fill.rs"]
 mod class_static_struct_fill;
 #[path = "classes/class_struct_formal_width.rs"]
@@ -1646,3 +1648,7 @@ mod fixed_outer_coll;
 mod multi_dyn_queue_coll;
 #[path = "classes/fixed_scalar_nd.rs"]
 mod fixed_scalar_nd;
+#[path = "classes/implicit_return_null.rs"]
+mod implicit_return_null;
+#[path = "classes/property_named_like_class_receiver.rs"]
+mod property_named_like_class_receiver;

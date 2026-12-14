@@ -72,3 +72,49 @@ endmodule
 "#);
     expect(&o, &["parked 000000c3"]);
 }
+
+/// §8.25, §8.25.1: the same write in a method of the parameterized BASE run
+/// on a subclass that binds the parameter (`class agent extends
+/// base_agent #(cfg_t, drv_t)`, as every OpenTitan UVM agent has). The
+/// binding was looked for from the method's class with the leaf's
+/// bindings, which hold none of the base's parameters, so with `DRIVER_T`
+/// bound to a typedef of a specialization `driver.cfg = cfg` was dropped and
+/// the driver ran with a null configuration. A subclass's own parameter of
+/// the same name does not stand for the base's.
+#[test]
+fn base_method_write_through_type_param_bound_by_subclass() {
+    let o = out(r#"
+class my_cfg; bit flag = 1; endclass
+class base_drv #(type CFG_T = int); CFG_T cfg; int k; endclass
+typedef base_drv #(my_cfg) drv_t;
+class host_drv extends drv_t; endclass
+class base_agent #(type CFG_T = int, type DRIVER_T = int);
+  CFG_T cfg;
+  DRIVER_T driver;
+  function void build(host_drv h);
+    cfg = new();
+    driver = h;
+    driver.cfg = cfg;
+    driver.k = 7;
+  endfunction
+endclass
+class agent_td   extends base_agent #(my_cfg, drv_t); endclass
+class agent_spec extends base_agent #(my_cfg, base_drv #(my_cfg)); endclass
+class agent_own #(type DRIVER_T = int) extends base_agent #(my_cfg, drv_t); endclass
+module top;
+  initial begin
+    agent_td a = new();
+    agent_spec b = new();
+    agent_own #(my_cfg) c = new();
+    base_agent #(my_cfg, drv_t) d = new();
+    host_drv h1 = new(), h2 = new(), h3 = new(), h4 = new();
+    a.build(h1); b.build(h2); c.build(h3); d.build(h4);
+    $display("td %0d %0d", h1.cfg != null, h1.k);
+    $display("spec %0d %0d", h2.cfg != null, h2.k);
+    $display("own %0d %0d", h3.cfg != null, h3.k);
+    $display("plain %0d %0d", h4.cfg != null, h4.k);
+  end
+endmodule
+"#);
+    expect(&o, &["td 1 7", "spec 1 7", "own 1 7", "plain 1 7"]);
+}

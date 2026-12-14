@@ -2839,7 +2839,21 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Compile a continuous assign: evaluate RHS, write to pre-resolved LHS.
     /// Returns true if compiled successfully.
-    pub fn compile_cont_assign(&mut self, rhs: &Expression, dst_id: usize, width: u32) -> bool {
+    ///
+    /// `delay > 0` compiles a pure explicit-`#N` whole-net assignment to a
+    /// `BlockingAssignDelayed` store, whose runtime handler schedules the
+    /// write through the delayed-update scheduler instead of committing
+    /// immediately. The RHS is compiled exactly as for the immediate form:
+    /// the real<->int normalization and the glitch/termination comparison all
+    /// happen at schedule time against `signal_table`.
+    pub fn compile_cont_assign(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dst_id: usize,
+        width: u32,
+        delay: u64,
+    ) -> bool {
         // Verilog context width = max(LHS width, RHS self-determined width).
         // Using just the LHS width truncates intermediates when operands
         // (e.g. 32-bit parameters) are wider than the target wire — but the
@@ -2849,7 +2863,10 @@ impl<'a> BytecodeCompiler<'a> {
         // inner shift at 12 bits and read 0x8c for 0x0c — while the IDENTICAL
         // always_comb, compiled with the plain LHS width, was correct).
         let ctx = width.max(self.lrm_self_width(rhs));
-        if let Some(val_reg) = self.compile_expr(rhs, ctx) {
+        self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
+        let compiled = self.compile_expr(rhs, ctx);
+        self.pattern_ctx = None;
+        if let Some(val_reg) = compiled {
             if self.register_overflow {
                 self.bail("bytecode_register_limit");
                 return false;
@@ -2864,7 +2881,15 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             self.emit(Insn::Resize(val_reg, width));
-            self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
+            if delay > 0 {
+                self.emit(Insn::BlockingAssignDelayed(
+                    as_sig_id(dst_id),
+                    val_reg,
+                    delay,
+                ));
+            } else {
+                self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
+            }
             true
         } else {
             false
@@ -2884,8 +2909,11 @@ impl<'a> BytecodeCompiler<'a> {
         rhs: &Expression,
         lhs_width: u32,
     ) -> bool {
-        let ctx = lhs_width.max(self.expr_max_width(rhs));
-        if let Some(val_reg) = self.compile_expr(rhs, ctx) {
+        let ctx = lhs_width.max(self.lrm_self_width(rhs));
+        self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
+        let compiled = self.compile_expr(rhs, ctx);
+        self.pattern_ctx = None;
+        if let Some(val_reg) = compiled {
             if self.register_overflow {
                 self.bail("bytecode_register_limit");
                 return false;

@@ -183,6 +183,8 @@ mod intra_assignment_array_capture;
 mod intra_assignment_delay;
 #[path = "scheduling/intra_assignment_event_identifier.rs"]
 mod intra_assignment_event_identifier;
+#[path = "scheduling/intra_event_list_multiterm.rs"]
+mod intra_event_list_multiterm;
 #[path = "scheduling/intra_delay_assignment_pattern.rs"]
 mod intra_delay_assignment_pattern;
 #[path = "scheduling/intra_delay_unpacked_array_shapes.rs"]
@@ -675,3 +677,5 @@ mod sva_idle_guard_exactness;
 
 #[path = "scheduling/procedural_timing_controls_1717.rs"]
 mod procedural_timing_controls_1717;
+#[path = "scheduling/pending_intra_write_checkpoint.rs"]
+mod pending_intra_write_checkpoint;

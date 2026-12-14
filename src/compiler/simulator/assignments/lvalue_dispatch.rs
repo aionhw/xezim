@@ -166,7 +166,7 @@ impl Simulator {
                 {
                     if let Some(full) = self.ref_alias_read(&storage) {
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 *slot = full;
                             }
                         }
@@ -580,7 +580,7 @@ impl Simulator {
                     {
                         let fname = fname.to_string();
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 let fitted = if !slot.is_real && !val.is_real && slot.width > 0 {
                                     val.resize_for_assign(slot.width)
                                 } else if !slot.is_real && val.is_real {
@@ -635,7 +635,7 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(key, fitted);
+                    frame.make_mut().insert(key, fitted);
                 }
                 if let Some((storage, v)) = through {
                     self.ref_alias_write(&storage, &v);
@@ -801,7 +801,7 @@ impl Simulator {
                                     val.clone()
                                 }
                             };
-                            self.local_stack[last_idx].insert(joined, fitted);
+                            self.local_stack[last_idx].make_mut().insert(joined, fitted);
                             return true;
                         }
                     }
@@ -905,7 +905,9 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(name.clone(), fitted.clone());
+                            self.local_stack[last_idx]
+                                .make_mut()
+                                .insert(name.clone(), fitted.clone());
                             // §6.21: write a `static` subroutine local through
                             // to its live shared cell so other simultaneous
                             // activations (recursive phase re-entry / method)
@@ -1504,6 +1506,7 @@ impl Simulator {
                         (dims.len() > chain_mids.len()).then_some(dims)
                     });
                 let mut physical: Option<(i64, i64)> = None;
+                let mut physical_bounds: Option<(i64, i64)> = None;
                 if let Some(dims) = extra_dims.as_ref() {
                     // Flat bit range of `name[k][i0]...[i(n-1)][a:b]`: every
                     // index contributes its normalized label times its
@@ -1534,9 +1537,18 @@ impl Simulator {
                             bad_mid = true;
                             break;
                         };
+                        // §7.4.6: an index outside its own dimension writes nothing.
+                        let (dl, dr) = dims[t];
+                        if lab < dl.min(dr) || lab > dl.max(dr) {
+                            bad_mid = true;
+                            break;
+                        }
                         base_bit += label_at(lab, t) * stride_at(t);
                     }
                     if bad_mid {
+                        return false;
+                    }
+                    if matches!(kind, RangeKind::IndexedUp | RangeKind::IndexedDown) && ri <= 0 {
                         return false;
                     }
                     let t = chain_mids.len().min(dims.len() - 1);
@@ -1546,11 +1558,31 @@ impl Simulator {
                         RangeKind::IndexedDown => (li, li - ri + 1),
                     };
                     let st = stride_at(t);
+                    // §11.5.1 (packed-array index access): a trailing part-select
+                    // on the last dimension the chain reaches has no effect when
+                    // wholly out of the declared range (drop), and is clipped to
+                    // the bits that are in range when partially out of range. The
+                    // reported #1956 `m[0][1][k][7:0]` shape is a mid-chain SINGLE
+                    // index and stays under the §7.4.6 per-index no-operation rule
+                    // above; this select governs the `[a:b]`/`[b +: w]`/`[b -: w]`
+                    // form.
+                    let (tlo, thi) = (dims[t].0.min(dims[t].1), dims[t].0.max(dims[t].1));
+                    let (lo_lab, hi_lab) = (a.min(b), a.max(b));
+                    if lo_lab.max(tlo) > hi_lab.min(thi) {
+                        // wholly out of range -> no effect on the stored data
+                        return false;
+                    }
+                    // Keep the ORIGINAL source span in `physical` so a partial
+                    // out-of-range select stays position-aligned, and record the
+                    // valid physical span `[dim_lo, dim_hi]` of dimension `t`
+                    // at `base_bit` so the write loop clips to in-range bits
+                    // even when OOB labels fall inside the surrounding element.
                     let bit = |i: i64| label_at(i, t) * st;
                     physical = Some((
                         base_bit + bit(a).min(bit(b)),
                         base_bit + bit(a).max(bit(b)) + st - 1,
                     ));
+                    physical_bounds = Some((base_bit, base_bit + sizes[t] * st - 1));
                 }
                 let class_dim = if physical.is_none() {
                     self.class_prop_select_dim(expr)
@@ -1689,8 +1721,9 @@ impl Simulator {
                 if let Some((lo, hi)) = physical {
                     src_base = lo;
                     msb_i = hi;
-                    lsb = lo.max(0) as usize;
-                    msb = hi.max(0) as usize;
+                    let (blo, bhi) = physical_bounds.unwrap_or((0, hi));
+                    lsb = lo.max(blo).max(0) as usize;
+                    msb = hi.min(bhi).max(0) as usize;
                     elem_scaled = true;
                 }
                 // Ascending packed vector part-write (`logic [0:7] pa; pa[0:3]=v`):
@@ -1847,7 +1880,25 @@ impl Simulator {
                             if oob_write_discard(msb_i, src_base, width as u32) {
                                 return false;
                             }
-                            let base_src = if src_base < 0 { src_base } else { lsb as i64 };
+                            let base_src = if physical.is_some() || src_base < 0 {
+                                src_base
+                            } else {
+                                lsb as i64
+                            };
+                            let sel_w = if physical.is_some() {
+                                let raw_w = (msb_i - src_base + 1).max(0);
+                                let cap = (hi as i64 - base_src + 1).max(1).max(val.width as i64);
+                                raw_w.min(cap.max(4096)) as u32
+                            } else {
+                                0
+                            };
+                            let fitted;
+                            let val: &Value = if sel_w > 0 && (val.width != sel_w || val.is_fill) {
+                                fitted = val.resize_for_assign(sel_w);
+                                &fitted
+                            } else {
+                                val
+                            };
                             if msb_i >= 0 && hi >= lsb {
                                 for bit in lsb..=hi {
                                     let source = bit as i64 - base_src;
@@ -1874,7 +1925,11 @@ impl Simulator {
                             if oob_write_discard(msb_i, src_base, width as u32) {
                                 return false;
                             }
-                            let base = if src_base < 0 { src_base } else { lsb as i64 };
+                            let base = if physical.is_some() || src_base < 0 {
+                                src_base
+                            } else {
+                                lsb as i64
+                            };
                             let two_state = self.name_is_two_state(&element_name)
                                 || element_name
                                     .split_once('#')
@@ -2025,7 +2080,11 @@ impl Simulator {
                     // above, which is what the loop always used. Only a
                     // NEGATIVE low bound needs the pre-clamp value, and those
                     // rewrites never apply to one (they clamp at 0).
-                    let base = if src_base < 0 { src_base } else { lsb as i64 };
+                    let base = if physical.is_some() || src_base < 0 {
+                        src_base
+                    } else {
+                        lsb as i64
+                    };
                     // `msb_i < 0` means the whole select sits below bit 0 —
                     // nothing is written (the clamped msb/lsb would otherwise
                     // both read 0 and clobber the low bit).
@@ -2266,7 +2325,7 @@ impl Simulator {
                         if !self.local_stack.is_empty() {
                             let two_state = self.name_is_two_state(&bare);
                             let last_idx = self.local_stack.len() - 1;
-                            if let Some(cur) = self.local_stack[last_idx].get_mut(&bare) {
+                            if let Some(cur) = self.local_stack[last_idx].make_mut().get_mut(&bare) {
                                 // The local takes the bits in place.
                                 let coerced;
                                 let val = if two_state && val.has_xz() {
@@ -2705,12 +2764,27 @@ impl Simulator {
                 false
             }
             ExprKind::Concatenation(parts) => {
-                let tw: u32 = parts.iter().map(|p| self.infer_width(p)).sum();
-                let rv = val.resize_for_assign(tw);
+                // A concat LHS is assigned MSB-first (leftmost part is the
+                // highest slice). Widths must come from `infer_lhs_width`
+                // (the lvalue ladder: locals, class props, ambiguous leafs)
+                // rather than self-determined `infer_width` (#1872 P1 item 4,
+                // §10.4.1/§10.7). A real RHS is converted with the concat's
+                // total width; a 0-width part (e.g. an empty slice) would
+                // underflow `off + pw - 1` at offset 0 and is skipped with no
+                // write.
+                let tw: u32 = parts.iter().map(|p| self.infer_lhs_width(p)).sum();
+                let rv = if val.is_real {
+                    Self::real_to_int(val.to_f64(), tw.max(1))
+                } else {
+                    val.resize_for_assign(tw)
+                };
                 let mut off = 0usize;
                 let mut changed = false;
                 for part in parts.iter().rev() {
-                    let pw = self.infer_width(part);
+                    let pw = self.infer_lhs_width(part);
+                    if pw == 0 {
+                        continue;
+                    }
                     let pv = rv.range_select(off + pw as usize - 1, off);
                     if self.assign_value(part, &pv) {
                         changed = true;
@@ -2863,7 +2937,7 @@ impl Simulator {
                                 )
                             });
                         let mut resized = if is_string {
-                            self.string_signals.insert(target.clone());
+                            class_metadata!(self.string_signals, insert(target.clone()));
                             val.clone()
                         } else if is_real && !val.is_real {
                             Value::from_f64(val.to_f64())
@@ -3010,7 +3084,7 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(flat, fitted);
+                            self.local_stack[last_idx].make_mut().insert(flat, fitted);
                             return true;
                         }
                     }

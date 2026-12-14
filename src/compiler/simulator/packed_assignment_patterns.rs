@@ -110,6 +110,9 @@ impl DualFp {
                 for s in &h.path {
                     self.str(&s.name.name);
                     self.u64(s.selects.len() as u64);
+                    for sel in &s.selects {
+                        self.expr(sel);
+                    }
                 }
             }
             ExprKind::Number(n) => {
@@ -186,6 +189,7 @@ impl DualFp {
             }
             ExprKind::NamedArg { name, expr } => {
                 self.str(&name.name);
+                self.u64(expr.is_some() as u64);
                 if let Some(x) = expr {
                     self.expr(x);
                 }
@@ -193,6 +197,16 @@ impl DualFp {
             ExprKind::MemberAccess { expr, member } => {
                 self.expr(expr);
                 self.str(&member.name);
+            }
+            // Hash the AST shape of any remaining expression kinds that carry
+            // sub-expressions, so two different expressions cannot share a
+            // plan-cache fingerprint where the span alone is ambiguous.
+            ExprKind::Inside { expr, ranges } => {
+                self.expr(expr);
+                self.u64(ranges.len() as u64);
+                for r in ranges {
+                    self.expr(r);
+                }
             }
             _ => {}
         }
@@ -207,6 +221,7 @@ impl DualFp {
                 ..
             } => {
                 self.disc(kind);
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -217,6 +232,7 @@ impl DualFp {
                 dimensions,
                 ..
             } => {
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -224,6 +240,7 @@ impl DualFp {
             }
             DataType::IntegerAtom { kind, signing, .. } => {
                 self.disc(kind);
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -231,6 +248,7 @@ impl DualFp {
             DataType::Struct(su) => {
                 self.disc(&su.kind);
                 self.u64(u64::from(su.packed) | (u64::from(su.tagged) << 1) | (u64::from(su.soft) << 2));
+                self.u64(su.signing.is_some() as u64);
                 if let Some(s) = &su.signing {
                     self.disc(s);
                 }
@@ -241,14 +259,21 @@ impl DualFp {
                     for d in &m.declarators {
                         self.str(&d.name.name);
                         self.u64(d.dimensions.len() as u64);
+                        for dim in &d.dimensions {
+                            self.disc(dim);
+                        }
                     }
                 }
             }
             DataType::Enum(e) => {
                 self.dims(&e.dimensions);
                 self.u64(e.members.len() as u64);
+                self.u64(e.base_type.is_some() as u64);
                 if let Some(bt) = &e.base_type {
                     self.dt(bt);
+                }
+                for m in &e.members {
+                    self.str(&m.name.name);
                 }
             }
             DataType::TypeReference {
@@ -263,6 +288,9 @@ impl DualFp {
                 self.str(&name.name.name);
                 self.dims(dimensions);
                 self.u64(type_args.len() as u64);
+                for ta in type_args {
+                    self.expr(ta);
+                }
             }
             DataType::Simple { kind, .. } => {
                 self.disc(kind);
@@ -557,6 +585,19 @@ impl Simulator {
         }
     }
 
+    /// A `default:` item: evaluate self-determined (a default correspondence
+    /// is not an assignment-like context, §10.8) then fit to the slice's
+    /// width/type.
+    fn exec_slice_expr_self_dterm(&mut self, e: &Expression, width: u32, two_state: bool) -> Value {
+        let raw = self.eval_expr(e);
+        let v = self.fit_pattern_item_value(raw, width);
+        if two_state && v.has_xz() {
+            v.to_two_state()
+        } else {
+            v
+        }
+    }
+
     /// Run a plan: each slice takes its item as an assignment to the
     /// slice's type (§10.7, §6.12.2), over zeros.
     pub(super) fn exec_packed_assignment_pattern_plan(&mut self, plan: &PackedPlan<'_>) -> Value {
@@ -564,6 +605,7 @@ impl Simulator {
         for s in &plan.slices {
             let v = match &s.src {
                 SliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                SliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 SliceSrc::Const(v) => v.clone(),
                 SliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)
@@ -592,6 +634,7 @@ impl Simulator {
         for s in plan.slices.iter() {
             let v = match &s.src {
                 CachedSliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                CachedSliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 CachedSliceSrc::Const(v) => v.clone(),
                 CachedSliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)
@@ -658,6 +701,10 @@ impl Simulator {
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
                 !dimensions.is_empty()
             }
+            // A bare fixed-width integer atom (`integer`, `int`, …) can still
+            // be returned from a keyed pattern `return '{31:1, 0:1, default:0}`
+            // (§10.8/§10.9.1): pack it as one [width-1:0] vector.
+            DataType::IntegerAtom { .. } => true,
             DataType::Struct(su) => su.packed || su.tagged,
             DataType::Enum(e) => !e.dimensions.is_empty(),
             DataType::TypeReference { .. } => true,
@@ -678,6 +725,7 @@ impl Simulator {
             DataType::IntegerVector { span, .. }
             | DataType::Implicit { span, .. }
             | DataType::TypeReference { span, .. } => *span,
+            DataType::IntegerAtom { span, .. } => *span,
             DataType::Struct(su) => su.span,
             DataType::Enum(e) => e.span,
             _ => return ReturnPatternType::NotPacked,

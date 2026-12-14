@@ -604,6 +604,30 @@ impl Simulator {
     /// `e` is itself an assignment pattern and `dt` an unpacked struct, recurse
     /// member-wise; otherwise evaluate and write the leaf.
     pub(super) fn assign_pattern_or_leaf(&mut self, target: &str, dt: &DataType, e: &Expression) {
+        self.assign_pattern_or_leaf_impl(target, dt, e, false)
+    }
+
+    /// `assign_pattern_or_leaf` for a leaf reached via a `default:`, whose
+    /// correspondence is not an assignment-like context (§10.8): the value is
+    /// evaluated self-determined.
+    pub(super) fn assign_pattern_or_leaf_default_bool(
+        &mut self,
+        target: &str,
+        dt: &DataType,
+        e: &Expression,
+        from_default: bool,
+    ) {
+        let self_dterm = from_default && !matches!(e.kind, ExprKind::AssignmentPattern(_));
+        self.assign_pattern_or_leaf_impl(target, dt, e, self_dterm)
+    }
+
+    fn assign_pattern_or_leaf_impl(
+        &mut self,
+        target: &str,
+        dt: &DataType,
+        e: &Expression,
+        self_dterm: bool,
+    ) {
         if self.assoc_row_item(target, Some(dt), e) {
             return;
         }
@@ -663,7 +687,11 @@ impl Simulator {
                 return;
             }
         }
-        let value = self.eval_pattern_leaf_value(dt, e, None);
+        let value = if self_dterm {
+            self.eval_default_leaf_value(dt, e, None)
+        } else {
+            self.eval_pattern_leaf_value(dt, e, None)
+        };
         self.pattern_nba_leaves = capture;
         if self.pattern_nba_leaves.is_none()
             && (value.is_real || Self::is_string_data_type(self.resolve_dt_ref(dt)))
@@ -927,6 +955,27 @@ impl Simulator {
         e: &Expression,
         width: Option<u32>,
     ) -> Value {
+        self.eval_pattern_leaf_value_impl(dt, e, width, false)
+    }
+
+    /// A `default:` correspondence is not an assignment-like context (§10.8):
+    /// the item is evaluated self-determined, then fit to the element type.
+    pub(super) fn eval_default_leaf_value(
+        &mut self,
+        dt: &DataType,
+        e: &Expression,
+        width: Option<u32>,
+    ) -> Value {
+        self.eval_pattern_leaf_value_impl(dt, e, width, true)
+    }
+
+    fn eval_pattern_leaf_value_impl(
+        &mut self,
+        dt: &DataType,
+        e: &Expression,
+        width: Option<u32>,
+        self_dterm: bool,
+    ) -> Value {
         // A `string` leaf is stored as-is: the width resize below padded the
         // text with NULs to the element's nominal width, so a 2-D string
         // local's `'{'{"a","bb"},…}` read back as a run of blanks before
@@ -951,8 +1000,13 @@ impl Simulator {
                 Some(&self.module.typedefs),
             )
         });
-        // §10.8: a pattern item takes the packed element type.
-        let mut v = if let Some(v) = self.eval_in_packed_type(e, dt) {
+        // §10.8: a pattern item takes the packed element type; a `default:`
+        // correspondence is NOT an assignment-like context, so it evaluates
+        // self-determined (`eval_in_packed_type` would apply the element type
+        // as the context).
+        let mut v = if self_dterm {
+            self.eval_expr(e)
+        } else if let Some(v) = self.eval_in_packed_type(e, dt) {
             v
         } else if elem_w > 0 {
             self.eval_expr_ctx(e, elem_w)
@@ -969,13 +1023,28 @@ impl Simulator {
         if !v.is_real
             && matches!(
                 super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
-                DataType::IntegerVector { .. } | DataType::IntegerAtom { .. }
+                DataType::IntegerVector { .. }
+                    | DataType::IntegerAtom { .. }
+                    | DataType::Enum(_)
             )
         {
             if super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types) {
                 v = v.to_two_state();
             }
             v.is_signed = self.type_is_signed_concrete(dt);
+        }
+        // §7.2.1: a packed struct whose members are all 2-state keeps no
+        // x/z either; drop them so a leaf starting from such a struct reads
+        // the packed 2-state value, not 4-state x-bit peers.
+        if !v.is_real
+            && matches!(
+                super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
+                DataType::Struct(su) if su.packed
+            )
+        {
+            if super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types) {
+                v = v.to_two_state();
+            }
         }
         // A `real` leaf keeps its real value even when the element signal was
         // never flagged real (array elements are synthesized without the flag);
@@ -998,6 +1067,24 @@ impl Simulator {
             return Value::from_f64(rlim);
         }
         v
+    }
+
+    /// §7.10.5: the number of the first `n` elements of an assignment into
+    /// `name` that may actually be written when `name` is a bounded queue:
+    /// overflow above the bound is trimmed at the value boundary so stale
+    /// out-of-bound cells never land in signals. `n` unchanged for an
+    /// unbounded queue / non-collection target.
+    pub(super) fn bounded_write_len(&self, name: &str, n: usize) -> usize {
+        match self.queue_max_size_for(name) {
+            Some(max) if (n as u64) > u64::from(max) => {
+                eprintln!(
+                    "[xezim][warning] truncating bounded queue {} to {} elements (IEEE 1800-2023 §7.10.5)",
+                    name, max
+                );
+                max as usize
+            }
+            _ => n,
+        }
     }
 
     /// §7.5/§7.8/§7.10: assign the collection-valued expression `e` to the
@@ -1075,7 +1162,14 @@ impl Simulator {
                 } else {
                     let exprs: Vec<Expression> =
                         self.pattern_ordered(items).into_iter().cloned().collect();
-                    for (i, x) in exprs.iter().enumerate() {
+                    // §7.10.5: drop elements above a bounding queue's bound
+                    // before writing, so out-of-bound cells never land in
+                    // signals (#1875).
+                    let write_n = usize::try_from(
+                        self.bounded_write_len(name, exprs.len()),
+                    )
+                    .unwrap_or(exprs.len());
+                    for (i, x) in exprs.iter().take(write_n).enumerate() {
                         let cell = format!("{}[{}]", name, i);
                         if self.assoc_row_item(&cell, elem_dt, x) {
                             continue;
@@ -1085,7 +1179,7 @@ impl Simulator {
                             None => self.pattern_leaf_at_elem_width(&cell, x, elem_w),
                         }
                     }
-                    self.set_queue_size(name, exprs.len() as u64);
+                    self.set_queue_size(name, write_n as u64);
                 }
                 true
             }
@@ -1095,8 +1189,12 @@ impl Simulator {
                 }
                 let expand_rows = self.concat_has_non_array_elements(name);
                 let vals = self.unpacked_concat_operand_values(exprs.iter().collect(), expand_rows, None);
-                self.set_queue_size(name, vals.len() as u64);
-                for (i, v) in vals.into_iter().enumerate() {
+                // §7.10.5: truncate a bounding queue's overflow before
+                // writing, so out-of-bound cells never land in signals (#1875).
+                let write_n = usize::try_from(self.bounded_write_len(name, vals.len()))
+                    .unwrap_or(vals.len());
+                self.set_queue_size(name, write_n as u64);
+                for (i, v) in vals.into_iter().take(write_n).enumerate() {
                     let v = self.fit_queue_push_elem(name, v);
                     self.set_signal_value_by_name(&format!("{}[{}]", name, i), v);
                 }
@@ -1169,17 +1267,25 @@ impl Simulator {
         if !self.has_coll_rows {
             return false;
         }
-        // By shape alone: the caller sizes a queue or dynamic parent after
-        // its items.
-        let is_str = match self.coll_shape_at(cell) {
+        // §7.4.5/§7.10: the caller sizes a queue or dynamic parent after its
+        // items. A row that is itself a QUEUE or DYNAMIC array (`q = '{'{1,2},…}`
+        // on `int q[$][$]`) must be routed through `assign_whole_coll` the same
+        // way an associative-of-array row is; it was skipped, so such a row fell
+        // to the scalar element fill (#1875).
+        let mut is_str = false;
+        match self.coll_shape_at(cell) {
             Some((shape, depth)) if depth >= 1 => match shape.dims.get(depth) {
-                Some(Dim::Assoc(k)) => *k == KeyKind::String,
+                Some(Dim::Assoc(k)) => is_str = *k == KeyKind::String,
+                Some(Dim::Queue | Dim::Dyn) => {}
                 _ => return false,
             },
             _ => return false,
-        };
+        }
         if !self.ensure_row(cell) {
-            self.module.associative_arrays.insert(cell.to_string(), is_str);
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(cell.to_string(), is_str)
+            );
         }
         self.assign_whole_coll(cell, elem_dt, e);
         true
@@ -1291,7 +1397,10 @@ impl Simulator {
         let snap = Self::RET_ASSOC_SNAP;
         if src != snap {
             let is_str = self.is_string_keyed_array(src);
-            self.module.associative_arrays.insert(snap.to_string(), is_str);
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(snap.to_string(), is_str)
+            );
             self.copy_assoc_entries(snap, src);
         }
         self.pending_ret_collection = Some(snap.to_string());
@@ -1329,47 +1438,59 @@ impl Simulator {
         if !self.has_assoc_entry(dst)
             && let Some(is_str) = self.assoc_string_keyed_opt(src)
         {
-            self.module.associative_arrays.insert(dst.to_string(), is_str);
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(dst.to_string(), is_str)
+            );
         }
         let dst_extra = self.has_extra_class_colls && self.parse_class_extra_coll(dst).is_some();
         if !dst_extra
             && !self.module.assoc_index_widths.contains_key(dst)
             && let Some(iw) = self.assoc_index_width_for(src)
         {
-            self.module.assoc_index_widths.insert(dst.to_string(), iw);
+            class_metadata!(
+                self.module.assoc_index_widths,
+                insert(dst.to_string(), iw)
+            );
         }
         if !dst_extra
             && !self.module.assoc_elem_widths.contains_key(dst)
             && let Some(ew) = self.assoc_elem_width(src)
         {
-            self.module.assoc_elem_widths.insert(dst.to_string(), ew);
+            class_metadata!(self.module.assoc_elem_widths, insert(dst.to_string(), ew));
         }
         if !dst_extra
             && !self.module.assoc_key_type_names.contains_key(dst)
             && let Some(kt) = self.module.assoc_key_type_names.get(src).cloned()
         {
-            self.module.assoc_key_type_names.insert(dst.to_string(), kt);
+            class_metadata!(
+                self.module.assoc_key_type_names,
+                insert(dst.to_string(), kt)
+            );
         }
         if !dst_extra && self.module.wildcard_assoc_arrays.contains(src) {
-            self.module.wildcard_assoc_arrays.insert(dst.to_string());
+            class_metadata!(self.module.wildcard_assoc_arrays, insert(dst.to_string()));
         }
         if !dst_extra
             && !self.module.assoc_key_struct_types.contains_key(dst)
             && let Some(ks) = self.module.assoc_key_struct_types.get(src).cloned()
         {
-            self.module.assoc_key_struct_types.insert(dst.to_string(), ks);
+            class_metadata!(
+                self.module.assoc_key_struct_types,
+                insert(dst.to_string(), ks)
+            );
         }
         if !dst_extra
             && !self.module.two_state_signals.contains(dst)
             && self.module.two_state_signals.contains(src)
         {
-            self.module.two_state_signals.insert(dst.to_string());
+            class_metadata!(self.module.two_state_signals, insert(dst.to_string()));
         }
         if !dst_extra
             && !self.module.var_decl_types.contains_key(dst)
             && let Some(dt) = self.module.var_decl_types.get(src).cloned()
         {
-            self.module.var_decl_types.insert(dst.to_string(), dt);
+            class_metadata!(self.module.var_decl_types, insert(dst.to_string(), dt));
         }
         // §7.9.9: every element, including the member leaves of an
         // unpacked-struct element (`src[k].x`), which do not end in `]`.
@@ -1395,7 +1516,7 @@ impl Simulator {
             self.sig_insert(k, v);
         }
         if let Some(d) = self.module.assoc_defaults.get(src).cloned() {
-            self.module.assoc_defaults.insert(dst.to_string(), d);
+            class_metadata!(self.module.assoc_defaults, insert(dst.to_string(), d));
         }
         let mut table_any = false;
         if let Some(src_table) = self.assoc_table(src).cloned() {
@@ -1473,7 +1594,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_assoc {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                self.module.associative_arrays.insert(dk, v);
+                class_metadata!(self.module.associative_arrays, insert(dk, v));
             }
         }
         let nested_iw: Vec<(String, (u32, bool))> = self
@@ -1485,7 +1606,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_iw {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                self.module.assoc_index_widths.insert(dk, v);
+                class_metadata!(self.module.assoc_index_widths, insert(dk, v));
             }
         }
         let nested_ew: Vec<(String, u32)> = self
@@ -1497,7 +1618,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_ew {
             if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(&dk)) {
-                self.module.assoc_elem_widths.insert(dk, v);
+                class_metadata!(self.module.assoc_elem_widths, insert(dk, v));
             }
         }
         let nested_dyn: Vec<String> = self
@@ -1509,7 +1630,7 @@ impl Simulator {
             .collect();
         for dk in nested_dyn {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                self.module.dynamic_arrays.insert(dk);
+                class_metadata!(self.module.dynamic_arrays, insert(dk));
             }
         }
         let nested_q: Vec<String> = self
@@ -1521,7 +1642,7 @@ impl Simulator {
             .collect();
         for dk in nested_q {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                self.module.queue_vars.insert(dk);
+                class_metadata!(self.module.queue_vars, insert(dk));
             }
         }
         let nested_qmax: Vec<(String, u32)> = self
@@ -1533,7 +1654,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_qmax {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                self.module.queue_max_sizes.insert(dk, v);
+                class_metadata!(self.module.queue_max_sizes, insert(dk, v));
             }
         }
         let nested_arr: Vec<(String, (i64, i64, u32))> = self
@@ -1545,7 +1666,7 @@ impl Simulator {
             .collect();
         for (dk, v) in nested_arr {
             if !(self.has_extra_class_colls && self.parse_class_extra_coll(&dk).is_some()) {
-                self.module.arrays.insert(dk, v);
+                class_metadata!(self.module.arrays, insert(dk, v));
             }
         }
         if sig_any || table_any {
@@ -2129,7 +2250,7 @@ impl Simulator {
         for (kt, v) in outer_types {
             synth.push(AssignmentPatternItem::Typed(kt.clone(), v.clone()));
         }
-        let expr = Expression::new(ExprKind::AssignmentPattern(synth), e.span);
+        let expr = Expression::new(ExprKind::AssignmentPattern(synth), crate::ast::Span::dummy());
         let capture = self.pattern_nba_leaves.take();
         let value = self.eval_in_packed_type(&expr, dt);
         self.pattern_nba_leaves = capture;
@@ -2250,7 +2371,7 @@ impl Simulator {
                         return;
                     }
                 }
-                self.assign_pattern_or_leaf(target, leaf_dt.as_ref(), e);
+                self.assign_pattern_or_leaf_default_bool(target, leaf_dt.as_ref(), e, from_default);
             }
             return;
         };
@@ -2338,6 +2459,22 @@ impl Simulator {
         let mut local_types: Vec<(DataType, &'a Expression)> = Vec::new();
         let mut dflt: Option<&'a Expression> = None;
         let mut pos = 0usize;
+        // §10.9.2 keyed items: `first` is always a contiguous ascending or
+        // descending range (`(l..=r)` / `(r..=l).rev()` from the declared
+        // bounds, see `assign_pattern_array`/`fixed_dim_indices`), so a key's
+        // element position is O(1) arithmetic instead of a linear scan — keyed
+        // array patterns used to cost O(keys) per element (#1874 Part 2).
+        let first_asc = first.first().zip(first.last()).map_or(true, |(&a, &b)| a <= b);
+        let first_span = |k: i64| -> Option<usize> {
+            let span = if first_asc {
+                k - *first.first()?
+            } else {
+                *first.first()? - k
+            };
+            (span >= 0 && (span as usize) < first.len())
+                .then(|| span as usize)
+                .filter(|&p| first[p] == k)
+        };
         for item in sub {
             match item {
                 AssignmentPatternItem::Ordered(v) => {
@@ -2358,7 +2495,7 @@ impl Simulator {
                         continue;
                     }
                     if let Some(key) = self.eval_expr(k).to_i64()
-                        && let Some(p) = first.iter().position(|&i| i == key)
+                        && let Some(p) = first_span(key)
                     {
                         per_elem[p] = Some(v);
                     }
@@ -2370,7 +2507,7 @@ impl Simulator {
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
                     if let Some(key) = self.eval_expr(&key_expr).to_i64()
-                        && let Some(p) = first.iter().position(|&i| i == key)
+                        && let Some(p) = first_span(key)
                     {
                         per_elem[p] = Some(v);
                     }
@@ -2453,7 +2590,7 @@ impl Simulator {
             // members default to 0 as well (§7.2.1, §7.4) — seeded per
             // element leaf (`arr[1].a`), never on the container name.
             if self.packed_type_is_mixed(&dt) {
-                self.mixed_packed_vars.insert(vname.clone());
+                class_metadata!(self.mixed_packed_vars, insert(vname.clone()));
             }
             let fixed_1d = self.array_bounds_opt(&vname);
             let fixed_2d = self.array_2d_opt(&vname);
@@ -2663,9 +2800,12 @@ impl Simulator {
         if let DataType::Struct(su) = self.resolve_dt_in_ctx(dt) {
             let mut ts = HashSet::default();
             self.collect_two_state_leaves(&su, "", &mut ts);
-            self.mixed_local_two_state.insert(name.to_string(), std::sync::Arc::new(ts));
+            class_metadata!(
+                self.mixed_local_two_state,
+                insert(name.to_string(), std::sync::Arc::new(ts))
+            );
         } else {
-            self.mixed_local_two_state.remove(name);
+            class_metadata!(self.mixed_local_two_state, remove(name));
         }
     }
 
@@ -2948,7 +3088,7 @@ impl Simulator {
                                 self.widths.insert(leaf.clone(), v.width);
                             }
                             if signed && !is_real {
-                                self.signed_signals.insert(leaf.clone());
+                                class_metadata!(self.signed_signals, insert(leaf.clone()));
                             }
                         }
                         self.set_signal_value_by_name(&leaf, v);
@@ -3713,7 +3853,7 @@ impl Simulator {
                         continue;
                     }
                     if !self.ensure_struct_member_coll(&d) {
-                        self.module.dynamic_arrays.insert(d.clone());
+                        class_metadata!(self.module.dynamic_arrays, insert(d.clone()));
                     }
                     let n = self.get_queue_size(&sname);
                     for j in 0..n {
@@ -3981,9 +4121,12 @@ impl Simulator {
     pub(super) fn store_assoc_elem(&mut self, elem: &str, src: &str) {
         if !(self.has_extra_class_colls && self.parse_class_extra_coll(elem).is_some()) {
             let is_str = self.is_string_keyed_array(src);
-            self.module.associative_arrays.insert(elem.to_string(), is_str);
+            class_metadata!(
+                self.module.associative_arrays,
+                insert(elem.to_string(), is_str)
+            );
             if let Some(w) = self.module.assoc_elem_widths.get(src).copied() {
-                self.module.assoc_elem_widths.insert(elem.to_string(), w);
+                class_metadata!(self.module.assoc_elem_widths, insert(elem.to_string(), w));
             }
         }
         self.copy_assoc_entries(elem, src);
@@ -4989,11 +5132,11 @@ impl Simulator {
             let _ = self.extract_extra_coll(h, rel);
             return;
         }
-        self.module.dynamic_arrays.insert(row.to_string());
+        class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
         let shape = self.array_bounds_opt(like).unwrap_or((0, 63, 32));
-        self.module.arrays.insert(row.to_string(), shape);
+        class_metadata!(self.module.arrays, insert(row.to_string(), shape));
         if self.has_queue_var(like) {
-            self.module.queue_vars.insert(row.to_string());
+            class_metadata!(self.module.queue_vars, insert(row.to_string()));
         }
         self.set_queue_size(row, 0);
     }
@@ -5653,9 +5796,9 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{RET_SNAP}[{pos}]"), v.clone());
         }
         self.set_queue_size(RET_SNAP, row.len() as u64);
-        self.module.arrays.insert(RET_SNAP.to_string(), (0, -1, w));
-        self.module.dynamic_arrays.insert(RET_SNAP.to_string());
-        self.module.var_decl_types.insert(RET_SNAP.to_string(), dt);
+        class_metadata!(self.module.arrays, insert(RET_SNAP.to_string(), (0, -1, w)));
+        class_metadata!(self.module.dynamic_arrays, insert(RET_SNAP.to_string()));
+        class_metadata!(self.module.var_decl_types, insert(RET_SNAP.to_string(), dt));
         Some(RET_SNAP.to_string())
     }
 
@@ -7165,6 +7308,20 @@ impl Simulator {
         let mut typed: Option<&Expression> = None;
         let mut default: Option<&Expression> = None;
         let mut pos = 0usize;
+        // §10.9.2 keyed items: `indices` is a contiguous ascending/descending
+        // range from the declared bounds, so a key's position is O(1)
+        // arithmetic, not a linear scan (#1874 Part 2).
+        let idx_asc = indices.first().zip(indices.last()).map_or(true, |(&a, &b)| a <= b);
+        let idx_span = |k: i64| -> Option<usize> {
+            let span = if idx_asc {
+                k - *indices.first()?
+            } else {
+                *indices.first()? - k
+            };
+            (span >= 0 && (span as usize) < indices.len())
+                .then(|| span as usize)
+                .filter(|&p| indices[p] == k)
+        };
         for item in items {
             match item {
                 AssignmentPatternItem::Default(e) => default = Some(e),
@@ -7203,7 +7360,7 @@ impl Simulator {
                         continue;
                     }
                     let ki = self.eval_expr(k).to_i64().unwrap_or(0);
-                    if let Some(p) = indices.iter().position(|&i| i == ki) {
+                    if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
                 }
@@ -7218,7 +7375,7 @@ impl Simulator {
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
                     let ki = self.eval_expr(&key_expr).to_i64().unwrap_or(0);
-                    if let Some(p) = indices.iter().position(|&i| i == ki) {
+                    if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
                 }
@@ -7469,7 +7626,7 @@ impl Simulator {
                 let pet = self.p_elem_type(base);
                 pet.is_some()
             } {
-                self.module.dynamic_arrays.insert(base.to_string());
+                class_metadata!(self.module.dynamic_arrays, insert(base.to_string()));
                 let exprs = self.pattern_ordered(items);
                 if exprs.is_empty() {
                     return false;

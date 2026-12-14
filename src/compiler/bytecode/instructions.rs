@@ -831,6 +831,17 @@ pub enum Insn {
     /// index and the value are computed in compiled code. Main executor
     /// only: every other executor and lowering treats it like `StmtFallback`.
     StoreDynElem(Box<DynStoreOp>, RegId, RegId),
+    /// Delayed whole-signal write for a pure explicit-`#N` continuous
+    /// assignment (`assign #N sig = expr;`, §10.3.3): the compiled RHS is
+    /// scheduled through the runtime's delayed-update scheduler (inertial
+    /// cancellation + transition selection) at exec time instead of
+    /// committing immediately. Kept last so the persisted method-cache
+    /// discriminants of every earlier variant stay stable. The RHS value's
+    /// width is read from `signal_widths[id]` by `fit_value_to_signal`, so
+    /// no explicit width operand is needed (keeps the enum ≤ 24 bytes).
+    /// Rust store target only — every other executor/optimizer treats it
+    /// as unsupported (falls back to the AST `ContAssign` path).
+    BlockingAssignDelayed(SigId, RegId, u64), // (signal_id, value_reg, delay)
 }
 
 /// The element a `StoreDynElem` writes.
@@ -1012,6 +1023,7 @@ impl Insn {
                 | NbaAssignRangeDyn(..)
                 | NbaAssignBitDyn(..)
                 | BlockingAssign(..)
+                | BlockingAssignDelayed(..)
                 | BlockingAssignRange(..)
                 | BlockingAssignRangeDyn(..)
                 | BlockingAssignBitDyn(..)
@@ -1130,6 +1142,7 @@ impl Insn {
             | LoadSignalRange(a, _, _, _)
             | LoadSignalBit(a, _, _)
             | BlockingAssign(_, a, _)
+            | BlockingAssignDelayed(_, a, _)
             | BlockingAssignRange(_, _, _, a)
             | BlockingAssignString(_, a) => *a += rb,
             LoadSignalRangeDyn(a, _, b, _) => {
@@ -1395,6 +1408,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::LoadArrayElem(..) => "LoadArr",
         Insn::LoadDynElem(..) => "LoadDynElem",
         Insn::BlockingAssign(..) => "Assign",
+        Insn::BlockingAssignDelayed(..) => "AssignDly",
         Insn::BlockingAssignRange(..) => "AssignRng",
         Insn::BlockingAssignRangeDyn(..) => "AssignRngDyn",
         Insn::BlockingAssignBitDyn(..) => "AssignBitDyn",

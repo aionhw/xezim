@@ -1417,8 +1417,8 @@ impl Simulator {
                         if matches!(mname, "push_back" | "push_front" | "insert")
                             && !self.is_declared_row(&cn)
                         {
-                            self.module.dynamic_arrays.insert(cn.clone());
-                            self.module.arrays.entry(cn.clone())
+                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
+                            class_metadata!(self.module.arrays, entry(cn.clone()))
                                 .or_insert((0, 63, 32));
                         }
                         if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
@@ -1437,7 +1437,7 @@ impl Simulator {
                             && (self.has_dynamic_array(&cn)
                                 || self.sig_contains_key(&format!("{}.size", cn)))
                         {
-                            self.module.dynamic_arrays.insert(cn.clone());
+                            class_metadata!(self.module.dynamic_arrays, insert(cn.clone()));
                             if let Some(res) = self.eval_builtin_method(&cn, mname, args) {
                                 return res;
                             }
@@ -1554,6 +1554,9 @@ impl Simulator {
                         .is_some_and(|m| m.contains_key(&*name))
                     && !self.signal_name_to_id.contains_key(name.as_ref())
                     && !self.sig_contains_key(&*name)
+                    // §8.11, §8.23: a property of `this` is the handle the
+                    // call goes through, even when a class shares its name.
+                    && !self.this_prop_names_receiver(name.as_ref())
                 {
                     if let Some(v) = self.exec_class_scope_static_call(name.as_ref(), mname, args) {
                         return v;
@@ -1598,10 +1601,7 @@ impl Simulator {
                     // the delivery the parked consumer never resumed and the
                     // schedule deadlocked.
                     if self.mailboxes.contains_key(&handle) {
-                        let waiter = self
-                            .mailbox_get_waiters
-                            .get_mut(&handle)
-                            .and_then(|q| q.pop_front());
+                        let waiter = self.mailbox_get_waiters.pop_front(handle);
                         if let Some(MailboxGetWaiter {
                             pid,
                             lvalue,
@@ -3013,6 +3013,8 @@ impl Simulator {
                         .is_some_and(|m| m.contains_key(obj_name))
                     && !self.signal_name_to_id.contains_key(obj_name.as_str())
                     && !self.sig_contains_key(obj_name)
+                    // §8.11, §8.23: see the single-segment arm above.
+                    && !self.this_prop_names_receiver(obj_name)
                 {
                     // Type-parameter used as a class name: `Tregistry::get()`.
                     // Resolve the type param to a concrete class/specialization

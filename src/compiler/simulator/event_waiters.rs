@@ -29,19 +29,26 @@ pub(super) const WATCH_DRAIN: u8 = 1;
 /// The signal's edge baseline (`prev_val`/`prev_xz`) equals its value: the
 /// next write queues it for the snapshot.
 pub(super) const WATCH_SNAP: u8 = 2;
-/// Either: a write has something to note.
-pub(super) const WATCH_ANY: u8 = WATCH_DRAIN | WATCH_SNAP;
+/// A parked `wait(expr)` condition waiter reads the signal and no write is
+/// queued yet: the next write queues it in `EventWaiters::cond_dirty`.
+pub(super) const WATCH_COND: u8 = 16;
+/// Any waiter (event or condition) has something to note on a write.
+pub(super) const WATCH_ANY: u8 = WATCH_DRAIN | WATCH_SNAP | WATCH_COND;
 /// Queued in `EventWaiters::dirty`.
 const QUEUED_DRAIN: u8 = 4;
 /// Queued in `EventWaiters::snap_dirty`.
 const QUEUED_SNAP: u8 = 8;
+/// Queued in `EventWaiters::cond_dirty`.
+const QUEUED_COND: u8 = 32;
 
 /// The indexed waiters with a term on one signal.
 #[derive(Default)]
 struct SigWatchers {
-    /// Parked waiters among `seqs`.
+    /// Parked `@(...)` waiters among `seqs`.
     live: u32,
-    /// Position in `EventWaiters::live_signals` while `live > 0`.
+    /// Parked `wait(expr)` condition waiters watching this signal.
+    cond_live: u32,
+    /// Position in `EventWaiters::live_signals` while `live + cond_live > 0`.
     live_pos: usize,
     /// Their sequence numbers, with those of waiters that left since
     /// (dropped when the list is next purged).
@@ -90,6 +97,8 @@ pub(super) struct EventWaiters {
     pub(super) dirty: Vec<u32>,
     /// Signals whose edge baseline the next snapshot refreshes.
     pub(super) snap_dirty: Vec<u32>,
+    /// Signals written since the last condition-waiter check re-armed them.
+    pub(super) cond_dirty: Vec<u32>,
     /// Bitmap of the signals made observable for the index: a write to one
     /// reaches `note_edge_write` as a write to an edge signal does.
     hooked: Vec<u64>,
@@ -180,6 +189,10 @@ impl EventWaiters {
             *f = (*f & !WATCH_SNAP) | QUEUED_SNAP;
             self.snap_dirty.push(id as u32);
         }
+        if *f & WATCH_COND != 0 {
+            *f = (*f & !WATCH_COND) | QUEUED_COND;
+            self.cond_dirty.push(id as u32);
+        }
     }
 
     /// Queue `id` for the next drain whether or not a write was noted.
@@ -213,7 +226,7 @@ impl EventWaiters {
                 let entries = &self.entries;
                 s.seqs.retain(|q| entries.contains_key(q));
             }
-            if s.live == 0 {
+            if s.live == 0 && s.cond_live == 0 {
                 s.live_pos = self.live_signals.len();
                 self.live_signals.push(id as u32);
             }
@@ -246,19 +259,97 @@ impl EventWaiters {
             s.live -= 1;
             if s.live == 0 {
                 s.seqs.clear();
-                let pos = s.live_pos;
-                self.live_signals.swap_remove(pos);
-                if let Some(&moved) = self.live_signals.get(pos) {
-                    self.sigs.get_mut(&(moved as usize)).unwrap().live_pos = pos;
+                if s.cond_live == 0 {
+                    let pos = s.live_pos;
+                    self.live_signals.swap_remove(pos);
+                    if let Some(&moved) = self.live_signals.get(pos) {
+                        self.sigs.get_mut(&(moved as usize)).unwrap().live_pos = pos;
+                    }
                 }
                 if let Some(f) = self.watch.get_mut(id) {
-                    *f &= !WATCH_ANY;
+                    *f &= !(WATCH_DRAIN | WATCH_SNAP);
                 }
             }
         }
     }
 
+    /// Index a `wait(expr)` condition waiter under its watched `signal_id`s.
+    pub(super) fn cond_index(&mut self, sigs: &[usize], nsig: usize) {
+        if sigs.is_empty() {
+            return;
+        }
+        if self.watch.len() < nsig {
+            self.watch.resize(nsig, 0);
+        }
+        for &id in sigs {
+            let s = self.sigs.entry(id).or_default();
+            if s.live == 0 && s.cond_live == 0 {
+                s.live_pos = self.live_signals.len();
+                self.live_signals.push(id as u32);
+            }
+            s.cond_live += 1;
+            let f = &mut self.watch[id];
+            if *f & QUEUED_COND == 0 {
+                *f |= WATCH_COND;
+            }
+        }
+    }
+
+    /// Remove a `wait(expr)` condition waiter's reference from each of `sigs`.
+    pub(super) fn cond_unindex(&mut self, sigs: &[usize]) {
+        for &id in sigs {
+            let Some(s) = self.sigs.get_mut(&id) else {
+                continue;
+            };
+            debug_assert_ne!(s.cond_live, 0);
+            s.cond_live -= 1;
+            if s.cond_live == 0 {
+                if s.live == 0 {
+                    let pos = s.live_pos;
+                    self.live_signals.swap_remove(pos);
+                    if let Some(&moved) = self.live_signals.get(pos) {
+                        self.sigs.get_mut(&(moved as usize)).unwrap().live_pos = pos;
+                    }
+                }
+                if let Some(f) = self.watch.get_mut(id) {
+                    *f &= !WATCH_COND;
+                }
+            }
+        }
+    }
+
+    /// Take the signal IDs written since the last condition check, re-arming
+    /// `WATCH_COND` on each signal still watched by at least one waiter.
+    pub(super) fn take_cond_dirty(&mut self, out: &mut Vec<u32>) {
+        out.clear();
+        if self.cond_dirty.is_empty() {
+            return;
+        }
+        let mut dirty = std::mem::take(&mut self.cond_dirty);
+        for &id in &dirty {
+            let idx = id as usize;
+            if idx < self.watch.len() {
+                let f = &mut self.watch[idx];
+                *f &= !QUEUED_COND;
+                if self.sigs.get(&idx).is_some_and(|s| s.cond_live > 0) {
+                    *f |= WATCH_COND;
+                    out.push(id);
+                }
+            }
+        }
+        dirty.clear();
+        self.cond_dirty = dirty;
+    }
+
+    #[inline]
+    pub(super) fn has_cond_watchers(&self) -> bool {
+        !self.cond_dirty.is_empty() || !self.live_signals.is_empty()
+    }
+
     fn unlink_pid(by_pid: &mut HashMap<usize, u32>, pid: usize) {
+        if is_intra_nba_pid(pid) {
+            return;
+        }
         if let Some(n) = by_pid.get_mut(&pid) {
             *n -= 1;
             if *n == 0 {
@@ -271,7 +362,9 @@ impl EventWaiters {
     fn insert(&mut self, w: EventWaiter, class: WaiterClass, nsig: usize) -> u64 {
         let seq = self.next;
         self.next += 1;
-        *self.by_pid.entry(w.pid).or_default() += 1;
+        if !is_intra_nba_pid(w.pid) {
+            *self.by_pid.entry(w.pid).or_default() += 1;
+        }
         if class == WaiterClass::Indexed {
             self.index(seq, &w, nsig);
         } else {
@@ -303,11 +396,6 @@ impl EventWaiters {
         for seq in seqs {
             self.remove_seq(seq);
         }
-    }
-
-    /// Drop every waiter of `pid`.
-    pub(super) fn remove_pid(&mut self, pid: usize) {
-        self.remove_where(self.contains_pid(pid), |p| p == pid);
     }
 
     /// Drop every waiter of the processes in `pids`.
@@ -417,7 +505,7 @@ impl Simulator {
     /// Make writes to `id` observable: it stops being a quiet signal and a
     /// gate-lane destination notes its writes. Both tables are rebuilt by
     /// the next settle.
-    fn hook_waiter_signal(&mut self, id: usize) {
+    pub(super) fn hook_waiter_signal(&mut self, id: usize) {
         self.event_waiters.set_hooked(id);
         self.quiet_valid = false;
         if !self.gate_ops.is_empty() {
@@ -437,13 +525,48 @@ impl Simulator {
     /// which holds the tables the hook invalidates; and each batch of new
     /// signals costs the next settle a rebuild, so past the first batches
     /// at most one settle in 1024 pays for one.
-    fn may_hook_waiter_signal(&self) -> bool {
+    pub(super) fn may_hook_waiter_signal(&self) -> bool {
         if self.settling {
             return false;
         }
         let ew = &self.event_waiters;
         (ew.hook_rebuilds != 0 && ew.hook_stamp == self.settle_calls)
             || ew.hook_rebuilds < 64 + self.settle_calls / 1024
+    }
+
+    /// Re-hook and re-index restored signal-gated condition waiters after
+    /// checkpoint deserialization (`EventWaiters::deserialize` resets `watch`
+    /// and `hooked`).
+    pub(super) fn rehook_cond_waiter_signals(&mut self) {
+        if self.cond_waiter_sig_gate.is_empty() {
+            return;
+        }
+        let nsig = self.signal_table.len();
+        let all_sigs: Vec<usize> = self
+            .cond_waiter_sig_gate
+            .values()
+            .flat_map(|s| s.iter().copied())
+            .collect();
+        for id in all_sigs {
+            if !self.waiter_signal_hooked(id) {
+                self.hook_waiter_signal(id);
+            }
+        }
+        for sigs in self.cond_waiter_sig_gate.values() {
+            self.event_waiters.cond_index(sigs, nsig);
+        }
+    }
+
+    /// Drop all waiter-index bookkeeping for a condition waiter leaving
+    /// `condition_waiters` (resumed, promoted, killed, or suspended).
+    #[inline]
+    pub(super) fn unindex_cond_waiter(&mut self, pid: usize) {
+        self.cond_waiter_gate.remove(&pid);
+        self.cond_waiter_reads.remove(&pid);
+        self.cond_read_union_dirty = true;
+        if let Some(sigs) = self.cond_waiter_sig_gate.remove(&pid) {
+            self.event_waiters.cond_unindex(&sigs);
+        }
     }
 
     /// An event expression made of selects and operators over names and

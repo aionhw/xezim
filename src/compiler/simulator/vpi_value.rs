@@ -470,13 +470,9 @@ pub extern "C" fn vpi_put_value(
             // Re-evaluate the continuous drivers of the released net.
             sim.redrive_released_signal(sig_id);
             // Release invalidates the event-edge assumption that a flop's
-            // output still reflects its last sampled inputs.
-            sim.edge_block_snap_valid
-                .iter_mut()
-                .for_each(|v| *v = false);
-            sim.edge_block_armed
-                .iter_mut()
-                .for_each(|v| *v |= EDGE_ARMED);
+            // output still reflects its last sampled inputs. Re-arm only the
+            // blocks whose clock/data/output depends on the released signal.
+            sim.invalidate_edge_blocks_for_release(Some(sig_id));
             sim.dirty_any = true;
             return std::ptr::null_mut();
         }

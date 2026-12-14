@@ -259,12 +259,12 @@ impl Simulator {
                 _ => 2u8, // x (default start state)
             };
             let n = in_refs.len();
-            let read_ids: Vec<usize> = in_refs
+            let read_ids: Vec<u32> = in_refs
                 .iter()
                 .filter(|b| b.sig_id != u32::MAX)
-                .map(|b| b.sig_id as usize)
+                .map(|b| b.sig_id)
                 .collect();
-            let write_ids: Vec<usize> = vec![out_ref.sig_id as usize];
+            let write_ids: Vec<u32> = vec![out_ref.sig_id];
             let (rows, transition_lut, lut_input_states) =
                 if let Some(program) = programs.get(&inst.udp_name) {
                     program.clone()
@@ -328,6 +328,9 @@ impl Simulator {
                             cov: None,
                             time0_effects: false,
                             alias_t0_reads: None,
+                            read_packed_segs: Vec::new(),
+                            read_sig_ranges: Vec::new(),
+                            always_pid: None,
                         }),
                         has_unresolved_reads: false,
                         defer_at_time0: false,
@@ -387,6 +390,9 @@ impl Simulator {
                     cov: None,
                     time0_effects: false,
                     alias_t0_reads: None,
+                    read_packed_segs: Vec::new(),
+                    read_sig_ranges: Vec::new(),
+                    always_pid: None,
                 }),
                 has_unresolved_reads: false,
                 defer_at_time0: false,
@@ -398,7 +404,7 @@ impl Simulator {
         for (event_ref, indices) in event_batches {
             let write_signal_ids = indices
                 .iter()
-                .map(|&idx| self.udp_runtime[idx].out_ref.sig_id as usize)
+                .map(|&idx| self.udp_runtime[idx].out_ref.sig_id)
                 .collect();
             entries.push(CombEntry {
                 item: CombItem::UdpBatch {
@@ -408,12 +414,15 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope: None,
                     scope_hint: None,
-                    read_signal_ids: vec![event_ref.sig_id as usize],
+                    read_signal_ids: vec![event_ref.sig_id],
                     write_signal_ids,
                     span: crate::ast::Span::dummy(),
                     cov: None,
                     time0_effects: false,
                     alias_t0_reads: None,
+                    read_packed_segs: Vec::new(),
+                    read_sig_ranges: Vec::new(),
+                    always_pid: None,
                 }),
                 has_unresolved_reads: false,
                 defer_at_time0: false,
@@ -809,9 +818,8 @@ impl Simulator {
             // revert leaves nothing to change.
             let base_code = self
                 .delayed_updates
-                .iter()
-                .find(|(_, sid, _, _)| *sid == id)
-                .map(|(_, _, v, _)| v.get_bit_code(bit))
+                .first_of(id)
+                .map(|k| self.delayed_updates[k].2.get_bit_code(bit))
                 .unwrap_or_else(|| self.signal_table[id].get_bit_code(bit));
             if base_code != new_code {
                 let mut sel = Value::new(1);
@@ -823,9 +831,8 @@ impl Simulator {
             // subject to its specify (or back-annotated) path delay.
             let mut value = self
                 .delayed_updates
-                .iter()
-                .find(|(_, sid, _, _)| *sid == id)
-                .map(|(_, _, v, _)| v)
+                .first_of(id)
+                .map(|k| &self.delayed_updates[k].2)
                 .unwrap_or(&self.signal_table[id])
                 .clone();
             if value.set_bit_code(bit, new_code) {
@@ -856,7 +863,8 @@ impl Simulator {
                     signal_id: id,
                     value: v,
                     block_index: 0,
-                });
+                 mask: None,
+});
             }
         } else if self.signal_table[id].set_bit_code(bit, new_code) {
             self.sync_mirror(id);

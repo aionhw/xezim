@@ -200,7 +200,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     pub(crate) fn jit_schedule_nba(&mut self, id: usize, val_bits: u64, width: u32) {
@@ -226,7 +227,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     /// JIT Stage 4 Tier A: leaner NBA scheduling.  Caller (JIT codegen)
@@ -250,7 +252,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     /// JIT bridge: mirror `Insn::NbaAssignRange` / `Insn::NbaAssignRangeDyn`
@@ -307,17 +310,28 @@ impl Simulator {
             for bit_pos in low..=high_eff {
                 target.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
             }
+            if let Some(existing_mask) = &mut self.nba_fast[i].mask {
+                if existing_mask.width != sig_w {
+                    *existing_mask = existing_mask.resize(sig_w);
+                }
+                for bit_pos in low..=high_eff {
+                    existing_mask.set_bit_code(bit_pos as usize, 1);
+                }
+            }
             return;
         }
         let mut new_val = self.signal_table[id].clone();
+        let mut nba_mask = Value::zero(sig_w);
         for bit_pos in low..=high_eff {
             new_val.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
+            nba_mask.set_bit_code(bit_pos as usize, 1);
         }
         self.nba_fast_index.insert(id, self.nba_fast.len());
         self.nba_fast.push(NbaFast {
             block_index: 0,
             signal_id: id,
             value: new_val,
+            mask: Some(nba_mask),
         });
     }
 
@@ -341,15 +355,24 @@ impl Simulator {
         };
         if let Some(i) = self.nba_fast_index.get(id) {
             self.nba_fast[i].value.set_bit(idx, bit);
+            if let Some(existing_mask) = &mut self.nba_fast[i].mask {
+                if existing_mask.width != self.signal_widths[id] {
+                    *existing_mask = existing_mask.resize(self.signal_widths[id]);
+                }
+                existing_mask.set_bit_code(idx, 1);
+            }
             return;
         }
         let mut new_val = self.signal_table[id].clone();
         new_val.set_bit(idx, bit);
+        let mut nba_mask = Value::zero(self.signal_widths[id]);
+        nba_mask.set_bit_code(idx, 1);
         self.nba_fast_index.insert(id, self.nba_fast.len());
         self.nba_fast.push(NbaFast {
             block_index: 0,
             signal_id: id,
             value: new_val,
+            mask: Some(nba_mask),
         });
     }
 

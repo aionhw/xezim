@@ -178,6 +178,7 @@ impl Opcode {
             Insn::NbaAssignRangeDyn(_, _, _, _) => Self::NbaAssignRangeDyn,
             Insn::NbaAssignBitDyn(_, _, _) => Self::NbaAssignBitDyn,
             Insn::BlockingAssign(_, _, _) => Self::BlockingAssign,
+            Insn::BlockingAssignDelayed(..) => Self::BlockingAssign, // census counts the store; isolated exec guards it
             Insn::BlockingAssignRange(_, _, _, _) => Self::BlockingAssignRange,
             Insn::BlockingAssignRangeDyn(_, _, _, _) => Self::BlockingAssignRangeDyn,
             Insn::BlockingAssignBitDyn(_, _, _) => Self::BlockingAssignBitDyn,

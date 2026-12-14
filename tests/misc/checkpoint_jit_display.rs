@@ -37,6 +37,9 @@ module top;
 endmodule
 "#;
 
+// These SV-checkpoint helpers are only referenced by `#[cfg(feature = "jit")]`
+// tests, so the default (non-jit) build sees them as dead.
+#[allow(dead_code)]
 const NO_ARGUMENT: &str = r#"`timescale 1ns/1ps
 module top;
   int i;
@@ -138,6 +141,7 @@ fn check_restore(
 /// The checkpoint is taken at 2000 ps, after the first change of `i`.
 const AFTER_FIRST: [&str; 3] = ["5000 i=2", "PASS", FINISHED];
 /// The checkpoint is taken at time 0, before the process ran.
+#[allow(dead_code)]
 const FROM_START: [&str; 4] = ["2000 i=1", "5000 i=2", "PASS", FINISHED];
 
 #[test]

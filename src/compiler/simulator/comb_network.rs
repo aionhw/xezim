@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// Resolution of a whole unpacked-array (or large dynamic-index) read (#1716).
+pub(super) enum WholeArrayRead {
+    /// Contiguous `signal_table` elements `[first_id .. first_id + count)`.
+    Signals { first_id: usize, count: usize },
+    /// Packed-arena segment index (`packed_mem::packed_seg_idx(first_id)`).
+    PackedSeg(usize),
+}
+
 /// Lazy two-state lowering state for one comb entry (see P5 lowering in
 /// bytecode.rs). `Arc` so the eval site can clone the handle out of `self`
 /// before running with `&mut self`.
@@ -42,6 +50,26 @@ pub(super) enum CombItem {
         delay_target: Option<Box<DelayTarget>>,
         // §10.3.3: expressions are evaluated when the right-hand side changes.
         delay_exprs: Option<Box<[Option<Expression>; 3]>>,
+    },
+    /// §28.16 fused VECTOR net delay (issue #1871, P2.2): one node replaces
+    /// the W per-bit `net$netbit{i}` delayed cont-assign stages that the
+    /// vector net-delay lowering elaborates (each an AST-interpreted
+    /// `CombItem::ContAssign` doing `net$netdrv >> i` + its own schedule).
+    /// This single node is dispatched once on `src` change and schedules the
+    /// per-bit `netbit` signals through the same whole-signal inertive
+    /// `schedule_delayed_transition` path the stages used, so per-bit
+    /// rise/fall/turn-off and pulse filtering are preserved by construction.
+    /// The reassembly concat that gathers the netbit signals back into `net`
+    /// remains a normal entry.
+    NetDelay {
+        /// The driver-side whole-net copy (`net$netdrv`) feeding the stages.
+        src: usize,
+        /// The per-bit delayed 1-bit signals (`net$netbit{i}`), lsb-first.
+        dst_bits: Box<[usize]>,
+        /// The net-declaration rise delay (§28.16). Fall / turn-off delays are
+        /// recovered per netbit from `gate_fall_delay_by_id` / `gate_off_…` at
+        /// eval time — the same maps the replaced per-bit stages consulted.
+        rise: u64,
     },
     /// Fast path: direct signal-to-signal copy (assign b = a) with pre-resolved IDs.
     DirectCopy {
@@ -646,13 +674,29 @@ pub(super) struct CombEntry {
 }
 
 impl CombEntry {
+    pub(super) fn has_read_deps(&self) -> bool {
+        !self.cold.read_signal_ids.is_empty()
+            || !self.cold.read_packed_segs.is_empty()
+            || !self.cold.read_sig_ranges.is_empty()
+    }
+
     /// A procedural block that reads a signal it also writes, whose own writes
     /// must not re-queue it. A continuous assignment re-runs until it settles.
     pub(super) fn reads_own_writes(&self) -> bool {
         matches!(
             self.item,
             CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
-        ) && (self.cold.read_signal_ids.iter()).any(|r| self.cold.write_signal_ids.contains(r))
+        ) && ((self.cold.read_signal_ids.iter())
+            .any(|r| self.cold.write_signal_ids.contains(r))
+            || self.cold.read_sig_ranges.iter().any(|&(lo, hi)| {
+                self.cold
+                    .write_signal_ids
+                    .iter()
+                    .any(|&w| {
+                        let w = w as usize;
+                        w >= lo && w < hi
+                    })
+            }))
     }
 }
 
@@ -665,13 +709,16 @@ pub(super) struct CombEntryCold {
     /// Preferred hierarchical scope for resolving unqualified identifiers.
     pub(super) scope_hint: Option<String>,
     /// Pre-resolved signal IDs for reads (for fast dependency lookup).
-    pub(super) read_signal_ids: Vec<usize>,
+    /// Stored as u32 — a simulator cannot address >4G signals, and halving
+    /// the per-element cost (8 B -> 4 B) trims ~50% of the entry-heap for
+    /// the r/w lists at SoC scale (~467K entries x ~6 IDs each).
+    pub(super) read_signal_ids: Vec<u32>,
     /// Pre-resolved signal IDs for writes. The original layout
     /// stored a `(usize, String)` tuple but every read site
     /// destructures the String with `_` — name was dead weight.
     /// At c910 scale (~467K entries × ~5 writes each) the dropped
     /// String per write reclaims tens of MB.
-    pub(super) write_signal_ids: Vec<usize>,
+    pub(super) write_signal_ids: Vec<u32>,
     /// Source span of the originating construct (cont-assign LHS or always
     /// block statement) so diagnostics — notably the settle-limit warning —
     /// can name file:line for a non-converging driver. `Span::dummy()` when
@@ -688,6 +735,14 @@ pub(super) struct CombEntryCold {
     /// read signals accessed through a collapsed identity input port formal,
     /// for top-scope non-`always_comb` entries checked by `fire_time0_input_port_blocks`.
     pub(super) alias_t0_reads: Option<Box<Vec<(usize, u8)>>>,
+    /// Packed-arena segments (`packed_seg_idx`) read as whole/dynamic unpacked arrays (#1716).
+    pub(super) read_packed_segs: Vec<usize>,
+    /// Signal-ID ranges `(first_id, end_id)` for large non-packed unpacked arrays
+    /// read as whole/dynamic arrays without materializing O(N) dependency edges (#1716).
+    pub(super) read_sig_ranges: Vec<(usize, usize)>,
+    /// Unique §9.7 process id for `AlwaysBlock` / `CompiledAlwaysBlock` entries.
+    #[serde(default)]
+    pub(super) always_pid: Option<usize>,
 }
 
 /// One `comb_dep_edges` element: a dependent entry and the bits of the

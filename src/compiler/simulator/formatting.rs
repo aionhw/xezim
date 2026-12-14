@@ -441,20 +441,37 @@ impl Simulator {
             && (!self.module.strength_drivers.is_empty() || !self.module.supply_nets.is_empty())
         {
             let name = self.resolve_hier_name(h).into_owned();
-            if let Some(drivers) = self.module.strength_drivers.get(&name).cloned() {
+            // §10.11: aliased members share ONE net and its drivers, stored
+            // under the group's canonical name. Resolve a non-canonical
+            // member (whose signal slot was repointed at the canonical's)
+            // to the canonical before reading %v's strength kickers and the
+            // pulled/kicker resolution mode, so every member prints the
+            // group's true drive strength.
+            let canon = self.alias_canon_name(&name);
+            if let Some(drivers) = self.module.strength_drivers.get(&canon).cloned() {
                 let w = v.width.max(1);
-                let ds = self.eval_strength_drivers(
+                // Reuse the simulator's strength-resolve buffer across %v
+                // evals instead of allocating a fresh resolved-driver Vec
+                // each time (#1871 P2.3).
+                let mut scratch = std::mem::take(&mut self.strength_resolve_scratch);
+                self.eval_strength_drivers(
                     w,
                     drivers
                         .iter()
                         .map(|d| (d.s0 * 8 + d.s1, d.ctl.as_ref(), &d.value)),
+                    &mut scratch,
                 );
-                let wired_and = self.strength_resolution_mode(&name);
-                let (lo, hi) = Self::resolve_strength_bit(&ds, 0, wired_and).unwrap_or((0, 0));
+                self.strength_resolve_scratch = scratch;
+                let wired_and = self.strength_resolution_mode(&canon);
+                let (lo, hi) =
+                    Self::resolve_strength_bit(&self.strength_resolve_scratch, 0, wired_and)
+                        .unwrap_or((0, 0));
                 return Self::strength_text(lo, hi);
             }
             // §6.6.6: a supply net drives at supply strength.
-            if self.module.supply_nets.contains(&name) {
+            let supply = self.module.supply_nets.contains(&name)
+                || self.module.supply_nets.contains(&canon);
+            if supply {
                 return match v.get_bit(0) {
                     LogicBit::Zero => "Su0".to_string(),
                     LogicBit::One => "Su1".to_string(),
@@ -505,12 +522,16 @@ impl Simulator {
     /// §28.12: evaluate a net's strength drivers — `(s0, s1, on, value)`
     /// each, `on` the tristate control's truth (`None` when unknown), the
     /// value at the net's width `w` so an unsized fill (`'1`) covers it.
+    /// Appends into `out` (which the caller clears) so a strength-resolved
+    /// net can reuse one buffer across evaluations instead of allocating a
+    /// fresh `Vec` every time its drivers are re-evaluated (#1871 P2.3).
     pub(super) fn eval_strength_drivers<'d>(
         &mut self,
         w: u32,
         drivers: impl Iterator<Item = (u8, Option<&'d Expression>, &'d Expression)>,
-    ) -> Vec<(i8, i8, Option<bool>, Value)> {
-        let mut out = Vec::new();
+        out: &mut Vec<(i8, i8, Option<bool>, Value)>,
+    ) {
+        out.clear();
         for (code, ctl, value) in drivers {
             let on = match ctl {
                 None => Some(true),
@@ -532,7 +553,19 @@ impl Simulator {
             let v = self.eval_expr_ctx(value, w);
             out.push(((code / 8) as i8, (code % 8) as i8, on, v));
         }
-        out
+    }
+
+    /// §10.11: the canonical flat name of an aliased net member. `alias_canon`
+    /// maps each non-canonical member of an aliasing group to the group's
+    /// canonical net (the name drivers, supplies and delays are stored under);
+    /// chains are already collapsed at elaboration, so a single lookup finds
+    /// the ultimate canonical. A name with no alias entry is its own canonical.
+    fn alias_canon_name(&self, name: &str) -> String {
+        self.module
+            .alias_canon
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
     }
 
     /// §28.12: the strength range bit `i` resolves to from evaluated

@@ -4,6 +4,18 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Signal IDs now travel as `u32` (8 B -> 4 B per element) through the comb
+/// cold half; the rest of the network (`CombDepEdge::sig_id`, the process
+/// scheduler, bytecode signal operands) already caps IDs at `u32`. A single
+/// run never allocates anywhere near 4.29e9 distinct signals — the `signal_table`
+/// (`Vec<Value>`) would exhaust memory orders of magnitude sooner — so this
+/// cast is lossless. The `debug_assert!` catches a hypothetical future overflow
+/// in debug builds rather than silently truncating.
+fn signal_id_u32(id: usize) -> u32 {
+    debug_assert!(id <= u32::MAX as usize, "signal id {id} exceeds u32");
+    id as u32
+}
+
 impl Simulator {
     fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
@@ -1001,7 +1013,7 @@ impl Simulator {
                         .read_signal_ids
                         .iter()
                         .chain(entry.cold.write_signal_ids.iter())
-                        .all(|&id| id < signal_count)
+                        .all(|&id| (id as usize) < signal_count)
                 })
             && cache.cont_driven.iter().all(|&id| id < signal_count)
             && cache
@@ -1081,9 +1093,44 @@ impl Simulator {
         self.comb_unresolved_idx = cache.unresolved_idx;
         self.comb_time0_idx = cache.time0_idx;
         self.comb_time0_deferred = cache.time0_deferred;
+        // Cached entries carry pids from the cache-producing run; allocate fresh
+        // non-colliding pids in this Simulator's pid space and register them.
+        let mut pid_remap: HashMap<usize, usize> = HashMap::default();
+        let mut next_pid = self.next_pid;
+        let mut new_always_pids: Vec<usize> = Vec::new();
+        for e in &mut self.comb_entries {
+            if matches!(
+                e.item,
+                CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+            ) {
+                let new_pid = next_pid;
+                next_pid += 1;
+                if let Some(old) = e.cold.always_pid {
+                    pid_remap.insert(old, new_pid);
+                }
+                e.cold.always_pid = Some(new_pid);
+                new_always_pids.push(new_pid);
+            }
+        }
+        for e in &mut self.comb_time0_deferred {
+            if let Some(old) = e.cold.always_pid {
+                let new_pid = *pid_remap.entry(old).or_insert_with(|| {
+                    let p = next_pid;
+                    next_pid += 1;
+                    new_always_pids.push(p);
+                    p
+                });
+                e.cold.always_pid = Some(new_pid);
+            }
+        }
+        self.next_pid = next_pid;
+        for p in new_always_pids {
+            self.mark_always_block_pid(p);
+        }
         self.cont_driven = cache.cont_driven;
         self.initialize_continuously_driven_nets();
         self.rebuild_packed_seg_deps();
+        self.rebuild_sig_range_deps();
         self.gate_fall_delay_by_id
             .extend(cache.gate_fall_delay_by_id);
         self.gate_off_delay_by_id.extend(cache.gate_off_delay_by_id);
@@ -1213,6 +1260,311 @@ impl Simulator {
         }
     }
 
+    /// Resolve a dotted static class-property read name (`"Cls.prop"`,
+    /// `"pkg.Cls.prop"`, `"Derived.prop"`, `"c_t.prop"`, `"Cls.s.field"`)
+    /// to `(static_key, width, is_signed)` using `static_prop_key_spec`.
+    pub(super) fn resolve_static_read_proxy_key(
+        &self,
+        r: &str,
+        scopes: &[Option<&str>],
+    ) -> Option<(String, u32, bool)> {
+        if self.module.classes.is_empty() || !r.contains('.') {
+            return None;
+        }
+        let mut base = r;
+        loop {
+            let Some((cls_part, prop)) = base.rsplit_once('.') else {
+                break;
+            };
+            let mut key: Option<String> = None;
+            if self.module.classes.contains_key(cls_part) {
+                key = self.static_prop_key(cls_part, prop);
+            } else if let Some((p, c)) = cls_part.split_once('.') {
+                let pkg_cls = format!("{p}::{c}");
+                if self.module.classes.contains_key(&pkg_cls) {
+                    key = self.static_prop_key(&pkg_cls, prop);
+                }
+            }
+            if key.is_none() {
+                for sc in scopes.iter().flatten() {
+                    let q = format!("{sc}.{cls_part}");
+                    if self.module.classes.contains_key(&q) {
+                        key = self.static_prop_key(&q, prop);
+                        if key.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+            if key.is_none()
+                && let Some((spec_base, sig)) = self.scope_prefix_spec(cls_part)
+            {
+                let spec = (spec_base.clone(), sig);
+                key = self.static_prop_key_spec(&spec_base, prop, Some(&spec));
+            }
+            if let Some(k) = key {
+                let (w, s) = self.static_cell_width(&k, prop).unwrap_or((32, false));
+                return Some((k, w.max(1), s));
+            }
+            base = cls_part;
+        }
+        None
+    }
+
+    pub(super) fn ensure_static_proxy_id(
+        &mut self,
+        key: &str,
+        width: u32,
+        is_signed: bool,
+    ) -> (usize, bool) {
+        let proxy = format!("{}{}", STATIC_PROXY_PREFIX, key);
+        if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+            return (id, false);
+        }
+        let id = self.signal_table.len();
+        let arc_name: Arc<str> = Arc::from(proxy.as_str());
+        self.signal_name_to_id.insert(arc_name.clone(), id);
+        self.id_to_name.push(arc_name);
+        let init_val = self
+            .class_statics
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| Value::new(width));
+        self.signal_has_xz
+            .push(u8::from(init_val.raw_bits().1 != 0));
+        self.signal_table.push(init_val);
+        self.signal_widths.push(width);
+        self.signal_signed.push(is_signed);
+        self.signal_real.push(false);
+        self.signal_two_state.push(false);
+        self.signal_is_string.push(false);
+        self.signal_gate_driven.push(false);
+        self.dirty_signals.push(false);
+        if !self.sdf_delays.is_empty() {
+            self.sdf_delays.push(0);
+        }
+        (id, true)
+    }
+
+    /// Issue #1871 (P2.2): fuse the per-bit vector net-delay stages that
+    /// §28.16 lowering elaborates into one [`CombItem::NetDelay`] node.
+    /// `net_drivers.rs` emits, for a `wire [W-1:0] #(r,f) bus;` net:
+    ///   - W `assign bus$netbit{i} = bus$netdrv >> i;` delayed 1-bit stages
+    ///     (each compiled to an AST-interpreted `CombItem::ContAssign`), and
+    ///   - one plain `assign bus = {…, bus$netbit{1}, bus$netbit{0}};` concat.
+    /// Every toggle of `bus$netdrv` therefore dispatches all W AST stages.
+    /// This pass rewrites the W stages into a single `NetDelay` entry that
+    /// evals the bits together and schedules changed ones through the SAME
+    /// scheduling senders the stages used (per-bit rise/fall/off and pulse
+    /// filtering preserved by construction). The concat entry is untouched.
+    /// Recognition is strict: exact `bus$netbit<i>` lhs names covering every
+    /// bit of `bus`, `bus$netdrv >> i` shifts, and identical delay triplets —
+    /// so user code that does not match stays on the unchanged per-bit path.
+    pub(super) fn fuse_vector_net_delays(&mut self, entries: &mut Vec<CombEntry>) {
+        struct Stage {
+            idx: usize,
+            bit: u32,
+            net_id: usize,
+            rise: u64,
+            fall: Option<u64>,
+            off: Option<u64>,
+        }
+        let mut drv_stages: std::collections::HashMap<usize, Vec<Stage>> =
+            std::collections::HashMap::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            let CombItem::ContAssign {
+                lhs,
+                rhs,
+                delay,
+                delay_target,
+                delay_exprs,
+            } = &entry.item
+            else {
+                continue;
+            };
+            if delay_target.is_some() || delay_exprs.is_some() {
+                continue; // not a plain integer-delay stage
+            }
+            // lhs must be a bare single-segment `id` of form `net$netbit<bit>`.
+            let ExprKind::Ident(h) = &lhs.kind else {
+                continue;
+            };
+            if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                continue;
+            }
+            let name = h.path[0].name.name.as_str();
+            let Some((net, bit)) = Self::split_netbit(name) else {
+                continue;
+            };
+            // rhs must be `net$netdrv >> bit`.
+            let ExprKind::Binary {
+                op: BinaryOp::ShiftRight,
+                left,
+                right,
+            } = &rhs.kind
+            else {
+                continue;
+            };
+            let ExprKind::Ident(lh) = &left.kind else {
+                continue;
+            };
+            if lh.root.is_some() || lh.path.len() != 1 || !lh.path[0].selects.is_empty() {
+                continue;
+            }
+            let lname = lh.path[0].name.name.as_str();
+            if lname != &format!("{net}$netdrv") {
+                continue;
+            }
+            let Some(rbit) = Self::const_small_int(right) else {
+                continue;
+            };
+            if rbit != bit as i64 {
+                continue;
+            }
+            let Some(&net_id) = self.signal_name_to_id.get(name).or_else(|| {
+                entry
+                    .cold
+                    .scope_hint
+                    .as_ref()
+                    .and_then(|sc| self.signal_name_to_id.get(&format!("{sc}.{name}")))
+            }) else {
+                continue;
+            };
+            let scope = entry.cold.scope_hint.clone();
+            let drv_id = self
+                .signal_name_to_id
+                .get(lname)
+                .or_else(|| {
+                    scope.as_ref().and_then(|sc| {
+                        self.signal_name_to_id.get(&format!("{sc}.{lname}"))
+                    })
+                })
+                .copied();
+            let Some(drv_id) = drv_id else {
+                continue;
+            };
+            if drv_id == net_id {
+                continue;
+            }
+            let fall = self.gate_fall_delay_by_id.get(&net_id).copied();
+            let off = self.gate_off_delay_by_id.get(&net_id).copied();
+            drv_stages.entry(drv_id).or_default().push(Stage {
+                idx,
+                bit,
+                net_id,
+                rise: *delay,
+                fall,
+                off,
+            });
+        }
+        if drv_stages.is_empty() {
+            return;
+        }
+        let drv_ids: Vec<usize> = drv_stages.keys().copied().collect();
+        for drv_id in drv_ids {
+            let stages = drv_stages.entry(drv_id).or_default();
+            if stages.len() < 2 {
+                continue; // single-bit nets take the whole-net `$netdrv` path
+            }
+            // Every bit 0..W of the net must appear exactly once (lsb-first)
+            // with one consistent (rise, fall, off) triplet.
+            let w = stages.len() as u32;
+            let mut by_bit: Vec<Option<Stage>> = (0..w as usize).map(|_| None).collect();
+            let mut consistent = true;
+            let mut f0 = None;
+            let mut o0 = None;
+            let mut r0 = None;
+            for s in stages.iter() {
+                if (s.bit as usize) >= w as usize || by_bit[s.bit as usize].is_some() {
+                    consistent = false;
+                    break;
+                }
+                by_bit[s.bit as usize] = Some(Stage {
+                    idx: s.idx,
+                    bit: s.bit,
+                    net_id: s.net_id,
+                    rise: s.rise,
+                    fall: s.fall,
+                    off: s.off,
+                });
+                match r0 {
+                    None => r0 = Some(s.rise),
+                    Some(r) if r != s.rise => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+                match f0 {
+                    None => f0 = s.fall,
+                    Some(f) if Some(f) != s.fall => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+                match o0 {
+                    None => o0 = s.off,
+                    Some(o) if Some(o) != s.off => {
+                        consistent = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !consistent || by_bit.iter().any(|b| b.is_none()) {
+                continue;
+            }
+            // Fuse: entry[stage0.idx] becomes the NetDelay; the rest Noop.
+            let first_idx = stages[0].idx;
+            let dst_bits: Vec<usize> = by_bit.iter().map(|s| s.as_ref().unwrap().net_id).collect();
+            let mut write_ids = dst_bits.clone();
+            write_ids.sort_unstable();
+            write_ids.dedup();
+            let cold = &mut entries[first_idx].cold;
+            cold.write_signal_ids = write_ids.into_iter().map(signal_id_u32).collect();
+            cold.read_signal_ids = vec![signal_id_u32(drv_id)];
+            entries[first_idx].has_unresolved_reads = false;
+            entries[first_idx].item = CombItem::NetDelay {
+                src: drv_id,
+                dst_bits: dst_bits.into_boxed_slice(),
+                rise: r0.unwrap_or(0),
+            };
+            for s in stages.iter() {
+                if s.idx != first_idx {
+                    entries[s.idx].item = CombItem::Noop;
+                    entries[s.idx].cold.write_signal_ids.clear();
+                    entries[s.idx].cold.read_signal_ids.clear();
+                    entries[s.idx].has_unresolved_reads = false;
+                }
+            }
+        }
+    }
+
+    /// Split a `net$netbit<i>` name into (`net`, `i`).
+    fn split_netbit(name: &str) -> Option<(&str, u32)> {
+        let marker = "$netbit";
+        let pos = name.find(marker)?;
+        let digit = &name[pos + marker.len()..];
+        if digit.is_empty() || !digit.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let bit: u32 = digit.parse().ok()?;
+        let net = &name[..pos];
+        if net.is_empty() {
+            return None;
+        }
+        Some((net, bit))
+    }
+
+    /// Interpret a small integer constant literal.
+    fn const_small_int(e: &Expression) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Number(NumberLiteral::Integer { value, .. }) => value.parse().ok(),
+            _ => None,
+        }
+    }
+
     pub(super) fn build_comb_entries(&mut self) {
         // Entry indices are about to change — drop stale two-state bodies.
         self.ts_comb.clear();
@@ -1221,6 +1573,7 @@ impl Simulator {
             return;
         }
         let mut entries = Vec::new();
+        let mut dynamic_static_proxy_added = false;
 
         // Continuous assigns: drain by-value so that the per-CA AST
         // (lhs + rhs Expression trees) is freed as each entry is processed
@@ -1690,12 +2043,15 @@ impl Simulator {
                         cold: Box::new(CombEntryCold {
                             rhs_time_scope: None,
                             scope_hint: bulk_scope,
-                            read_signal_ids: rids,
-                            write_signal_ids: wids,
+                            read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                            write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                             span: ca_span,
                             cov: None,
                             time0_effects: false,
                             alias_t0_reads: None,
+                            read_packed_segs: Vec::new(),
+                            read_sig_ranges: Vec::new(),
+                            always_pid: None,
                         }),
                         has_unresolved_reads: false,
                         defer_at_time0: false,
@@ -1894,6 +2250,13 @@ impl Simulator {
                     self.elem_cell(&scoped, &indices)
                 }).or_else(|| self.elem_cell(&base, &indices));
                 if let Some(id) = cell.filter(|&id| !is_packed_id(id)) {
+                    // §6.6.1: a delayed write to an unpacked element is still
+                    // a continuous driver of a net. Before the delay first
+                    // resolves the element reads UNKNOWN, not z (see
+                    // initialize_continuously_driven_nets) — record the cell
+                    // here, after the whole-name check above already skipped
+                    // the `Index` LHS, so the x-window covers the element.
+                    self.cont_driven.insert(id);
                     let span = ca.lhs.span;
                     ca.lhs = super::property_initialization::prop_ident_expr(self.name_for_id(id));
                     ca.lhs.span = span;
@@ -2063,16 +2426,21 @@ impl Simulator {
             // the per-driver maps consulted by `schedule_delayed_with_delay`,
             // the one point where both the target and the new value are
             // known. Whole-net targets only, including widened overlapping
-            // selects, like the gate form (§28.16).
-            if ca.delay_exprs().is_none() && has_transition_delay && wids.len() == 1 && lhs_is_bare_ident {
-                if let Some(f) = ca.delay_fall() {
-                    if f != explicit_delay {
-                        self.gate_fall_delay_by_id.insert(wids[0], f);
+            // selects, like the gate form (§28.16). §10.3.3: a concatenation
+            // or packed-struct-member LHS is also driven as a unit, so its
+            // constituent nets take the same per-driver transition delays
+            // (each concat element, and the member's container).
+            if ca.delay_exprs().is_none() && has_transition_delay
+                && (lhs_is_bare_ident || !select_target)
+            {
+                let f = ca.delay_fall().filter(|&f| f != explicit_delay);
+                let t = ca.delay_off().filter(|&t| t != explicit_delay);
+                for &id in &wids {
+                    if let Some(f) = f {
+                        self.gate_fall_delay_by_id.insert(id, f);
                     }
-                }
-                if let Some(t) = ca.delay_off() {
-                    if t != explicit_delay {
-                        self.gate_off_delay_by_id.insert(wids[0], t);
+                    if let Some(t) = t {
+                        self.gate_off_delay_by_id.insert(id, t);
                     }
                 }
             }
@@ -2090,32 +2458,36 @@ impl Simulator {
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
                 });
-            let item = if has_transition_delay || packed_array_copy || annotatable_path {
-                CombItem::ContAssign {
-                    lhs: Box::new(ca.lhs.clone()),
-                    rhs: Box::new(ca.rhs.clone()),
-                    delay: explicit_delay,
-                    delay_target: delay_target.map(Box::new),
-                    delay_exprs: ca.take_delay_exprs(),
-                }
-            } else if let Some(op) = fused {
-                CombItem::FusedGate { op }
-            } else if let Some(dc_val) = direct_copy {
-                dc_val
-            } else if wids.len() == 1
+            // A pure explicit-`#N` whole-net continuous assignment (no
+            // rise/fall/off, no delay_exprs, no select / part-select target,
+            // no SDF or gate per-driver maps, no vector-net coalescing stage)
+            // can drive its destination through the `BlockingAssignDelayed`
+            // bytecode store instead of the AST interpreter: the RHS is
+            // compiled exactly as for the immediate form and the run-time
+            // handler schedules the write through the delayed-update
+            // scheduler (inertial cancellation + transition selection).
+            // Everything else keeps the correct AST delayed path.
+            let simple_delayed = explicit_delay > 0
+                && !matches!(std::env::var("XEZIM_DELAYED_CA_BYTECODE").as_deref(), Ok("0"))
+                && !primitive_fall
+                && ca.delay_fall().is_none()
+                && ca.delay_off().is_none()
+                && ca.delay_exprs().is_none()
+                && !select_target
+                && delay_target.is_none()
+                && !annotatable_path
+                && !packed_array_copy
+                && wids.len() == 1
                 && lhs_is_bare_ident
                 && struct_member_base_id.is_none()
-                // A specify/SDF path delay on the destination must route the
-                // write through the delayed-update scheduler. The bytecode's
-                // writeback commits immediately, so compiling here dropped the
-                // delay for any non-trivial RHS: the DirectCopy/fused-gate
-                // paths already refuse a delayed dst, but a cell whose output
-                // is `assign y = a & b;` (every behavioral gate model) took
-                // this branch and its `(a => y) = 3` specify was ignored.
                 && self.sdf_delays.get(wids[0]).copied().unwrap_or(0) == 0
-            {
-                let dst_id = wids[0];
-                let width = self.signal_widths[dst_id];
+                && !self.gate_fall_delay_by_id.contains_key(&wids[0])
+                && !self.gate_off_delay_by_id.contains_key(&wids[0])
+                && !self.name_for_id(wids[0]).contains("$netbit");
+            // Shared bytecode-compiler construction for the immediate and
+            // simple-delayed whole-net paths. Captures `&self` immutably;
+            // `scope_hint`/`cov_counter` are cloned/copied into it.
+            let new_compiler = || {
                 let mut compiler = super::bytecode::BytecodeCompiler::new(
                     &self.signal_name_to_id,
                     &self.signal_signed,
@@ -2163,7 +2535,58 @@ impl Simulator {
                 if let Some(c) = cov_counter {
                     compiler.emit_cov_hit(c);
                 }
-                if compiler.compile_cont_assign(&ca.rhs, dst_id, width) {
+                compiler
+            };
+            let item = if simple_delayed {
+                let dst_id = wids[0];
+                let width = self.signal_widths[dst_id];
+                let mut compiler = new_compiler();
+                let comp_delay = explicit_delay as u64;
+                if compiler
+                    .compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, comp_delay)
+                {
+                    CombItem::CompiledContAssign {
+                        compiled: compiler.finish(),
+                    }
+                } else {
+                    let cont_delay_exprs = ca.take_delay_exprs();
+                    CombItem::ContAssign {
+                        lhs: Box::new(ca.lhs),
+                        rhs: Box::new(ca.rhs),
+                        delay: explicit_delay,
+                        delay_target: delay_target.map(Box::new),
+                        delay_exprs: cont_delay_exprs,
+                    }
+                }
+            } else if has_transition_delay || packed_array_copy || annotatable_path {
+                let cont_delay_exprs = ca.take_delay_exprs();
+                CombItem::ContAssign {
+                    lhs: Box::new(ca.lhs),
+                    rhs: Box::new(ca.rhs),
+                    delay: explicit_delay,
+                    delay_target: delay_target.map(Box::new),
+                    delay_exprs: cont_delay_exprs,
+                }
+            } else if let Some(op) = fused {
+                CombItem::FusedGate { op }
+            } else if let Some(dc_val) = direct_copy {
+                dc_val
+            } else if wids.len() == 1
+                && lhs_is_bare_ident
+                && struct_member_base_id.is_none()
+                // A specify/SDF path delay on the destination must route the
+                // write through the delayed-update scheduler. The bytecode's
+                // writeback commits immediately, so compiling here dropped the
+                // delay for any non-trivial RHS: the DirectCopy/fused-gate
+                // paths already refuse a delayed dst, but a cell whose output
+                // is `assign y = a & b;` (every behavioral gate model) took
+                // this branch and its `(a => y) = 3` specify was ignored.
+                && self.sdf_delays.get(wids[0]).copied().unwrap_or(0) == 0
+            {
+                let dst_id = wids[0];
+                let width = self.signal_widths[dst_id];
+                let mut compiler = new_compiler();
+                if compiler.compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, 0) {
                     CombItem::CompiledContAssign {
                         compiled: compiler.finish(),
                     }
@@ -2373,6 +2796,8 @@ impl Simulator {
                 .iter()
                 .next()
                 .and_then(|w| w.rsplit_once('.').map(|(head, _)| head));
+            let mut read_packed_segs: Vec<usize> = Vec::new();
+            let mut read_sig_ranges: Vec<(usize, usize)> = Vec::new();
             for r in &reads {
                 let mut found = false;
                 // Root-marked read: the name is absolute by construction —
@@ -2382,11 +2807,28 @@ impl Simulator {
                 if entry_is_bytecode && !r.contains('.') && !read_is_rooted {
                     if let Some(scope) = &scope_hint {
                         let q = format!("{}.{}", scope, r);
-                        if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
+                        if !self.array_first_id.contains_key(q.as_str())
+                            && !self.array_nd_first_id.contains_key(q.as_str())
+                            && let Some(&id) = self.signal_name_to_id.get(q.as_str())
+                        {
                             rids.push(id);
                             continue;
                         }
                     }
+                }
+                let scopes = if read_is_rooted {
+                    [None, None]
+                } else {
+                    [ca_lhs_scope, scope_hint.as_deref()]
+                };
+                if let Some(war) = self.resolve_whole_array_read(r, &scopes, &top_prefix) {
+                    Self::record_whole_array_read(
+                        war,
+                        &mut rids,
+                        &mut read_packed_segs,
+                        &mut read_sig_ranges,
+                    );
+                    continue;
                 }
                 if let Some(&id) = self.signal_name_to_id.get(r.as_str()) {
                     rids.push(id);
@@ -2428,14 +2870,6 @@ impl Simulator {
                         }
                     }
                 }
-                // #1108, #1110: a dotted whole unpacked-array read
-                // (`u.lane[0].payload`, `top.a`, a generate block's `h.a`)
-                // stands for the array's element signals. The member-strip
-                // fallbacks below resolved it to an enclosing scope's proxy
-                // signal, which no write dirties, so the assignment kept its
-                // first value. An array of the packed arena has no per-cell
-                // ids: the read stays unresolved.
-                let mut packed_array_read = false;
                 // #1284, §10.3.2: an element read of an array stored without
                 // element names (`u.mem[5]`, one of the reads a dynamic index
                 // `u.mem[idx]` stands for) changes at run time, but no
@@ -2454,21 +2888,6 @@ impl Simulator {
                 {
                     unresolved_count += 1;
                     continue;
-                }
-                if !found && r.contains('.') {
-                    let scopes = if read_is_rooted {
-                        [None, None]
-                    } else {
-                        [ca_lhs_scope, scope_hint.as_deref()]
-                    };
-                    match self.whole_array_read_ids(r, &scopes, &top_prefix) {
-                        Some(Some(ids)) => {
-                            Self::extend_new_ids(&mut rids, ids);
-                            found = true;
-                        }
-                        Some(None) => packed_array_read = true,
-                        None => {}
-                    }
                 }
                 // Top-prefix strip fallback: `<top>.<rest>` → `<rest>`. Fixes
                 // E902 cross-hierarchical refs that prefix-rewriting in
@@ -2588,97 +3007,38 @@ impl Simulator {
                     }
                 }
                 if !found {
-                    // A whole UNPACKED-ARRAY read (`assign y = '{a[0], a[1]}`
-                    // naming `a`, or a port carrying one) has no signal under
-                    // the BASE name — the array occupies a contiguous id range
-                    // recorded in `array_first_id`. Every lookup above works on
-                    // `signal_name_to_id`, so the base stayed unresolved, which
-                    // pins `has_unresolved_reads` and re-evaluates the entry on
-                    // EVERY settle call for the life of the run. Measured on
-                    // Ibex CoreMark: one such entry (ex_block's
-                    // `alu_imd_val_q` reading `imd_val_q_i`) was interpreted
-                    // 1.53M times for 6.2s — ~17% of all settle time.
-                    //
-                    // A cont-assign's RHS resolves in the SAME scope as its
-                    // LHS, so the LHS's own hierarchical prefix is the most
-                    // reliable qualifier; the inferred `scope_hint` can point
-                    // at a submodule that merely happens to share the port
-                    // name.
-                    let lhs_scope: Option<&str> = writes
-                        .iter()
-                        .next()
-                        .and_then(|w| w.rsplit_once('.').map(|(head, _)| head));
-                    let mut cands: Vec<String> = Vec::with_capacity(4);
-                    if let Some(ls) = lhs_scope {
-                        cands.push(format!("{}.{}", ls, r));
+                    // A TYPE name is not a signal and can never resolve.
+                    // Several cast lowerings leak the cast's type into the
+                    // read set (`ibex_mubi_t'(x)`, `cpu_ctrl_sts_part_t'(x)`
+                    // on Ibex), which pinned `has_unresolved_reads` and
+                    // re-evaluated the entry on every settle call forever.
+                    // Recognising type-ness here covers every AST shape a
+                    // cast can take, rather than special-casing one.
+                    // Reached only after every signal lookup failed, so a
+                    // name that is BOTH a type and a signal already
+                    // resolved as the signal above.
+                    let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
+                    if self.module.typedef_types.contains_key(leaf)
+                        || self.module.typedefs.contains_key(leaf)
+                    {
+                        continue;
                     }
-                    if let Some(scope) = &scope_hint {
-                        cands.push(format!("{}.{}", scope, r));
+                }
+                if !found
+                    && let Some((skey, w, s)) = self
+                        .resolve_static_read_proxy_key(r.as_str(), &[scope_hint.as_deref(), write_scope.as_deref()])
+                {
+                    let (id, added) = self.ensure_static_proxy_id(&skey, w, s);
+                    dynamic_static_proxy_added |= added;
+                    if !rids.contains(&id) {
+                        rids.push(id);
                     }
-                    cands.push(r.clone());
-                    // #1110: `top.a` names the top module's `a`, keyed bare.
-                    if let Some(bare) = r.strip_prefix(top_prefix.as_str()) {
-                        cands.push(bare.to_string());
-                    }
-                    for cand in &cands {
-                        let Some(&(first_id, lo, hi)) = self.array_first_id.get(cand.as_str())
-                        else {
-                            continue;
-                        };
-                        // A packed-arena array has no per-cell signal ids to
-                        // depend on: leave the read UNRESOLVED so the entry
-                        // re-evaluates on every settle — exactly how a read of
-                        // the same memory through a dynamic index (whose
-                        // per-element names never resolve) is tracked.
-                        if is_packed_id(first_id) {
-                            break;
-                        }
-                        let count = (hi - lo + 1).max(0) as usize;
-                        for k in 0..count {
-                            let id = first_id + k;
-                            if id < self.signal_table.len() && !rids.contains(&id) {
-                                rids.push(id);
-                            }
-                        }
-                        found = true;
-                        break;
-                    }
-                    if !found {
-                        // A TYPE name is not a signal and can never resolve.
-                        // Several cast lowerings leak the cast's type into the
-                        // read set (`ibex_mubi_t'(x)`, `cpu_ctrl_sts_part_t'(x)`
-                        // on Ibex), which pinned `has_unresolved_reads` and
-                        // re-evaluated the entry on every settle call forever.
-                        // Recognising type-ness here covers every AST shape a
-                        // cast can take, rather than special-casing one.
-                        // Reached only after every signal lookup failed, so a
-                        // name that is BOTH a type and a signal already
-                        // resolved as the signal above.
-                        let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
-                        if self.module.typedef_types.contains_key(leaf)
-                            || self.module.typedefs.contains_key(leaf)
-                        {
-                            continue;
-                        }
-                    }
-                    if !found && dump_unresolved {
-                        let leaf = r.rsplit('.').next().unwrap_or(r.as_str());
-                        let near: Vec<&str> = self
-                            .array_first_id
-                            .keys()
-                            .filter(|k| k.rsplit('.').next() == Some(leaf))
-                            .map(|k| k.as_ref())
-                            .take(4)
-                            .collect();
-                        eprintln!(
-                            "[UNRES-ARR] read {r:?} not an array under {cands:?};                              array_first_id keys with leaf {leaf:?}: {near:?}"
-                        );
-                    }
+                    found = true;
                 }
                 // #1126: a called function's loop variable or block local
                 // (`i` of `foreach (s[i])`) is frame state, not an operand
                 // (§10.3.2, §13.4).
-                if (!found && !frame_local_reads.contains(r)) || packed_array_read {
+                if !found && !frame_local_reads.contains(r) {
                     unresolved_count += 1;
                 }
             }
@@ -2768,12 +3128,15 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope,
                     scope_hint,
-                    read_signal_ids: rids,
-                    write_signal_ids: wids,
+                    read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                    write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                     span: ca_span,
                     cov,
                     time0_effects: ca_time0_effects,
                     alias_t0_reads: None,
+                    read_packed_segs,
+                    read_sig_ranges,
+                    always_pid: None,
                 }),
                 has_unresolved_reads,
                 defer_at_time0: false,
@@ -2797,6 +3160,9 @@ impl Simulator {
                 entries.len()
             );
         }
+        let mut pending_static_proxies: Vec<(usize, String, u32, bool)> = Vec::new();
+        let mut next_always_pid = self.next_pid;
+        let mut new_always_pids: Vec<usize> = Vec::new();
         for ab in &self.module.always_blocks {
             if matches!(
                 ab.kind,
@@ -2908,8 +3274,8 @@ impl Simulator {
                         }
                     }
                 };
-                // A whole read of an array of the packed arena (see below).
-                let mut packed_array_read = false;
+                let mut read_packed_segs: Vec<usize> = Vec::new();
+                let mut read_sig_ranges: Vec<(usize, usize)> = Vec::new();
                 for r in sens_reads.iter() {
                     if let Some(scope) = &scope_hint {
                         let q = format!("{}.{}", scope, r);
@@ -2941,17 +3307,18 @@ impl Simulator {
                     // signal, which no write dirties, so the block never ran
                     // again. A packed-arena array has no per-cell ids: the
                     // block then re-evaluates at every settle.
-                    if r.contains('.') && !self.signal_name_to_id.contains_key(r.as_str()) {
-                        let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
-                        match self.whole_array_read_ids(
-                            r,
-                            &[scope_hint.as_deref(), own],
-                            &top_prefix,
-                        ) {
-                            Some(Some(ids)) => Self::extend_new_ids(&mut rids, ids),
-                            Some(None) => packed_array_read = true,
-                            None => {}
-                        }
+                    let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
+                    if let Some(war) = self.resolve_whole_array_read(
+                        r,
+                        &[scope_hint.as_deref(), own],
+                        &top_prefix,
+                    ) {
+                        Self::record_whole_array_read(
+                            war,
+                            &mut rids,
+                            &mut read_packed_segs,
+                            &mut read_sig_ranges,
+                        );
                     }
                     if let Some((id, key)) = self.resolve_read_name_and_key(r.as_str(), &top_prefix)
                     {
@@ -2987,6 +3354,22 @@ impl Simulator {
                         if resolved != *r {
                             if let Some(&id) = self.signal_name_to_id.get(resolved.as_ref()) {
                                 record_rid(id, resolved.as_ref(), &mut rids);
+                            }
+                        }
+                    }
+                    if rids.len() == before && r.contains('.') {
+                        let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
+                        if let Some((skey, w, s)) = self.resolve_static_read_proxy_key(
+                            r.as_str(),
+                            &[scope_hint.as_deref(), own],
+                        ) {
+                            let proxy = format!("{}{}", STATIC_PROXY_PREFIX, skey);
+                            if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+                                if !rids.contains(&id) {
+                                    rids.push(id);
+                                }
+                            } else {
+                                pending_static_proxies.push((entries.len(), skey, w, s));
                             }
                         }
                     }
@@ -3048,6 +3431,19 @@ impl Simulator {
                         }
                     }
                 }
+                if !self.unpacked_struct_sens.is_empty() {
+                    for i in 0..rids.len() {
+                        if let Some(leaves) =
+                            self.unpacked_struct_sens.get(self.name_for_id(rids[i]))
+                        {
+                            for &id in leaves {
+                                if !rids.contains(&id) {
+                                    rids.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
                 if std::env::var("XEZIM_DUMP_COMB_SENS").is_ok() {
                     let names: Vec<&str> = rids.iter().map(|&id| self.name_for_id(id)).collect();
                     eprintln!(
@@ -3067,10 +3463,9 @@ impl Simulator {
                 // re-evaluates on every settle — the way a continuous assign
                 // reading one is tracked (§10.3; `packed_store` keeps such
                 // settles running).
-                let has_unresolved_reads = packed_array_read
-                    || sens_reads
-                        .iter()
-                        .any(|r| self.read_names_unnamed_cell(r, scope_hint.as_deref(), &ab.scope));
+                let has_unresolved_reads = sens_reads
+                    .iter()
+                    .any(|r| self.read_names_unnamed_cell(r, scope_hint.as_deref(), &ab.scope));
                 // Try bytecode-compiling the comb always block. On success
                 // the settle path skips exec_statement entirely and runs
                 // the flat Insn stream via exec_insns.
@@ -3146,18 +3541,24 @@ impl Simulator {
                 rids.shrink_to_fit();
                 wids.shrink_to_fit();
                 alias_t0_reads.shrink_to_fit();
+                let always_pid = next_always_pid;
+                next_always_pid += 1;
+                new_always_pids.push(always_pid);
                 entries.push(CombEntry {
                     item,
                     cold: Box::new(CombEntryCold {
                         rhs_time_scope: None,
                         scope_hint,
-                        read_signal_ids: rids,
-                        write_signal_ids: wids,
+                        read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
+                        write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),
                         span: ab.stmt.span,
                         cov: None,
                         time0_effects: ab_time0_effects,
                         alias_t0_reads: (!alias_t0_reads.is_empty())
                             .then(|| Box::new(alias_t0_reads)),
+                        read_packed_segs,
+                        read_sig_ranges,
+                        always_pid: Some(always_pid),
                     }),
                     has_unresolved_reads,
                     // §9.2.2.1: a level-only `always @(sensitivity)` block
@@ -3180,6 +3581,19 @@ impl Simulator {
                     // change, and now so do we.
                     defer_at_time0: !is_always_comb,
                 });
+            }
+        }
+        self.next_pid = next_always_pid;
+        for p in new_always_pids {
+            self.mark_always_block_pid(p);
+        }
+        for (eidx, skey, w, s) in pending_static_proxies {
+            let (id, added) = self.ensure_static_proxy_id(&skey, w, s);
+            dynamic_static_proxy_added |= added;
+            let rids = &mut entries[eidx].cold.read_signal_ids;
+            let id_u32 = signal_id_u32(id);
+            if !rids.contains(&id_u32) {
+                rids.push(id_u32);
             }
         }
 
@@ -3221,6 +3635,7 @@ impl Simulator {
             let mut writers_by_sig: HashMap<usize, Vec<usize>> = HashMap::default();
             for (idx, entry) in entries.iter().enumerate() {
                 for &sig_id in &entry.cold.write_signal_ids {
+                    let sig_id = sig_id as usize;
                     if sig_id < num_signals {
                         writers_by_sig.entry(sig_id).or_default().push(idx);
                     }
@@ -3272,6 +3687,7 @@ impl Simulator {
                 let mut counts: HashMap<NetKey, (usize, usize)> = HashMap::default();
                 for entry in entries.iter() {
                     for &sid in &entry.cold.write_signal_ids {
+                        let sid = sid as usize;
                         if sid < num_signals {
                             counts.entry(NetKey(sid)).or_insert((0, 0)).0 += 1;
                         }
@@ -3279,7 +3695,7 @@ impl Simulator {
                 }
                 for entry in entries.iter() {
                     for &sid in &entry.cold.read_signal_ids {
-                        if let Some(c) = counts.get_mut(&NetKey(sid)) {
+                        if let Some(c) = counts.get_mut(&NetKey(sid as usize)) {
                             c.1 += 1;
                         }
                     }
@@ -3305,6 +3721,17 @@ impl Simulator {
                 }
                 lo < writers.len() && writers[lo] == b
             }
+            let has_sig_ranges = entries.iter().any(|e| !e.cold.read_sig_ranges.is_empty());
+            let sorted_writers: Vec<(usize, u32)> = if has_sig_ranges {
+                let mut sw: Vec<(usize, u32)> = writers_by_sig
+                    .iter()
+                    .flat_map(|(&sid, ws)| ws.iter().map(move |&w| (sid, w as u32)))
+                    .collect();
+                sw.sort_unstable();
+                sw
+            } else {
+                Vec::new()
+            };
             let mut indeg = vec![0usize; n];
             // Use a temporary visited matrix row-by-row to avoid double-counting edges.
             let mut seen_pred: Vec<u32> = vec![u32::MAX; n];
@@ -3312,6 +3739,7 @@ impl Simulator {
             let mut capped_warned = false;
             for b in 0..n {
                 for &sid in &entries[b].cold.read_signal_ids {
+                    let sid = sid as usize;
                     if sid >= num_signals {
                         continue;
                     }
@@ -3364,6 +3792,20 @@ impl Simulator {
                             }
                             seen_pred[a] = b as u32;
                             edges.push((a as u32, b as u32));
+                            indeg[b] += 1;
+                        }
+                    }
+                }
+                for &(lo, hi) in &entries[b].cold.read_sig_ranges {
+                    let start = sorted_writers.partition_point(|&(sid, _)| sid < lo);
+                    for &(sid, a_u32) in &sorted_writers[start..] {
+                        if sid >= hi {
+                            break;
+                        }
+                        let a = a_u32 as usize;
+                        if a != b && seen_pred[a] != b as u32 {
+                            seen_pred[a] = b as u32;
+                            edges.push((a_u32, b as u32));
                             indeg[b] += 1;
                         }
                     }
@@ -3460,6 +3902,7 @@ impl Simulator {
                                 let read = &e.cold.read_signal_ids;
                                 read.iter()
                                     .filter(|&&sid| {
+                                        let sid = sid as usize;
                                         sid < num_signals
                                             && writers_by_sig
                                                 .get(&sid)
@@ -3556,6 +3999,7 @@ impl Simulator {
         let mut writer_counts = vec![0u32; num_signals];
         for entry in &entries {
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if dst < writer_counts.len() {
                     writer_counts[dst] = writer_counts[dst].saturating_add(1);
                 }
@@ -3597,9 +4041,9 @@ impl Simulator {
                 }
                 if let Some((src_id, dst_ids)) = fanout_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(src_id);
+                    entry.cold.read_signal_ids.push(signal_id_u32(src_id));
                     entry.cold.write_signal_ids.clear();
-                    entry.cold.write_signal_ids.extend_from_slice(&dst_ids);
+                    entry.cold.write_signal_ids.extend(dst_ids.iter().map(|&x| signal_id_u32(x)));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FastDirectFanout { src_id, dst_ids };
@@ -3617,6 +4061,7 @@ impl Simulator {
         writer_counts.fill(0);
         for entry in &entries {
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if dst < writer_counts.len() {
                     writer_counts[dst] = writer_counts[dst].saturating_add(1);
                 }
@@ -3664,12 +4109,12 @@ impl Simulator {
                 }
                 if let Some((src, dsts, invert)) = buf_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(src.sig_id as usize);
+                    entry.cold.read_signal_ids.push(src.sig_id);
                     entry.cold.write_signal_ids.clear();
                     entry
                         .cold
                         .write_signal_ids
-                        .extend(dsts.iter().map(|dst| dst.sig_id as usize));
+                        .extend(dsts.iter().map(|dst| dst.sig_id));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FusedBufFanout { src, dsts, invert };
@@ -3767,9 +4212,9 @@ impl Simulator {
                 }
                 if let Some((common, branches, invert)) = and_replacement[eidx].take() {
                     entry.cold.read_signal_ids.clear();
-                    entry.cold.read_signal_ids.push(common.sig_id as usize);
+                    entry.cold.read_signal_ids.push(common.sig_id);
                     for branch in branches.iter() {
-                        let id = branch.other.sig_id as usize;
+                        let id = branch.other.sig_id;
                         if !entry.cold.read_signal_ids.contains(&id) {
                             entry.cold.read_signal_ids.push(id);
                         }
@@ -3778,7 +4223,7 @@ impl Simulator {
                     entry
                         .cold
                         .write_signal_ids
-                        .extend(branches.iter().map(|branch| branch.dst.sig_id as usize));
+                        .extend(branches.iter().map(|branch| branch.dst.sig_id));
                     entry.has_unresolved_reads = false;
                     entry.cold.scope_hint = None;
                     entry.item = CombItem::FusedAndFanout {
@@ -3878,7 +4323,7 @@ impl Simulator {
         // means no member observes another's output, so concatenation order
         // (ascending entry index) cannot change the fixpoint.
         {
-            let mut ca_groups: HashMap<Vec<usize>, Vec<usize>> = HashMap::default();
+            let mut ca_groups: HashMap<Vec<u32>, Vec<usize>> = HashMap::default();
             for (eidx, e) in entries.iter().enumerate() {
                 let CombItem::CompiledContAssign { compiled } = &e.item else {
                     continue;
@@ -3998,7 +4443,18 @@ impl Simulator {
                     )
                     && !match &e.item {
                         CombItem::CompiledContAssign { compiled }
-                        | CombItem::CompiledAlwaysBlock { compiled, .. } => compiled.has_fallback,
+                        | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                            compiled.has_fallback
+                                || compiled.instructions.iter().any(|i| {
+                                    matches!(
+                                        i,
+                                        // A delayed store schedules lazily; the
+                                        // fused chain would drop the linking
+                                        // write and mis-schedule it.
+                                        super::bytecode::Insn::BlockingAssignDelayed(..)
+                                    )
+                                })
+                        }
                         _ => false,
                     }
             };
@@ -4013,26 +4469,26 @@ impl Simulator {
                 _ => (0u8, e.defer_at_time0),
             };
             // writer/reader maps over COMB entries only.
-            let mut writer: HashMap<usize, Option<usize>> = HashMap::default();
+            let mut writer: HashMap<u32, Option<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &w in &e.cold.write_signal_ids {
                     writer.entry(w).and_modify(|v| *v = None).or_insert(Some(i));
                 }
             }
-            let mut readers: HashMap<usize, Vec<usize>> = HashMap::default();
+            let mut readers: HashMap<u32, Vec<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
                     readers.entry(r).or_default().push(i);
                 }
             }
             // next[a] = (b, link_signal) when a's write s links uniquely to b.
-            let mut next: Vec<Option<(usize, usize)>> = vec![None; n];
+            let mut next: Vec<Option<(usize, u32)>> = vec![None; n];
             let mut has_pred: Vec<bool> = vec![false; n];
             for (i, e) in entries.iter().enumerate() {
                 if !mergeable(&entries[i]) {
                     continue;
                 }
-                let mut link: Option<(usize, usize)> = None;
+                let mut link: Option<(usize, u32)> = None;
                 let mut ok = true;
                 for &sw in &e.cold.write_signal_ids {
                     let rs = readers.get(&sw).map(|v| v.as_slice()).unwrap_or(&[]);
@@ -4259,7 +4715,7 @@ impl Simulator {
                         continue;
                     }
                     for &r in &e.cold.read_signal_ids {
-                        reads.insert(r);
+                        reads.insert(r as usize);
                     }
                 }
                 let mut changed = false;
@@ -4267,7 +4723,7 @@ impl Simulator {
                     if !alive[i] || e.cold.write_signal_ids.is_empty() {
                         continue;
                     }
-                    if e.cold.write_signal_ids.iter().all(|w| !reads.contains(w)) {
+                    if e.cold.write_signal_ids.iter().all(|&w| !reads.contains(&(w as usize))) {
                         alive[i] = false;
                         changed = true;
                     }
@@ -4464,7 +4920,7 @@ impl Simulator {
             let mut comb_writers: HashMap<usize, u32> = HashMap::default();
             for e in entries.iter() {
                 for &w in &e.cold.write_signal_ids {
-                    *comb_writers.entry(w).or_insert(0) += 1;
+                    *comb_writers.entry(w as usize).or_insert(0) += 1;
                 }
             }
             let single_and_free = |w: usize| -> bool {
@@ -4479,14 +4935,14 @@ impl Simulator {
                     if e.has_unresolved_reads || e.cold.write_signal_ids.is_empty() {
                         continue;
                     }
-                    if !e.cold.write_signal_ids.iter().all(|&w| single_and_free(w)) {
+                    if !e.cold.write_signal_ids.iter().all(|&w| single_and_free(w as usize)) {
                         continue;
                     }
-                    if e.cold.write_signal_ids.iter().all(|w| constant.contains(w)) {
+                    if e.cold.write_signal_ids.iter().all(|&w| constant.contains(&(w as usize))) {
                         continue;
                     }
                     let all_const_reads =
-                        e.cold.read_signal_ids.iter().all(|r| constant.contains(r));
+                        e.cold.read_signal_ids.iter().all(|&r| constant.contains(&(r as usize)));
                     if !all_const_reads {
                         continue;
                     }
@@ -4494,7 +4950,7 @@ impl Simulator {
                         seeds += 1;
                     }
                     for &w in &e.cold.write_signal_ids {
-                        constant.insert(w);
+                        constant.insert(w as usize);
                     }
                     const_entries += 1;
                     changed = true;
@@ -4853,9 +5309,9 @@ impl Simulator {
                     };
                     let head = run.iter().map(|&(idx, _)| idx).min().unwrap();
                     entries[head].item = CombItem::VectorGate { op: vector_op };
-                    entries[head].cold.read_signal_ids = read_ids;
+                    entries[head].cold.read_signal_ids = read_ids.into_iter().map(signal_id_u32).collect();
                     entries[head].cold.write_signal_ids.clear();
-                    entries[head].cold.write_signal_ids.push(key.dst as usize);
+                    entries[head].cold.write_signal_ids.push(key.dst);
                     entries[head].has_unresolved_reads = false;
                     entries[head].defer_at_time0 = false;
                     for &(idx, _) in run {
@@ -5108,9 +5564,9 @@ impl Simulator {
                     scatter_kind_lanes[kind] += run.len();
                     let head = run.iter().map(|(idx, _, _)| *idx).min().unwrap();
                     entries[head].item = CombItem::ScatterGate { op };
-                    entries[head].cold.read_signal_ids = reads;
+                    entries[head].cold.read_signal_ids = reads.into_iter().map(signal_id_u32).collect();
                     entries[head].cold.write_signal_ids =
-                        dst_ids.iter().map(|&id| id as usize).collect();
+                        dst_ids.iter().copied().collect();
                     entries[head].has_unresolved_reads = false;
                     entries[head].defer_at_time0 = false;
                     for &(idx, _, _) in run {
@@ -5362,7 +5818,7 @@ impl Simulator {
             let mut producer: HashMap<usize, usize> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &w in &e.cold.write_signal_ids {
-                    producer.insert(w, i);
+                    producer.insert(w as usize, i);
                 }
             }
             // Optional co-activation gate: when XEZIM_COACT_FILE names an edge
@@ -5420,7 +5876,7 @@ impl Simulator {
             let mut consumers: Vec<Vec<usize>> = vec![Vec::new(); n];
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
-                    if let Some(&p) = producer.get(&r) {
+                    if let Some(&p) = producer.get(&(r as usize)) {
                         if p != i {
                             consumers[p].push(i);
                         }
@@ -5473,7 +5929,7 @@ impl Simulator {
                     cluster_of.insert(m, cid);
                     members += 1;
                     for &r in &entries[m].cold.read_signal_ids {
-                        if let Some(&p) = producer.get(&r) {
+                        if let Some(&p) = producer.get(&(r as usize)) {
                             if !cluster_of.contains_key(&p) && edge_ok(m, p) {
                                 queue.push_back(p);
                             }
@@ -5496,7 +5952,7 @@ impl Simulator {
             let mut readers: HashMap<usize, Vec<usize>> = HashMap::default();
             for (i, e) in entries.iter().enumerate() {
                 for &r in &e.cold.read_signal_ids {
-                    readers.entry(r).or_default().push(i);
+                    readers.entry(r as usize).or_default().push(i);
                 }
             }
             for (i, e) in entries.iter().enumerate() {
@@ -5504,6 +5960,7 @@ impl Simulator {
                     continue;
                 };
                 for &w in &e.cold.write_signal_ids {
+                    let w = w as usize;
                     if edge_reads.contains(&w) {
                         boundary += 1;
                         boundary_edge += 1;
@@ -5602,6 +6059,7 @@ impl Simulator {
                             | RIns::CaseJump(..)
                             | RIns::CaseMaskJump(..)
                             | RIns::NbaAssign(..)
+                            | RIns::BlockingAssignDelayed(..)
                             | RIns::NbaAssignConst(..)
                             | RIns::NbaAssignRange(..)
                             | RIns::NbaAssignRangeDyn(..)
@@ -5615,7 +6073,7 @@ impl Simulator {
             let mut writer_count: HashMap<usize, u32> = HashMap::default();
             for e in entries.iter() {
                 for &w in &e.cold.write_signal_ids {
-                    *writer_count.entry(w).or_insert(0) += 1;
+                    *writer_count.entry(w as usize).or_insert(0) += 1;
                 }
             }
             // Class per entry: 0 = cont-assign, 1 = always_comb,
@@ -5642,7 +6100,7 @@ impl Simulator {
                             return None;
                         };
                         if source == dest
-                            || writer_count.get(&dest) != Some(&1)
+                            || writer_count.get(&(dest as usize)) != Some(&1)
                             || e.has_unresolved_reads
                             || e.defer_at_time0
                             || e.cold.time0_effects
@@ -5664,7 +6122,7 @@ impl Simulator {
                         let &[(sig, mask)] = reads.as_slice() else {
                             return None;
                         };
-                        (sig as usize == source && writes.as_slice() == [dest as u32])
+                        (sig == source && writes.as_slice() == [dest])
                             .then_some((sig, mask))
                     })();
                     shared_masks.push(mask);
@@ -5734,7 +6192,7 @@ impl Simulator {
                     && e.cold
                         .write_signal_ids
                         .iter()
-                        .all(|w| writer_count.get(w).copied().unwrap_or(0) == 1);
+                        .all(|&w| writer_count.get(&(w as usize)).copied().unwrap_or(0) == 1);
                 class.push(if ok { c } else { None });
             }
             // PGO: when XEZIM_COACT_FILE names an edge file from a census
@@ -5785,7 +6243,7 @@ impl Simulator {
             for (i, e) in entries.iter().enumerate() {
                 if class[i].is_some() {
                     for &w in &e.cold.write_signal_ids {
-                        producer.insert(w, i);
+                        producer.insert(w as usize, i);
                     }
                 }
             }
@@ -5812,7 +6270,7 @@ impl Simulator {
                     .cold
                     .read_signal_ids
                     .iter()
-                    .filter_map(|r| producer.get(r).copied())
+                    .filter_map(|&r| producer.get(&(r as usize)).copied())
                     .filter(|&p| p != i && class[p] == class[i])
                     .filter(|&p| {
                         coact_edges
@@ -5860,7 +6318,7 @@ impl Simulator {
                     let mut succ: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
                     for (k, &m) in members.iter().enumerate() {
                         for &r in &entries[m].cold.read_signal_ids {
-                            if let Some(&p) = producer.get(&r) {
+                            if let Some(&p) = producer.get(&(r as usize)) {
                                 if let Some(&pk) = pos.get(&p) {
                                     if pk != k {
                                         succ[pk].push(k);
@@ -5943,12 +6401,12 @@ impl Simulator {
                     // an internal link.
                     let mpos: HashMap<usize, usize> =
                         chunk.iter().enumerate().map(|(pos, &m)| (m, pos)).collect();
-                    let mut region_reads: Vec<usize> = Vec::new();
-                    let mut region_writes: Vec<usize> = Vec::new();
+                    let mut region_reads: Vec<u32> = Vec::new();
+                    let mut region_writes: Vec<u32> = Vec::new();
                     for (pos, &m) in chunk.iter().enumerate() {
                         for &r in &entries[m].cold.read_signal_ids {
                             let satisfied = producer
-                                .get(&r)
+                                .get(&(r as usize))
                                 .and_then(|pm| mpos.get(pm))
                                 .is_some_and(|&ppos| ppos < pos);
                             if !satisfied && !region_reads.contains(&r) {
@@ -6062,6 +6520,7 @@ impl Simulator {
         let mut counts: Vec<u32> = vec![0u32; num_signals + 1];
         for entry in entries.iter() {
             for &sig_id in &entry.cold.read_signal_ids {
+                let sig_id = sig_id as usize;
                 if sig_id < num_signals {
                     counts[sig_id + 1] += 1;
                 }
@@ -6079,6 +6538,7 @@ impl Simulator {
         let mut cursor: Vec<u32> = dep_offsets[..num_signals].to_vec();
         for (idx, entry) in entries.iter().enumerate() {
             for &sig_id in &entry.cold.read_signal_ids {
+                let sig_id = sig_id as usize;
                 if sig_id < num_signals {
                     let pos = cursor[sig_id] as usize;
                     dep_entries[pos] = idx as u32;
@@ -6102,7 +6562,7 @@ impl Simulator {
             let mut writer_of: HashMap<usize, Vec<u32>> = HashMap::default();
             for (e, ent) in entries.iter().enumerate() {
                 for &w in &ent.cold.write_signal_ids {
-                    let v = writer_of.entry(w).or_default();
+                    let v = writer_of.entry(w as usize).or_default();
                     if v.len() < 4 {
                         v.push(e as u32);
                     }
@@ -6114,7 +6574,7 @@ impl Simulator {
             for (e, ent) in entries.iter().enumerate() {
                 let start = ents.len();
                 'reads: for &r in &ent.cold.read_signal_ids {
-                    if let Some(ws) = writer_of.get(&r) {
+                    if let Some(ws) = writer_of.get(&(r as usize)) {
                         for &w in ws {
                             if w as usize != e && !ents[start..].contains(&w) {
                                 ents.push(w);
@@ -6254,7 +6714,7 @@ impl Simulator {
                     .cold
                     .write_signal_ids
                     .iter()
-                    .filter_map(|&w| self.name_opt(w))
+                    .filter_map(|&w| self.name_opt(w as usize))
                     .take(4)
                     .collect();
                 eprintln!("[UNRESOLVED]   #{i} {kind} writes={wn:?}");
@@ -6280,10 +6740,10 @@ impl Simulator {
                 // `comb_time0_deferred`). always_comb blocks WITH inputs still
                 // settle at time 0 via normal dirty propagation, so excluding
                 // the empty ones here changes nothing for them.
-                if always_comb && e.cold.read_signal_ids.is_empty() {
+                if always_comb && !e.has_read_deps() {
                     return None;
                 }
-                if !e.defer_at_time0 && (e.cold.read_signal_ids.is_empty() || always_comb) {
+                if !e.defer_at_time0 && (!e.has_read_deps() || always_comb) {
                     Some(i)
                 } else {
                     None
@@ -6305,7 +6765,7 @@ impl Simulator {
                         ..
                     }
                 );
-                always_comb && e.cold.read_signal_ids.is_empty()
+                always_comb && !e.has_read_deps()
             })
             .cloned()
             .collect();
@@ -6326,10 +6786,10 @@ impl Simulator {
             let mut writers: HashMap<usize, Vec<usize>> = HashMap::default();
             for (eidx, e) in entries.iter().enumerate() {
                 for &r in e.cold.read_signal_ids.iter() {
-                    readers.entry(r).or_default().push(eidx);
+                    readers.entry(r as usize).or_default().push(eidx);
                 }
                 for &w in e.cold.write_signal_ids.iter() {
-                    writers.entry(w).or_default().push(eidx);
+                    writers.entry(w as usize).or_default().push(eidx);
                 }
             }
             // A -> B edge when A writes s, B is s's sole reader, A its sole
@@ -6341,6 +6801,7 @@ impl Simulator {
             for (eidx, e) in entries.iter().enumerate() {
                 let mut nexts: Vec<usize> = Vec::new();
                 for &w in e.cold.write_signal_ids.iter() {
+                    let w = w as usize;
                     if writers.get(&w).map(|v| v.len()) != Some(1) {
                         nexts.clear();
                         break;
@@ -6441,9 +6902,13 @@ impl Simulator {
             );
         }
         self.comb_writer_index = None;
+        self.fuse_vector_net_delays(&mut entries);
         self.comb_entries = entries;
         self.rebuild_packed_seg_deps();
-        self.write_prepared_comb_cache();
+        self.rebuild_sig_range_deps();
+        if !dynamic_static_proxy_added {
+            self.write_prepared_comb_cache();
+        }
         // Drop AST storage for items we've consumed into comb_entries.
         // continuous_assigns live on in CombItem::ContAssign (fallback) or
         // as DirectCopy / FusedGate / CompiledContAssign; the source Vec in
@@ -7107,9 +7572,37 @@ impl Simulator {
         Some((runs, rids, wids))
     }
 
+    /// Record a resolved whole unpacked-array read without allocating O(N) strings
+    /// or large edge tables (#1716).
+    fn record_whole_array_read(
+        war: WholeArrayRead,
+        rids: &mut Vec<usize>,
+        read_packed_segs: &mut Vec<usize>,
+        read_sig_ranges: &mut Vec<(usize, usize)>,
+    ) {
+        const SMALL_ARRAY_INLINE_LIMIT: usize = 256;
+        match war {
+            WholeArrayRead::PackedSeg(seg) => {
+                if !read_packed_segs.contains(&seg) {
+                    read_packed_segs.push(seg);
+                }
+            }
+            WholeArrayRead::Signals { first_id, count } => {
+                if count <= SMALL_ARRAY_INLINE_LIMIT {
+                    Self::extend_new_ids(rids, (first_id..first_id + count).collect());
+                } else {
+                    let range = (first_id, first_id + count);
+                    if !read_sig_ranges.contains(&range) {
+                        read_sig_ranges.push(range);
+                    }
+                }
+            }
+        }
+    }
+
     /// Build `packed_seg_deps`: for every [`CombItem::BulkArrayCopy`] entry
-    /// reading a [`PackedMem`] source segment, record that entry in
-    /// `packed_seg_deps[seg]` so writes to that packed segment wake it.
+    /// or combinational reader of a [`PackedMem`] source segment, record that
+    /// entry in `packed_seg_deps[seg]` so writes to that packed segment wake it.
     pub(super) fn rebuild_packed_seg_deps(&mut self) {
         let n_segs = self.packed.num_segs();
         self.packed_seg_deps = vec![Vec::new(); n_segs];
@@ -7118,20 +7611,51 @@ impl Simulator {
         if n_segs == 0 {
             return;
         }
+        let mut add_seg = |seg: usize, eidx: u32| {
+            if seg < self.packed_seg_deps.len() {
+                let deps = &mut self.packed_seg_deps[seg];
+                if deps.last() != Some(&eidx) && !deps.contains(&eidx) {
+                    deps.push(eidx);
+                }
+            }
+        };
         for (eidx, entry) in self.comb_entries.iter().enumerate() {
             if let CombItem::BulkArrayCopy { runs } = &entry.item {
                 for run in runs.iter() {
                     if is_packed_id(run.src_first) {
-                        let seg = packed_mem::packed_seg_idx(run.src_first);
-                        if seg < self.packed_seg_deps.len() {
-                            let deps = &mut self.packed_seg_deps[seg];
-                            if deps.last() != Some(&(eidx as u32)) && !deps.contains(&(eidx as u32))
-                            {
-                                deps.push(eidx as u32);
-                            }
-                        }
+                        add_seg(packed_mem::packed_seg_idx(run.src_first), eidx as u32);
                     }
                 }
+            }
+            for &seg in &entry.cold.read_packed_segs {
+                add_seg(seg, eidx as u32);
+            }
+        }
+    }
+
+    /// Build `sig_range_deps`: sorted disjoint `(first_id, end_id, entries)`
+    /// for large non-packed unpacked arrays read whole or dynamically indexed.
+    pub(super) fn rebuild_sig_range_deps(&mut self) {
+        let mut pairs: Vec<((usize, usize), u32)> = Vec::new();
+        for (eidx, entry) in self.comb_entries.iter().enumerate() {
+            for &(lo, hi) in &entry.cold.read_sig_ranges {
+                if lo < hi {
+                    pairs.push(((lo, hi), eidx as u32));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        self.sig_range_deps.clear();
+        for ((lo, hi), eidx) in pairs {
+            if let Some((last_lo, last_hi, deps)) = self.sig_range_deps.last_mut()
+                && *last_lo == lo
+                && *last_hi == hi
+            {
+                if deps.last() != Some(&eidx) {
+                    deps.push(eidx);
+                }
+            } else {
+                self.sig_range_deps.push((lo, hi, vec![eidx]));
             }
         }
     }

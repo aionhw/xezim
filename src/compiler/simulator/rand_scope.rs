@@ -417,7 +417,11 @@ impl Simulator {
                     return true;
                 }
                 let mut idx: Vec<i64> = dims.iter().map(|d| d.0).collect();
-                let outer = self.local_stack.last().cloned().unwrap_or_default();
+                let outer = self
+                    .local_stack
+                    .last()
+                    .map(|f| (**f).clone())
+                    .unwrap_or_default();
                 loop {
                     let mut frame = outer.clone();
                     for (k, v) in vars.iter().enumerate() {

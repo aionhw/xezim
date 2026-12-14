@@ -301,6 +301,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Debug: trace named-array signal-table binding",
     ),
     (
+        "XEZIM_DELAYED_CA_BYTECODE",
+        "Continuous assign: set to 0 to force pure explicit-#N whole-net delayed assigns onto the AST interpreter instead of the BlockingAssignDelayed bytecode tier (differential A/B validation)",
+    ),
+    (
         "XEZIM_DEP_STATS",
         "Settle: print comb dependency-graph statistics",
     ),

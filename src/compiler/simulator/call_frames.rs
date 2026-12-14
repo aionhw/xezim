@@ -219,8 +219,14 @@ pub(super) struct DeclaredPackedAccess {
     pub(super) params: Option<DeclScope>,
     pub(super) is_signed: bool,
     pub(super) static_target: Option<(String, Option<(String, String)>, String)>,
+    pub(super) assoc_target: Option<(String, crate::compiler::simulator::assoc_store::AssocKey)>,
+    pub(super) assoc_struct_owner:
+        Option<(String, crate::compiler::simulator::assoc_store::AssocKey)>,
+    pub(super) unpacked_dims: Vec<crate::compiler::elaborate::Dim>,
+    pub(super) unpacked_struct: Option<crate::ast::types::StructUnionType>,
     pub(super) offset: u32,
     pub(super) width: u32,
+    pub(super) elem_width: u32,
     pub(super) dimensions: Vec<(i64, i64)>,
     pub(super) element_type: std::rc::Rc<DataType>,
     pub(super) unpacked: usize,
@@ -231,6 +237,10 @@ pub(super) struct DeclaredPackedAccess {
     /// True when the root began with an unpacked dimension, so a missing
     /// element storage cell indicates an out-of-bounds element access.
     pub(super) from_unpacked: bool,
+    /// True once at least one packed index, range select, or struct member
+    /// step has been applied (pure unpacked element accesses stay on the
+    /// collection paths).
+    pub(super) has_packed_or_member: bool,
 }
 
 /// A known static root either supports packed access or retains its own path.

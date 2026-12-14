@@ -21,6 +21,7 @@ impl Simulator {
                 | ExprKind::RangeSelect { .. }
                 | ExprKind::MemberAccess { .. }
                 | ExprKind::Call { .. }
+                | ExprKind::Concatenation(_)
         )
     }
 
@@ -337,6 +338,16 @@ impl Simulator {
                 .map(|j| self.get_signal_value_by_name(&format!("{src}[{j}]")))
                 .collect();
             return Some(values.unwrap_or_default());
+        }
+        // §10.9.1/§10.10: an unpacked-array concatenation item
+        // (`'{ {1, 2, 3}, {4, 5, 6} }` on `int m[2][3]`) is an unpacked
+        // array whose elements fill the matched sub-array, in order. It was
+        // broadcast as a packed scalar, so every element of a row read the
+        // last item's value (#1875).
+        if let ExprKind::Concatenation(xs) = &e.kind {
+            let vals =
+                self.unpacked_concat_operand_values(xs.iter().collect(), true, None);
+            return Some(vals);
         }
         if let Some(suffixes) = self.unpacked_row_suffixes(e) {
             return Some(

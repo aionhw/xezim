@@ -168,7 +168,7 @@ impl EnumRecvType {
 /// How many unpacked selects an expression still takes before it denotes
 /// one element.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rank {
+pub(super) enum Rank {
     /// A fixed number of dimensions; `Fixed(0)` is one element.
     Fixed(usize),
     /// A queue, dynamic or associative array that has not been selected.
@@ -191,7 +191,7 @@ impl Rank {
         (0..n).try_fold(self, |r, _| r.select())
     }
 
-    fn is_element(self) -> bool {
+    pub(super) fn is_element(self) -> bool {
         matches!(self, Rank::Fixed(0) | Rank::Selected)
     }
 
@@ -468,7 +468,13 @@ impl Simulator {
         if named.is_none() && !matches!(cur, DataType::Enum(_)) {
             return None;
         }
-        let (width, signed, two_state) = if matches!(cur, DataType::Enum(_)) {
+        let is_proc_state = matches!(
+            &cur,
+            DataType::TypeReference { name, .. } if Self::is_process_state_type_ref(name)
+        );
+        let (width, signed, two_state) = if is_proc_state {
+            (32, true, true)
+        } else if matches!(cur, DataType::Enum(_)) {
             let tt = &self.module.typedef_types;
             let w = super::elaborate::resolve_type_width(
                 &cur,
@@ -539,7 +545,7 @@ impl Simulator {
     /// The declared type of the expression `e` and how many unpacked
     /// selects it still takes. An array typedef in the type is counted in
     /// the rank, so the type returned is the element type.
-    fn receiver_decl_type(&mut self, e: &Expression, depth: u32) -> Option<(DataType, Rank)> {
+    pub(super) fn receiver_decl_type(&mut self, e: &Expression, depth: u32) -> Option<(DataType, Rank)> {
         if depth > 32 {
             return None;
         }
@@ -758,7 +764,7 @@ impl Simulator {
             let dt = if let Some(c) = self.local_class_type_of(name) {
                 Self::class_type_ref(&c)
             } else if let Some(t) = self.local_typedef_type_of(name).filter(|t| !t.is_empty()) {
-                Self::class_type_ref(&t)
+                Self::scoped_type_ref(&t)
             } else {
                 self.module.var_decl_types.get(name)?.clone()
             };

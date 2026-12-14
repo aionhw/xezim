@@ -21,14 +21,10 @@ fn completed_fork_children_release_execution_caches() {
     .expect("fork cache lifetime fixture");
     assert_eq!(sim.error_count, 0);
     assert!(sim.finished_pids.len() >= 200);
-    assert!(sim
-        .process_loop_bytecode
-        .keys()
-        .all(|(p, _, _)| !sim.finished_pids.contains(p)));
-    assert!(sim
-        .process_cond_bytecode
-        .keys()
-        .all(|(p, _, _)| !sim.finished_pids.contains(p)));
+    // `process_loop_bytecode` and `process_cond_bytecode` are scope-shared so
+    // all 200 fork children reuse a single compiled entry without per-pid scans.
+    assert!(sim.process_loop_bytecode.len() <= 1);
+    assert!(sim.process_cond_bytecode.len() <= 1);
     assert!(sim
         .forever_cont_cache
         .keys()
@@ -66,14 +62,8 @@ fn killed_process_releases_caches_but_live_process_keeps_them() {
     let killed = crate::simulate(source, 100).expect("killed process cache fixture");
     assert_eq!(killed.error_count, 0);
     assert!(!killed.killed_pids.is_empty());
-    assert!(killed
-        .process_loop_bytecode
-        .keys()
-        .all(|(p, _, _)| !killed.killed_pids.contains(p)));
-    assert!(killed
-        .process_cond_bytecode
-        .keys()
-        .all(|(p, _, _)| !killed.killed_pids.contains(p)));
+    assert!(killed.process_loop_bytecode.len() <= 1);
+    assert!(killed.process_cond_bytecode.len() <= 1);
     assert!(killed
         .forever_cont_cache
         .keys()
@@ -111,10 +101,7 @@ fn disabled_fork_children_release_execution_caches() {
     .expect("disable fork cache fixture");
     assert_eq!(sim.error_count, 0);
     assert!(sim.killed_pids.len() >= 50);
-    assert!(sim
-        .process_loop_bytecode
-        .keys()
-        .all(|(p, _, _)| !sim.killed_pids.contains(p)));
+    assert!(sim.process_loop_bytecode.len() <= 1);
     assert!(sim
         .forever_cont_cache
         .keys()

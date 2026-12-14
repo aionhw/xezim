@@ -205,7 +205,8 @@ impl<'a> BytecodeCompiler<'a> {
                 f(*t);
                 f(*e);
             }
-            Insn::NbaAssign(_, v, _) | Insn::BlockingAssign(_, v, _) => f(*v),
+            Insn::NbaAssign(_, v, _) | Insn::BlockingAssign(_, v, _)
+            | Insn::BlockingAssignDelayed(_, v, _) => f(*v),
             Insn::NbaAssignRange(_, _, _, v) | Insn::BlockingAssignRange(_, _, _, v) => f(*v),
             Insn::NbaAssignRangeDyn(_, h, l, v) | Insn::BlockingAssignRangeDyn(_, h, l, v) => {
                 f(*h);
@@ -1480,6 +1481,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::NbaAssignArrayRead(..)
                 | Insn::BlockingAssign(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -2292,6 +2294,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::NbaAssignArrayRead(..)
                 | Insn::BlockingAssign(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -2415,6 +2418,7 @@ impl<'a> BytecodeCompiler<'a> {
             let vref = match &mut insns[j] {
                 Insn::BlockingAssign(_, v, _)
                 | Insn::NbaAssign(_, v, _)
+                | Insn::BlockingAssignDelayed(_, v, _)
                 | Insn::BlockingAssignRange(_, _, _, v)
                 | Insn::NbaAssignRange(_, _, _, v) => v,
                 _ => continue,
@@ -2428,6 +2432,7 @@ impl<'a> BytecodeCompiler<'a> {
             match &mut insns[j] {
                 Insn::BlockingAssign(_, v, _)
                 | Insn::NbaAssign(_, v, _)
+                | Insn::BlockingAssignDelayed(_, v, _)
                 | Insn::BlockingAssignRange(_, _, _, v)
                 | Insn::NbaAssignRange(_, _, _, v) => *v = s,
                 _ => unreachable!(),
@@ -2553,6 +2558,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::CmpBranch(_, _, _, _, _)
                 | Insn::CmpBranchConst(..)
                 | Insn::BlockingAssign(_, _, _)
+                | Insn::BlockingAssignDelayed(_, _, _)
                 | Insn::NbaAssign(_, _, _)
                 | Insn::BlockingAssignRange(_, _, _, _)
                 | Insn::NbaAssignRange(_, _, _, _)

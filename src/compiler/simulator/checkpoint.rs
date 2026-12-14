@@ -65,7 +65,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §7.4, §7.8, §7.10, §8.29 (#1714): ClassInstance::collections is ClassCollections (per-object
 // extra collections, ObjectCollection::SparseFixed); Simulator::has_extra_class_colls and
 // ::has_extra_fixed_scalar.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x30";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x31";
 
 #[derive(Default)]
 struct Session {
@@ -124,6 +124,8 @@ struct Frame {
     start: usize,
     loop_tail_at: Option<usize>,
     repeat_remaining: Option<u64>,
+    pending_intra: Option<Box<PendingIntraWrite>>,
+    foreach_idx: Option<usize>,
 }
 
 /// Number `stmts` in the session: written in full the first time.
@@ -234,6 +236,8 @@ pub(super) fn serialize_cont<S: Serializer>(
             start: c.start,
             loop_tail_at: c.loop_tail_at,
             repeat_remaining: c.repeat_remaining,
+            pending_intra: c.pending_intra.clone(),
+            foreach_idx: c.foreach_idx,
         })?;
     }
     seq.end()
@@ -255,11 +259,25 @@ impl<'de> Deserialize<'de> for ProcCont {
                 StmtsRef::New(list, old) => {
                     let new = map_addresses(&list, &old);
                     lists.push((Some(list), None));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, new));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        f.foreach_idx,
+                        new,
+                    ));
                 }
                 StmtsRef::Seen(n) => {
                     lists.push((None, Some(n)));
-                    parts.push((f.start, f.loop_tail_at, f.repeat_remaining, Vec::new()));
+                    parts.push((
+                        f.start,
+                        f.loop_tail_at,
+                        f.repeat_remaining,
+                        f.pending_intra,
+                        f.foreach_idx,
+                        Vec::new(),
+                    ));
                 }
             }
         }
@@ -268,7 +286,7 @@ impl<'de> Deserialize<'de> for ProcCont {
             let list = match (list, seen) {
                 (Some(mut list), _) => {
                     rewrite_markers(&mut list);
-                    let addrs = std::mem::take(&mut part.3);
+                    let addrs = std::mem::take(&mut part.5);
                     with(|s| s.restored.push((list.clone(), addrs)));
                     list
                 }
@@ -288,6 +306,8 @@ impl<'de> Deserialize<'de> for ProcCont {
                 next: chain.map(Arc::new),
                 loop_tail_at: part.1,
                 repeat_remaining: part.2,
+                pending_intra: part.3,
+                foreach_idx: part.4,
             });
         }
         chain.ok_or_else(|| D::Error::custom("empty continuation"))
@@ -1074,16 +1094,23 @@ impl Simulator {
             Ok(())
         })?;
         self.signals.rebuild_owner_index();
+        self.rebuild_class_metadata_keys();
         self.rebuild_mailbox_put_index();
+        self.rebuild_parent_children();
+        self.event_queue.rebuild_index();
+        self.rebuild_fork_signal_capture_index();
         self.reopen_files(file.files)?;
         self.unresolved_force_count = self.active_force_exprs.iter()
             .filter(|entry| entry.has_unresolved_reads).count();
-        if !self.active_force_exprs.is_empty()
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
             && self.active_force_signal_epochs.len() < self.signal_table.len()
         {
             self.active_force_signal_epochs
                 .resize(self.signal_table.len(), 0);
         }
+        self.unresolved_proc_assign_count = self.proc_assign_exprs.iter()
+            .filter(|entry| entry.has_unresolved_reads).count();
+        self.proc_assign_refresh_done_gen = self.force_epoch_gen;
         // §10.6.2: the writers index is built from the restored entry table.
         self.comb_writer_index = None;
         // Caches keyed by an address in the run that wrote the checkpoint.
@@ -1103,6 +1130,7 @@ impl Simulator {
         }
         // Rebuild the derived edge routes and gate queues together after restore.
         self.gate_lane_valid = false;
+        self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
         self.fsm_clobber_cache.clear();
@@ -1112,6 +1140,7 @@ impl Simulator {
         self.prop_owner_index.borrow_mut().clear();
         self.task_frame_eligibility.clear();
         self.task_frame_cache.clear();
+        self.flat_task_frame_cache.clear();
         self.class_task_frame_cache.clear();
         // Serialized callable bodies restore with scope caches disabled.
         // Rebuild private runtime bodies on their next call (§13.3/§13.4);
@@ -1305,6 +1334,8 @@ checkpoint_state!(
     active_union_tag,
     tagged_union_strings,
     adopted_pids,
+    always_inactive_any,
+    always_pid_bits,
     annex_n_seed,
     any_struct_formal_markers,
     armed_fast_skips,
@@ -1397,6 +1428,7 @@ checkpoint_state!(
     compiled_method_plans,
     compiled_method_skip,
     compiled_spec_intern,
+    cond_dirty_scratch,
     cond_progress,
     cond_read_union,
     cond_read_union_dirty,
@@ -1405,6 +1437,7 @@ checkpoint_state!(
     cond_waiter_gate,
     cond_waiter_reads,
     cond_waiter_rechecks,
+    cond_waiter_sig_gate,
     condition_waiters,
     constraint_mode_disabled,
     cross_block_wakeup_count,
@@ -1421,8 +1454,7 @@ checkpoint_state!(
     deferred_proc_entries,
     delay_pids,
     delay_resumed,
-    delayed_nba,
-    delayed_nba_queue,
+    delayed_nba_map,
     delayed_slice_chains,
     delayed_updates,
     dirty_any,
@@ -1440,6 +1472,7 @@ checkpoint_state!(
     dynamic_assoc_dims,
     edge_block_arm_only,
     edge_block_armed,
+    edge_block_write_pairs,
     edge_block_change_streak,
     edge_block_epoch_probe_left,
     edge_block_exec_counts,
@@ -1498,6 +1531,12 @@ checkpoint_state!(
     force_refresh_done_gen,
     forced_names,
     forced_signals,
+    proc_assign_exprs,
+    proc_assign_names,
+    proc_assign_refresh_done_gen,
+    proc_assign_signals,
+    unresolved_force_count,
+    unresolved_proc_assign_count,
     forever_cont_cache,
     forever_sens_cache,
     fork_baselines,
@@ -1526,7 +1565,6 @@ checkpoint_state!(
     has_method_cache,
     has_coll_rows,
     has_extra_class_colls,
-    has_extra_fixed_scalar,
     has_modclass,
     heap,
     hint_key_scratch,
@@ -1536,6 +1574,7 @@ checkpoint_state!(
     inst_key_scratch,
     inst_templates,
     instance_event_waiters,
+    intra_cond_next,
     intra_saved,
     intra_saved_next,
     is_static_method_memo,
@@ -1595,6 +1634,7 @@ checkpoint_state!(
     nba_fast,
     nba_fast_index,
     nba_queue,
+    nba_seq_counter,
     nba_touched_edge_non_clock,
     nested_run_epoch,
     next_dpi_task,
@@ -1611,15 +1651,19 @@ checkpoint_state!(
     p_top_level,
     packed,
     packed_wide_nba,
+    packed_wide_nba_index,
+    packed_nba_index,
     packed_seg_deps,
     packed_seg_dirty,
     dirty_packed_segs,
+    sig_range_deps,
     packed_array_copy_values,
     packed_blocking_fill_collapses,
     par_cal_seq_insns,
     par_cal_seq_ns,
     par_cal_ticks,
     partial_forces,
+    force_active_ids,
     pattern_scratch_free,
     pattern_scratch_seq,
     pending_local_shape,
@@ -1720,6 +1764,7 @@ checkpoint_state!(
     sampled_watches,
     saw_fatal,
     saw_stop,
+    scope_hint_ids,
     sdf_delays,
     select_store_copies,
     semaphore_get_waiters,
@@ -1739,6 +1784,7 @@ checkpoint_state!(
     signal_has_xz,
     signal_inline_bits,
     signal_table,
+    signal_default_values,
     signal_toggle_count,
     signals,
     signed_class_colls,
@@ -1832,6 +1878,7 @@ checkpoint_state!(
     var_type_args,
     var_typedef_types,
     vc_saved,
+    vc_saved_next,
     pending_vif_return,
     vif_tokens_stored,
     viface_var_aliases,
