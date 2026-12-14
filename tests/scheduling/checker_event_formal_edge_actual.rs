@@ -63,3 +63,29 @@ endmodule
     );
     assert_eq!(out, ["6"], "{out:?}");
 }
+
+/// The parenthesized event control `always_ff @(formal)` waits for the edge
+/// of the actual as the bare `@formal` does.
+#[test]
+fn parenthesized_event_control_ticks_on_the_edge() {
+    let out = output(
+        r#"
+checker ck(event clk, logic a);
+  int n = 0;
+  always_ff @(clk) n++;
+endchecker
+module t;
+  bit clk = 0, a = 1;
+  ck c_pos(posedge clk, a);
+  always #5 clk = ~clk;
+  initial begin
+    #32;
+    $display("%0d", c_pos.n);
+    $finish;
+  end
+endmodule
+"#,
+    );
+    // clk rises at 5, 15 and 25.
+    assert_eq!(out, ["3"], "{out:?}");
+}
