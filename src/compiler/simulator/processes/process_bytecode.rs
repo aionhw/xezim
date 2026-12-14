@@ -237,6 +237,45 @@ impl Simulator {
     /// `pc.resume_at(pc.start + i + 1)` deep-cloned it, and
     /// `pc.pushed(body, pc.start + i + 1)` splices a task body or flattened block
     /// in front of the caller's tail without copying that tail.
+    #[inline]
+    fn scope_hint_id(&mut self, pid: usize) -> u32 {
+        let Some(scope) = self.process_scope_hint.get(&pid) else {
+            return 0;
+        };
+        if scope.is_empty() {
+            return 0;
+        }
+        if let Some(&id) = self.scope_hint_ids.get(scope) {
+            return id;
+        }
+        let next = (self.scope_hint_ids.len() as u32) + 1;
+        self.scope_hint_ids.insert(scope.clone(), next);
+        next
+    }
+
+    #[inline]
+    fn process_locals_sig(&self) -> u64 {
+        let Some(frame) = self.local_stack.last().filter(|f| !f.is_empty()) else {
+            return 0;
+        };
+        let mut acc = 0x9e37_79b9_7f4a_7c15u64 ^ (frame.len() as u64);
+        for (name, val) in frame.iter() {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for &b in name.as_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x1000_0000_01b3);
+            }
+            h ^= u64::from(val.width).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^= h >> 30;
+            h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            h ^= h >> 27;
+            h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+            h ^= h >> 31;
+            acc ^= h;
+        }
+        acc | 1
+    }
+
     pub(in crate::compiler::simulator) fn try_exec_process_loop_bytecode(
         &mut self,
         pid: usize,
@@ -306,7 +345,12 @@ impl Simulator {
             }
             return false;
         }
-        let key = (pid, stmt.span.start as usize, stmt.span.end as usize);
+        let key = (
+            self.scope_hint_id(pid),
+            self.process_locals_sig(),
+            stmt.span.start as usize,
+            stmt.span.end as usize,
+        );
         if !self.process_loop_bytecode.contains_key(&key) {
             let scope_hint = self.process_scope_hint.get(&pid).cloned();
             let mut compiler = super::bytecode::BytecodeCompiler::new(
@@ -379,7 +423,6 @@ impl Simulator {
                 );
             }
             let compiled = ok.then(|| Arc::new(compiler.finish()));
-            self.exec_cache_pids.insert(key.0);
             self.process_loop_bytecode.insert(key, compiled);
         }
         let Some(Some(compiled)) = self.process_loop_bytecode.get(&key) else {
@@ -435,20 +478,48 @@ impl Simulator {
         // same per-element dependency ids are already registered together.
         // Packed arena cells have no entries in the comb dependency table.
         let deps_end = self.comb_dep_offsets.len().saturating_sub(1);
+        let mut seen_entries: HashSet<u32> = HashSet::default();
         for name in &arrays {
             if let Some(&(first, lo, hi)) = self.array_first_id.get(name.as_str()) {
+                if is_packed_id(first) {
+                    let seg = super::packed_mem::packed_seg_idx(first);
+                    if let Some(deps) = self.packed_seg_deps.get(seg) {
+                        for &e in deps {
+                            if !seen_entries.insert(e) {
+                                continue;
+                            }
+                            for &out in &self.comb_entries[e as usize].cold.write_signal_ids {
+                                if reached.insert(out) {
+                                    frontier.push(out);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 let count = (hi - lo + 1).max(0) as usize;
                 let end = first.saturating_add(count).min(deps_end);
                 frontier.extend((first..end).filter(|&id| {
                     self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
                 }));
+                if let Some(deps) = Self::sig_range_deps_in(&self.sig_range_deps, first) {
+                    for &e in deps {
+                        if !seen_entries.insert(e) {
+                            continue;
+                        }
+                        for &out in &self.comb_entries[e as usize].cold.write_signal_ids {
+                            if reached.insert(out) {
+                                frontier.push(out);
+                            }
+                        }
+                    }
+                }
             } else if let Some((lo, hi, _)) = self.array_bounds_opt(name) {
                 frontier.extend((lo..=hi).filter_map(|idx| {
                     self.signal_name_to_id.get(&format!("{name}[{idx}]")).copied()
                 }));
             }
         }
-        let mut seen_entries: HashSet<u32> = HashSet::default();
         while let Some(id) = frontier.pop() {
             if id + 1 >= self.comb_dep_offsets.len() {
                 continue;
@@ -575,9 +646,12 @@ impl Simulator {
         if !self.local_stack.is_empty() {
             return None;
         }
-        let key = (pid, cond.span.start as usize, cond.span.end as usize);
+        let key = (
+            self.scope_hint_id(pid),
+            cond.span.start as usize,
+            cond.span.end as usize,
+        );
         if !self.process_cond_bytecode.contains_key(&key) {
-            self.exec_cache_pids.insert(pid);
             // Side effects would DOUBLE-FIRE during the self-audit below —
             // only cache conditions that provably have none.
             if !Self::cond_expr_is_effect_free(cond, true) {

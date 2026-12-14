@@ -4874,32 +4874,33 @@ impl Simulator {
     /// §26.3: the task a `pkg::t` callee names — the package-qualified key
     /// elaboration gives a colliding declaration, else the hoisted bare one.
     /// None unless the head is a registered package that no signal shadows.
-    pub(super) fn package_task_target(&self, func: &Expression) -> Option<TaskDeclaration> {
+    pub(super) fn package_task_target(
+        &mut self,
+        func: &Expression,
+    ) -> Option<std::rc::Rc<TaskDeclaration>> {
         let (pkg, name) = match &func.kind {
             ExprKind::Ident(h)
                 if h.path.len() == 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                (&h.path[0].name.name, &h.path[1].name.name)
+                (h.path[0].name.name.clone(), h.path[1].name.name.clone())
             }
             ExprKind::MemberAccess { expr: recv, member } => match &recv.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                    (&h.path[0].name.name, &member.name)
+                    (h.path[0].name.name.clone(), member.name.clone())
                 }
                 _ => return None,
             },
             _ => return None,
         };
-        if !self.module.packages.contains(pkg)
+        if !self.module.packages.contains(&pkg)
             || self.signal_name_to_id.contains_key(pkg.as_str())
-            || self.sig_contains_key(pkg)
+            || self.sig_contains_key(&pkg)
         {
             return None;
         }
-        self.module
-            .tasks
-            .get(&format!("{}::{}", pkg, name))
-            .or_else(|| self.module.tasks.get(name))
-            .cloned()
+        let qualified = format!("{}::{}", pkg, name);
+        self.task_decl_rc(&qualified)
+            .or_else(|| self.task_decl_rc(&name))
     }
 
     /// Resolve a dotted/interface task ENABLE target to its full key in

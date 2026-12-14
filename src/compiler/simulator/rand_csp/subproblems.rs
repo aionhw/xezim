@@ -57,7 +57,10 @@ impl Simulator {
     /// nothing else; a scope solve keeps the caller's locals visible.
     pub(super) fn csp_frame(&self, binds: &[(String, Value)]) -> HashMap<String, Value> {
         let mut frame: HashMap<String, Value> = if CSP_SCOPE.with(|c| c.get()) {
-            self.local_stack.last().cloned().unwrap_or_default()
+            self.local_stack
+                .last()
+                .map(|f| (**f).clone())
+                .unwrap_or_default()
         } else {
             HashMap::default()
         };

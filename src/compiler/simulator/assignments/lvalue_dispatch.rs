@@ -166,7 +166,7 @@ impl Simulator {
                 {
                     if let Some(full) = self.ref_alias_read(&storage) {
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 *slot = full;
                             }
                         }
@@ -580,7 +580,7 @@ impl Simulator {
                     {
                         let fname = fname.to_string();
                         if let Some(frame) = self.local_stack.last_mut() {
-                            if let Some(slot) = frame.get_mut(&fname) {
+                            if let Some(slot) = frame.make_mut().get_mut(&fname) {
                                 let fitted = if !slot.is_real && !val.is_real && slot.width > 0 {
                                     val.resize_for_assign(slot.width)
                                 } else if !slot.is_real && val.is_real {
@@ -635,7 +635,7 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(key, fitted);
+                    frame.make_mut().insert(key, fitted);
                 }
                 if let Some((storage, v)) = through {
                     self.ref_alias_write(&storage, &v);
@@ -801,7 +801,7 @@ impl Simulator {
                                     val.clone()
                                 }
                             };
-                            self.local_stack[last_idx].insert(joined, fitted);
+                            self.local_stack[last_idx].make_mut().insert(joined, fitted);
                             return true;
                         }
                     }
@@ -905,7 +905,9 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(name.clone(), fitted.clone());
+                            self.local_stack[last_idx]
+                                .make_mut()
+                                .insert(name.clone(), fitted.clone());
                             // §6.21: write a `static` subroutine local through
                             // to its live shared cell so other simultaneous
                             // activations (recursive phase re-entry / method)
@@ -2266,7 +2268,7 @@ impl Simulator {
                         if !self.local_stack.is_empty() {
                             let two_state = self.name_is_two_state(&bare);
                             let last_idx = self.local_stack.len() - 1;
-                            if let Some(cur) = self.local_stack[last_idx].get_mut(&bare) {
+                            if let Some(cur) = self.local_stack[last_idx].make_mut().get_mut(&bare) {
                                 // The local takes the bits in place.
                                 let coerced;
                                 let val = if two_state && val.has_xz() {
@@ -2863,7 +2865,7 @@ impl Simulator {
                                 )
                             });
                         let mut resized = if is_string {
-                            self.string_signals.insert(target.clone());
+                            class_metadata!(self.string_signals, insert(target.clone()));
                             val.clone()
                         } else if is_real && !val.is_real {
                             Value::from_f64(val.to_f64())
@@ -3010,7 +3012,7 @@ impl Simulator {
                             } else {
                                 val.clone()
                             };
-                            self.local_stack[last_idx].insert(flat, fitted);
+                            self.local_stack[last_idx].make_mut().insert(flat, fitted);
                             return true;
                         }
                     }

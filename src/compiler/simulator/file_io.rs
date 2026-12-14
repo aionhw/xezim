@@ -1598,8 +1598,9 @@ impl Simulator {
                             if self.signal_table[id] != resized {
                                 write_sig!(self, id, resized);
                                 self.table_modified = true;
-                                let has_dependents = id + 1 < self.comb_dep_offsets.len()
-                                    && self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+                                let has_dependents = (id + 1 < self.comb_dep_offsets.len()
+                                    && self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1])
+                                    || self.has_sig_range_dep(id);
                                 if has_dependents || !self.comb_unresolved_idx.is_empty() {
                                     self.mark_dirty_id(id);
                                 } else if self.activity_mon {

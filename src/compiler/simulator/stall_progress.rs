@@ -38,7 +38,16 @@ impl Digest {
     fn cont(&mut self, cont: &ProcCont) {
         let mut frame = Some(cont);
         while let Some(c) = frame {
-            self.value(&(c.start, c.loop_tail_at, c.repeat_remaining, c.stmts.len()));
+            self.value(&(
+                c.start,
+                c.loop_tail_at,
+                c.repeat_remaining,
+                c.stmts.len(),
+                c.pending_intra.is_some(),
+            ));
+            if let Some(intra) = &c.pending_intra {
+                self.value(&(intra.is_nba, intra.remaining_events, &intra.target, &intra.rhs));
+            }
             for st in c.stmts.iter() {
                 std::mem::discriminant(&st.kind).hash(&mut self.hash);
                 // ForeachTail embeds an allocation address in a synthetic

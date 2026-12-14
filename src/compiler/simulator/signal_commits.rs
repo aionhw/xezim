@@ -103,7 +103,8 @@ impl Simulator {
                 self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont,
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers(),
                 self.armed_edge,
             ))
         }
@@ -518,7 +519,8 @@ impl Simulator {
     pub(super) fn mark_dirty(&mut self, name: &str) {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             let has_comb_deps = id + 1 >= self.comb_dep_offsets.len()
-                || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+                || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
+                || self.has_sig_range_dep(id);
             if has_comb_deps {
                 if self.ts_direct_writes {
                     self.ts_direct_dirty(id, u64::MAX);
@@ -1214,7 +1216,8 @@ impl Simulator {
                 && (self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont);
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers());
             let armed = plan & 2 != 0 && self.armed_edge;
             let global = self.value_trace_ids.is_some()
                 || self.dump_dirty_active
@@ -2741,11 +2744,32 @@ impl Simulator {
         }
     }
 
+    /// Lookup any whole-array range dependents covering signal `id` (#1716).
+    #[inline(always)]
+    pub(super) fn sig_range_deps_in<'a>(
+        ranges: &'a [(usize, usize, Vec<u32>)],
+        id: usize,
+    ) -> Option<&'a [u32]> {
+        if ranges.is_empty() {
+            return None;
+        }
+        let pos = ranges.partition_point(|&(lo, _, _)| lo <= id);
+        let idx = pos.checked_sub(1)?;
+        let (_, hi, deps) = &ranges[idx];
+        (id < *hi).then_some(deps.as_slice())
+    }
+
+    #[inline(always)]
+    pub(super) fn has_sig_range_dep(&self, id: usize) -> bool {
+        Self::sig_range_deps_in(&self.sig_range_deps, id).is_some()
+    }
+
     /// Mark a signal as dirty by ID.
     #[inline]
     pub(super) fn mark_dirty_id(&mut self, id: usize) {
         let has_comb_deps = id + 1 >= self.comb_dep_offsets.len()
-            || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+            || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
+            || self.has_sig_range_dep(id);
         if has_comb_deps {
             if self.ts_direct_writes {
                 self.ts_direct_dirty(id, u64::MAX);

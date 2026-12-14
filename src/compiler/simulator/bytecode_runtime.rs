@@ -1913,7 +1913,9 @@ impl Simulator {
     /// comb path sets before evaluating the entry (`%m`, bare-name hint).
     #[cold]
     #[inline(never)]
-    pub(super) fn ts_fallback_enter(&mut self) -> Option<(Option<String>, Option<String>)> {
+    pub(super) fn ts_fallback_enter(
+        &mut self,
+    ) -> Option<(Option<String>, Option<String>, Option<usize>)> {
         let e = self.ts_cur_eidx as usize;
         if e == u32::MAX as usize {
             return None;
@@ -1927,6 +1929,7 @@ impl Simulator {
             self.comb_entries.get(e)
         };
         let hint = entry.and_then(|en| en.cold.scope_hint.clone());
+        let always_pid = entry.and_then(|en| en.cold.always_pid);
         let is_always = entry.is_some_and(|en| {
             matches!(
                 en.item,
@@ -1935,6 +1938,7 @@ impl Simulator {
         });
         let prev_hint = self.name_resolve_hint.borrow().clone();
         let prev_ts = self.timescale_scope_override.take();
+        let prev_pid = always_pid.map(|pid| std::mem::replace(&mut self.current_pid, pid));
         self.set_m_block_scope(hint.as_deref());
         if hint.is_some() {
             *self.name_resolve_hint.borrow_mut() = hint.clone();
@@ -1946,13 +1950,19 @@ impl Simulator {
         } else {
             hint
         };
-        Some((prev_hint, prev_ts))
+        Some((prev_hint, prev_ts, prev_pid))
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn ts_fallback_exit(&mut self, saved: Option<(Option<String>, Option<String>)>) {
-        if let Some((prev_hint, prev_ts)) = saved {
+    pub(super) fn ts_fallback_exit(
+        &mut self,
+        saved: Option<(Option<String>, Option<String>, Option<usize>)>,
+    ) {
+        if let Some((prev_hint, prev_ts, prev_pid)) = saved {
+            if let Some(pid) = prev_pid {
+                self.current_pid = pid;
+            }
             *self.name_resolve_hint.borrow_mut() = prev_hint;
             self.timescale_scope_override = prev_ts;
         }

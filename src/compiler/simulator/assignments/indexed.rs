@@ -188,10 +188,14 @@ impl Simulator {
                                 }
                                 match store {
                                     VarStore::Frame => {
-                                        if let Some(cur) = self
+                                        if self
                                             .local_stack
-                                            .last_mut()
-                                            .and_then(|l| l.get_mut(&*base))
+                                            .last()
+                                            .is_some_and(|l| l.contains_key(&*base))
+                                            && let Some(cur) = self
+                                                .local_stack
+                                                .last_mut()
+                                                .and_then(|l| l.make_mut().get_mut(&*base))
                                         {
                                             return cur.copy_bits_from(
                                                 lo,
@@ -692,15 +696,21 @@ impl Simulator {
                         // bit loop over a wide local quadratic.
                         let bit = i as usize;
                         let two_state_local = self.name_is_two_state(&base);
-                        if let Some(cur) = self
+                        if let Some((cur_w, cur_bit)) = self
                             .local_stack
-                            .last_mut()
-                            .and_then(|f| f.get_mut(base.as_ref()))
-                            && bit < cur.width as usize
+                            .last()
+                            .and_then(|f| f.get(base.as_ref()))
+                            .map(|cur| (cur.width as usize, cur.get_bit(bit)))
+                            && bit < cur_w
                         {
                             let nb = Self::coerce_bit_two_state(val.bits_first(), two_state_local);
-                            let changed = cur.get_bit(bit) != nb;
-                            if changed {
+                            let changed = cur_bit != nb;
+                            if changed
+                                && let Some(cur) = self
+                                    .local_stack
+                                    .last_mut()
+                                    .and_then(|f| f.make_mut().get_mut(base.as_ref()))
+                            {
                                 cur.set_bit(bit, nb);
                             }
                             return changed;
@@ -2011,7 +2021,9 @@ impl Simulator {
                         if c {
                             let mut nv = cur.clone();
                             nv.set_bit(idx, nb);
-                            self.local_stack[last_idx].insert(hier.path[0].name.name.clone(), nv);
+                            self.local_stack[last_idx]
+                                .make_mut()
+                                .insert(hier.path[0].name.name.clone(), nv);
                         }
                         return c;
                     }
@@ -2104,7 +2116,7 @@ impl Simulator {
                         let mut nv = cur;
                         nv.set_bit(idx, nb);
                         if let Some(frame) = self.local_stack.last_mut() {
-                            frame.insert(name.to_string(), nv);
+                            frame.make_mut().insert(name.to_string(), nv);
                         }
                     }
                     return c;

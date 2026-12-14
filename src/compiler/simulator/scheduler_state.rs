@@ -193,6 +193,8 @@ pub(super) struct EdgeSensitiveBlock {
     /// Preferred over sensitivity-derived scopes (a port-connected clock's
     /// sensitivity collapses to the PARENT's signal and yields none).
     pub(super) scope: String,
+    /// Unique §9.7 process id assigned to this `always` block.
+    pub(super) pid: usize,
 }
 
 /// A child-module always block of the `@(...) body` shape, kept as its
@@ -545,7 +547,9 @@ impl InstanceEventWaiters {
         for k in Self::keys_of(&w) {
             self.by_key.entry(k.clone()).or_default().insert(seq);
         }
-        self.by_pid.entry(w.pid).or_default().push(seq);
+        if !is_intra_nba_pid(w.pid) {
+            self.by_pid.entry(w.pid).or_default().push(seq);
+        }
         self.entries.insert(seq, w);
     }
 
@@ -570,7 +574,9 @@ impl InstanceEventWaiters {
                 }
             }
         }
-        if let Some(seqs) = self.by_pid.get_mut(&w.pid) {
+        if !is_intra_nba_pid(w.pid)
+            && let Some(seqs) = self.by_pid.get_mut(&w.pid)
+        {
             seqs.retain(|&s| s != seq);
             if seqs.is_empty() {
                 self.by_pid.remove(&w.pid);
@@ -668,6 +674,11 @@ pub(super) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
 /// bound to an expression (`__xz_cbop.sum.0`), and the unresolvable net name
 /// the clockvar itself is registered under. Unreachable from SV source.
 pub(super) const CB_OPERAND_PREFIX: &str = "__xz_cbop.";
+
+/// Hidden per-class-static proxy signals so combinational and event readers
+/// of `Class::static_prop` (or static methods reading statics) re-trigger on
+/// writes to that static cell.
+pub(super) const STATIC_PROXY_PREFIX: &str = "__xz_static.";
 
 /// IEEE 1800-2023 §14.4: `#1step` in the clocking skew maps. An input with no
 /// declared skew samples with 1step too (§14.3 default), so the default-input

@@ -3269,6 +3269,11 @@ impl Simulator {
                 let mut block_slices: Vec<(usize, ParallelBlockSlice)> =
                     Vec::with_capacity(parallel_blocks.len());
                 for &bi in &parallel_blocks {
+                    if self.always_inactive_any
+                        && self.is_always_pid_inactive(self.edge_blocks[bi].pid)
+                    {
+                        continue;
+                    }
                     if let Some(cb) = self.compiled_edge_blocks[bi].as_ref() {
                         block_slices.push((
                             bi,
@@ -3439,6 +3444,10 @@ impl Simulator {
                 // Sequential: either the tick is too small to be worth threading,
                 // or calibration found threading to be a net loss on this machine.
                 for &bi in &parallel_blocks {
+                    let block_pid = blocks[bi].pid;
+                    if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
+                        continue;
+                    }
                     let t = if self.edge_block_stats_enabled {
                         Some(std::time::Instant::now())
                     } else {
@@ -3450,7 +3459,9 @@ impl Simulator {
                             std::sync::atomic::Ordering::Relaxed,
                         );
                     }
+                    let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
                     self.exec_bytecode(bi);
+                    self.current_pid = saved_pid;
                     if self.profile_report {
                         self.prof_cur.store(
                             crate::compiler::prof_sampler::KIND_OTHER,
@@ -3538,6 +3549,10 @@ impl Simulator {
                 if self.finished {
                     break;
                 }
+                let block_pid = blocks[bi].pid;
+                if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
+                    continue;
+                }
                 let needs_hint =
                     bi < self.edge_block_needs_hint.len() && self.edge_block_needs_hint[bi];
                 let t_seq = if self.edge_block_stats_enabled {
@@ -3551,6 +3566,7 @@ impl Simulator {
                         std::sync::atomic::Ordering::Relaxed,
                     );
                 }
+                let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
                 if needs_hint {
                     // §6.21: an AST fallback belongs to this always process,
                     // not to a suspended task that caused edge dispatch.
@@ -3595,6 +3611,7 @@ impl Simulator {
                 } else {
                     self.exec_bytecode(bi);
                 }
+                self.current_pid = saved_pid;
                 if self.profile_report {
                     self.prof_cur.store(
                         crate::compiler::prof_sampler::KIND_OTHER,

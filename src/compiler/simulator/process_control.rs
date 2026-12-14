@@ -6,132 +6,115 @@ use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
     pub(super) fn is_pid_suspended(&self, pid: usize) -> bool {
+        if is_intra_nba_pid(pid) {
+            return false;
+        }
         // §9.7: a process explicitly suspended via `process::suspend()` is
-        // suspended (and has been removed from all scheduling queues).
-        if self.suspended_pids.contains(&pid) {
+        // suspended (and has been removed from all scheduling queues). Every
+        // waiting/suspended structure maintains an O(1) pid membership index
+        // (guarded by `.is_empty()` to skip hash probes on empty queues).
+        if !self.suspended_pids.is_empty() && self.suspended_pids.contains(&pid) {
             return true;
         }
         if self.event_queue.has_pid(pid) {
             return true;
         }
-        if self.event_waiters.contains_pid(pid) {
+        if !self.event_waiters.is_empty() && self.event_waiters.contains_pid(pid) {
             return true;
         }
-        if self.condition_waiters.contains_pid(pid) {
+        if !self.condition_waiters.is_empty() && self.condition_waiters.contains_pid(pid) {
             return true;
         }
-        if self.ready_condition_waiters.contains_pid(pid) {
+        if !self.ready_condition_waiters.is_empty() && self.ready_condition_waiters.contains_pid(pid) {
             return true;
         }
         // A process parked by `#0` in the Inactive-region queue (§4.4.2.3)
         // is suspended, not finished — its continuation resumes after the
         // NBA region of the current tick.
-        if self.inactive_queue.contains_pid(pid) {
+        if !self.inactive_queue.is_empty() && self.inactive_queue.contains_pid(pid) {
             return true;
         }
-        if self.nba_region_waiters.iter().any(|(p, _)| *p == pid) {
+        if !self.nba_region_waiters.is_empty() && self.nba_region_waiters.contains_pid(pid) {
             return true;
         }
-        if self.reactive_conts.iter().any(|(p, _)| *p == pid) {
+        if !self.reactive_conts.is_empty() && self.reactive_conts.contains_pid(pid) {
             return true;
         }
         // §9.4.2 / §14.13: @(cb) reached after its raw edge parks until
         // Reactive, including while an iff guard awaits this edge's samples.
-        // Keep the task's locals/this alive rather than treating it as done.
-        if self.deferred_clocking_conts.iter().any(|(p, _)| *p == pid)
-            || self
-                .deferred_clocking_guarded
-                .iter()
-                .any(|(w, _)| w.pid == pid)
+        if (!self.deferred_clocking_conts.is_empty() && self.deferred_clocking_conts.contains_pid(pid))
+            || (!self.deferred_clocking_guarded.is_empty()
+                && self.deferred_clocking_guarded.contains_pid(pid))
         {
             return true;
         }
-        // A process blocked on `fork...join`/`join_any` is the PARENT of a
-        // join_waiter — also suspended. Without this it was treated as finished,
-        // so its process context (this_stack, locals) was dropped and the
-        // join-resume restored an empty context (this=None) — forked tasks lost
-        // the enclosing instance `this`.
-        if self.join_waiters.iter().any(|w| w.parent_pid == pid) {
+        // A process blocked on `fork...join`/`join_any`/`wait fork` is the PARENT of a
+        // join_waiter — also suspended.
+        if !self.join_waiters.is_empty() && self.join_waiters.contains_pid(pid) {
             return true;
         }
-        // A process blocked on a mailbox get/peek (`m_req_fifo.peek` in `get_next_item`)
-        // parks ONLY in mailbox_get_waiters. Without this it was treated as finished →
-        // its process context (local_stack with the peek's output formal) was dropped,
-        // so the put-wake's writeback chain back to the caller's `req` read empty and
-        // delivered a null handle (item data=0). Count it as suspended.
-        if self
-            .mailbox_get_waiters
-            .values()
-            .any(|q| q.iter().any(|w| w.pid == pid))
-        {
+        // A process blocked on a mailbox get/peek parks ONLY in mailbox_get_waiters.
+        if self.mailbox_get_waiters.contains_pid(pid) {
             return true;
         }
-        // A process parked on a class-field named event (`@m_event` inside a
-        // method on `this`) is suspended, not finished — see
-        // `InstanceEventWaiter`. Without this a `fork...join_any` whose child
-        // is the `@m_event` waiter (e.g. event abort branch) fired
-        // the join prematurely, killing the loop branch.
-        if self.instance_event_waiters.contains_pid(pid) {
+        if !self.instance_event_waiters.is_empty() && self.instance_event_waiters.contains_pid(pid) {
             return true;
         }
-        // §15.4.1: a producer parked on a FULL bounded mailbox, and §15.3.3 a
-        // process parked on a semaphore, are equally suspended. Only the GET
-        // side was listed, so a blocked producer looked FINISHED: its
-        // ProcessContext was discarded (losing its loop state) and an
-        // enclosing `fork ... join` completed while it was still mid-loop.
-        if self
-            .mailbox_put_waiters
-            .values()
-            .any(|q| q.iter().any(|w| w.pid == pid))
-        {
+        // §15.4.1 / §15.3.3: producer parked on full bounded mailbox or semaphore get.
+        if !self.mailbox_put_by_pid.is_empty() && self.mailbox_put_by_pid.contains_key(&pid) {
             return true;
         }
-        if self
-            .semaphore_get_waiters
-            .values()
-            .any(|q| q.iter().any(|w| w.pid == pid))
-        {
+        if self.semaphore_get_waiters.contains_pid(pid) {
             return true;
         }
-        // A process parked on a `process::await()` (a forked child waiting on
-        // the producer sequence's process, as `m_safe_select_item`'s re-arbitration
-        // loop does) is SUSPENDED, not finished. Without this it looked FINISHED,
-        // so its ProcessContext (sequencer `this` + the task's `selected_sequence_request`
-        // local) was dropped and it resumed with this=None/lstack=0, dereferencing
-        // the recalled item handle as null.
-        if self.await_waiters.iter().any(|w| w.waiter_pid == pid) {
+        // A process parked on `process::await()`.
+        if !self.await_waiters.is_empty() && self.await_waiters.contains_pid(pid) {
             return true;
         }
         false
     }
 
     /// §9.7: check if `expr` is a `handle.await()` call on a process handle.
-    /// Handles both parse shapes: `Call{MemberAccess}` and the flattened
-    /// `Call{Ident([handle, await])}`. Returns the target pid if so.
+    /// Handles `Call{MemberAccess}`, multi-segment `Call{Ident([.., await])}`,
+    /// and parenless task-enable forms (`handle.await;`). Returns the target pid if so.
     pub(super) fn extract_proc_await_target(&mut self, expr: &Expression) -> Option<usize> {
-        if let ExprKind::Call { func, args } = &expr.kind {
-            if args.is_empty() {
-                // MemberAccess form: `job.await()`
-                if let ExprKind::MemberAccess {
-                    expr: receiver,
-                    member,
-                } = &func.kind
-                {
-                    if member.name.as_str() == "await" {
-                        let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
-                        return Self::proc_handle_to_pid(h);
-                    }
+        let mut cur = expr;
+        while let ExprKind::Paren(inner) = &cur.kind {
+            cur = inner;
+        }
+        let callee = match &cur.kind {
+            ExprKind::Call { func, args } => {
+                if !args.is_empty() {
+                    return None;
                 }
-                // Flattened Ident form: `job.await` parses as Ident([job, await])
-                if let ExprKind::Ident(hier) = &func.kind {
-                    if hier.path.len() == 2 && hier.path[1].name.name == "await" {
-                        // Clone and truncate to get just the receiver `job`.
-                        let recv_hier = hier_prefix(hier);
-                        let receiver = Expression::new(ExprKind::Ident(recv_hier), func.span);
-                        let h = self.eval_expr(&receiver).to_u64().unwrap_or(0);
-                        return Self::proc_handle_to_pid(h);
-                    }
-                }
+                func.as_ref()
+            }
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            _ => return None,
+        };
+        // MemberAccess form: `<recv>.await()`
+        if let ExprKind::MemberAccess {
+            expr: receiver,
+            member,
+        } = &callee.kind
+        {
+            if member.name.as_str() == "await" {
+                let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
+                return Self::proc_handle_to_pid(h);
+            }
+        }
+        // Flattened Ident form: `<a.b...>.await()` parses as Ident([..., await])
+        if let ExprKind::Ident(hier) = &callee.kind {
+            if hier.path.len() >= 2
+                && hier
+                    .path
+                    .last()
+                    .is_some_and(|seg| seg.name.name == "await" && seg.selects.is_empty())
+            {
+                let recv_hier = hier_prefix(hier);
+                let receiver = Expression::new(ExprKind::Ident(recv_hier), callee.span);
+                let h = self.eval_expr(&receiver).to_u64().unwrap_or(0);
+                return Self::proc_handle_to_pid(h);
             }
         }
         None
@@ -151,6 +134,29 @@ impl Simulator {
         }
     }
 
+    /// Record `pid` as owned by a non-scheduled `always` block (`edge_blocks`
+    /// or combinational `AlwaysBlock`/`CompiledAlwaysBlock`).
+    #[inline]
+    pub(super) fn mark_always_block_pid(&mut self, pid: usize) {
+        let word = pid >> 6;
+        if word >= self.always_pid_bits.len() {
+            self.always_pid_bits.resize(word + 1, 0);
+        }
+        self.always_pid_bits[word] |= 1u64 << (pid & 63);
+    }
+
+    #[inline]
+    pub(super) fn is_always_block_pid(&self, pid: usize) -> bool {
+        self.always_pid_bits
+            .get(pid >> 6)
+            .is_some_and(|w| (w >> (pid & 63)) & 1 != 0)
+    }
+
+    #[inline]
+    pub(super) fn is_always_pid_inactive(&self, pid: usize) -> bool {
+        self.killed_pids.contains(&pid) || self.suspended_pids.contains(&pid)
+    }
+
     /// §9.7 `status()`: return the process state enum.
     ///   FINISHED=0, RUNNING=1, WAITING=2, SUSPENDED=3, KILLED=4
     pub(super) fn proc_status(&self, pid: usize) -> u32 {
@@ -166,7 +172,7 @@ impl Simulator {
         if pid == self.current_pid {
             return 1; // RUNNING
         }
-        if self.is_pid_suspended(pid) {
+        if self.is_pid_suspended(pid) || self.is_always_block_pid(pid) {
             return 2; // WAITING
         }
         1 // RUNNING
@@ -174,23 +180,29 @@ impl Simulator {
 
     /// §9.7 `kill()`: forcibly terminate the process and all its descendant
     /// subprocesses. All such processes shall be terminated before kill()
-    /// returns. A process that has already `FINISHED` stays `FINISHED`, while
-    /// its still-live descendants are killed (§9.7 p. 246, #1718).
+    /// returns. Per IEEE 1800-2023 §9.7.5, killing a process whose status
+    /// is `FINISHED` or `KILLED` has no effect (must leave its state and
+    /// any reparented descendants untouched).
     pub(super) fn proc_kill(&mut self, pid: usize) {
-        // Collect the process + all descendants (including live descendants of
-        // an already-finished process via `finished_process_children`).
+        if self.finished_pids.contains(&pid) || self.killed_pids.contains(&pid) {
+            return;
+        }
+        // Collect the process + all descendants of this still-live process.
         let mut to_kill: HashSet<usize> = HashSet::default();
         to_kill.insert(pid);
         to_kill.extend(self.collect_fork_descendants(pid));
         for &p in &to_kill {
             if !self.finished_pids.contains(&p) {
                 self.killed_pids.insert(p);
+                if self.is_always_block_pid(p) {
+                    self.always_inactive_any = true;
+                }
             }
             self.release_killed_process_state(p);
             self.vc_cancel_process(p);
             self.suspended_pids.remove(&p);
             self.suspended_proc_info.remove(&p);
-            self.process_parents.remove(&p);
+            self.remove_process_parent(p);
             self.finished_process_children.remove(&p);
             self.process_contexts.remove(&p);
         }
@@ -206,9 +218,7 @@ impl Simulator {
         self.ready_condition_waiters
             .retain(|(p, _)| !to_kill.contains(p));
         for p in &to_kill {
-            self.cond_waiter_gate.remove(p);
-            self.cond_waiter_reads.remove(p);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(*p);
             self.cond_waiter_conditions.remove(p);
         }
         self.inactive_queue.retain(|(p, _)| !to_kill.contains(p));
@@ -218,12 +228,10 @@ impl Simulator {
             .retain(|(p, _)| !to_kill.contains(p));
         self.deferred_clocking_guarded
             .retain(|(w, _)| !to_kill.contains(&w.pid));
-        for q in self.mailbox_get_waiters.values_mut() {
-            q.retain(|w| !to_kill.contains(&w.pid));
-        }
-        for q in self.semaphore_get_waiters.values_mut() {
-            q.retain(|w| !to_kill.contains(&w.pid));
-        }
+        self.mailbox_get_waiters
+            .retain_all(|w| !to_kill.contains(&w.pid));
+        self.semaphore_get_waiters
+            .retain_all(|w| !to_kill.contains(&w.pid));
         self.await_waiters
             .retain(|w| !to_kill.contains(&w.waiter_pid));
         self.release_killed_from_join_waiters(&to_kill);
@@ -289,8 +297,7 @@ impl Simulator {
         // 3) Condition wait (wait(expr))
         if let Some(idx) = self.condition_waiters.iter().position(|(p, _)| *p == pid) {
             let (_, stmts) = self.condition_waiters.remove(idx);
-            self.cond_waiter_reads.remove(&pid);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(pid);
             self.cond_waiter_conditions.remove(&pid);
             self.suspended_pids.insert(pid);
             self.suspended_proc_info.insert(
@@ -308,8 +315,7 @@ impl Simulator {
             .position(|(p, _)| *p == pid)
         {
             let (_, stmts) = self.ready_condition_waiters.remove(idx);
-            self.cond_waiter_reads.remove(&pid);
-            self.cond_read_union_dirty = true;
+            self.unindex_cond_waiter(pid);
             self.cond_waiter_conditions.remove(&pid);
             self.suspended_pids.insert(pid);
             self.suspended_proc_info.insert(
@@ -335,39 +341,72 @@ impl Simulator {
             return;
         }
         // 5) Mailbox get / semaphore get
-        for q in self.mailbox_get_waiters.values_mut() {
-            if let Some(idx) = q.iter().position(|w| w.pid == pid) {
-                if let Some(waiter) = q.remove(idx) {
-                    self.suspended_pids.insert(pid);
-                    self.suspended_proc_info.insert(
-                        pid,
-                        SuspendedProc {
-                            continuation: waiter.cont,
-                            original_delay_expiry: None,
-                        },
-                    );
-                    return;
-                }
-            }
+        if let Some(waiter) = self.mailbox_get_waiters.take_first_of_pid(pid) {
+            self.suspended_pids.insert(pid);
+            self.suspended_proc_info.insert(
+                pid,
+                SuspendedProc {
+                    continuation: waiter.cont,
+                    original_delay_expiry: None,
+                },
+            );
+            return;
         }
-        for q in self.semaphore_get_waiters.values_mut() {
-            if let Some(idx) = q.iter().position(|w| w.pid == pid) {
-                if let Some(waiter) = q.remove(idx) {
-                    self.suspended_pids.insert(pid);
-                    self.suspended_proc_info.insert(
-                        pid,
-                        SuspendedProc {
-                            continuation: waiter.cont,
-                            original_delay_expiry: None,
-                        },
-                    );
-                    return;
-                }
-            }
+        if let Some(waiter) = self.semaphore_get_waiters.take_first_of_pid(pid) {
+            self.suspended_pids.insert(pid);
+            self.suspended_proc_info.insert(
+                pid,
+                SuspendedProc {
+                    continuation: waiter.cont,
+                    original_delay_expiry: None,
+                },
+            );
+            return;
         }
-        // Process is RUNNING (self) or not found — for self-suspend we'd need
-        // to capture the continuation at the call site. For now this is a no-op
-        // for processes that are actively executing (not blocked).
+        // 6) Non-scheduled always block (edge_blocks / comb_entries) waiting on sensitivity
+        if self.is_always_block_pid(pid) && pid != self.current_pid {
+            self.suspended_pids.insert(pid);
+            self.always_inactive_any = true;
+            return;
+        }
+        // 7) Self-suspend (`pid == self.current_pid`): inside a function,
+        // `suspend()` cannot suspend the executing process (runs to completion).
+        // In a process / task body, mark suspended and defer continuation capture
+        // to `run_process_stmts_inner` (`park_if_self_suspended`).
+        if pid == self.current_pid
+            && self.in_function_depth == 0
+            && self.dpi_export_depth == 0
+            && self.dpi_cur_task.is_none()
+        {
+            self.suspended_pids.insert(pid);
+            if self.is_always_block_pid(pid) {
+                self.always_inactive_any = true;
+            }
+            self.self_suspend_pending = true;
+        }
+    }
+
+    /// Capture and park the continuation when the current statement self-suspended.
+    pub(super) fn park_if_self_suspended(
+        &mut self,
+        pid: usize,
+        pc: &ProcCont,
+        next_idx: usize,
+    ) -> bool {
+        if !self.self_suspend_pending {
+            return false;
+        }
+        self.self_suspend_pending = false;
+        if self.suspended_pids.contains(&pid) && !self.killed_pids.contains(&pid) {
+            self.suspended_proc_info.insert(
+                pid,
+                SuspendedProc {
+                    continuation: pc.resume_at(next_idx),
+                    original_delay_expiry: None,
+                },
+            );
+        }
+        true
     }
 
     /// §9.7 `resume()`: restart a previously suspended process.
@@ -383,6 +422,8 @@ impl Simulator {
             };
             self.event_queue
                 .schedule(schedule_time, pid, info.continuation);
+        } else if self.is_always_block_pid(pid) {
+            self.suspended_pids.remove(&pid);
         }
     }
 
@@ -405,17 +446,66 @@ impl Simulator {
         }
     }
 
+    /// Keep `process_parents` and its reverse index `parent_children` in sync.
+    pub(super) fn set_process_parent(&mut self, child: usize, parent: usize) {
+        if let Some(old_parent) = self.process_parents.insert(child, parent) {
+            if old_parent == parent {
+                return;
+            }
+            if let Some(kids) = self.parent_children.get_mut(&old_parent) {
+                if let Some(pos) = kids.iter().position(|&c| c == child) {
+                    kids.swap_remove(pos);
+                }
+                if kids.is_empty() {
+                    self.parent_children.remove(&old_parent);
+                }
+            }
+        }
+        self.parent_children.entry(parent).or_default().push(child);
+    }
+
+    /// Remove `child` from `process_parents` and its reverse index `parent_children`.
+    pub(super) fn remove_process_parent(&mut self, child: usize) -> Option<usize> {
+        let old_parent = self.process_parents.remove(&child)?;
+        if let Some(kids) = self.parent_children.get_mut(&old_parent) {
+            if let Some(pos) = kids.iter().position(|&c| c == child) {
+                kids.swap_remove(pos);
+            }
+            if kids.is_empty() {
+                self.parent_children.remove(&old_parent);
+            }
+        }
+        Some(old_parent)
+    }
+
+    #[inline]
+    pub(super) fn has_direct_children(&self, parent: usize) -> bool {
+        self.parent_children
+            .get(&parent)
+            .is_some_and(|v| !v.is_empty())
+    }
+
+    /// Rebuild derived `parent_children` from `process_parents` after restore.
+    pub(super) fn rebuild_parent_children(&mut self) {
+        self.parent_children.clear();
+        for (&child, &parent) in &self.process_parents {
+            self.parent_children.entry(parent).or_default().push(child);
+        }
+    }
+
     /// Collect all active fork descendants of `root` (children, grandchildren,
-    /// …) via the `process_parents` tree. `root` itself is NOT included.
+    /// …) via the `parent_children` tree. `root` itself is NOT included.
     /// Used by `disable fork` (§9.6.2) and `wait fork` (§9.6.1), both of which
     /// act on the entire sub-process tree, not just direct children.
     pub(super) fn collect_fork_descendants(&self, root: usize) -> HashSet<usize> {
         let mut out: HashSet<usize> = HashSet::default();
         let mut stack = vec![root];
         while let Some(p) = stack.pop() {
-            for (&child, &parent) in self.process_parents.iter() {
-                if parent == p && out.insert(child) {
-                    stack.push(child);
+            if let Some(children) = self.parent_children.get(&p) {
+                for &child in children {
+                    if out.insert(child) {
+                        stack.push(child);
+                    }
                 }
             }
             if let Some(children) = self.finished_process_children.get(&p) {
@@ -490,7 +580,7 @@ impl Simulator {
         self.fork_local_scopes.remove(&pid);
         self.release_parked_collection_locals(pid);
         self.release_fork_collections(pid);
-        self.fork_signal_captures.remove(&pid);
+        self.remove_fork_signal_captures(pid);
         self.suspended_loop_frames.remove(&pid);
         if !self.adopted_pids.is_empty() {
             self.adopted_pids.remove(&pid);
@@ -559,18 +649,21 @@ impl Simulator {
     /// processes `pid` forked itself, not those handed up to it from a child
     /// that has finished (`adopted_pids`).
     pub(super) fn wait_fork_children(&self, pid: usize) -> HashSet<usize> {
-        self.process_parents
-            .iter()
-            .filter(|&(c, &p)| p == pid && !self.adopted_pids.contains(c))
-            .map(|(&c, _)| c)
-            .collect()
+        self.parent_children
+            .get(&pid)
+            .map_or_else(HashSet::default, |kids| {
+                kids.iter()
+                    .copied()
+                    .filter(|c| !self.adopted_pids.contains(c))
+                    .collect()
+            })
     }
 
     /// Whether `wait fork` in process `pid` still has a child to wait for.
     pub(super) fn has_wait_fork_children(&self, pid: usize) -> bool {
-        self.process_parents
-            .iter()
-            .any(|(c, &p)| p == pid && !self.adopted_pids.contains(c))
+        self.parent_children
+            .get(&pid)
+            .is_some_and(|kids| kids.iter().any(|c| !self.adopted_pids.contains(c)))
     }
     /// A finished or killed process drops its resume markers (`cont_pids`,
     /// `delay_pids`, `delay_resumed`).
@@ -590,8 +683,9 @@ impl Simulator {
         if !self.exec_cache_pids.remove(&pid) {
             return;
         }
-        self.process_loop_bytecode.retain(|&(p, _, _), _| p != pid);
-        self.process_cond_bytecode.retain(|&(p, _, _), _| p != pid);
+        // `process_loop_bytecode` and `process_cond_bytecode` are keyed by
+        // static scope rather than `pid`, so they need no per-process retain
+        // scan on exit.
         self.forever_cont_cache.retain(|&(p, _, _, _, _), _| p != pid);
         self.forever_sens_cache.retain(|&(p, _), _| p != pid);
     }
@@ -647,6 +741,9 @@ impl Simulator {
     }
 
     pub(super) fn child_finished(&mut self, child_pid: usize) {
+        if is_intra_nba_pid(child_pid) {
+            return;
+        }
         self.release_fork_process_metadata(child_pid);
         self.release_resume_markers(child_pid);
         self.finished_pids.insert(child_pid);
@@ -667,7 +764,7 @@ impl Simulator {
         self.fork_local_scopes.remove(&child_pid);
         self.release_parked_collection_locals(child_pid);
         self.release_fork_collections(child_pid);
-        self.fork_signal_captures.remove(&child_pid);
+        self.remove_fork_signal_captures(child_pid);
         self.process_contexts.remove(&child_pid);
         // §9.7: wake any process awaiting this one's termination.
         if !self.await_waiters.is_empty() {
@@ -686,28 +783,19 @@ impl Simulator {
         // completing `X` would orphan its child `G`. They are marked adopted:
         // they are not the new parent's immediate children, so its `wait fork`
         // does not wait for them (§9.6.1).
-        if let Some(&grandparent) = self.process_parents.get(&child_pid) {
-            if self.process_parents.values().any(|&p| p == child_pid) {
-                let regrandkids: Vec<usize> = self
-                    .process_parents
-                    .iter()
-                    .filter(|&(_, &p)| p == child_pid)
-                    .map(|(&c, _)| c)
-                    .collect();
-                // Retain the original parent link so `p_child.kill()` on this
-                // already-finished process still reaches its live descendants
-                // (§9.7 p. 246, #1718).
-                self.finished_process_children
-                    .entry(child_pid)
-                    .or_default()
-                    .extend(regrandkids.iter().copied());
+        if let Some(grandparent) = self.remove_process_parent(child_pid) {
+            if let Some(regrandkids) = self.parent_children.remove(&child_pid) {
+                // Children of the completing process are reparented to
+                // `grandparent` so a live ancestor's `kill()` or `disable fork`
+                // still reaches them; a `kill()` on this already-finished
+                // child itself is a no-op (§9.7.5).
                 for c in regrandkids {
                     self.process_parents.insert(c, grandparent);
+                    self.parent_children.entry(grandparent).or_default().push(c);
                     self.adopted_pids.insert(c);
                 }
             }
         }
-        self.process_parents.remove(&child_pid);
 
         // Record the completion against every matching plain waiter first
         // (mutable pass), deferring the wake decision so the `wait fork`

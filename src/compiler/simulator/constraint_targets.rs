@@ -1045,9 +1045,7 @@ impl Simulator {
         let (handle, member): (usize, String) = match &base.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 let nm = &h.path[0].name.name;
-                if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
-                    || self.dyn_name_lookup(nm).is_some()
-                {
+                if self.local_stack.last().is_some_and(|l| l.contains_key(nm)) {
                     return None;
                 }
                 (self.this_stack.last().copied().flatten()?, nm.clone())
@@ -1070,13 +1068,14 @@ impl Simulator {
         if handle == 0 {
             return None;
         }
-        let mut cur_cls: Option<&str> = self
+        let cn = self
             .heap
             .get(handle)
-            .and_then(|x| x.as_deref())
-            .map(|i| i.class_name.as_str());
+            .and_then(|x| x.as_ref())
+            .map(|i| i.class_name.to_string())?;
+        let mut cur_cls: Option<String> = Some(cn);
         while let Some(c) = cur_cls {
-            let Some(cd) = self.module.classes.get(c) else {
+            let Some(cd) = self.module.classes.get(&c) else {
                 break;
             };
             if let Some((shape, _, _)) = cd.array_of_coll_properties.get(&member) {
@@ -1109,7 +1108,7 @@ impl Simulator {
             {
                 return Some((handle, member, 1, None));
             }
-            cur_cls = cd.extends.as_deref();
+            cur_cls = cd.extends.clone();
         }
         None
     }
@@ -1298,7 +1297,7 @@ impl Simulator {
             // instance's `extra` map) is not re-registered in the global
             // table.
             if !self.has_dynamic_array(&c.scoped) {
-                self.module.dynamic_arrays.insert(c.scoped.clone());
+                class_metadata!(self.module.dynamic_arrays, insert(c.scoped.clone()));
             }
             if c.nested {
                 for i in 0..n {
@@ -1311,7 +1310,7 @@ impl Simulator {
                     };
                     self.resize_coll(&row, m);
                     if !self.has_dynamic_array(&row) {
-                        self.module.dynamic_arrays.insert(row);
+                        class_metadata!(self.module.dynamic_arrays, insert(row));
                     }
                 }
             }
@@ -1374,8 +1373,8 @@ impl Simulator {
             for i in old.min(n)..n {
                 let row = format!("{}[{}]", c.scoped, i);
                 if !self.has_dynamic_array(&row) {
-                    self.module.dynamic_arrays.insert(row.clone());
-                    self.module.arrays.insert(row.clone(), (0, 63, c.width));
+                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                    class_metadata!(self.module.arrays, insert(row.clone(), (0, 63, c.width)));
                 }
                 self.set_queue_size(&row, 0);
             }
@@ -2521,7 +2520,7 @@ impl Simulator {
         let mut ok = true;
         for &p in &[0u64, 1, 7, 255, 1000] {
             if let Some(f) = self.local_stack.last_mut() {
-                f.insert("item".to_string(), Value::from_u64(p, 32));
+                f.make_mut().insert("item".to_string(), Value::from_u64(p, 32));
             }
             if self.eval_expr(filter).to_u64() != Some(p) {
                 ok = false;

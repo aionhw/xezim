@@ -60,7 +60,14 @@ pub(super) struct CtlState(u8);
 
 impl Default for CtlState {
     fn default() -> Self {
-        Self(Self::PASS_VAC_ON)
+        // #1885: the LRM's literal §20.11 default is that an enabled vacuous
+        // pass action runs for assert/assume, but the reference simulators do
+        // NOT execute a vacuous pass action for a bare implication whose
+        // antecedent never matched -- that is vacuously satisfied and
+        // unreported. Only `$assertpasson` (or `$assertvacuouson`) enables the
+        // vacuous pass action again. So the default here leaves PASS_VAC_ON
+        // clear; `apply`'s CTL_PASS_ON sets it back.
+        Self(0)
     }
 }
 
@@ -181,10 +188,13 @@ fn ctl_dims(ctl: u8) -> u8 {
 }
 
 /// A control that writes the default value of every bit it touches.
+/// With the default `CtlState` now clearing PASS_VAC_ON (#1885: a bare
+/// vacuous implication is reported only under `$assertpasson`), `CTL_PASS_ON`
+/// sets PASS_VAC_ON and so is no longer a default write and must not be pruned.
 fn ctl_writes_default(ctl: u8) -> bool {
     matches!(
         ctl,
-        CTL_ON | CTL_FAIL_ON | CTL_NONVACUOUS_ON | CTL_PASS_ON | CTL_UNLOCK
+        CTL_ON | CTL_FAIL_ON | CTL_NONVACUOUS_ON | CTL_UNLOCK
     )
 }
 

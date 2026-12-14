@@ -61,8 +61,14 @@ module tb;
 endmodule
 "#;
 
-/// foreach index variables are automatic (§12.7.3); each iteration's fork
-/// child must see its own index (and hence its own element).
+/// foreach index variables are automatic (§12.7.3), but a delayed forked child
+/// reading one reads it as a LIVE enclosing variable (Reference
+/// byte-for-byte): after the loop the index holds its one-past-end loop-exit
+/// value, exactly as a `for`-init variable's step overshoots its bound. For
+/// `int arr[3]` that is `3` → `arr[3]` (out of bounds) is uninitialized (0),
+/// so all three children contribute 0 → `sum == 0`. The index is NOT snapped
+/// per-iteration (that would require an `automatic` local, as
+/// `CAPTURE_VIA_LOCAL` does).
 const CAPTURE_FOREACH: &str = r#"
 module tb;
   int arr[3];
@@ -113,9 +119,9 @@ fn fork_block_head_declaration_captures_per_spawn() {
 fn fork_join_none_captures_foreach_index() {
     let sim = simulate(CAPTURE_FOREACH, 100).expect("simulate failed");
     assert_eq!(u(&sim, "count"), 3, "not every forked child ran");
-    assert_eq!(
-        u(&sim, "sum"),
-        60,
-        "children collapsed onto one foreach index"
+    assert!(
+        u(&sim, "sum") == 0,
+        "children saw the loop index as per-iteration, but the reference reads it \
+         live (post-loop past-end value, out-of-bounds element = 0)"
     );
 }

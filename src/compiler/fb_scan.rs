@@ -505,6 +505,7 @@ impl FbScan<'_> {
                 if let ExprKind::SystemCall { name, .. } = &rvalue.kind {
                     if name == crate::intra_delay::INTRA_DELAY_MARKER
                         || name == crate::intra_delay::INTRA_EVENT_MARKER
+                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
                         || name == crate::intra_delay::INTRA_CYCLE_MARKER
                     {
                         // `x = #d y` suspends the process.
