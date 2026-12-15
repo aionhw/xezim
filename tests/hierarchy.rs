@@ -617,3 +617,5 @@ mod sibling_wildcard_import_enum_318;
 mod nested_generate_scope_read_sensitivity;
 #[path = "hierarchy/generate_implicit_port_connections.rs"]
 mod generate_implicit_port_connections;
+#[path = "hierarchy/outside_top_generate_branch_unchecked.rs"]
+mod outside_top_generate_branch_unchecked;
