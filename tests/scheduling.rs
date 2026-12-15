@@ -713,3 +713,5 @@ mod global_clocking_sampled_functions;
 mod checker_free_variable;
 #[path = "scheduling/always_comb_time0_no_events.rs"]
 mod always_comb_time0_no_events;
+#[path = "scheduling/semaphore_put_after_wait_wakeup.rs"]
+mod semaphore_put_after_wait_wakeup;
