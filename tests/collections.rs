@@ -467,3 +467,5 @@ mod stream_unpack_range_past_stream;
 
 #[path = "collections/unpacked_concat_neighbours.rs"]
 mod unpacked_concat_neighbours;
+#[path = "collections/function_return_2d_unpacked.rs"]
+mod function_return_2d_unpacked;
