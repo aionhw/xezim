@@ -49,6 +49,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   solve sums over index windows, and recognize one-hot integer constraints
   (§7.12.3, §11.4.8, §18.6.1, #1887, #1888, #1890).
 - Read coverpoint and cross options through a covergroup instance (§19.7).
+- Read a coverpoint's or a cross's `comment` as empty unless it is set;
+  the covergroup's `comment` is not its default (§19.7, Table 19-2).
 - Honor array slices in uniqueness constraints and include object-array
   members selected by a random index in the joint solve (§18.5.5, §18.5.9).
 - Apply VPI deposits across port-connected nets and honor a force through
