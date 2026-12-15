@@ -4577,20 +4577,46 @@ impl Simulator {
                             let lo_b = dl.min(dr);
                             if lo_b != 0 {
                                 // §11.5.1: below the declared low bound (or an
-                                // x/z index) reads x, not the low bit.
+                                // x/z index) reads x for a 4-state type, 0 for a
+                                // 2-state one (issue #2028 #1).
+                                let ts = self.module.two_state_signals.contains(&*nm);
                                 return match self.eval_expr(index).to_index() {
                                     Some(i) if i >= lo_b => {
                                         self.eval_expr(expr).bit_select((i - lo_b) as usize)
                                     }
+                                    _ if ts => Value::zero(1),
                                     _ => Value::new(1),
                                 };
                             }
                         }
                     }
                 }
+                // §11.5.1: a bit-select into a 2-state vector out of the
+                // declared range reads 0 (issue #2028 #1); a 4-state one reads
+                // x. `Value::bit_select` only knows the runtime value (which
+                // for an all-defined `bit` is indistinguishable from an
+                // all-defined `logic`), so the declared 2-state-ness has to be
+                // supplied here, from the elaborated `two_state_signals`.
+                let base_two_state = self
+                    .module
+                    .two_state_signals
+                    .contains(base_nm.as_deref().unwrap_or(""));
                 match self.eval_expr(index).to_index() {
-                    Some(i) if i >= 0 => self.eval_expr(expr).bit_select(i as usize),
-                    _ => Value::new(1),
+                    Some(i) if i >= 0 => {
+                        let base = self.eval_expr(expr);
+                        if base_two_state && (i as u64) >= base.width as u64 {
+                            Value::zero(1)
+                        } else {
+                            base.bit_select(i as usize)
+                        }
+                    }
+                    _ => {
+                        if base_two_state {
+                            Value::zero(1)
+                        } else {
+                            Value::new(1)
+                        }
+                    }
                 }
             }
             ExprKind::RangeSelect {

@@ -41,6 +41,34 @@ endmodule
     );
 }
 
+// §11.5.1: an out-of-range bit-select of a 2-state vector reads 0 (not x,
+// which is the 4-state behaviour). The declared type — not the runtime
+// storage — is the discriminator: an all-defined `bit` is byte-identical to
+// an all-defined `logic`. Exercises the AST interpreter path that $display
+// uses (issue #2028 #1).
+#[test]
+fn c11_5_1_two_state_oob_bit_select_is_zero() {
+    check(
+        "two_state_oob_bit_select",
+        r#"
+module top;
+    bit [7:0] b = 8'hA5;   // 2-state: OOB reads 0
+    logic [7:0] l;         // 4-state: OOB reads x
+    int idx = 10, xidx = -1;
+    initial begin
+        $display("T|%b %b", b[idx], b[xidx]);   // 0 0
+        $display("T|%b %b", l[15], l[8]);       // x x
+        $display("T|%b %b %b %b", b[1'bx], b[-1], b[0], l[0]); // 0 0 1 x
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 0", "T|x x", "T|0 0 1 x"],
+        &[],
+    );
+}
+
 // §11.6.1, §11.8.1: a select context does not make relational operands unsigned.
 #[test]
 fn signed_relational_operands_in_selects() {
