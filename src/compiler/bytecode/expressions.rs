@@ -569,13 +569,13 @@ impl<'a> BytecodeCompiler<'a> {
                 // (pre) value. Width discipline identical to the statement
                 // form: 0 = self-determined member store (heap truncates
                 // at the declared width), Resize only for width>0 targets.
-                if self.method_mode
-                    && matches!(
-                        op,
-                        UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
-                    )
-                {
-                    if !Self::incdec_operand_pure(operand) {
+                if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) {
+                    // Bypass lowering before emitting any operand instructions:
+                    // the interpreter will evaluate the full increment.
+                    if !self.method_mode || !Self::incdec_operand_pure(operand) {
                         self.bail("Expr_IncrExprIndex");
                         return None;
                     }

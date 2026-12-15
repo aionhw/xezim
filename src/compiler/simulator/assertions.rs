@@ -4703,7 +4703,7 @@ impl Simulator {
             if self.vpi_assert_on && !is_monitor {
                 self.vpi_assert_fire_steps(i, skip);
             }
-            if is_monitor {
+            if is_monitor && self.sva_sites[i].seq_endpoint.is_none() {
                 // §16.9.5 (#1717): a standalone sequence monitor fires its
                 // event at most once per site per tick when any attempt
                 // matched (`fire_named_event` toggles the backing signal, so
