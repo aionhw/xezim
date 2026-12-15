@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A static method called through a null class property (`own.get_type()`) runs the static of the property's declared class when the design has more than one top module; it ran the enclosing class's same-named static, or returned an empty value (§8.10, §8.23).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
