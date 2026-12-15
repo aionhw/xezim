@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A continuous assignment or `always @*` that reads a signal of a for-generate
+  scope nested in another (`outer[0].inner[0].temp`) re-runs when the signal
+  changes; it depended on `outer[0].inner` and stayed x (§27.6).
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).

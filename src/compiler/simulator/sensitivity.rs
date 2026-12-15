@@ -2293,6 +2293,23 @@ impl Simulator {
                                 }
                                 reads.insert(cand);
                             }
+                        } else if let Some(prefix) = Self::const_scope_path(cur, module) {
+                            // `outer[0].inner[0].temp` — a member of a
+                            // for-generate scope nested in another (§27.6).
+                            // The arm above takes one level only, so the read
+                            // registered `outer[0].inner` and a continuous
+                            // assign or `always @*` reading the nested
+                            // generate signal never re-fired (stayed x).
+                            let suffix = parts.iter().rev().cloned().collect::<Vec<_>>().join(".");
+                            let cand = format!("{prefix}.{suffix}");
+                            let mut rest = cand.as_str();
+                            while let Some(cut) = rest.rfind('.') {
+                                rest = &rest[..cut];
+                                if rest.contains('.') {
+                                    reads.insert(rest.to_string());
+                                }
+                            }
+                            reads.insert(cand);
                         }
                     }
                     // Non-Ident base (`(expr).member`, indexed-member, etc.) —
@@ -2302,6 +2319,30 @@ impl Simulator {
                 }
             }
             _ => {} // Number, StringLiteral, Dollar, Null, etc.
+        }
+    }
+
+    /// The flat storage path of a chain of generate scopes selected by
+    /// constant indexes (`outer[0].inner[1]`), or `None` when a level is not
+    /// a constant select of a generate scope or member name, or the root is
+    /// an array (whose elements are handled per element).
+    fn const_scope_path(e: &Expression, module: &ElaboratedModule) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                let name = Self::resolve_hier_name_static(h, module);
+                (!module.arrays.contains_key(&name) && !module.dynamic_arrays.contains(&name))
+                    .then_some(name)
+            }
+            ExprKind::Index { expr, index } => {
+                let base = Self::const_scope_path(expr, module)?;
+                let i = Self::constant_array_index(index, module)?;
+                Some(format!("{base}[{i}]"))
+            }
+            ExprKind::MemberAccess { expr, member } => {
+                let base = Self::const_scope_path(expr, module)?;
+                Some(format!("{base}.{}", member.name))
+            }
+            _ => None,
         }
     }
 
