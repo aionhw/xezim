@@ -148,3 +148,30 @@ endmodule
         &[],
     );
 }
+
+#[test]
+fn unpacked_concat_converts_each_typed_operand_element() {
+    check(
+        "unpacked_concat_element_conversion",
+        r#"
+module top;
+    typedef bit [3:0] unsigned_row_t[2];
+    typedef logic signed [3:0] signed_row_t[2];
+    logic [7:0] a = 17;
+    int dst[4];
+    assign dst = {unsigned_row_t'{31, a}, signed_row_t'{default: 15}};
+    initial begin
+        #1;
+        $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
+        a = 18;
+        #1;
+        $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|dst=15 1 -1 -1", "T|dst=15 2 -1 -1"],
+        &[],
+    );
+}
