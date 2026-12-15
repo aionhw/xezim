@@ -517,3 +517,165 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+#[test]
+fn increment_write_counts_as_single_driver() {
+    // §9.2.2.2: an `always_comb` may not share a driven variable with another
+    // process. A `v++` / `v--` statement writes the whole variable, so it too
+    // conflicts with another always_comb driving `v` (the reference simulator
+    // rejects this under vlog-7033).
+    let src = r#"
+module top;
+  logic [3:0] v;
+  logic a;
+  always_comb v = a;
+  always_comb v++;
+endmodule
+"#;
+    let e = run_expect_err("comb_incr", src);
+    assert!(
+        e.contains("written by an always_comb or always_latch block and by another process"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn variable_indexed_write_conflicts_with_another_driver() {
+    // §9.2.2.2 single-driver: a runtime-indexed write `v[i]` may touch any
+    // bit of `v`, so it conflicts with another always_comb writing `v[0]`
+    // (the reference simulator rejects `v[i]` beside `v[0]` under vlog-7033),
+    // even though two distinct CONSTANT-index writes of `v[0]`/`v[1]` do not.
+    let src = r#"
+module top;
+  logic [3:0] v;
+  integer i;
+  always_comb v[i] = 1'b1;
+  always_comb v[0] = 1'b1;
+endmodule
+"#;
+    let e = run_expect_err("comb_varidx", src);
+    assert!(
+        e.contains("written by an always_comb or always_latch block and by another process"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn disjoint_constant_selects_do_not_conflict() {
+    // Control: `v[0]` and `v[1]` are disjoint bits of `v`, so two always_comb
+    // blocks writing them coexist legally (matches the reference simulator).
+    let src = r#"
+module top;
+  logic [3:0] v;
+  logic a, b;
+  always_comb v[0] = a;
+  always_comb v[1] = b;
+endmodule
+"#;
+    let d = scratch("comb_disjoint");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    assert!(
+        out.status.success(),
+        "expected disjoint constant selects to be accepted, but it failed\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn intra_assignment_timing_rejected_in_always_comb() {
+    // §9.2.2.2: an always_comb body may contain no timing control, including
+    // an intra-assignment delay or event (`y = #5 a`, `q = @(posedge clk) a`).
+    // The intra-assignment delay is canonicalized pre-parse into a marker call;
+    // elaboration must still reject it. The reference simulator reports
+    // "Timing control in always_comb/always_latch is not allowed".
+    let src = r#"
+module top;
+  logic y, a;
+  always_comb y = #5 a;
+endmodule
+"#;
+    let e = run_expect_err("comb_intradelay", src);
+    assert!(
+        e.contains("intra-assignment timing control is not allowed in an always_comb"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn wait_order_rejected_in_always_comb() {
+    // §9.2.2.2: `wait_order` is a blocking wait statement, illegal in an
+    // always_comb body.
+    let src = r#"
+module top;
+  event e1, e2;
+  logic q, a;
+  always_comb begin
+    wait_order (e1, e2);
+    q = a;
+  end
+endmodule
+"#;
+    let e = run_expect_err("comb_waitorder", src);
+    assert!(
+        e.contains("wait_order statement is not allowed in an always_comb"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn delay_control_rejected_in_final_block() {
+    // §9.2.2 / §9.2.2.2: a `final` block may not contain timing controls. The
+    // reference simulator rejects a delay inside `final` ("A delay control
+    // inside a final block is illegal").
+    let src = r#"
+module top;
+  logic q;
+  final begin
+    #1 q = 1'b1;
+  end
+endmodule
+"#;
+    let e = run_expect_err("final_delay", src);
+    assert!(
+        e.contains("delay control inside a final block is illegal"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn intra_assignment_delay_legal_outside_always_comb() {
+    // Control: a nonblocking intra-assignment delay in a plain `always` /
+    // `always_ff` (with a clock edge) is perfectly legal and must keep running.
+    let src = r#"
+module top;
+  logic q, d;
+  logic clk;
+  always @(posedge clk) q <= #1 d;
+  initial begin
+    clk = 0;
+    d = 1;
+    #1 clk = 1;
+    #2;
+    $display("R| td=%0d", q);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("ok_intradelay_always");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("R| td=1"),
+        "expected legal intra-assignment delay to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
