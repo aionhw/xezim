@@ -1395,6 +1395,7 @@ impl Simulator {
             }
         }
         self.edge_exec_seen = vec![false; self.edge_signal_ids.len()];
+        self.edge_exec_writer = vec![EDGE_EXEC_WRITER_MANY; self.edge_signal_ids.len()];
         if self.dirty_edge || self.dirty_edge_shadow {
             self.edge_pos_seen = vec![false; self.edge_signal_ids.len()];
         }

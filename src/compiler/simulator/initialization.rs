@@ -6244,6 +6244,7 @@ impl Simulator {
             edge_pos_seen: Vec::new(),
             edge_exec_wrote: Vec::new(),
             edge_exec_seen: Vec::new(),
+            edge_exec_writer: Vec::new(),
             proc_depth: 0,
             stmts_depth: 0,
             deferred_comb: Vec::new(),
