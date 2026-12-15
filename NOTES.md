@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A fixed-size array member of an unpacked-struct formal assigned to a dynamic array (`loc = i.sd;`, `o.d = i.sd;`) copies every element and sizes the target; it gave one element or none (§7.6, §13.5.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
