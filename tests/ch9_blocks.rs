@@ -629,8 +629,9 @@ endmodule
 #[test]
 fn delay_control_rejected_in_final_block() {
     // §9.2.2 / §9.2.2.2: a `final` block may not contain timing controls. The
-    // reference simulator rejects a delay inside `final` ("A delay control
-    // inside a final block is illegal").
+    // reference simulator rejects a delay inside `final` (Questa: "A delay
+    // control inside a final block is illegal"). xezim canonicalizes it to a
+    // blocking-control rejection.
     let src = r#"
 module top;
   logic q;
@@ -641,7 +642,8 @@ endmodule
 "#;
     let e = run_expect_err("final_delay", src);
     assert!(
-        e.contains("delay control inside a final block is illegal"),
+        e.contains("not allowed in a final procedure")
+            && e.contains("a blocking delay"),
         "stderr: {e}"
     );
 }
