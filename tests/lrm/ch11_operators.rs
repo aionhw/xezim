@@ -93,6 +93,38 @@ endmodule
     );
 }
 
+// §11.5.1: a const parameter part-select that runs past the declared high
+// bound keeps its in-range low bits and reads x in the overrun bits — it must
+// not zero the whole result. A `bit` (2-state) base/target coerces those x to
+// 0 (issue #2028 #2).
+#[test]
+fn c11_5_1_const_param_partial_oob_part_select() {
+    check(
+        "const_param_partial_oob_part_select",
+        r#"
+module top;
+    localparam logic [7:0] V  = 8'hA5;   // 1010_0101
+    localparam logic [15:0] LV = 16'hA5F0;
+    localparam bit [7:0]    BV = 8'hA5;
+    localparam logic [3:0]  P1 = V[8:6];   // {x,1,0}   -> 0x10
+    localparam logic [3:0]  P2 = V[9:7];   // {x,x,1}   -> 0xx1
+    localparam logic [3:0]  P3 = V[6:4];   // 001       -> 0010
+    localparam logic [15:0] P4 = LV[20:17];// {x,x,x,x} -> all x (16-bit)
+    localparam bit [3:0]    P5 = BV[8:6];  // {0,1,0}   -> 0010
+    localparam bit [3:0]    P6 = BV[9:7];  // {0,0,1}   -> 0001
+    initial begin
+        $display("T|%b %b %b", P1, P2, P3);
+        $display("T|%b %b %b", P4, P5, P6);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0x10 0xx1 0010", "T|000000000000xxxx 0010 0001"],
+        &[],
+    );
+}
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {
