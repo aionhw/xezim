@@ -467,3 +467,5 @@ mod stream_unpack_range_past_stream;
 
 #[path = "collections/unpacked_concat_neighbours.rs"]
 mod unpacked_concat_neighbours;
+#[path = "collections/struct_formal_array_member_to_dynamic.rs"]
+mod struct_formal_array_member_to_dynamic;
