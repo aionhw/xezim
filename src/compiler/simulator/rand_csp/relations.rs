@@ -711,13 +711,8 @@ impl Simulator {
             return None;
         };
         if name != "$__xz_type_cast"
-            || !matches!(
-                ty.kind,
-                ExprKind::TypeLiteral(DataType::IntegerAtom {
-                    kind: IntegerAtomType::Int,
-                    ..
-                })
-            )
+            || !matches!(&ty.kind, ExprKind::TypeLiteral(dt)
+                if matches!(dt.as_ref(), DataType::IntegerAtom { kind: IntegerAtomType::Int, .. }))
         {
             return None;
         }
