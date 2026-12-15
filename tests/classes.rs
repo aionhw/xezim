@@ -826,6 +826,8 @@ mod enum_local_shadows_flat_maps;
 mod field_init_once_in_order;
 #[path = "classes/formal_class_type_frame_scoped.rs"]
 mod formal_class_type_frame_scoped;
+#[path = "classes/formal_meta_displaces_local_type.rs"]
+mod formal_meta_displaces_local_type;
 #[path = "classes/handle_chain_read_in_instance_task.rs"]
 mod handle_chain_read_in_instance_task;
 #[path = "classes/heap_id_collision_member_access.rs"]
