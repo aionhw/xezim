@@ -551,13 +551,10 @@ impl Simulator {
                 // IEEE 1800-2023 §5.9 / §6.16: A string literal is a packed array
                 // of 8-bit characters; an empty string literal `""` in an integral
                 // context is 8'h00 (`Value::zero(8)`). When converted to `string`,
-                // NUL bytes are removed. `Value::from_string` maps chars > 0x7F to
-                // Latin-1 bytes (1 byte per char).
-                if s.is_empty() {
-                    Value::zero(8)
-                } else {
-                    Value::from_string(s)
-                }
+                // NUL bytes are removed. `Value::from_sv_string_literal` maps chars
+                // > 0x7F to Latin-1 bytes (1 byte per char) and an empty literal to
+                // `zero(8)`.
+                Value::from_sv_string_literal(s)
             }
             ExprKind::Ident(hier) => {
                 // §14.3: the flat spelling of `cb.sig[i]` (the select on the
