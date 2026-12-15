@@ -14,6 +14,8 @@ pub(super) enum DpiRetKind {
     Real64,
     Chandle,
     String,
+    Int8(bool),
+    Int16(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -26,8 +28,7 @@ pub(super) enum DpiArgKind {
     LogicIn,
     LogicOut,
     /// §35.5.6.1: a scalar two-state `bit` is an `svBit` (`unsigned char`)
-    /// by value, or an `svBit*` for output and inout. Unlike `int`/`byte`/
-    /// `shortint` (pass-by-value i32 whose low byte the C side reads) the
+    /// by value, or an `svBit*` for output and inout. The
     /// value must be reduced to its single meaningful bit (0/1) before
     /// crossing the boundary — a 1-bit formal is not the low 8 bits.
     BitIn,
@@ -57,6 +58,10 @@ pub(super) enum DpiArgKind {
     /// layout comes from the formal's declared type (`dpi_c_type`).
     StructIn,
     StructOut,
+    Int8In(bool),
+    Int8Out(bool),
+    Int16In(bool),
+    Int16Out(bool),
 }
 
 /// The canonical C element of a DPI open array (IEEE 1800-2017 H.7):

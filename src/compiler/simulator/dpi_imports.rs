@@ -29,7 +29,9 @@ impl Simulator {
             let before = pending.len();
             let mut failed = Vec::new();
             for (i, path, _) in pending {
-                match open_dpi_library(&path) {
+                // SAFETY: these libraries are supplied by the embedding application
+                // or CLI and are trusted native code for this simulation.
+                match unsafe { open_dpi_library(&path) } {
                     Ok(lib) => loaded.push((i, lib)),
                     Err(e) => failed.push((i, path, e.to_string())),
                 }
@@ -394,11 +396,20 @@ impl Simulator {
         let dt = rdt;
         match dt {
             DataType::IntegerAtom { kind, .. } => match kind {
-                IntegerAtomType::Int | IntegerAtomType::Byte | IntegerAtomType::ShortInt => {
-                    Some(if out_dir {
-                        DpiArgKind::Int32Out
-                    } else {
-                        DpiArgKind::Int32In
+                IntegerAtomType::Int => Some(if out_dir {
+                    DpiArgKind::Int32Out
+                } else {
+                    DpiArgKind::Int32In
+                }),
+                // Annex H.7.4 gives byte and shortint their own C ABI widths.
+                IntegerAtomType::Byte | IntegerAtomType::ShortInt => {
+                    let (width, signed) = self.scalar_formal_integral(dt)?;
+                    Some(match (width, out_dir) {
+                        (8, false) => DpiArgKind::Int8In(signed),
+                        (8, true) => DpiArgKind::Int8Out(signed),
+                        (16, false) => DpiArgKind::Int16In(signed),
+                        (16, true) => DpiArgKind::Int16Out(signed),
+                        _ => return None,
                     })
                 }
                 IntegerAtomType::LongInt => Some(if out_dir {
@@ -561,10 +572,11 @@ impl Simulator {
         match dt {
             DataType::Void(_) => Some(DpiRetKind::Void),
             DataType::IntegerAtom { kind, .. } => match kind {
-                IntegerAtomType::Int
-                | IntegerAtomType::Integer
-                | IntegerAtomType::Byte
-                | IntegerAtomType::ShortInt => Some(DpiRetKind::Int32),
+                IntegerAtomType::Int | IntegerAtomType::Integer => Some(DpiRetKind::Int32),
+                IntegerAtomType::Byte => Some(DpiRetKind::Int8(self.scalar_formal_integral(dt)?.1)),
+                IntegerAtomType::ShortInt => {
+                    Some(DpiRetKind::Int16(self.scalar_formal_integral(dt)?.1))
+                }
                 IntegerAtomType::LongInt | IntegerAtomType::Time => Some(DpiRetKind::Int64),
             },
             DataType::IntegerVector {
@@ -735,6 +747,11 @@ impl Simulator {
         let arg_types: Vec<Type> = arg_kinds
             .iter()
             .map(|k| match k {
+                DpiArgKind::Int8In(true) => Type::i8(),
+                DpiArgKind::Int8In(false) => Type::u8(),
+                DpiArgKind::Int16In(true) => Type::i16(),
+                DpiArgKind::Int16In(false) => Type::u16(),
+                DpiArgKind::Int8Out(_) | DpiArgKind::Int16Out(_) => Type::pointer(),
                 DpiArgKind::Int32In => Type::i32(),
                 DpiArgKind::Int32Out => Type::pointer(),
                 DpiArgKind::LogicIn => Type::u8(),
@@ -761,6 +778,10 @@ impl Simulator {
             .collect();
         let ret_type = match ret {
             DpiRetKind::Void => Type::void(),
+            DpiRetKind::Int8(true) => Type::i8(),
+            DpiRetKind::Int8(false) => Type::u8(),
+            DpiRetKind::Int16(true) => Type::i16(),
+            DpiRetKind::Int16(false) => Type::u16(),
             DpiRetKind::Int32 => Type::i32(),
             DpiRetKind::Logic => Type::u8(),
             DpiRetKind::Int64 => Type::i64(),
@@ -1662,6 +1683,7 @@ impl Simulator {
         let mut arg_refs = Vec::with_capacity(arg_kinds.len());
         let mut i32_vals: Vec<Box<i32>> = Vec::with_capacity(arg_kinds.len());
         let mut u8_vals: Vec<Box<u8>> = Vec::with_capacity(arg_kinds.len());
+        let mut u16_vals: Vec<Box<u16>> = Vec::new();
         let mut i64_vals: Vec<Box<i64>> = Vec::with_capacity(arg_kinds.len());
         let mut f32_vals: Vec<Box<f32>> = Vec::with_capacity(arg_kinds.len());
         let mut f64_vals: Vec<Box<f64>> = Vec::with_capacity(arg_kinds.len());
@@ -1690,6 +1712,44 @@ impl Simulator {
 
         for (i, kind) in arg_kinds.iter().enumerate() {
             match kind {
+                DpiArgKind::Int8In(_) | DpiArgKind::Int8Out(_) => {
+                    let initial = args
+                        .get(i)
+                        .map(|e| self.dpi_int_actual(in_port(i), e).to_i64().unwrap_or(0))
+                        .unwrap_or(0) as u8;
+                    u8_vals.push(Box::new(initial));
+                    if matches!(kind, DpiArgKind::Int8Out(_)) {
+                        let value = u8_vals.last_mut().unwrap();
+                        ptr_vals.push(Box::new(
+                            std::ptr::from_mut(value.as_mut()).cast::<c_void>(),
+                        ));
+                        arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
+                        if let Some(expr) = args.get(i) {
+                            writebacks.push((u8_vals.len() - 1, *kind, expr.clone()));
+                        }
+                    } else {
+                        arg_refs.push(Arg::new(u8_vals.last().unwrap().as_ref()));
+                    }
+                }
+                DpiArgKind::Int16In(_) | DpiArgKind::Int16Out(_) => {
+                    let initial = args
+                        .get(i)
+                        .map(|e| self.dpi_int_actual(in_port(i), e).to_i64().unwrap_or(0))
+                        .unwrap_or(0) as u16;
+                    u16_vals.push(Box::new(initial));
+                    if matches!(kind, DpiArgKind::Int16Out(_)) {
+                        let value = u16_vals.last_mut().unwrap();
+                        ptr_vals.push(Box::new(
+                            std::ptr::from_mut(value.as_mut()).cast::<c_void>(),
+                        ));
+                        arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
+                        if let Some(expr) = args.get(i) {
+                            writebacks.push((u16_vals.len() - 1, *kind, expr.clone()));
+                        }
+                    } else {
+                        arg_refs.push(Arg::new(u16_vals.last().unwrap().as_ref()));
+                    }
+                }
                 DpiArgKind::Int32In => {
                     let v = Box::new(
                         args.get(i)
@@ -1731,8 +1791,7 @@ impl Simulator {
                     // A scalar two-state `bit` is a 1-bit value crossed as an
                     // svBit (`unsigned char`): the actual converts as an
                     // assignment to the 1-bit formal would (a real rounds
-                    // first), so only bit 0 crosses — not the low 8 bits an
-                    // i32 pass-through would send (2 -> svBit 0, not 2).
+                    // first), so only bit 0 crosses (2 -> svBit 0).
                     let v = Box::new(
                         args.get(i)
                             .map(|e| {
@@ -2069,19 +2128,7 @@ impl Simulator {
         if !scope_name.is_empty() {
             // Look up or create a scope handle and pin it for the
             // duration of this call.
-            let scope_ptr = if let Some(&p) = self.dpi_scopes.get(&scope_name) {
-                p
-            } else {
-                let mut scope = DpiScope {
-                    name: [0u8; 256],
-                    name_len: scope_name.len().min(255),
-                };
-                let bytes = scope_name.as_bytes();
-                scope.name[..scope.name_len].copy_from_slice(&bytes[..scope.name_len]);
-                let ptr = Box::into_raw(Box::new(scope)) as *mut libc::c_void;
-                self.dpi_scopes.insert(scope_name.clone(), ptr);
-                ptr
-            };
+            let scope_ptr = self.dpi_scopes.get_or_insert(&scope_name);
             ACTIVE_SCOPE.with(|cell| cell.set(scope_ptr));
         }
 
@@ -2091,6 +2138,18 @@ impl Simulator {
                     cif.call::<()>(fn_ptr, &arg_refs);
                 }
                 Value::zero(32)
+            }
+            DpiRetKind::Int8(signed) | DpiRetKind::Int16(signed) => {
+                // libffi writes narrow integral results to an ffi_arg slot.
+                let rv: libffi::low::ffi_arg = unsafe { cif.call(fn_ptr, &arg_refs) };
+                let width = if matches!(ret_kind, DpiRetKind::Int8(_)) {
+                    8
+                } else {
+                    16
+                };
+                let mut value = Value::from_u64(rv as u64, width);
+                value.is_signed = signed;
+                value
             }
             DpiRetKind::Int32 => {
                 // libffi stores an integral result narrower than ffi_arg as a
@@ -2167,6 +2226,20 @@ impl Simulator {
         // Write back output/ref/inout values.
         for (idx, kind, expr) in writebacks {
             match kind {
+                DpiArgKind::Int8Out(signed) => {
+                    if let Some(v) = u8_vals.get(idx) {
+                        let mut value = Value::from_u64(**v as u64, 8);
+                        value.is_signed = signed;
+                        self.assign_value(&expr, &value);
+                    }
+                }
+                DpiArgKind::Int16Out(signed) => {
+                    if let Some(v) = u16_vals.get(idx) {
+                        let mut value = Value::from_u64(**v as u64, 16);
+                        value.is_signed = signed;
+                        self.assign_value(&expr, &value);
+                    }
+                }
                 DpiArgKind::Int32Out => {
                     if let Some(v) = i32_vals.get(idx) {
                         let w = self.infer_lhs_width(&expr);

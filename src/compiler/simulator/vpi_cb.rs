@@ -1439,7 +1439,7 @@ impl Simulator {
                 },
             );
         }
-        vpi_systf_registered(name)
+        self.vpi_systf_registered(name)
     }
 
     /// Writes are refused while cbReadOnlySynch routines run.

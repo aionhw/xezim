@@ -217,7 +217,7 @@ impl Simulator {
             let sdf_any = !self.sdf_delays.is_empty();
             return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
-        let entry: &mut Value = unsafe { self.signal_table.get_unchecked_mut(id) };
+        let entry = &mut self.signal_table[id];
         let (v, x) = entry.raw_bits();
         let bit = dst.bit as usize;
         let m = 1u64 << bit;
@@ -672,17 +672,10 @@ impl Simulator {
         masks: &[u64],
         changed: u64,
     ) {
-        if blocks.len() == 1 {
-            if unsafe { *masks.get_unchecked(0) } & changed != 0 {
-                let bi = unsafe { *blocks.get_unchecked(0) } as usize;
-                unsafe { *armed.get_unchecked_mut(bi) |= EDGE_ARMED };
-            }
-            return;
-        }
-        for i in 0..blocks.len() {
-            if unsafe { *masks.get_unchecked(i) } & changed != 0 {
-                let bi = unsafe { *blocks.get_unchecked(i) } as usize;
-                unsafe { *armed.get_unchecked_mut(bi) |= EDGE_ARMED };
+        debug_assert_eq!(blocks.len(), masks.len());
+        for (&block, &mask) in blocks.iter().zip(masks) {
+            if mask & changed != 0 {
+                armed[block as usize] |= EDGE_ARMED;
             }
         }
     }
@@ -1237,7 +1230,7 @@ impl Simulator {
             && !self.dump_dirty_active
         {
             // During clean settle, check quiet bits and the compact waiter list.
-            if (unsafe { *self.quiet_bits.get_unchecked(id >> 6) } >> (id & 63)) & 1 != 0 {
+            if (self.quiet_bits[id >> 6] >> (id & 63)) & 1 != 0 {
                 return;
             }
             arm_edge_readers!(self, id, changed);

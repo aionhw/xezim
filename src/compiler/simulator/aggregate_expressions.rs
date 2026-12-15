@@ -6508,9 +6508,8 @@ impl Simulator {
             "$stacktrace" => Value::from_string(&self.stacktrace_text()),
             // A `$name` a VPI module registered as a system FUNCTION.
             // Checked last so a builtin always wins.
-            _ if vpi_systf_is_func(name) => {
-                let self_ptr = self as *mut Simulator;
-                vpi_call_systf(self_ptr, name, args, expr.span).unwrap_or_else(|| Value::zero(32))
+            _ if self.vpi_systf_is_func(name) => {
+                self.vpi_call_systf(name, args, expr.span).unwrap_or_else(|| Value::zero(32))
             }
             // §16.9.3 / §16.5.1 `$sampled(e)`: the sampled value of `e` in
             // the current time slot — its value as of the Preponed region,
@@ -6559,10 +6558,9 @@ impl Simulator {
             // §38.36.3 cbUnresolvedSystf may register the name.
             _ if self.vpi_cb_mask != 0
                 && self.vpi_resolve_unknown_systf(name)
-                && vpi_systf_is_func(name) =>
+                && self.vpi_systf_is_func(name) =>
             {
-                let self_ptr = self as *mut Simulator;
-                vpi_call_systf(self_ptr, name, args, expr.span).unwrap_or_else(|| Value::zero(32))
+                self.vpi_call_systf(name, args, expr.span).unwrap_or_else(|| Value::zero(32))
             }
             _ => {
                 self.warn_unknown_system_task(name, args);

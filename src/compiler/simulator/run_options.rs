@@ -245,9 +245,11 @@ pub(super) fn configured_vpi_libs() -> Vec<String> {
 
 /// Open a `--dpi-lib` library with `RTLD_NOW | RTLD_GLOBAL` (see
 /// `load_dpi_libraries`).
-pub(super) fn open_dpi_library(path: &str) -> Result<Library, libloading::Error> {
-    // SAFETY: loading a dynamic library runs its initializers; the handle is
-    // kept alive for the simulator's lifetime.
+///
+/// # Safety
+/// The caller must trust the library's initializers, finalizers, and imported
+/// functions. They execute as native code in the simulation process.
+pub(super) unsafe fn open_dpi_library(path: &str) -> Result<Library, libloading::Error> {
     #[cfg(unix)]
     {
         use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_NOW};

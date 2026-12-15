@@ -695,7 +695,7 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB100";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB101";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1821,6 +1821,8 @@ pub struct Simulator {
     pub sdf_select: Option<super::sdf::DelaySelect>,
     /// Per-signal delay in sim ticks (0 = no delay). Indexed by signal_id.
     sdf_delays: Vec<u64>,
+    /// SDF interconnect overrides keyed by receiver signal and packed bit.
+    sdf_interconnect_bits: HashMap<usize, Arc<HashMap<usize, [u64; 12]>>>,
     /// Pending delayed signal updates: (time, signal_id, value)
     // A mask limits a delayed update to the bits its driver owns (§10.3.3).
     delayed_updates: delayed_queue::DelayedQueue,
@@ -5053,10 +5055,8 @@ pub struct Simulator {
     #[serde(skip)]
     vpi_argv: Vec<*mut libc::c_char>,
     /// Cache of DPI scope handles keyed by hierarchical scope name.
-    /// Each value is a `Box<DpiScope>` raw pointer handed out to C code
-    /// via `svGetScopeFromName` and recovered in `svGetNameFromScope`.
     #[serde(skip)]
-    dpi_scopes: HashMap<String, *mut libc::c_void>,
+    dpi_scopes: DpiScopes,
     prof_psettle_calls: u64,
     prof_psettle_deferred: u64,
     /// cbValueChange index (§38.36.1): watched signal id -> ids of the
@@ -5089,6 +5089,8 @@ pub struct Simulator {
     /// client registers callbacks.
     #[serde(skip)]
     vpi_cb: Box<vpi_cb::VpiCbState>,
+    #[serde(skip)]
+    vpi_systfs: vpi_api::VpiSystfState,
     /// Assertion callback registry (IEEE 1800-2017 Clause 39,
     /// `vpi_assert.rs`). Untouched unless a VPI client registers assertion
     /// callbacks.
@@ -5332,22 +5334,9 @@ pub struct Simulator {
 }
 
 impl Drop for Simulator {
-    /// Release heap allocations that aren't tracked by Rust's lifetime
-    /// machinery: the `Box<DpiScope>` pointers `svGetScopeFromName` hands out.
-    ///
-    /// `dpi_scopes` owns `Box`-es that were leaked to the C side. Drop them
-    /// here so the simulator's exit doesn't leak them per-test. (Callback
-    /// handles belong to the client, which frees them with `vpi_remove_cb`
-    /// or `vpi_free_object`; the registry itself is plain owned data.)
     fn drop(&mut self) {
-        // Scope handles
-        for (_name, ptr) in self.dpi_scopes.drain() {
-            if !ptr.is_null() {
-                unsafe {
-                    drop(Box::from_raw(ptr as *mut DpiScope));
-                }
-            }
-        }
+        // Release registration records before the owning C libraries unload.
+        self.vpi_systfs = vpi_api::VpiSystfState::default();
     }
 }
 

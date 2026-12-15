@@ -80,10 +80,13 @@ impl DpiCScalar {
     }
 
     /// The SV value of a 64-bit slot holding this scalar.
-    fn slot_to_value(self, slot: i64) -> Value {
+    ///
+    /// # Safety
+    /// A nonzero string slot must hold a readable NUL-terminated C string.
+    unsafe fn slot_to_value(self, slot: i64) -> Value {
         match self {
             DpiCScalar::F32 | DpiCScalar::F64 => Value::from_f64(f64::from_bits(slot as u64)),
-            DpiCScalar::Str => Value::from_string(&c_string_at(slot as usize)),
+            DpiCScalar::Str => Value::from_string(&unsafe { c_string_at(slot as usize) }),
             DpiCScalar::Chandle => Value::from_u64(slot as u64, 64),
             DpiCScalar::Bit => Value::from_u64(slot as u64 & 1, 1),
             DpiCScalar::Logic => {
@@ -183,7 +186,10 @@ impl DpiCScalar {
 }
 
 /// The text of a C string (empty for NULL).
-fn c_string_at(p: usize) -> String {
+///
+/// # Safety
+/// A nonzero address must name a readable NUL-terminated C string.
+unsafe fn c_string_at(p: usize) -> String {
     if p == 0 {
         return String::new();
     }
@@ -871,7 +877,10 @@ impl Simulator {
     /// `nargs` 64-bit slots (integers by value, reals as IEEE-754 bits,
     /// pointers as addresses). The return is a 64-bit slot: an integer value,
     /// a real's bit pattern, or an address.
-    pub(super) fn run_dpi_export(&mut self, id: usize, nargs: usize, args: *const i64) -> i64 {
+    ///
+    /// # Safety
+    /// The argument slots and their pointers must match the exported C prototype.
+    pub(super) unsafe fn run_dpi_export(&mut self, id: usize, nargs: usize, args: *const i64) -> i64 {
         // §35.9 d): an imported subroutine in the disabled state may not call
         // an export any more.
         if self.dpi_unwinding {
@@ -890,7 +899,7 @@ impl Simulator {
                     .get(id)
                     .cloned()
                     .unwrap_or_default(),
-                dpi_task::dpi_scope_name(ACTIVE_SCOPE.with(|cell| cell.get())),
+                self.dpi_scopes.name(ACTIVE_SCOPE.with(|cell| cell.get())).unwrap_or_default().to_owned(),
             );
             self.emit_severity_text(
                 "Fatal",
@@ -946,7 +955,7 @@ impl Simulator {
         for (i, &slot) in raw.iter().enumerate() {
             match sig.args.get(i) {
                 Some(DpiExpArg::Val(s @ (DpiCScalar::Bit | DpiCScalar::Logic))) => {
-                    frame.insert(local(i), s.slot_to_value(slot));
+                    frame.insert(local(i), unsafe { s.slot_to_value(slot) });
                     arg_exprs.push(ident(local(i)));
                 }
                 Some(DpiExpArg::Val(s)) => {
@@ -954,7 +963,7 @@ impl Simulator {
                         DpiCScalar::F32 | DpiCScalar::F64 => {
                             ExprKind::Number(NumberLiteral::Real(f64::from_bits(slot as u64)))
                         }
-                        DpiCScalar::Str => ExprKind::StringLiteral(c_string_at(slot as usize)),
+                        DpiCScalar::Str => ExprKind::StringLiteral(unsafe { c_string_at(slot as usize) }),
                         _ => ExprKind::Number(NumberLiteral::Integer {
                             size: Some(64),
                             signed: true,
@@ -1226,7 +1235,7 @@ fn dpi_default_leaves(ty: &DpiCType, sfx: &str, out: &mut Vec<(String, Value)>) 
                 DpiCScalar::F32 | DpiCScalar::F64 => Value::from_f64(0.0),
                 DpiCScalar::Str => Value::from_string(""),
                 DpiCScalar::Logic => Value::new(1),
-                _ => s.slot_to_value(0),
+                _ => unsafe { s.slot_to_value(0) },
             },
         )),
         DpiCType::Vec { width, four } => out.push((

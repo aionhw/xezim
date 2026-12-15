@@ -1042,7 +1042,13 @@ impl Simulator {
                     }
                     self.packed_array_copy_values.insert(ids, val.clone());
                 }
-                if runtime.is_some() || delay > 0
+                if let Some(id) = lhs_id
+                    && self.time > 0
+                    && self.has_sdf_interconnect_bits(id)
+                {
+                    let value = self.fit_value_to_signal(id, &val);
+                    self.schedule_sdf_interconnect_bits(id, value);
+                } else if runtime.is_some() || delay > 0
                     || delay_target.is_some_and(|t| t.select_delays.is_some())
                     || lhs_id.is_some_and(|id| {
                         self.gate_fall_delay_by_id.contains_key(&id)

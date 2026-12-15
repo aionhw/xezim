@@ -1722,7 +1722,7 @@ impl Simulator {
             | ExprKind::Unary { .. }
             | ExprKind::Conditional { .. } => false,
             ExprKind::SystemCall { name, args } => {
-                !(vpi_systf_is_func(name)
+                !(self.vpi_systf_is_func(name)
                     || (super::bytecode::system_function_carries_arg(name) && !args.is_empty())
                     || super::bytecode::system_function_result(name).is_some())
             }
@@ -1909,8 +1909,8 @@ impl Simulator {
             // A VPI system function has a declared return width. The fallback
             // below infers a width by EVALUATING, which for a `$systf` means
             // running its calltf — twice, once here and once for the value.
-            ExprKind::SystemCall { name, .. } if vpi_systf_is_func(name) => {
-                (vpi_sysfunc_ret_width(name), true)
+            ExprKind::SystemCall { name, .. } if self.vpi_systf_is_func(name) => {
+                (self.vpi_sysfunc_ret_width(name), true)
             }
             // A built-in system function's width comes from its LRM result
             // type. Sizing it by EVALUATING (the fallback below) ran the

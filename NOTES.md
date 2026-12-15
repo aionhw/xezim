@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Apply independent SDF interconnect delays to selected receiver-port bits
+  (§32.4.4, #1944).
+- Marshal DPI byte and shortint scalars at their declared C widths and
+  validate opaque scope handles against the active simulation (§35.5.6, #1933).
+- Keep registered VPI routines and their callsite user data within the
+  simulation that loaded them (§38.33, #1932).
+
 - Keep relational operand signedness when folding select indices and widths
   (§11.6.1, §11.8.1, #1921).
 - Apply synchronous drives to members of packed-struct clockvars, including

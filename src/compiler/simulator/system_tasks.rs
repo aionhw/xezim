@@ -1182,16 +1182,14 @@ impl Simulator {
             }
             // A `$name` a VPI module registered with `vpi_register_systf`.
             // Checked last so a builtin always wins.
-            _ if vpi_systf_registered(name) => {
-                let self_ptr = self as *mut Simulator;
+            _ if self.vpi_systf_registered(name) => {
                 let span = vpi_api::take_task_call_span();
-                vpi_call_systf(self_ptr, name, args, span);
+                self.vpi_call_systf(name, args, span);
             }
             // §38.36.3 cbUnresolvedSystf may register the name.
             _ if self.vpi_cb_mask != 0 && self.vpi_resolve_unknown_systf(name) => {
-                let self_ptr = self as *mut Simulator;
                 let span = vpi_api::take_task_call_span();
-                vpi_call_systf(self_ptr, name, args, span);
+                self.vpi_call_systf(name, args, span);
             }
             _ => {
                 self.warn_unknown_system_task(name, args);
