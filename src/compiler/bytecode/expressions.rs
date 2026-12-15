@@ -1196,6 +1196,28 @@ impl<'a> BytecodeCompiler<'a> {
                     self.emit(Insn::Select(dest, cond, then_reg, else_reg));
                     return Some(dest);
                 }
+                // §11.6.1, §11.4.11: in a self-determined position (an
+                // operand of a reduction or a concatenation) the ternary is
+                // as wide as its wider arm, and a narrower signed arm is
+                // sign-extended to it: `^(a ? b : c)` with a 2-bit `b` and a
+                // 3-bit `c` reduces 3 bits. With no context width the arms
+                // kept their own widths, so the selected 2-bit arm was
+                // reduced as is.
+                let ctx_width = if ctx_width == 0 {
+                    let (tw, ew) = (
+                        self.lrm_self_width(then_expr),
+                        self.lrm_self_width(else_expr),
+                    );
+                    let strs = self.expr_has_string_type_static(then_expr)
+                        || self.expr_has_string_type_static(else_expr);
+                    if tw > 0 && ew > 0 && tw != ew && !strs {
+                        tw.max(ew)
+                    } else {
+                        0
+                    }
+                } else {
+                    ctx_width
+                };
                 // Evaluate both branches unconditionally so Select can do a
                 // per-bit merge when the condition has X/Z (IEEE 1800 §11.4.11).
                 let cond = self.compile_expr(condition, 0)?;

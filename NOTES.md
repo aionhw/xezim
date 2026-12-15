@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A self-determined conditional operator (the operand of a reduction or a
+  concatenation item) is as wide as its wider arm, with a narrower signed
+  arm sign-extended: `^(a ? b : c)` with a 2-bit signed `b` and a 3-bit `c`
+  reduces 3 bits; compiled code reduced the selected arm at its own width
+  (§11.4.11, §11.6.1).
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).
