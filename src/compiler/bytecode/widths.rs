@@ -607,19 +607,20 @@ impl<'a> BytecodeCompiler<'a> {
                 | BinaryOp::BitAnd
                 | BinaryOp::BitOr
                 | BinaryOp::BitXor
-                | BinaryOp::BitXnor
-                | BinaryOp::Power => {
+                | BinaryOp::BitXnor => {
                     match (self.expr_signedness(left), self.expr_signedness(right)) {
                         (Some(true), Some(true)) => Some(true),
                         (Some(false), _) | (_, Some(false)) => Some(false),
                         _ => None,
                     }
                 }
-                // Shifts take the LEFT operand's signedness.
+                // Shifts and `**` take the LEFT operand's signedness (§11.8.1;
+                // verified against the reference: `-32'sd2 ** 1 < 0` is signed).
                 BinaryOp::ShiftLeft
                 | BinaryOp::ShiftRight
                 | BinaryOp::ArithShiftLeft
-                | BinaryOp::ArithShiftRight => self.expr_signedness(left),
+                | BinaryOp::ArithShiftRight
+                | BinaryOp::Power => self.expr_signedness(left),
                 // Comparisons / logical ops are 1-bit unsigned.
                 _ => Some(false),
             },
