@@ -2986,6 +2986,12 @@ pub struct Simulator {
     /// `EVENT_NULL_KEY` marks a null handle. Trigger/`.triggered`/wait_order
     /// all chase this map to the canonical key first.
     event_aliases: HashMap<String, String>,
+    /// §6.17, §15.5.5: events merged by a declaration initializer
+    /// (`event done = ack;`), before any procedure starts: canonical event
+    /// -> the aliased names. A static `always @(done)` arms on `done`'s own
+    /// signal, so a trigger of the merged object toggles it too while the
+    /// alias still holds.
+    static_event_merges: HashMap<String, Vec<String>>,
     /// §15.5.5: the event OBJECT a class-member event slot `(handle,
     /// field)` holds once an assignment (`ev = other_ev`) re-bound it, as an
     /// id shared by every slot holding the same event. A slot absent here

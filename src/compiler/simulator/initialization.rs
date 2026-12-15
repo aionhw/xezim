@@ -5747,6 +5747,7 @@ impl Simulator {
             pending_nba_instance_triggers: Vec::new(),
             active_task_pids: HashMap::default(),
             event_aliases: HashMap::default(),
+            static_event_merges: HashMap::default(),
             event_obj_ids: Default::default(),
             event_obj_slots: HashMap::default(),
             next_event_obj_id: 0,
