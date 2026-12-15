@@ -713,3 +713,5 @@ mod global_clocking_sampled_functions;
 mod checker_free_variable;
 #[path = "scheduling/always_comb_time0_no_events.rs"]
 mod always_comb_time0_no_events;
+#[path = "scheduling/sva_local_var_sampled_rhs.rs"]
+mod sva_local_var_sampled_rhs;
