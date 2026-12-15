@@ -765,3 +765,5 @@ mod sreadmem_strings;
 
 #[path = "misc/timing_scope_issue_regressions.rs"]
 mod timing_scope_issue_regressions;
+#[path = "misc/elided_port_task_local_no_warning.rs"]
+mod elided_port_task_local_no_warning;
