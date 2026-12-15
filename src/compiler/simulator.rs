@@ -1771,6 +1771,9 @@ pub struct Simulator {
     /// min_field_width). `None` until `$timeformat` is called; %t then uses
     /// the design's finest precision, 0 fraction digits, no suffix.
     time_format: Option<(i32, usize, String, usize)>,
+    /// §20.4.3: the `$timeformat` units used before any `$timeformat` call,
+    /// the smallest precision of the design's timescales (exponent of 10).
+    tf_default_units: i32,
     /// Maximum iterations for combinatorial settling per cycle.
     pub settle_limit: u32,
     /// §5 diagnosability: how many settles exhausted the cap, and when last.

@@ -376,7 +376,7 @@ impl Simulator {
                     .unwrap_or_else(|| {
                         cur.as_ref()
                             .map(|c| c.0)
-                            .unwrap_or_else(|| Self::secs_to_exp(self.tick_s))
+                            .unwrap_or(self.tf_default_units)
                     });
                 let prec = args
                     .get(1)

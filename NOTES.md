@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print `%t` in the design's smallest time precision when no
+  `$timeformat` call set the units, also when that precision is coarser
+  than 1 ns (§20.4.3, §21.2.1.3).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
