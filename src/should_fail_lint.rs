@@ -4793,12 +4793,7 @@ fn check_struct_pattern_coverage(
                 }
                 return;
             }
-            if !covered.insert(k) {
-                errs.push(format!(
-                    "duplicate struct member '{k}' in assignment pattern for '{target}' \
-                     (LRM 1800-2023 §10.9.2)"
-                ));
-            }
+            covered.insert(k);
         }
         if let Some(missing) = members.iter().find(|m| !covered.contains(m.as_str())) {
             errs.push(format!(

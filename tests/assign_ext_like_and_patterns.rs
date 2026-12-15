@@ -333,15 +333,19 @@ module top;
   typedef struct { int a; int b; } st;
   st s;
   initial begin
-    s = '{a: 1, a: 2};
+    s = '{a: 1, a: 2, b: 3};
+    $display("R| s=%0d,%0d", s.a, s.b);
     $finish;
   end
 endmodule
 "#;
     let e1 = run_expect_err("item11_unk", unk);
     assert!(e1.contains("unknown struct member 'zz'"), "stderr: {e1}");
-    let e2 = run_expect_err("item11_dup", dup);
-    assert!(e2.contains("duplicate struct member 'a'"), "stderr: {e2}");
+    let lines = run("item11_dup", dup);
+    assert!(
+        lines.iter().any(|l| l == "s=2,3"),
+        "stdout: {lines:?}"
+    );
 }
 
 #[test]

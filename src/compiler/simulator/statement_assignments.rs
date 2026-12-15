@@ -1068,11 +1068,11 @@ impl Simulator {
         }
     }
 
-    fn is_event_collection(&self, name: &str) -> bool {
+    pub(super) fn is_event_collection(&self, name: &str) -> bool {
         let root = name.split('[').next().unwrap_or(name);
         self.module.events.contains(root)
     }
-    fn is_vif_collection(&self, name: &str) -> bool {
+    pub(super) fn is_vif_collection(&self, name: &str) -> bool {
         let root = name.split('[').next().unwrap_or(name);
         self.vif_collection(root)
     }
@@ -1084,7 +1084,7 @@ impl Simulator {
     /// <elem>]` to the operand's canonical key so `@(elem)` / `->` cross-
     /// wake; virtual-interface elements store the instance's handle token
     /// (0 = null).
-    fn assign_unpacked_concat_handles(
+    pub(super) fn assign_unpacked_concat_handles(
         &mut self,
         lname: &str,
         items: &[&Expression],
@@ -1138,6 +1138,9 @@ impl Simulator {
                     }
                 });
                 let token = bound.as_deref().map_or(0, Self::iface_handle_token);
+                if token != 0 {
+                    self.vif_tokens_stored = true;
+                }
                 self.set_signal_value_by_name(&cell, Value::from_u64(token, 32));
                 continue;
             }
@@ -5411,6 +5414,16 @@ impl Simulator {
                     let (lo, hi, _w) = self.array_bounds_opt(&*lname)
                         .unwrap_or((0, -1, 32));
                     let descending = self.is_descending_array(&*lname);
+                    if (self.is_event_collection(&lname) || self.is_vif_collection(&lname))
+                        && items
+                            .iter()
+                            .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+                    {
+                        let exprs: Vec<&Expression> = items.iter().map(|it| it.expr()).collect();
+                        self.assign_unpacked_concat_handles(&lname, &exprs, lo, hi, descending);
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     for (i, item) in items.iter().enumerate() {
                         let idx = if descending {
                             hi - i as i64

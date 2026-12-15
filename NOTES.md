@@ -10,6 +10,29 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Support `type(expr)'{...}` and `type(data_type)'{...}` typed assignment
+  patterns (IEEE 1800-2023 §10.9). The `type(...)` operator prefix was
+  previously dropped, so `type(x)'{4'hA, 4'h5, ...}` failed to parse with an
+  `expected Semicolon, found ApostropheLBrace` error; it now resolves the
+  operand's type and evaluates the packed pattern (`type(x)'{16'hA51C}` →
+  `a51c`, `type(x)'{4'hA,4'h5,4'hC,4'hD}` for a 16-bit x → `a5cd`).
+  `integer'{...}` / `int'{...}` built-in type patterns were already parsed
+  and stay working.
+- Track a duplicate struct-member key in an assignment pattern as a
+  last-wins override, matching the reference simulator, rather than
+  rejecting the pattern. Duplicate *array index* keys remain rejected, and
+  unknown/uncovered struct members still error (§10.9.2).
+- Bind `virtual interface` and `event` array/queue elements when the array
+  is assigned from an unpacked-array concatenation or an ordered assignment
+  pattern (`vq = '{i1, null, i2}`, `eq = {e1, e2}`). Element handles now
+  update the interface/event binding tables so `vq[0] != null` and
+  `@(eq[i])` fire, instead of only the null / unused elements working (§10.10).
+- Enforce §6.5 driver conflicts on ANSI module ports: an `output logic x = 0`
+  port initializer is a procedural write, so a continuous `assign x = a;` to
+  that port variable is now rejected, in top modules and when the module is
+  inlined into a parent. Generate-block initializer+continuous-assign and
+  other already-checked conflict shapes are unchanged (§10.3.2).
+
 - Support untyped positional LHS assignment patterns `'{l1, l2, ...} = rhs`
   for destructuring arrays, structs and packed values into a list of
   lvalues (IEEE 1800-2023 §10.9). They were previously blanket-rejected;
