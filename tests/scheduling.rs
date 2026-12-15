@@ -711,3 +711,5 @@ mod global_clocking_sampled_functions;
 
 #[path = "scheduling/checker_free_variable.rs"]
 mod checker_free_variable;
+#[path = "scheduling/always_own_write_no_retrigger.rs"]
+mod always_own_write_no_retrigger;
