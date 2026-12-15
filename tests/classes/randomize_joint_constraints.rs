@@ -431,3 +431,42 @@ endmodule
 "#);
     assert_eq!(o, ["counts=20 20"]);
 }
+
+/// §11.4.8, §18.6.1: propagate disjoint bit pairs even when they are part
+/// of a constrained 64-bit word or span the 64-bit boundary.
+#[test]
+fn joint_solve_keeps_wide_rand_vectors_disjoint() {
+    let lines = out(r#"
+class narrow;
+    rand bit [63:0] a, b;
+    constraint c { a[63:32] == 0; b[63:32] == 0; (a & b) == 0; }
+endclass
+class wide;
+    rand bit [64:0] a, b;
+    constraint c { '0 == (a & b); }
+endclass
+class overlap;
+    rand bit [95:0] a, b;
+    constraint c {
+        a == 96'h8000_0000_0000_0000_0000_0000;
+        (a & b) != '0;
+    }
+endclass
+module top;
+    initial begin
+        automatic narrow n = new;
+        automatic wide w = new;
+        automatic overlap o = new;
+        automatic int count = 0;
+        repeat (40) begin
+            if (n.randomize() && (n.a & n.b) == 0
+                && n.a[63:32] == 0 && n.b[63:32] == 0
+                && w.randomize() && (w.a & w.b) == 0
+                && o.randomize() && o.b[95] == 1) count++;
+        end
+        $display("VALID=%0d", count);
+    end
+endmodule
+"#);
+    assert_eq!(field(&lines, "VALID="), 40);
+}

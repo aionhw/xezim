@@ -393,3 +393,38 @@ fn c14_4_clocking_edge_skew_select_alias_and_delay() {
         &[],
     );
 }
+
+/// §14.3, §14.13: clockvar names come from the declaration, even when
+/// their interface ports connect to differently named signals or selects.
+#[test]
+fn interface_clockvar_keeps_its_name_when_an_input_port_is_remapped() {
+    check(
+        "clockvar_name_differs_from_actual",
+        r#"
+interface sampled(input logic clk, input logic [3:0] a);
+    clocking cb @(posedge clk);
+        input a;
+    endclocking
+endinterface
+module top;
+    logic clk = 0;
+    logic [3:0] b = 0;
+    logic [7:0] data = 0;
+    always #5 clk = ~clk;
+    sampled u (.clk(clk), .a(b));
+    sampled v (.clk(clk), .a(data[7:4]));
+    initial begin
+        #12 b = 4'h9;
+        data = 8'ha5;
+        repeat (2) @(u.cb);
+        $display("T|sample=%h %h", u.cb.a, v.cb.a);
+        $finish;
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|sample=9 a"],
+        &[],
+    );
+}

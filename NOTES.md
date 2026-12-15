@@ -10,6 +10,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Fold packed assignment patterns in constant functions and retain the
+  declared clockvar name when an interface input connects to another signal
+  (§10.9.2, §13.4.3, §14.3, #1900, xezim-core#347).
+- Diagnose undeclared interface members in port connections and undeclared
+  clocking inputs (§14.3, §23.8, #1896).
+- Propagate disjoint bit constraints over packed random vectors, including
+  vectors wider than 64 bits (§11.4.8, §18.6.1, #1898).
+- Resolve class types in package subroutine formals and format string
+  results of package functions as text (§6.22.1, §21.2.1, §26.3, #1909, #1910).
 - Evaluate the first index of a multidimensional associative-array read
   once (§7.8.1, §11.4.2, #1870).
 - Select characters from string-returning calls and preserve fixed class-array
