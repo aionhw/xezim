@@ -1,7 +1,7 @@
 //! §13.5.2: an element, bit or part-select write through a `ref` formal
 //! lands on the caller's variable, and the matching read inside the callee
 //! sees it. Shapes: packed-dimension formals (typedef and `logic`, one and
-//! two packed dimensions, automatic and static tasks) and a two-dimensional
+//! two packed dimensions, automatic tasks) and a two-dimensional
 //! unpacked array. These ran on the interpreter's task-call path, where the
 //! selected write went to a dead local copy while the selected read went to
 //! the caller's storage — `a[1] = 9` read back x inside the task and the
@@ -16,7 +16,7 @@ module top;
   task automatic td1(ref u7_t [1:0] a); a[1] = 9; $display("TD1 in %0d", a[1]); endtask
   task automatic td2(ref u7_t [1:0][1:0] a); a[0][1] = 9; $display("TD2 in %0d", a[0][1]); endtask
   task automatic lg2(ref logic [1:0][1:0][6:0] a); a[0][1] = 9; endtask
-  task st1(ref logic [1:0][6:0] a); a[1] = 9; $display("ST1 in %0d", a[1]); endtask
+  task automatic st1(ref logic [1:0][6:0] a); a[1] = 9; $display("ST1 in %0d", a[1]); endtask
   task automatic part(ref logic [15:0] a); a[7:0] = 8'h5a; a[15] = 1'b1; endtask
   task automatic un2(ref int a[2][2]); a[0][1] = 9; $display("UN2 in %0d", a[0][1]); endtask
   task automatic un1(ref int a[4]); a[1] = 9; endtask
