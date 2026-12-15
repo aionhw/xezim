@@ -12,9 +12,18 @@ impl Simulator {
         expr: &Expression,
         val: Value,
     ) -> Value {
-        if dims_empty
+        let is_string = dims_empty && !val.is_real && self.method_return_is_string(dt);
+        self.fit_string_actual(is_string, expr, val)
+    }
+
+    pub(super) fn fit_string_actual(
+        &mut self,
+        is_string: bool,
+        expr: &Expression,
+        val: Value,
+    ) -> Value {
+        if is_string
             && !val.is_real
-            && self.method_return_is_string(dt)
             && !matches!(&expr.kind, ExprKind::SystemCall { name, .. } if name == INTRA_SAVED_MARKER)
             && !self.operand_has_string_type(expr)
         {
