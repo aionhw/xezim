@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Fold a specialization argument that names a constant of a non-parameterized
+  class (`db #(P::w)`) to its value, so `db #(P::w)` and `db #(16)` are one
+  specialization with one set of static members (§8.23, §8.25).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
