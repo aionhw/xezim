@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Skip the armed-edge shadow check of a flop whose read snapshot is not
+  valid (a read wider than 64 bits), so `XEZIM_ARMED_EDGE_SHADOW=1` no
+  longer stops a correct run with a false miss (§9.4.2).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).

@@ -2844,7 +2844,12 @@ impl Simulator {
                     // the canonical write hooks.
                     self.edge_block_armed[bi] &= !EDGE_ARMED;
                     if !was_armed {
-                        if self.armed_edge_shadow {
+                        // A block whose read snapshot is not valid (a read
+                        // wider than 64 bits is never snapshotted) has
+                        // nothing to cross-check: skip it as the default
+                        // mode does instead of comparing against stale
+                        // snapshot slots.
+                        if self.armed_edge_shadow && self.edge_block_snap_valid[bi] {
                             // `start`/`end` are read HERE rather than above:
                             // the dominant arm is the un-armed fast skip
                             // below, which never needs the block's read span,
