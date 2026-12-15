@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `$high(d)`, `$left(d)` and the other array queries of a parameter-sized
+  variable in a module below the top fold in a continuous assignment or an
+  always_comb; a bit select `d[$high(d)]` there read x (§20.7, §23.10).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
