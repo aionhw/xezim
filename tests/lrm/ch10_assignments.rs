@@ -157,12 +157,18 @@ fn unpacked_concat_converts_each_typed_operand_element() {
 module top;
     typedef bit [3:0] unsigned_row_t[2];
     typedef logic signed [3:0] signed_row_t[2];
+    typedef bit [3:0] nibble_t;
+    typedef nibble_t [1:0] byte_t;
+    typedef byte_t byte_row_t[2];
     logic [7:0] a = 17;
     int dst[4];
+    int packed_alias[2];
     assign dst = {unsigned_row_t'{31, a}, signed_row_t'{default: 15}};
+    assign packed_alias = {byte_row_t'{255, 173}};
     initial begin
         #1;
         $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
+        $display("T|alias=%0d %0d", packed_alias[0], packed_alias[1]);
         a = 18;
         #1;
         $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
@@ -171,7 +177,7 @@ endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|dst=15 1 -1 -1", "T|dst=15 2 -1 -1"],
+        &["T|dst=15 1 -1 -1", "T|alias=255 173", "T|dst=15 2 -1 -1"],
         &[],
     );
 }
