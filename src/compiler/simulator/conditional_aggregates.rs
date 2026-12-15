@@ -975,7 +975,13 @@ impl Simulator {
         e: &'e Expression,
     ) -> Option<&'e Expression> {
         match &e.kind {
-            ExprKind::TypedPattern { ty, pattern } if !is_packed(ty, self) => Some(pattern),
+            ExprKind::TypedPattern { ty, pattern } => {
+                let packed = match self.resolve_type_op_datatype(ty) {
+                    Some(dt) => is_packed(&dt, self),
+                    None => is_packed(ty, self),
+                };
+                if !packed { Some(pattern) } else { None }
+            }
             // §10.9.2 / §6.24.1: an unpacked-struct cast with a pattern
             // operand (`T'('{a: 9, b: 10})`) is an equivalent-typed pattern,
             // not a packed value — peel to the pattern so the struct-assign

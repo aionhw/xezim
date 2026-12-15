@@ -901,3 +901,36 @@ endmodule
         "stderr: {e}"
     );
 }
+
+#[test]
+fn typed_assignment_pattern_type_operator() {
+    // §10.9 / §6.23: `type(expr)'{...}` parses as a typed assignment pattern
+    // and resolves the type of `expr` (both single-element and multi-element
+    // packed concatenation, as well as keyed patterns on integer atoms).
+    let src = r#"
+module top;
+  logic [15:0] x1, x2;
+  integer lpi;
+  initial begin
+    x1 = type(x1)'{16'hA51C};
+    x2 = type(x2)'{4'hA, 4'h5, 4'hC, 4'hD};
+    lpi = type(lpi)'{31:1, 0:1, default:0};
+    $display("R| x1=%0h x2=%0h lpi=%0h", x1, x2, lpi);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("typed_pat_type_op");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("R| x1=a51c x2=a5cd lpi=80000001"),
+        "expected type(x)'{{...}} results; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
