@@ -329,3 +329,191 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn forward_reference_to_let_declaration_is_rejected() {
+    // §23.11.1: a `let` construct is visible only from its declaration point
+    // onward — it may NOT be forward-referenced (unlike a function or task,
+    // which may). The reference simulator rejects a forward let-to-let
+    // reference with "Forward reference to let declaration 'B' is illegal".
+    // A backward reference (declared before use) stays legal.
+    let src = r#"
+module top;
+  let A = B(3);
+  let B(x) = x * 2;
+  initial begin
+    $display("R| %0d", A);
+    $finish;
+  end
+endmodule
+"#;
+    let e = run_expect_err("let_let_fwd", src);
+    assert!(
+        e.contains("Forward reference to let declaration 'B'"),
+        "stderr: {e}"
+    );
+
+    // A let in a procedural block referencing a module-level let declared
+    // LATER is likewise a forward reference (module lets are visible from
+    // their declaration point in the module).
+    let src = r#"
+module top;
+  initial begin
+    int v = M(5);
+    $display("R| %0d", v);
+  end
+  let M(x) = x + 1;
+endmodule
+"#;
+    let e = run_expect_err("let_nested_fwd", src);
+    assert!(
+        e.contains("Forward reference to let declaration 'M'"),
+        "stderr: {e}"
+    );
+
+    // Backward order is legal and runs.
+    let src = r#"
+module top;
+  let B(x) = x * 2;
+  let A = B(3);
+  initial begin
+    $display("R| %0d", A);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("let_let_bwd");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| 6"),
+        "expected legal backward let reference to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn end_label_on_unnamed_block_is_rejected() {
+    // §9.3.4: a begin/fork end-label requires a NAMED block; `end : X` on an
+    // unnamed block is illegal (the reference simulator reports "End label 'X'
+    // not allowed with an unnamed block"). A matching label on a named block
+    // is legal.
+    let src = r#"
+module top;
+  initial begin
+    begin
+      $display("never");
+    end : blk
+  end
+endmodule
+"#;
+    let e = run_expect_err("endlbl_unnamed", src);
+    assert!(
+        e.contains("end label 'blk' on an unnamed block"),
+        "stderr: {e}"
+    );
+
+    // Matching label on a named block runs.
+    let src = r#"
+module top;
+  initial begin
+    begin : blk
+      $display("R| named");
+    end : blk
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("endlbl_named");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| named"),
+        "expected legal named-block end label to run; stdout:\n{stdout}",
+    );
+}
+
+#[test]
+fn hierarchical_reference_to_automatic_var_is_rejected() {
+    // §23.8: a hierarchical reference may not reach DATA inside an automatic
+    // subroutine's frame (an automatic variable has no stable identity across
+    // calls). The reference simulator rejects `top.t.loc` where `t` is
+    // `task automatic t` with "Hierarchical access to item loc in automatic
+    // task (t) not allowed". Calling it (`top.t()`) and referencing a STATIC
+    // subroutine local (`top.s.loc`, `task s`) both stay legal.
+    let src = r#"
+module top;
+  task automatic t();
+    int loc;
+    loc = 3;
+  endtask
+  initial begin
+    $display("R| %0d", top.t.loc);
+    $finish;
+  end
+endmodule
+"#;
+    let e = run_expect_err("hier_auto", src);
+    assert!(
+        e.contains("in automatic task 't'"),
+        "stderr: {e}"
+    );
+
+    // An automatic function local is rejected the same way.
+    let src = r#"
+module top;
+  function automatic int f();
+    int loc;
+    loc = 42;
+    return loc;
+  endfunction
+  initial begin
+    $display("R| %0d", top.f.loc);
+    $finish;
+  end
+endmodule
+"#;
+    let e = run_expect_err("hier_auto_fn", src);
+    assert!(
+        e.contains("in automatic function 'f'"),
+        "stderr: {e}"
+    );
+
+    // A STATIC subroutine local is hierarchical-referenceable and runs.
+    let src = r#"
+module top;
+  task s();
+    int loc;
+    loc = 3;
+  endtask
+  initial begin
+    s;
+    $display("R| %0d", top.s.loc);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("hier_static_legal");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("R| 3"),
+        "expected legal static subroutine-local reference to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
