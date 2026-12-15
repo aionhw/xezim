@@ -711,3 +711,5 @@ mod global_clocking_sampled_functions;
 
 #[path = "scheduling/checker_free_variable.rs"]
 mod checker_free_variable;
+#[path = "scheduling/always_comb_time0_no_events.rs"]
+mod always_comb_time0_no_events;
