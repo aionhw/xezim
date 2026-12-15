@@ -588,6 +588,94 @@ impl Simulator {
         Some(Self::csp_and(nodes))
     }
 
+    /// §11.4.8, §11.8.2: `x & (x-1)` is zero for zero or a one-hot
+    /// value at the comparison width. Preserve the signed-domain value
+    /// of the sign bit, which is one-hot only when it is not sign-extended.
+    fn csp_one_hot_relation(
+        &mut self,
+        csp: &mut Csp,
+        whole: &Expression,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        neg: bool,
+    ) -> Option<Node> {
+        let (pair, zero) = if matches!(
+            Self::unparen(left).kind,
+            ExprKind::Binary {
+                op: BinaryOp::BitAnd,
+                ..
+            }
+        ) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let ExprKind::Binary {
+            op: BinaryOp::BitAnd,
+            left,
+            right,
+        } = &Self::unparen(pair).kind
+        else {
+            return None;
+        };
+        let (var, decrement) = if matches!(
+            Self::unparen(right).kind,
+            ExprKind::Binary {
+                op: BinaryOp::Sub,
+                ..
+            }
+        ) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let ExprKind::Binary {
+            op: BinaryOp::Sub,
+            left: base,
+            right: one,
+        } = &Self::unparen(decrement).kind
+        else {
+            return None;
+        };
+        let Ae::Var(v, w, signed) = self.csp_ae(csp, var, env)? else {
+            return None;
+        };
+        if !matches!(self.csp_ae(csp, base, env), Some(Ae::Var(u, uw, us)) if (u, uw, us) == (v, w, signed))
+            || !matches!(Self::unparen(one).kind, ExprKind::Number(_))
+            || matches!(
+                Self::unparen(one).kind,
+                ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
+            )
+            || !matches!(Self::unparen(zero).kind, ExprKind::Number(_))
+        {
+            return None;
+        }
+        let one = self.csp_const(one, env)?;
+        let zero = self.csp_const(zero, env)?;
+        if one.to_u64()? != 1 || (one.is_signed && one.to_i64()? != 1) || zero.to_u64()? != 0 {
+            return None;
+        }
+        let sign_extended =
+            signed && one.is_signed && zero.is_signed && w < one.width.max(zero.width);
+        let value_bits = if signed { w.checked_sub(1)? } else { w };
+        let mut set = vec![(0, 0)];
+        set.extend((0..value_bits).map(|i| (1i128 << i, 1i128 << i)));
+        if signed && !sign_extended {
+            let min = -(1i128 << value_bits);
+            set.push((min, min));
+        }
+        let src = self.csp_src(csp, SrcItem::Expr(whole.clone()), env, vec![v]);
+        Some(Node::In {
+            lin: Lin::var(v),
+            set: dom_norm(set),
+            neg,
+            fits: Vec::new(),
+            src,
+            wrap: None,
+        })
+    }
+
     /// `left op right` (§11.6.1: both sides extended to the context width
     /// and signedness).
     #[allow(clippy::too_many_arguments)]
@@ -621,6 +709,22 @@ impl Simulator {
             && let Some(n) = self
                 .csp_wide_fun(csp, whole, left, right, env)
                 .or_else(|| self.csp_wide_fun(csp, whole, right, left, env))
+        {
+            return Some(n);
+        }
+        if !wide
+            && matches!(
+                op,
+                BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq
+            )
+            && let Some(n) = self.csp_one_hot_relation(
+                csp,
+                whole,
+                left,
+                right,
+                env,
+                neg != matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq),
+            )
         {
             return Some(n);
         }

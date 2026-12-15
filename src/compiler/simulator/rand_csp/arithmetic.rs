@@ -133,10 +133,7 @@ impl Simulator {
                         );
                         let mut found = false;
                         for split in (st + 1..=h.path.len()).rev() {
-                            if h.path[st..split - 1]
-                                .iter()
-                                .any(|s| !s.selects.is_empty())
-                            {
+                            if h.path[st..split - 1].iter().any(|s| !s.selects.is_empty()) {
                                 continue;
                             }
                             let prefix: Vec<String> = h.path[st..split]
@@ -397,7 +394,10 @@ impl Simulator {
     pub(super) fn csp_const_any(&mut self, e: &Expression, env: &Env) -> Value {
         let real = Self::csp_obj_real(e);
         let e = real.as_ref().unwrap_or(e);
-        let frame = self.csp_frame(&env.binds);
+        let mut frame = self.csp_frame(&env.binds);
+        if let Some((iter, _, index)) = &env.it {
+            frame.insert(format!("{iter}.index"), Self::signed_loop_val(*index));
+        }
         self.push_local_frame(frame);
         let v = self.eval_expr(e);
         self.pop_local_frame();
@@ -530,6 +530,21 @@ impl Simulator {
                 op: UnaryOp::Minus,
                 operand,
             } => return Some(Ae::Neg(Box::new(self.csp_ae(csp, operand, env)?))),
+            // §7.12.3: an index predicate in a reduction selects a known
+            // branch for each element. Preserve the conditional's operand
+            // type by folding only when the two arms agree on it.
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } if self.csp_free(csp, condition, env) => {
+                let cond = self.csp_const(condition, env)?.to_u64()? != 0;
+                let then_a = self.csp_ae(csp, then_expr, env)?;
+                let else_a = self.csp_ae(csp, else_expr, env)?;
+                if Self::csp_ws(&then_a) == Self::csp_ws(&else_a) {
+                    return Some(if cond { then_a } else { else_a });
+                }
+            }
             // Preserve the shift until comparison/cast context supplies its
             // width. A coefficient built at the left operand's own width
             // would truncate `1 << 48` to zero before a 64-bit comparison.

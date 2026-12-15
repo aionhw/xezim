@@ -497,9 +497,8 @@ struct CspArr {
 pub(crate) struct RandCspMemo {
     /// The built + translated problem. `csp_run` only ever reads the `Csp`
     /// (solutions are written to the simulator via `csp_write`), so a cached
-    /// one is safe to share across solves. The `handle` is refreshed to the
-    /// current object before each reuse (it is a writeback target, not part
-    /// of the translated graph).
+    /// one is safe to share across solves. Reuse binds its scalar and array
+    /// writeback targets to the current object.
     pub(crate) csp: Csp,
     /// Snapshot of the non-rand scalar configuration properties read by the
     /// constraints (the value-dependent part `csp_translate` folds in). A
