@@ -2118,6 +2118,10 @@ impl Simulator {
             },
             ExprKind::Number(NumberLiteral::Real(r)) => Some(format!("{}", r)),
             ExprKind::Number(NumberLiteral::UnbasedUnsized(c)) => Some(c.to_string()),
+            // §5.8: a time literal (`48ns`) is the number of time units of
+            // the scope that writes it, like the value it gives a `time`
+            // parameter there.
+            ExprKind::Number(NumberLiteral::Time(_)) => self.fold_design_time_expr(e),
             ExprKind::Specialization {
                 base,
                 type_args_text,
@@ -2162,7 +2166,8 @@ impl Simulator {
             | ExprKind::SystemCall { .. }
             | ExprKind::MemberAccess { .. } => self
                 .fold_package_const_expr(e)
-                .or_else(|| self.fold_design_param_expr(e)),
+                .or_else(|| self.fold_design_param_expr(e))
+                .or_else(|| self.fold_design_time_expr(e)),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self

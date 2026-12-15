@@ -3306,6 +3306,101 @@ impl Simulator {
             .map(|n| n.to_string())
     }
 
+    /// §8.25, §5.8, §23.10: a value argument of a typedef specialization
+    /// written with a time literal or over the design's `time` or real
+    /// parameters (`A #(.TT(48ns))`, `A #(.TT(6*CyclTime*0.8))` in a
+    /// module), folded to its value in the writing scope's time unit. Such an
+    /// argument was neither a number nor a parameter name, so the typedef
+    /// dropped it and the class kept its default. Only outside any class, as
+    /// `fold_design_param_expr`; None for an integral expression, which that
+    /// function folds.
+    pub(super) fn fold_design_time_expr(&self, e: &Expression) -> Option<String> {
+        if self.current_spec.is_some()
+            || self.class_context_stack.last().is_some_and(|c| c.is_some())
+        {
+            return None;
+        }
+        // §5.8, §6.12, §11.3.1: the value of a constant expression with a
+        // time literal, a real literal or a `time`/real parameter of the
+        // design in it, in the time unit of the scope that writes it.
+        fn eval(sim: &Simulator, e: &Expression, real: &mut bool) -> Option<f64> {
+            use crate::ast::expr::{BinaryOp, NumberLiteral, UnaryOp};
+            match &e.kind {
+                ExprKind::Number(NumberLiteral::Integer { .. }) => {
+                    super::elaborate::const_eval_i64_with_params(e, None).map(|n| n as f64)
+                }
+                ExprKind::Number(NumberLiteral::Real(r)) => {
+                    *real = true;
+                    Some(*r)
+                }
+                ExprKind::Number(NumberLiteral::Time(secs)) => {
+                    *real = true;
+                    let (unit_exp, prec_exp) = sim.current_timescale_exp();
+                    Some(super::elaborate::time_literal_in_units(*secs, unit_exp, prec_exp))
+                }
+                ExprKind::Paren(x) => eval(sim, x, real),
+                ExprKind::Unary {
+                    op: UnaryOp::Minus,
+                    operand,
+                } => eval(sim, operand, real).map(|v| -v),
+                ExprKind::Unary {
+                    op: UnaryOp::Plus,
+                    operand,
+                } => eval(sim, operand, real),
+                ExprKind::Binary { op, left, right } => {
+                    let (l, r) = (eval(sim, left, real)?, eval(sim, right, real)?);
+                    match op {
+                        BinaryOp::Add => Some(l + r),
+                        BinaryOp::Sub => Some(l - r),
+                        BinaryOp::Mul => Some(l * r),
+                        BinaryOp::Div if r != 0.0 => Some(l / r),
+                        _ => None,
+                    }
+                }
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    let nm = h.path[0].name.name.as_str();
+                    if !sim.module.declared_parameters.contains(nm) {
+                        return None;
+                    }
+                    let v = sim.module.parameters.get(nm)?;
+                    if v.has_xz() {
+                        return None;
+                    }
+                    let time_typed = matches!(
+                        sim.module.param_decl_types.get(nm),
+                        Some(crate::ast::types::DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::Time,
+                            ..
+                        })
+                    );
+                    if v.is_real || time_typed {
+                        *real = true;
+                    }
+                    if v.is_real {
+                        Some(v.to_f64())
+                    } else if v.width <= 64 {
+                        v.to_i64().map(|n| n as f64)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        let mut real = false;
+        let v = eval(self, e, &mut real)?;
+        if !real || !v.is_finite() {
+            return None;
+        }
+        Some(if v.fract() == 0.0 && v.abs() < 9.0e15 {
+            format!("{}", v as i64)
+        } else {
+            format!("{v:?}")
+        })
+    }
+
     /// §8.25, §6.20.2: a constant expression over the ACTIVE specialization's
     /// value parameters (`W/4` in a typedef of `outer_c #(16)`), folded to
     /// the number it names there. `fold_package_const_expr` knows only

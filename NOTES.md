@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Fold a time literal or a real constant expression over module parameters
+  in a class specialization typedef (`typedef A #(.TT(48ns)) a_t;`,
+  `.TT(6*CyclTime*0.8)`) to the scaled value instead of the class's default
+  (§8.25, §5.8, §23.10).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
