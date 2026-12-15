@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Treat a function call in a constraint as a state value that depends only on
+  its arguments, so a bound like `m1 <= f(hi)` no longer makes a satisfiable
+  constraint set fail to randomize (§18.5.12).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
