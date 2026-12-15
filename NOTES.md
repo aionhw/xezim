@@ -10,6 +10,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep relational operand signedness when folding select indices and widths
+  (§11.6.1, §11.8.1, #1921).
+- Apply synchronous drives to members of packed-struct clockvars, including
+  renamed clockvars and writes through virtual interfaces (§7.2, §14.16, #1968).
+- Use private temporary build directories for AOT and DPI output, and enable
+  profiling without mutating the process environment (#1938, #1939).
 - Copy class handles through type-parameter formals using the receiver's
   specialization (§8.25, §13.5.1, #1899).
 - Reject blocking controls in final procedures and preserve array parameter

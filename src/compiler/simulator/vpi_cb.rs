@@ -299,6 +299,26 @@ thread_local! {
         const { std::cell::RefCell::new(s_vpi_value { format: 13, value: s_vpi_value_union { integer: 0 } }) };
 }
 
+struct CallbackContext {
+    previous_simulator: *mut Simulator,
+    previous_depth: u32,
+}
+
+impl CallbackContext {
+    fn enter(simulator: *mut Simulator, depth: u32) -> Self {
+        let previous_simulator = ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator));
+        CB_DEPTH.with(|cell| cell.set(depth + 1));
+        Self { previous_simulator, previous_depth: depth }
+    }
+}
+
+impl Drop for CallbackContext {
+    fn drop(&mut self) {
+        CB_DEPTH.with(|cell| cell.set(self.previous_depth));
+        ACTIVE_SIMULATOR.with(|cell| cell.set(self.previous_simulator));
+    }
+}
+
 /// Run callback `id` if it is still registered. Looking the entry up per call
 /// (rather than iterating a copied list of entries) is what lets a routine
 /// remove itself, or a later callback of the same batch, while the batch runs.
@@ -430,13 +450,13 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     };
     // `$display` output and file writes made so far come first.
     sim.vpi_sync_output();
-    let prev = ACTIVE_SIMULATOR.with(|c| c.replace(sp));
-    CB_DEPTH.with(|d| d.set(depth + 1));
-    type CbFn = extern "C" fn(*mut s_cb_data) -> c_int;
-    let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
-    routine(&mut cb_data);
-    CB_DEPTH.with(|d| d.set(depth));
-    ACTIVE_SIMULATOR.with(|c| c.set(prev));
+    {
+        let _context = CallbackContext::enter(sp, depth);
+        type CbFn = extern "C" fn(*mut s_cb_data) -> c_int;
+        // SAFETY: the VPI client registered this routine with the callback ABI.
+        let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
+        routine(&mut cb_data);
+    }
     if one_shot {
         // The handle stays valid (the client frees it); the entry goes.
         unsafe { &mut *sp }.vpi_cb.entries.remove(&id);

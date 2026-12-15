@@ -488,72 +488,41 @@ impl Simulator {
                             .min(par_scratch.len())
                             .max(1);
                         let chunk = par_scratch.len().div_ceil(nthreads);
-                        let view_ptr = view.as_mut_ptr() as usize;
-                        let view_len = view.len();
-                        let widths: &[u32] = &self.signal_widths;
-                        let signed: &[bool] = &self.signal_signed;
-                        let shortreal_signals = &self.shortreal_signals;
                         let two_state: &[bool] = &self.signal_two_state;
-                        let gate_driven: &[bool] = &self.signal_gate_driven;
-                        let n2id = &self.signal_name_to_id;
-                        let afi = &self.array_first_id;
-                        // comb_entries' AST variants hold Cell/OnceCell (not
-                        // Sync), so the slice can't cross threads by ref. Pass a
-                        // raw ptr: SAFE because threads only READ par_safe items
-                        // (Compiled/copy/gate — no Cell), and comb_entries is not
-                        // mutated during the scope.
-                        let entries_ptr = self.comb_entries.as_ptr() as usize;
-                        let entries_len = self.comb_entries.len();
-                        let scratch: &[usize] = &par_scratch;
-                        let results: Vec<Vec<u32>> = std::thread::scope(|s| {
-                            let mut handles = Vec::new();
-                            let mut start = 0usize;
-                            while start < scratch.len() {
-                                let end = (start + chunk).min(scratch.len());
-                                let part = &scratch[start..end];
-                                start = end;
+                        let copies: Vec<_> = par_scratch.iter().map(|&i| {
+                            super::isolated_gates::parallel_copy(&self.comb_entries[i].item)
+                                .expect("parallel eligibility only admits resolved copies")
+                        }).collect();
+                        let input = view.as_slice();
+                        // Workers read the finalized earlier levels and return
+                        // values. The main thread is the only signal writer.
+                        let results: Vec<_> = std::thread::scope(|s| {
+                            let mut handles = Vec::with_capacity(nthreads);
+                            for part in copies.chunks(chunk) {
                                 handles.push(s.spawn(move || {
-                                    // SAFETY: par_safe → single-writer, so the
-                                    // dst signals written by this thread's
-                                    // entries are disjoint from every other
-                                    // thread's. Reads hit lower, finalized
-                                    // levels. `view` outlives the scope.
-                                    let v = unsafe {
-                                        std::slice::from_raw_parts_mut(
-                                            view_ptr as *mut Value,
-                                            view_len,
-                                        )
-                                    };
-                                    let entries = unsafe {
-                                        std::slice::from_raw_parts(
-                                            entries_ptr as *const CombEntry,
-                                            entries_len,
-                                        )
-                                    };
-                                    let mut vm: Vec<Value> = Vec::new();
-                                    let mut d: Vec<u32> = Vec::new();
-                                    for &eidx in part {
-                                        Self::eval_comb_item_isolated(
-                                            &entries[eidx].item,
-                                            widths,
-                                            signed,
-                                            shortreal_signals,
-                                            two_state,
-                                            gate_driven,
-                                            n2id,
-                                            afi,
-                                            v,
-                                            &mut vm,
-                                            &mut d,
-                                        );
+                                    let mut writes = Vec::new();
+                                    for &(src, dsts) in part {
+                                        let (v, x) = input[src].raw_bits();
+                                        for &dst in dsts {
+                                            let (v, x) = if two_state.get(dst).copied().unwrap_or(false) {
+                                                (v & !x, 0)
+                                            } else {
+                                                (v, x)
+                                            };
+                                            if input[dst].raw_bits() != (v, x) {
+                                                writes.push((dst, v, x));
+                                            }
+                                        }
                                     }
-                                    d
+                                    writes
                                 }));
                             }
                             handles.into_iter().map(|h| h.join().unwrap()).collect()
                         });
-                        for d in &results {
-                            dirtied.extend_from_slice(d);
+                        for (id, v, x) in results.into_iter().flatten() {
+                            if view[id].set_inline_bits(v, x) {
+                                dirtied.push(id as u32);
+                            }
                         }
                         // Bookkeeping for changed signals (isolated writes only
                         // touched `view`).
