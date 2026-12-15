@@ -765,3 +765,5 @@ mod sreadmem_strings;
 
 #[path = "misc/timing_scope_issue_regressions.rs"]
 mod timing_scope_issue_regressions;
+#[path = "misc/percent_t_default_units.rs"]
+mod percent_t_default_units;
