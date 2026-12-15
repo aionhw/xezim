@@ -2286,6 +2286,7 @@ impl Simulator {
     /// `restore_formal_metadata` for a snapshot taken by
     /// `snapshot_formal_parts`.
     pub(super) fn restore_formal_parts(&mut self, name: &str, saved: FormalMetaParts) {
+        self.displace_local_meta(name);
         self.meta_note(name);
         // Each table ends up holding exactly the snapshot's entry for the
         // name: overwritten in place or removed, without the clear pass.
@@ -2397,6 +2398,7 @@ impl Simulator {
         no_unpacked_dims: bool,
     ) {
         // `clear_formal_metadata` notes `name` before any write.
+        self.displace_local_meta(name);
         self.clear_formal_metadata(name);
         // §8.25, §13.5: a formal of a packed struct named through a class
         // specialization (`box#(PX)::item_t x`) is that specialization's
