@@ -607,3 +607,5 @@ mod modport_omitted_signal_1759;
 mod non_ansi_shared_inout_net_316;
 #[path = "hierarchy/sibling_wildcard_import_enum_318.rs"]
 mod sibling_wildcard_import_enum_318;
+#[path = "hierarchy/nested_generate_scope_read_sensitivity.rs"]
+mod nested_generate_scope_read_sensitivity;
