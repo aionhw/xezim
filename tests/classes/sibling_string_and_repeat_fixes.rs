@@ -158,7 +158,7 @@ class matrix;
   }
 endclass
 module top;
-  function automatic bit matches(matrix obj);
+  function automatic bit validate(matrix obj);
     for (int i = 0; i < 4; i++)
       for (int j = 0; j < 4; j++)
         if (obj.r[i][j] != obj.m[j][3-i]) return 0;
@@ -168,7 +168,7 @@ module top;
     int ok = 0;
     repeat (30) begin
       automatic matrix obj = new;
-      if (obj.randomize() && matches(obj)) ok++;
+      if (obj.randomize() && validate(obj)) ok++;
     end
     $display("matches=%0d", ok);
   end

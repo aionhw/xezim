@@ -16,6 +16,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   row reads in compiled comparisons (§6.16.3, §7.4.5, #1824, #1891).
 - Solve equality counts over random arrays, including a randomly chosen value
   to count (§7.12.3, §18.6.1, #1889).
+- Report an explicit finish from a `final` procedure even when the event
+  queue drained on its own (§9.2.3, #1715).
 - Bind cached randomization solutions to the current object's fixed arrays,
   solve sums over index windows, and recognize one-hot integer constraints
   (§7.12.3, §11.4.8, §18.6.1, #1887, #1888, #1890).
@@ -524,6 +526,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A class object's queue, dynamic, associative and fixed array properties, and the collections inside its struct properties, are stored with the object and released with it. A shallow copy (`b = new a`) owns its own nested rows, so a `delete` or write through the copy no longer reached the source's rows (`int v[][int][string]`, `st.d[0]`); `$bits` and streaming of an associative member of a struct property (`$bits(o.st.aa)`) use its entries; and a compiled method whose return type is a type parameter bound to `string` returns the whole string, not its last four bytes (§7.2, §7.8, §7.10, §8.12, §8.25, §11.4.14, §20.6.2, #1714, contributed by Thomasb81)
 
 **Performance**
+
+- Skip allocation in the multidimensional associative lookup for ordinary
+  single-index reads (§7.8.1, #1778).
 
 - Pending delayed updates (path, wire, gate and continuous-assignment delays) keep a count per net and a bound on the earliest due time, so scheduling, cancelling and the check for a due update no longer scan every pending update of the design while none of the net's is pending or none is due. A 20,000-cell gate-level netlist with SDF IOPATH and INTERCONNECT delays and new inputs every cycle runs in 3.5x fewer instructions; `[PROF] delayed_queue_visits` counts the pending updates examined (§10.3.3, §28.16, §30.4, #1871)
 - The AST continuous-assignment evaluator (`eval_ast_comb_entry`) no longer calls `Instant::now()` on every evaluation when profiling is off: the two per-eval timers are gated behind `profile_timing`, so a non-`XEZIM_PROFILE_TIMING` run stops paying the clock reads on the AST fallback path. The CA and always-block counters (`[PROF] settle_ca/…settle_ab`) still accumulate under profiling; only the timing capture is skipped otherwise (§10.3.3, #1871 Part 2.3)

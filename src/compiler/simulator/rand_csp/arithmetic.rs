@@ -133,7 +133,10 @@ impl Simulator {
                         );
                         let mut found = false;
                         for split in (st + 1..=h.path.len()).rev() {
-                            if h.path[st..split - 1].iter().any(|s| !s.selects.is_empty()) {
+                            if h.path[st..split - 1]
+                                .iter()
+                                .any(|s| !s.selects.is_empty())
+                            {
                                 continue;
                             }
                             let prefix: Vec<String> = h.path[st..split]

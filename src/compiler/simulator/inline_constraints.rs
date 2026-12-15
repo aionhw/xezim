@@ -1330,16 +1330,14 @@ impl Simulator {
         // The full expression is `base[outer_index]`; `base` may itself be a
         // nested Index (`m[k1][k2]` parses as Index(Index(m,k1),k2)). Unwrap
         // the Index levels of `base`, then treat `outer_index` as k_n.
-        let mut rev: Vec<&Expression> = vec![outer_index];
-        let mut cur = base;
-        let mut depth = 1;
+        let ExprKind::Index { expr, index } = &base.kind else {
+            return None;
+        };
+        let mut rev: Vec<&Expression> = vec![outer_index, index];
+        let mut cur = expr.as_ref();
         while let ExprKind::Index { expr: b, index } = &cur.kind {
             rev.push(index.as_ref());
             cur = b.as_ref();
-            depth += 1;
-        }
-        if depth < 2 {
-            return None; // 1D — existing handlers
         }
         // A bare name, or a class member reached through a handle (`h.m`).
         let base_name = match self.assoc_array_storage_name(cur) {
@@ -1362,7 +1360,7 @@ impl Simulator {
         // Distinguish a true multidim assoc from an assoc-of-queue/
         // dynamic-array (`m[k1][i]`): if the first-level element `m[K1]` is a
         // registered queue/dynamic collection, defer to the collection paths.
-        let k0 = self.eval_expr(rev[depth - 1]);
+        let k0 = self.eval_expr(rev[rev.len() - 1]);
         let k0s = self.assoc_key_str(&base_name, &k0);
         let first_elem = format!("{}[{}]", base_name, k0s);
         if self.has_dynamic_array(&first_elem)
