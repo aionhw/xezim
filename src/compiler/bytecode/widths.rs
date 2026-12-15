@@ -296,43 +296,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// never truncate; a shift/divide OPERAND must take the LRM width or the
     /// dropped carry returns: `(a<<4)>>2` at 8 bits read 0x8c for 0x0c).
     pub(super) fn lrm_self_width(&mut self, e: &Expression) -> u32 {
-        match &e.kind {
-            ExprKind::Paren(i) => self.lrm_self_width(i),
-            ExprKind::Number(NumberLiteral::Integer { size: Some(sz), .. }) => *sz,
-            ExprKind::Number(n @ NumberLiteral::Integer { size: None, .. }) => {
-                super::elaborate::number_literal_width(n)
-            }
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => 1,
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot => self.lrm_self_width(operand),
-                _ => 1,
-            },
-            ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Mod
-                | BinaryOp::BitAnd
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitXnor => self.lrm_self_width(left).max(self.lrm_self_width(right)),
-                BinaryOp::ShiftLeft
-                | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftLeft
-                | BinaryOp::ArithShiftRight
-                | BinaryOp::Power => self.lrm_self_width(left),
-                _ => 1,
-            },
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .lrm_self_width(then_expr)
-                .max(self.lrm_self_width(else_expr)),
-            _ => self.expr_max_width(e),
-        }
+        super::elaborate::expression_self_width(e, self)
     }
 
     /// Static signedness of an expression operand (§11.8.1), where knowable.
@@ -1181,5 +1145,10 @@ impl<'a> BytecodeCompiler<'a> {
 impl<'a> super::elaborate::TypeEnv for BytecodeCompiler<'a> {
     fn leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
         self.expr_leaf_signedness(e)
+    }
+
+    #[inline]
+    fn leaf_width(&mut self, e: &Expression) -> u32 {
+        self.expr_max_width(e)
     }
 }
