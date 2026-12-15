@@ -810,6 +810,16 @@ impl Simulator {
                 }
             }
         }
+        if let ExprKind::Binary { op, left, right } = &Self::unparen(e).kind
+            && matches!(op, BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq)
+            && let Some([(lv, lo, w), (rv, ro, _)]) =
+                self.csp_disjoint_ranges(csp, left, right, &scan_env, &mut konst)
+            && csp.vars.len() + 2 * w as usize <= MAX_VARS
+        {
+            for (v, start) in [(lv, lo), (rv, ro)] {
+                uses.entry(v).or_default().0.extend((start..start + w).map(|bit| (bit, 1)));
+            }
+        }
         // `x & MASK`: the runs of ones in the mask are selects of x.
         if let ExprKind::Binary {
             op: BinaryOp::BitAnd,

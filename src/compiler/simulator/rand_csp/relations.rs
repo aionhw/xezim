@@ -771,6 +771,80 @@ impl Simulator {
     /// `left op right` (§11.6.1: both sides extended to the context width
     /// and signedness).
     #[allow(clippy::too_many_arguments)]
+    /// Two equal-width packed ranges in `(a & b) == 0`. Any sign extension
+    /// merely repeats the high-bit pair, so the low bits decide the result.
+    pub(super) fn csp_disjoint_ranges(
+        &mut self,
+        csp: &Csp,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        konst: &mut dyn FnMut(&mut Self, &Expression) -> Option<i64>,
+    ) -> Option<[(usize, u32, u32); 2]> {
+        for (bits, zero) in [(left, right), (right, left)] {
+            let ExprKind::Binary {
+                op: BinaryOp::BitAnd,
+                left: a,
+                right: b,
+            } = &Self::unparen(bits).kind
+            else {
+                continue;
+            };
+            if !matches!(&Self::unparen(zero).kind, ExprKind::Number(_)) {
+                continue;
+            }
+            let zero = self.csp_const_any(zero, env);
+            if zero.is_real || zero.is_nonzero() != Some(false) {
+                continue;
+            }
+            let (a, al, aw, _) = self.csp_slice_base_k(csp, a, konst)?;
+            let (b, bl, bw, _) = self.csp_slice_base_k(csp, b, konst)?;
+            if aw > 0 && aw == bw && aw as usize <= MAX_VARS {
+                return Some([(a, al, aw), (b, bl, bw)]);
+            }
+        }
+        None
+    }
+
+    /// §11.4.8: two bits do not overlap iff their sum is no greater than one.
+    /// Work on the packed segments so this propagates for narrow and wide
+    /// rand vectors, including when another constraint fixes a part-select.
+    fn csp_disjoint_relation(
+        &mut self,
+        csp: &mut Csp,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        neg: bool,
+    ) -> Option<Node> {
+        let mut konst = |me: &mut Self, e: &Expression| {
+            if !me.csp_free(csp, e, env) {
+                return None;
+            }
+            me.csp_const(e, env)?.to_i64()
+        };
+        let [(a, al, w), (b, bl, _)] =
+            self.csp_disjoint_ranges(csp, left, right, env, &mut konst)?;
+        let bit_vars = |v: usize, lo: u32| -> Option<Vec<usize>> {
+            if csp.vars[v].width == 1 {
+                return Some(vec![v]);
+            }
+            let bits: Vec<usize> = csp.segs.get(&v)?.iter()
+                .filter(|&&(start, len, _)| len == 1 && (lo..lo + w).contains(&start))
+                .map(|&(_, _, var)| var)
+                .collect();
+            (bits.len() == w as usize).then_some(bits)
+        };
+        let a = bit_vars(a, al)?;
+        let b = bit_vars(b, bl)?;
+        let nodes = a.into_iter().zip(b).map(|(a, b)| {
+            let minus_b = Lin { t: vec![(b, -1)], k: 0 };
+            let (limit, rel) = if neg { (2, Rel::Eq) } else { (1, Rel::Le) };
+            self.csp_wide_lin(csp, &Lin::var(a), &minus_b, -limit, rel)
+        }).collect();
+        Some(if neg { Self::csp_wide_or(nodes) } else { Self::csp_wide_and(nodes) })
+    }
+
     pub(super) fn csp_rel(
         &mut self,
         csp: &mut Csp,
@@ -784,6 +858,17 @@ impl Simulator {
         if matches!(op, BinaryOp::Eq | BinaryOp::CaseEq)
             && !neg
             && let Some(n) = self.csp_concat_eq(csp, left, right, env)
+        {
+            return Some(n);
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq)
+            && let Some(n) = self.csp_disjoint_relation(
+                csp,
+                left,
+                right,
+                env,
+                neg != matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq),
+            )
         {
             return Some(n);
         }
