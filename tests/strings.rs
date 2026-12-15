@@ -231,3 +231,5 @@ mod vpi_handle_safety;
 
 #[path = "strings/simulation_stack.rs"]
 mod simulation_stack;
+#[path = "strings/percent_p_string_property.rs"]
+mod percent_p_string_property;
