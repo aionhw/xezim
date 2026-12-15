@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Fold a class specialization's value argument written over module
+  parameters or `$bits` of a type (`typedef B #(M*8) t;`, `typedef C
+  #(DATA_W) t;` with a class parameter also named `DATA_W`, `extends mem
+  #($bits(addr_t))`) instead of giving the class its default or sizing its
+  types wrong (§8.25, §20.6.2, §23.10).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).

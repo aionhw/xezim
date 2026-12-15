@@ -2160,7 +2160,9 @@ impl Simulator {
             | ExprKind::Paren(_)
             | ExprKind::Conditional { .. }
             | ExprKind::SystemCall { .. }
-            | ExprKind::MemberAccess { .. } => self.fold_package_const_expr(e),
+            | ExprKind::MemberAccess { .. } => self
+                .fold_package_const_expr(e)
+                .or_else(|| self.fold_design_param_expr(e)),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self
@@ -2240,6 +2242,12 @@ impl Simulator {
                     {
                         return Some(resolved);
                     }
+                }
+                // A parameter of the design, outside any class: its value.
+                // Kept as a name, `C #(DATA_W)` read `DATA_W` back as the
+                // class's own parameter of that name (§8.25, §23.10).
+                if let Some(v) = self.fold_design_param_expr(e) {
+                    return Some(v);
                 }
                 // Otherwise keep the name verbatim (an enum member, resolved
                 // downstream).
