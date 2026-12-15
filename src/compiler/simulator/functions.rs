@@ -1050,12 +1050,13 @@ impl Simulator {
                     // §7.10.5: a bounded-queue function return is truncated
                     // at the value boundary (a whole-queue copy would keep
                     // the bound). The reserved store is a plain queue, so
-                    // clamp its size here; `copy_whole_queue` reads that
-                    // size, so the caller sees the bound, not the overflow
-                    // (#1875).
+                    // cap its size at the bound here; `copy_whole_queue` reads
+                    // that size, so the caller sees the bound, not the
+                    // overflow (#1875), and a shorter queue keeps its length.
                     self.copy_whole_queue(RET_SNAP, &n);
                     if let Some(max) = self.queue_max_size_for(&n) {
-                        self.set_queue_size(RET_SNAP, u64::from(max));
+                        let len = self.get_queue_size(RET_SNAP).min(u64::from(max));
+                        self.set_queue_size(RET_SNAP, len);
                     }
                     self.pending_ret_collection = Some(RET_SNAP.to_string());
                 }
