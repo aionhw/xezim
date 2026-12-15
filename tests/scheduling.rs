@@ -713,3 +713,5 @@ mod global_clocking_sampled_functions;
 mod checker_free_variable;
 #[path = "scheduling/always_comb_time0_no_events.rs"]
 mod always_comb_time0_no_events;
+#[path = "scheduling/program_zero_delay_reinactive.rs"]
+mod program_zero_delay_reinactive;
