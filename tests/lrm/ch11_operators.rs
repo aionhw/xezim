@@ -125,6 +125,40 @@ endmodule
     );
 }
 
+// §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
+// and `<->` bind LOOSER than the ternary `?:` and are right-associative.
+// `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
+// RHS (issue #2026 #1).
+#[test]
+fn c11_4_7_logical_eq_implies_precedence() {
+    check(
+        "logical_eq_implies_precedence",
+        r#"
+module top;
+  logic [3:0] w;
+  initial begin
+    // <-> looser than ?: -> a <-> (b ? c : d); c,d are 4-bit, result 1-bit
+    w = 1'b1 <-> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 1<->(A)=1 -> 0001
+    // -> looser than ?: -> a -> (b ? c : d)
+    w = 1'b0 -> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 0->A=1 -> 0001
+    // ternary else nests <-> -> a ? b : (c <-> d)
+    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // 1?3:(1)=3 -> 0011
+    // -> right-assoc -> a -> (b -> c)
+    w = 1'b1 -> 1'b0 -> 1'b1; $display("T|%b", w);        // 1->(0->1)=1 -> 0001
+    // <-> right-assoc -> a <-> (b <-> c)
+    w = 1'b0 <-> 1'b0 <-> 1'b1; $display("T|%b", w);      // 0<->(0<->1)=0<->0=1 -> 0001
+    // ternary right-assoc -> a ? b : (c ? d : e)
+    w = 1'b0 ? 4'h1 : 1'b1 ? 4'h2 : 4'h3; $display("T|%b", w); // 2 -> 0010
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0001", "T|0001", "T|0011", "T|0001", "T|0001", "T|0010"],
+        &[],
+    );
+}
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {
