@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A task or function local named like an input port that was left out as
+  unobserved (`for (int i = ...)` next to an elided port `i`) no longer prints
+  the warning that results depending on the port may be wrong (§13.3, §23.3.3).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
