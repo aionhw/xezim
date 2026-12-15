@@ -1328,6 +1328,19 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("call_member_index_chain");
                     return None;
                 }
+                // §6.16.3: the runtime resolves a call's result type and
+                // selects a character when it returns a string.
+                let mut select_base = expr.as_ref();
+                while let ExprKind::Paren(inner) = &select_base.kind {
+                    select_base = inner;
+                }
+                if matches!(select_base.kind, ExprKind::Call { .. }) {
+                    if let Some(dest) = self.emit_expr_fallback(whole, ctx_width, "call_result_index") {
+                        return Some(dest);
+                    }
+                    self.bail("call_result_index");
+                    return None;
+                }
                 // Step 8 (string formals): a select on a string formal takes
                 // the interpreter's char-select path (`string_signals`
                 // registry, out-of-range → NUL byte, not X) — bail. An index

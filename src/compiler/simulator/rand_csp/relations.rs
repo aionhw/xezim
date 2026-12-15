@@ -676,6 +676,103 @@ impl Simulator {
         })
     }
 
+    /// §7.12.3: `a.sum() with (int'(item == value)) == N` is a count,
+    /// not a sum of independent guesses. Use the array's element domains
+    /// when the counted value is constant or one equally typed variable.
+    fn csp_array_count(
+        &mut self,
+        csp: &Csp,
+        reduction: &Expression,
+        required: &Expression,
+        env: &Env,
+    ) -> Option<Node> {
+        use crate::ast::types::{DataType, IntegerAtomType};
+        let ExprKind::WithClause { expr, filter } = &Self::unparen(reduction).kind else {
+            return None;
+        };
+        let ExprKind::Call { func, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::MemberAccess { expr: recv, member } = &func.kind else {
+            return None;
+        };
+        if member.name != "sum" || !args.is_empty() || !self.csp_free(csp, required, env) {
+            return None;
+        }
+        let name = self.csp_member(csp, recv)?;
+        let arr = csp.arrays.get(&name)?;
+        if csp.sizes.contains_key(&name) || arr.elems.iter().any(|&(_, v)| csp.wide.contains(&v)) {
+            return None;
+        }
+        let ExprKind::SystemCall { name, args } = &Self::unparen(filter).kind else {
+            return None;
+        };
+        let [ty, comparison] = args.as_slice() else {
+            return None;
+        };
+        if name != "$__xz_type_cast"
+            || !matches!(
+                ty.kind,
+                ExprKind::TypeLiteral(DataType::IntegerAtom {
+                    kind: IntegerAtomType::Int,
+                    ..
+                })
+            )
+        {
+            return None;
+        }
+        let ExprKind::Binary {
+            op: BinaryOp::Eq,
+            left,
+            right,
+        } = &Self::unparen(comparison).kind
+        else {
+            return None;
+        };
+        let is_item = |e: &Expression| {
+            matches!(&Self::unparen(e).kind, ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].name.name == "item"
+                    && h.path[0].selects.is_empty())
+        };
+        let other = match (is_item(left), is_item(right)) {
+            (true, false) => right,
+            (false, true) => left,
+            _ => return None,
+        };
+        let value = if let Some(Ae::Var(v, width, signed)) = self.csp_ae(csp, other, env) {
+            if (width, signed) != (arr.width, arr.signed) {
+                return None;
+            }
+            CountedValue::Variable(v)
+        } else if self.csp_free(csp, other, env) {
+            let value = self.csp_const(other, env)?;
+            let signed = arr.signed && value.is_signed;
+            let parsed = Self::as_ctx(i128::from(value.to_u64()?), value.width, signed);
+            let (lo, hi) = ws_range(arr.width, signed);
+            if parsed < lo || parsed > hi {
+                let target = self.csp_const(required, env)?;
+                return Some(if target.to_u64()? == 0 {
+                    Node::True
+                } else {
+                    Node::False
+                });
+            }
+            CountedValue::Constant(Self::as_ctx(parsed, arr.width, arr.signed))
+        } else {
+            return None;
+        };
+        let target = self.csp_const(required, env)?;
+        let required = match usize::try_from(target.to_u64()?) {
+            Ok(n) if n <= arr.elems.len() => n,
+            _ => return Some(Node::False),
+        };
+        Some(Node::Count {
+            elems: arr.elems.iter().map(|&(_, v)| v).collect(),
+            value,
+            required,
+        })
+    }
+
     /// `left op right` (§11.6.1: both sides extended to the context width
     /// and signedness).
     #[allow(clippy::too_many_arguments)]
@@ -725,6 +822,15 @@ impl Simulator {
                 env,
                 neg != matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq),
             )
+        {
+            return Some(n);
+        }
+        if !wide
+            && !neg
+            && matches!(op, BinaryOp::Eq | BinaryOp::CaseEq)
+            && let Some(n) = self
+                .csp_array_count(csp, left, right, env)
+                .or_else(|| self.csp_array_count(csp, right, left, env))
         {
             return Some(n);
         }

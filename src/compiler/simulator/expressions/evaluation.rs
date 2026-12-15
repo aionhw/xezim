@@ -3083,7 +3083,8 @@ impl Simulator {
                 // `this.s[i]`, `C::st[i]`, `h.q[k][i]`, `h.parr[1].name[0]`,
                 // `get().n.t[1]`, `mkst().name[1]` returns signed `byte` (0 out
                 // of range), not bit `i` of the 1024-bit container.
-                if (!self.module.classes.is_empty() || !self.string_member_names.is_empty())
+                let string_call = matches!(&Self::unparen(expr).kind, ExprKind::Call { .. });
+                if (string_call || !self.module.classes.is_empty() || !self.string_member_names.is_empty())
                     && self.string_prop_char_receiver(expr)
                 {
                     let s = self.eval_expr(expr);

@@ -202,15 +202,31 @@ impl Simulator {
         }
         // §18.5.10: an unconditional function relation, at the top or under
         // a conjunction only.
-        fn top_funs(n: &Node, aux: &mut Aux) {
+        fn top_dependencies(n: &Node, aux: &mut Aux, order_count: bool) {
             match n {
-                Node::And(ns) => ns.iter().for_each(|m| top_funs(m, aux)),
+                Node::And(ns) => ns
+                    .iter()
+                    .for_each(|m| top_dependencies(m, aux, order_count)),
                 Node::Fun { var, .. } => aux.fun_var[*var] = true,
+                // Assign the value being counted before guessing individual
+                // elements. Leave explicit solve-before orders in control.
+                Node::Count {
+                    elems,
+                    value: CountedValue::Variable(var),
+                    ..
+                } if order_count => {
+                    for &elem in elems {
+                        if elem != *var && !aux.preds[elem].contains(var) {
+                            aux.preds[elem].push(*var);
+                            aux.succs[*var].push(elem);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         for nd in &csp.nodes {
-            top_funs(nd, &mut aux);
+            top_dependencies(nd, &mut aux, csp.order.is_empty());
         }
         // `x == k*y + c` (|k| > 1) defines `x` by the others: decided after
         // them it is narrowed to its value instead of guessed among the
@@ -433,6 +449,15 @@ impl Simulator {
         }
     }
 
+    fn csp_count_bounds(elems: &[usize], value: i128, st: &St) -> (usize, usize) {
+        let fixed = elems
+            .iter()
+            .filter(|&&v| st.fixed(v) == Some(value))
+            .count();
+        let possible = elems.iter().filter(|&&v| dom_has(&st.d[v], value)).count();
+        (fixed, possible)
+    }
+
     /// Make `n` hold under the current domains; false on a conflict.
     fn csp_enforce(&mut self, csp: &Csp, n: &Node, st: &mut St) -> bool {
         match n {
@@ -560,6 +585,38 @@ impl Simulator {
                 }
                 // pigeonhole: the free variables need that many values
                 free == 0 || dom_size(&dom_norm(pool)) >= free
+            }
+            Node::Count {
+                elems,
+                value,
+                required,
+            } => {
+                let Some(value) = value.fixed(st) else {
+                    return true;
+                };
+                let (fixed, possible) = Self::csp_count_bounds(elems, value, st);
+                if !(fixed..=possible).contains(required) {
+                    return false;
+                }
+                if fixed == possible {
+                    return true;
+                }
+                let singleton = vec![(value, value)];
+                for &v in elems {
+                    if st.fixed(v).is_none() && dom_has(&st.d[v], value) {
+                        let next = if fixed == *required {
+                            dom_minus(&st.d[v], &singleton)
+                        } else if possible == *required {
+                            singleton.clone()
+                        } else {
+                            continue;
+                        };
+                        if !st.set(v, next) {
+                            return false;
+                        }
+                    }
+                }
+                true
             }
             Node::Mul { p, x, y } => Self::csp_mul_enforce(*p, *x, *y, st),
             Node::Wrap { v, u, w, s } => Self::csp_wrap_enforce(*v, *u, *w, *s, st),
@@ -1215,6 +1272,18 @@ impl Simulator {
                 let mut xs: Vec<i128> = vs.iter().map(|&v| st.fixed(v).unwrap()).collect();
                 xs.sort_unstable();
                 Some(xs.windows(2).all(|w| w[0] != w[1]))
+            }
+            Node::Count {
+                elems,
+                value,
+                required,
+            } => {
+                let (fixed, possible) = Self::csp_count_bounds(elems, value.fixed(st)?, st);
+                if !(fixed..=possible).contains(required) {
+                    Some(false)
+                } else {
+                    (fixed == possible).then_some(true)
+                }
             }
             Node::Eval { src, neg }
             | Node::Fun {

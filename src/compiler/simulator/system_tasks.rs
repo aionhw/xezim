@@ -2289,6 +2289,10 @@ impl Simulator {
     /// string-collection property (`h.q[k]`, `this.q[k]`). Gated by one
     /// `string_props` hash probe so ordinary dotted array reads pay O(1).
     pub(super) fn string_prop_char_receiver(&mut self, expr: &Expression) -> bool {
+        let base = Self::unparen(expr);
+        if matches!(base.kind, ExprKind::Call { .. }) {
+            return self.string_chain_scalar(base);
+        }
         let mut root = expr;
         let mut selects = 0usize;
         while let ExprKind::Index { expr: base, .. } = &root.kind {

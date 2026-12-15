@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Select characters from string-returning calls and preserve fixed class-array
+  row reads in compiled comparisons (§6.16.3, §7.4.5, #1824, #1891).
+- Solve equality counts over random arrays, including a randomly chosen value
+  to count (§7.12.3, §18.6.1, #1889).
 - Bind cached randomization solutions to the current object's fixed arrays,
   solve sums over index windows, and recognize one-hot integer constraints
   (§7.12.3, §11.4.8, §18.6.1, #1887, #1888, #1890).

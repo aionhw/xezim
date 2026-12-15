@@ -319,6 +319,21 @@ enum Rel {
     Ne,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CountedValue {
+    Constant(i128),
+    Variable(usize),
+}
+
+impl CountedValue {
+    fn fixed(self, st: &St) -> Option<i128> {
+        match self {
+            Self::Constant(value) => Some(value),
+            Self::Variable(var) => st.fixed(var),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Node {
     True,
@@ -351,6 +366,12 @@ enum Node {
         wrap: Option<Wrap>,
     },
     AllDiff(Vec<usize>),
+    /// §7.12.3: exactly this many array elements equal the counted value.
+    Count {
+        elems: Vec<usize>,
+        value: CountedValue,
+        required: usize,
+    },
     /// §11.8.2: `u` is `v` wrapped into `w` bits of signedness `s` — `v`'s
     /// bits read unsigned (`v + 2^w` below zero) or signed. Domains map
     /// exactly both ways, so `x < 32'h8000_0010` on an `int x` keeps the
@@ -1203,6 +1224,12 @@ impl Node {
                 out.extend(srcs[*src].deps.iter().copied());
             }
             Node::AllDiff(vs) => out.extend(vs.iter().copied()),
+            Node::Count { elems, value, .. } => {
+                out.extend(elems.iter().copied());
+                if let CountedValue::Variable(var) = value {
+                    out.push(*var);
+                }
+            }
             Node::Pop { x, c, .. } => out.extend([*x, *c]),
             Node::Mul { p, x, y } => out.extend([*p, *x, *y]),
             Node::Wrap { v, u, .. } => out.extend([*v, *u]),

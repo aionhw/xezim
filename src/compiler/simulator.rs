@@ -272,7 +272,9 @@ thread_local! {}
 // §8.25, §7.2: a type-parameter formal bound to an unpacked struct declines.
 // §12.4, §12.7.5, §13.4: preserve X-condition branches and the packed
 // layout of an inlined callee's own variables.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a6;
+// §6.16.3, §7.4.5 (#1824, #1891): resolve the result type of a call and
+// preserve the unpacked rank of fixed class arrays before indexing.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a7;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
