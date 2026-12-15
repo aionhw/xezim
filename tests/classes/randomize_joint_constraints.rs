@@ -285,3 +285,108 @@ endmodule
         "{o:?}"
     );
 }
+
+/// §18.6.1 #1887: cached array nodes write back to the object being solved.
+#[test]
+fn cached_joint_solve_targets_each_new_object() {
+    let o = out(r#"
+class packet;
+  rand int values[8];
+  constraint choose {
+    foreach (values[i]) { values[i] > 0; values[i] <= 10; }
+    unique {values};
+  }
+endclass
+module top;
+  initial begin
+    packet first = new;
+    packet second;
+    int snapshot[8];
+    int successes = 0;
+    if (!first.randomize()) $fatal(1, "initial solve failed");
+    snapshot = first.values;
+    repeat (20) begin
+      second = new;
+      if (second.randomize()) begin
+        successes++;
+        foreach (second.values[i]) begin
+          if (!(second.values[i] inside {[1:10]})) $fatal(1, "value outside range");
+          foreach (second.values[j])
+            if (i != j && second.values[i] == second.values[j]) $fatal(1, "duplicate value");
+        end
+      end
+      foreach (snapshot[i])
+        if (snapshot[i] != first.values[i]) $fatal(1, "first object changed");
+    end
+    $display("successes=%0d", successes);
+  end
+endmodule
+"#);
+    assert_eq!(o, ["successes=20"]);
+}
+
+/// §7.12.3, §18.6.1 #1888: a fixed iterator index narrows the reduction.
+#[test]
+fn joint_solve_reduces_every_index_window() {
+    let o = out(r#"
+class window;
+  rand int a[8];
+  int lo, hi;
+  function new(int l, int h); lo = l; hi = h; endfunction
+  constraint choose {
+    foreach (a[i]) a[i] inside {[1:20]};
+    a.sum() with ((item.index >= lo && item.index <= hi) ? item : 0) == 15;
+  }
+endclass
+module top;
+  initial begin
+    int successes = 0;
+    for (int lo = 0; lo < 8; lo++) begin
+      for (int hi = lo; hi < 8; hi++) begin
+        automatic window w = new(lo, hi);
+        automatic int total = 0;
+        if (w.randomize()) begin
+          foreach (w.a[i]) if (i >= lo && i <= hi) total += w.a[i];
+          if (total != 15) $fatal(1, "incorrect window sum");
+          successes++;
+        end
+      end
+    end
+    $display("windows=%0d", successes);
+  end
+endmodule
+"#);
+    assert_eq!(o, ["windows=36"]);
+}
+
+/// §11.4.8, §11.8.2 #1890: the one-hot domain uses the comparison width.
+#[test]
+fn joint_solve_recognizes_one_hot_integer_constraints() {
+    let o = out(r#"
+class wide_value;
+  rand int n;
+  constraint choose { n > 0; (n & (n - 1)) == 0; }
+endclass
+class narrow_value;
+  rand byte n;
+  constraint choose { 8'sd0 == ((n - 8'sd1) & n); }
+endclass
+class extended_value;
+  rand byte n;
+  constraint choose { 0 == (n & (n - 1)); }
+endclass
+module top;
+  initial begin
+    wide_value w = new;
+    narrow_value n = new;
+    extended_value e = new;
+    int successes = 0;
+    repeat (20) if (w.randomize() && w.n > 0 && $countones(w.n) == 1) successes++;
+    $display("wide=%0d", successes);
+    $display("narrow=%0d", n.randomize() with { n == -128; });
+    $display("extended=%0d", e.randomize() with { n == -128; });
+  end
+endmodule
+"#);
+    assert_eq!(o, ["wide=20", "narrow=1", "extended=0"]);
+}
