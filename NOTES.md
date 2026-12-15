@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate the right-hand side of a sequence match item's local variable
+  assignment with sampled values (§16.10, §16.5.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
