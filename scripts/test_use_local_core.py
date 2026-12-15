@@ -58,6 +58,18 @@ class LocalCoreConfigTests(unittest.TestCase):
         patch = tomllib.loads(override.read_text())["patch"]["https://github.com/aionhw/xezim-core.git"]
         self.assertEqual(patch["xezim-core"]["path"], "./xezim-core")
 
+    def test_patch_names_the_url_cargo_toml_pins(self):
+        fork = "https://github.com/example/xezim-core.git"
+        (self.repo / "Cargo.toml").write_text(
+            f'[dependencies]\nxezim-core = {{ git = "{fork}", rev = "0" }}\n'
+        )
+        core = self.core(self.root / "fork-core")
+        self.run_helper(core)
+        override = self.repo / ".cargo/local-core.toml"
+        patches = tomllib.loads(override.read_text())["patch"]
+        self.assertEqual(list(patches), [fork])
+        self.assertEqual(patches[fork]["xezim-core"]["path"], str(core))
+
     def test_reenabling_replaces_only_the_dependency_override(self):
         first = self.core(self.root / "first-core")
         second = self.core(self.root / "second-core")

@@ -28,9 +28,9 @@ fi
 
 if [ -f ../xezim-core/Cargo.toml ]; then
   # The patch has to name the git URL the dependency is pinned to; a patch for
-  # any other URL is accepted and does nothing.
-  URL=$(grep -o 'https://[^"]*xezim-core\.git' Cargo.toml | head -1)
-  [ -n "$URL" ] || { echo "error: no xezim-core git URL found in Cargo.toml" >&2; exit 1; }
+  # any other URL is accepted and does nothing. Without one, assume upstream.
+  URL=$(grep -so 'https://[^"]*xezim-core\.git' Cargo.toml | head -1 || true)
+  URL=${URL:-https://github.com/aionhw/xezim-core.git}
   exec cargo \
     --config "patch.\"$URL\".xezim-core.path=\"../xezim-core\"" \
     --config "patch.\"$URL\".sv-parser.path=\"../xezim-core/xezim-parser\"" \
