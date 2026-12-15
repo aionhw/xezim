@@ -10,6 +10,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Enforce IEEE 1800-2023 §9.3.2 fork rules in every subroutine kind, not just
+  plain module tasks: a `return` inside any `fork..join*` is now rejected in
+  module functions, package subroutines and class methods; a `ref` formal used
+  inside a `fork..join_any`/`fork..join_none` block is rejected for class and
+  package subroutines too; and `fork..join`/`fork..join_any` inside a package
+  or class-method function is rejected just as it already was in a module
+  function.
+
 - Read coverpoint and cross options through a covergroup instance (§19.7).
 - Honor array slices in uniqueness constraints and include object-array
   members selected by a random index in the joint solve (§18.5.5, §18.5.9).
