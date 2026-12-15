@@ -1682,3 +1682,5 @@ mod typedef_spec_design_param_arg;
 
 #[path = "classes/typedef_spec_bits_arg.rs"]
 mod typedef_spec_bits_arg;
+#[path = "classes/typedef_spec_time_arg.rs"]
+mod typedef_spec_time_arg;
