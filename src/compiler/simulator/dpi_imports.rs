@@ -773,7 +773,7 @@ impl Simulator {
         let fn_ptr = self
             .dpi_libraries
             .iter()
-            .find_map(|lib| unsafe { lib.get::<*mut c_void>(&cname) }.ok().map(|s| *s))
+            .find_map(|lib| unsafe { lib.get::<*mut c_void>(cname.as_slice()) }.ok().map(|s| *s))
             // §35.5.1: an import names a C function wherever it is defined.
             // One that no --dpi-lib library defines is looked up among the
             // libraries the process already has loaded (the C library, the

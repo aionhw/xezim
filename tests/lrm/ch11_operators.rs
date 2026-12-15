@@ -2,6 +2,29 @@
 
 use crate::harness::{Order, check, check_error};
 
+// §11.6.1, §11.8.1: a select context does not make relational operands unsigned.
+#[test]
+fn signed_relational_operands_in_selects() {
+    check(
+        "signed_relational_operands_in_selects",
+        r#"
+module top;
+    parameter N = 16;
+    logic [7:0] x = 8'h80;
+    wire a = x[(-4 < 0) ? 7 : 0];
+    wire b = x[(0 > -4) ? 7 : 0];
+    wire c = x[(-4 < 32'd0) ? 7 : 0];
+    wire [7:0] w = {1'b1, x[7 -: ((N - 20 < 0) ? 3 : 5)]};
+    initial #1 $display("T|%b%b%b %h", a, b, c, w);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|110 0c"],
+        &[],
+    );
+}
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {

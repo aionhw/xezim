@@ -19,6 +19,7 @@ pub(crate) mod scoped_arrays;
 pub mod simulator;
 pub(crate) mod struct_layout;
 pub(crate) mod struct_sra;
+mod temp_build_dir;
 pub mod ts_jit;
 
 pub use arena::{Arena, ArenaGuard, ArenaVec};

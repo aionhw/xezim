@@ -5,7 +5,7 @@ use super::*;
 impl<'a> BytecodeCompiler<'a> {
     /// Fold `e` to a compile-time constant, consulting unrolled loop vars.
     /// Conservative: 4-state-clean integers only.
-    pub(super) fn fold_const(&mut self, e: &Expression) -> Option<Value> {
+    pub(super) fn fold_const(&self, e: &Expression) -> Option<Value> {
         let v = match &e.kind {
             ExprKind::Number(n) => self.eval_number_static(n)?,
             ExprKind::Paren(i) => return self.fold_const(i),
@@ -313,6 +313,12 @@ impl<'a> BytecodeCompiler<'a> {
             // producing wrong results for `|(a[N-1:0] & b[N-1:0])`-shape
             // expressions. (Bug seen on c910 axi_fifo pop_req.)
             ExprKind::Binary { op, left, right } => {
+                // §11.8.1: relational operands determine their signedness
+                // among themselves. Narrowing each to u32 first makes a
+                // negative operand positive in a folded index or slice width.
+                if matches!(op, BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq) {
+                    return self.fold_const(e)?.to_u64().map(|v| v as u32);
+                }
                 // LRM §11.4 operator set, evaluated in u64 (then truncated to
                 // u32 for the slice-bound use-case). Logical && / || short-
                 // circuit on the LHS to match §11.4.7.
@@ -376,34 +382,6 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     BinaryOp::Neq | BinaryOp::CaseNeq => {
                         if l != r {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Lt => {
-                        if (l as i64) < (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Leq => {
-                        if (l as i64) <= (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Gt => {
-                        if (l as i64) > (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Geq => {
-                        if (l as i64) >= (r as i64) {
                             1
                         } else {
                             0

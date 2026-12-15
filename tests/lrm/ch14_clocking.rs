@@ -428,3 +428,19 @@ endmodule
         &[],
     );
 }
+// §14.16, §7.2: member drives use the bound clockvar storage and skew.
+#[test]
+fn c14_16_clocking_drive_struct_member() {
+    check(
+        "14.16_clocking_drive_struct_member",
+        include_str!("sv/14.16_clocking_drive_struct_member.sv"),
+        "c1416m",
+        Order::Exact,
+        &[
+            "T|14.16|t=6 a=10003 r=10000 c=00000",
+            "T|14.16|t=16 c=0c300",
+            "T|14.16|t=36 b=15a00 r=18090 c=0c300",
+        ],
+        &[],
+    );
+}

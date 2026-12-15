@@ -3038,13 +3038,13 @@ impl Simulator {
                     } else if self.ts_has_overflow
                         && let Some(CombPlan::Ts(ts)) = self.comb_plan.get(eidx)
                     {
-                        let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
+                        let ts = std::sync::Arc::clone(ts);
                         if !ts_keep_recs {
                             self.ts_rec_n = 0;
                         }
                         self.ts_direct_writes = true;
                         self.ts_cur_eidx = eidx as u32;
-                        let ok = self.ts_guard_and_exec(unsafe { &*tp });
+                        let ok = self.ts_guard_and_exec(&ts);
                         self.ts_direct_writes = false;
                         if !ok && self.ts_last_xbail {
                             self.ts_xbail_note(0, eidx);

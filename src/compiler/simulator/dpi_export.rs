@@ -658,10 +658,18 @@ impl Simulator {
         if emitted == 0 {
             return true;
         }
-        let dir = std::env::temp_dir();
-        let stem = format!("xezim_dpi_exports_{}", std::process::id());
-        let cpath = dir.join(format!("{}.c", stem));
-        let sopath = dir.join(format!("{}.so", stem));
+        let dir = match crate::compiler::temp_build_dir::TempBuildDir::new(
+            &std::env::temp_dir(),
+            "xezim-dpi-exports",
+        ) {
+            Ok(dir) => dir,
+            Err(e) => {
+                eprintln!("[DPI] could not create export trampoline directory: {}", e);
+                return false;
+            }
+        };
+        let cpath = dir.path().join("exports.c");
+        let sopath = dir.path().join("exports.so");
         if let Err(e) = std::fs::write(&cpath, &body) {
             eprintln!("[DPI] could not write export trampoline source: {}", e);
             return false;
@@ -699,8 +707,6 @@ impl Simulator {
                 false
             }
         };
-        let _ = std::fs::remove_file(&cpath);
-        let _ = std::fs::remove_file(&sopath);
         loaded
     }
 

@@ -2245,10 +2245,8 @@ impl Simulator {
         match self.ts_edge.get(block_idx) {
             Some(TsSlot::No) => {}
             Some(TsSlot::Yes(ts)) => {
-                // Raw view instead of an `Arc` clone per fire: the slot is
-                // only replaced below, after the executor has returned.
-                let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
-                let ok = self.ts_guard_and_exec(unsafe { &*tp });
+                let ts = std::sync::Arc::clone(ts);
+                let ok = self.ts_guard_and_exec(&ts);
                 if ok {
                     return true;
                 }

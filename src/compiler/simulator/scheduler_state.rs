@@ -852,7 +852,7 @@ impl NbaFastIndex {
     #[inline(always)]
     pub(super) fn get(&self, id: usize) -> Option<usize> {
         let e = if id < self.dense_entries.len() {
-            unsafe { *self.dense_entries.get_unchecked(id) }
+            self.dense_entries[id]
         } else if self.sparse_entries.is_empty() {
             return None;
         } else {

@@ -22,6 +22,18 @@ macro_rules! chatter {
 }
 
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROFILE_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable the ranked profiling report for subsequently constructed simulators.
+pub fn set_profile_report(on: bool) {
+    PROFILE_REPORT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the CLI flag or the environment requests the profiling report.
+pub fn profile_report_enabled() -> bool {
+    PROFILE_REPORT.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("XEZIM_PROFILE_REPORT").as_deref() == Ok("1")
+}
 
 /// Turn internal engine chatter on or off (see `chatter!`). The CLI enables
 /// it for `--verbose`, `--profile`, `--sim-debug`, `XEZIM_VERBOSE=1` and the

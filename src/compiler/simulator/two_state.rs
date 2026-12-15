@@ -63,18 +63,10 @@ impl Simulator {
         }
         match &self.comb_plan[eidx] {
             CombPlan::Ts(ts) => {
-                // Raw-pointer borrow instead of an Arc clone: the clone's
-                // refcount atomics were 6.75% of settle self-time post-PGO
-                // (158.9M ts evals/run). SAFETY: the Arc lives in
-                // `self.comb_plan[eidx]`, which nothing in
-                // `ts_guard_and_exec` touches — the block executes TsInsn
-                // stores into signal planes and dirty bookkeeping only; plan
-                // slots mutate exclusively in `dispatch_comb_plan` /
-                // `run_comb_jit_slot`, which run strictly after this call
-                // returns. The pointee is heap-stable under any Vec resize.
-                let ts_ptr: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
+                // A fallback statement may re-enter settling and replace this plan.
+                let ts = std::sync::Arc::clone(ts);
                 self.ts_cur_eidx = eidx as u32;
-                let ok = self.ts_guard_and_exec(unsafe { &*ts_ptr });
+                let ok = self.ts_guard_and_exec(&ts);
                 if !ok && self.ts_last_xbail {
                     self.ts_xbail_note(0, eidx);
                 }
@@ -470,11 +462,9 @@ impl Simulator {
         let TsSlot::Yes(ts) = &slots[eidx] else {
             return false;
         };
-        // Raw view, no refcount traffic per evaluation: the slot is not
-        // replaced while its block runs (demotion below happens after).
-        let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
+        let ts = std::sync::Arc::clone(ts);
         self.ts_cur_eidx = if edge { u32::MAX } else { eidx as u32 };
-        let ok = self.ts_guard_and_exec(unsafe { &*tp });
+        let ok = self.ts_guard_and_exec(&ts);
         if !ok && self.ts_last_xbail {
             self.ts_xbail_note(if edge { 2 } else { 1 }, eidx);
         }
@@ -2087,8 +2077,7 @@ impl Simulator {
         if !self.forced_signals.is_empty() {
             self.ts_ctl_set_masked(eidx, dep_edges, false);
             if let Some(TsSlot::Yes(ts)) = self.ts_comb.get(eidx) {
-                let p: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
-                if self.ts_writes_forced(unsafe { &*p }) {
+                if self.ts_writes_forced(ts) {
                     self.prof_ts_bail_forced += 1;
                     return false;
                 }
@@ -2159,8 +2148,7 @@ impl Simulator {
         }
         if !self.forced_signals.is_empty() {
             if let Some(TsSlot::Yes(ts)) = self.ts_edge.get(block_idx) {
-                let p: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
-                if self.ts_writes_forced(unsafe { &*p }) {
+                if self.ts_writes_forced(ts) {
                     self.prof_ts_bail_forced += 1;
                     return self.exec_bytecode_interp(block_idx);
                 }
@@ -2320,29 +2308,37 @@ impl Simulator {
         insns: &[super::bytecode::TsInsn],
         num_regs: u32,
     ) -> bool {
-        use super::bytecode::TsInsn;
-        // Registers live in `self.ts_regs` and are used in place: no callee
-        // below touches that vector, and it never reallocates during the
-        // block (sized here), so an unbounded raw view is sound and saves
-        // the take/restore pair on every entry and exit.
-        if self.ts_regs.len() < num_regs as usize {
-            self.ts_regs.resize(num_regs as usize, 0);
-        }
-        let regs: &mut [u64] = unsafe {
-            std::slice::from_raw_parts_mut(self.ts_regs.as_mut_ptr(), self.ts_regs.len())
-        };
-        // One flat bank per word count, viewed as `[u64; N]` registers.
-        let bank: &mut Vec<u64> = if N == 2 {
-            &mut self.ts_wregs
+        let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
+        let mut bank = Self::take_ts_registers(
+            if N == 2 { &mut self.ts_wregs } else { &mut self.ts_wregs8 },
+            num_regs as usize * N,
+        );
+        let ok = self.exec_two_state_wide_inner(insns, &mut regs, bank.as_chunks_mut::<N>().0);
+        self.ts_regs = regs;
+        if N == 2 {
+            self.ts_wregs = bank;
         } else {
-            &mut self.ts_wregs8
-        };
-        if bank.len() < num_regs as usize * N {
-            bank.resize(num_regs as usize * N, 0);
+            self.ts_wregs8 = bank;
         }
-        let wregs: &mut [[u64; N]] = unsafe {
-            std::slice::from_raw_parts_mut(bank.as_mut_ptr() as *mut [u64; N], bank.len() / N)
-        };
+        ok
+    }
+
+    /// Detach scratch registers so a fallback can safely use its own bank.
+    pub(super) fn take_ts_registers(bank: &mut Vec<u64>, size: usize) -> Vec<u64> {
+        let mut regs = std::mem::take(bank);
+        if regs.len() < size {
+            regs.resize(size, 0);
+        }
+        regs
+    }
+
+    fn exec_two_state_wide_inner<const N: usize>(
+        &mut self,
+        insns: &[super::bytecode::TsInsn],
+        regs: &mut [u64],
+        wregs: &mut [[u64; N]],
+    ) -> bool {
+        use super::bytecode::TsInsn;
         let insns_ptr = insns.as_ptr();
         let insns_len = insns.len();
         let mut pc = 0usize;
@@ -3400,30 +3396,23 @@ impl Simulator {
         insns: &[super::bytecode::TsInsn],
         num_regs: u32,
     ) -> bool {
-        if self.signal_inline_bits.is_empty() {
-            self.exec_two_state_line_inner::<false>(insns, num_regs)
+        let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
+        let ok = if self.signal_inline_bits.is_empty() {
+            self.exec_two_state_line_inner::<false>(insns, &mut regs)
         } else {
-            self.exec_two_state_line_inner::<true>(insns, num_regs)
-        }
+            self.exec_two_state_line_inner::<true>(insns, &mut regs)
+        };
+        self.ts_regs = regs;
+        ok
     }
 
     #[inline(never)]
     fn exec_two_state_line_inner<const MIRROR: bool>(
         &mut self,
         insns: &[super::bytecode::TsInsn],
-        num_regs: u32,
+        regs: &mut [u64],
     ) -> bool {
         use super::bytecode::TsInsn;
-        // Registers live in `self.ts_regs` and are used in place: no callee
-        // below touches that vector, and it never reallocates during the
-        // block (sized here), so an unbounded raw view is sound and saves
-        // the take/restore pair on every entry and exit.
-        if self.ts_regs.len() < num_regs as usize {
-            self.ts_regs.resize(num_regs as usize, 0);
-        }
-        let regs: &mut [u64] = unsafe {
-            std::slice::from_raw_parts_mut(self.ts_regs.as_mut_ptr(), self.ts_regs.len())
-        };
         // Register indices are assigned by the block compiler below
         // `num_regs`, and `regs` was just sized to it: the bounds checks on
         // every operand access are provably redundant, so go through a raw
@@ -4997,31 +4986,24 @@ impl Simulator {
         num_regs: u32,
         start: usize,
     ) -> bool {
-        if self.signal_inline_bits.is_empty() {
-            self.exec_two_state_ctrl_inner::<false>(insns, num_regs, start)
+        let mut regs = Self::take_ts_registers(&mut self.ts_regs, num_regs as usize);
+        let ok = if self.signal_inline_bits.is_empty() {
+            self.exec_two_state_ctrl_inner::<false>(insns, &mut regs, start)
         } else {
-            self.exec_two_state_ctrl_inner::<true>(insns, num_regs, start)
-        }
+            self.exec_two_state_ctrl_inner::<true>(insns, &mut regs, start)
+        };
+        self.ts_regs = regs;
+        ok
     }
 
     #[inline(never)]
     fn exec_two_state_ctrl_inner<const MIRROR: bool>(
         &mut self,
         insns: &[super::bytecode::TsInsn],
-        num_regs: u32,
+        regs: &mut [u64],
         start: usize,
     ) -> bool {
         use super::bytecode::TsInsn;
-        // Registers live in `self.ts_regs` and are used in place: no callee
-        // below touches that vector, and it never reallocates during the
-        // block (sized here), so an unbounded raw view is sound and saves
-        // the take/restore pair on every entry and exit.
-        if self.ts_regs.len() < num_regs as usize {
-            self.ts_regs.resize(num_regs as usize, 0);
-        }
-        let regs: &mut [u64] = unsafe {
-            std::slice::from_raw_parts_mut(self.ts_regs.as_mut_ptr(), self.ts_regs.len())
-        };
         // Register indices are assigned by the block compiler below
         // `num_regs` and the file was just sized to it: every operand access
         // goes through a raw pointer, as in the straight-line executor.

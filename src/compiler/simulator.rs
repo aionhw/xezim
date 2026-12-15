@@ -1191,7 +1191,7 @@ pub struct Simulator {
     /// Element names of virtual-name arrays, built on first request by
     /// `name_for_id` (append-only: entries are never replaced or removed,
     /// which is what lets it hand out `&str` borrowed from `&self`).
-    elem_name_cache: RefCell<HashMap<usize, Box<str>>>,
+    elem_name_cache: RefCell<HashMap<usize, std::sync::Arc<str>>>,
     /// Indices into `module.instances`, sorted by instance path. Hierarchical
     /// upward-name resolution probes instance paths repeatedly; binary search
     /// avoids a full instance-list scan without duplicating the long paths.
