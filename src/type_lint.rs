@@ -6573,6 +6573,17 @@ pub(crate) fn check_with_selection(
 fn declare_package_items(ck: &mut Ck<'_>, items: &[PackageItem]) {
     for it in items {
         match it {
+            PackageItem::Class(c) => {
+                // §6.22.1, §26.3: a bare class name in a package signature
+                // denotes the same nominal type as pkg::Class at a call site.
+                let name = &c.name.name;
+                let (leaf, qualified) = if let Some((_, leaf)) = name.rsplit_once("::") {
+                    (leaf, name.clone())
+                } else {
+                    (name.as_str(), format!("{}::{name}", ck.owner))
+                };
+                ck.top().types.insert(leaf.to_string(), Ty::Class(qualified.into()));
+            }
             PackageItem::Typedef(td) => ck.declare_typedef(td),
             PackageItem::Nettype(nt) => ck.declare_nettype(nt),
             PackageItem::Parameter(pd) => {
