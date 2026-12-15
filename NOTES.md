@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Honor `highz1`/`highz0` (and other explicit) drive strengths on a lone
+  bit/part-select or concatenation continuous-assign LHS, lowering them to
+  `$__sres` strength resolution like the whole-net case; a strength-marked
+  concatenation LHS is split into per-part size-cast strength-marked
+  assignments. `assign (highz1, strong0) w[0] = 1'b1;` now resolves to z
+  where the highz drive loses (§10.3.4).
+
 - Expand unpacked-array elements inside an unpacked-array concatenation (UAC)
   used to bind a module-instance port: `.p({v3, 40, 50})` with
   `v3 = '{10,20,30}` now connects the port as `10,20,30,40,50` and
