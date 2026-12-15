@@ -166,6 +166,20 @@ impl<'a> BytecodeCompiler<'a> {
         dest
     }
 
+    /// Load a declared range bound for index arithmetic as a SIGNED 32-bit
+    /// constant. §11.8.1: `idx - lo` is signed only when both operands are,
+    /// and a signed operand narrower than the expression is sign-extended,
+    /// so a `reg signed [4:0] n = -1` index into `din[3:-4]` gives
+    /// `-1 - -4 = 3`. An unsigned bound zero-extended the 5-bit `-1` to 31
+    /// and read x. An unsigned index still gives an unsigned result.
+    pub(super) fn load_index_bound(&mut self, v: i64, width: u32) -> RegId {
+        let r = self.alloc_reg();
+        let mut c = Value::from_u64(v as u64, width);
+        c.is_signed = true;
+        self.emit(Insn::LoadConst(r, Box::new(c)));
+        r
+    }
+
     /// Run-time bit offset of the packed element that `idx_regs` (outermost
     /// first) select out of a vector with packed dimensions `dims`:
     /// `off = Σ slot_k * (product of the counts below level k)`.
@@ -186,21 +200,13 @@ impl<'a> BytecodeCompiler<'a> {
                 if lo_b == 0 {
                     idx_reg
                 } else {
-                    let c = self.alloc_reg();
-                    self.emit(Insn::LoadConst(
-                        c,
-                        Box::new(Value::from_u64(lo_b as u64, 32)),
-                    ));
+                    let c = self.load_index_bound(lo_b, 32);
                     let d = self.alloc_reg();
                     self.emit(Insn::Sub(d, idx_reg, c));
                     d
                 }
             } else {
-                let c = self.alloc_reg();
-                self.emit(Insn::LoadConst(
-                    c,
-                    Box::new(Value::from_u64(hi_b as u64, 32)),
-                ));
+                let c = self.load_index_bound(hi_b, 32);
                 let d = self.alloc_reg();
                 self.emit(Insn::Sub(d, c, idx_reg));
                 d
@@ -551,11 +557,7 @@ impl<'a> BytecodeCompiler<'a> {
         if base_lo == 0 {
             return idx_reg;
         }
-        let base_reg = self.alloc_reg();
-        self.emit(Insn::LoadConst(
-            base_reg,
-            Box::new(Value::from_u64(base_lo as u64, 32)),
-        ));
+        let base_reg = self.load_index_bound(base_lo, 32);
         let adj = self.alloc_reg();
         self.emit(Insn::Sub(adj, idx_reg, base_reg));
         adj

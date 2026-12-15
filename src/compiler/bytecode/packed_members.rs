@@ -1106,22 +1106,14 @@ impl<'a> BytecodeCompiler<'a> {
             if lo_b == 0 {
                 return idx_reg; // normalized [N-1:0]
             }
-            let lo_reg = self.alloc_reg();
-            self.emit(Insn::LoadConst(
-                lo_reg,
-                Box::new(Value::from_u64(lo_b as u64, 32)),
-            ));
+            let lo_reg = self.load_index_bound(lo_b, 32);
             let out = self.alloc_reg();
             self.emit(Insn::Sub(out, idx_reg, lo_reg));
             out
         } else {
             // ascending: slot = (count-1) - (idx - lo_b) = (count-1+lo_b) - idx
             let count = hi_b - lo_b + 1;
-            let k = self.alloc_reg();
-            self.emit(Insn::LoadConst(
-                k,
-                Box::new(Value::from_u64((count - 1 + lo_b) as u64, 32)),
-            ));
+            let k = self.load_index_bound(count - 1 + lo_b, 32);
             let out = self.alloc_reg();
             self.emit(Insn::Sub(out, k, idx_reg));
             out

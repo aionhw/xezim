@@ -2106,11 +2106,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let mut l = self.compile_expr(left, 0)?;
                     let mut r = self.compile_expr(right, 0)?;
                     if let Some((_, lo)) = dim.filter(|&(_, lo)| lo != 0) {
-                        let off = self.alloc_reg();
-                        self.emit(Insn::LoadConst(
-                            off,
-                            Box::new(Value::from_u64(lo as u64, 32)),
-                        ));
+                        let off = self.load_index_bound(lo, 32);
                         let (pl, pr) = (self.alloc_reg(), self.alloc_reg());
                         self.emit(Insn::Sub(pl, l, off));
                         self.emit(Insn::Sub(pr, r, off));

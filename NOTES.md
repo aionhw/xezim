@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A narrow signed index into a vector with a negative LSB (`din[n]`,
+  `din[n +: 2]` with `reg [3:-4] din` and `reg signed [4:0] n = -1`)
+  selects `din[-1]` in continuous assignments and `always` blocks; the
+  rebased index was computed unsigned, so the select read x (§11.5.1,
+  §11.8.1).
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).
