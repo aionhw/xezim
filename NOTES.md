@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a class's packed properties and method locals written with its own
+  value parameter (`logic [DATA_W-1:0] p;`) from each specialization when
+  the module that uses the class declares a parameter of the same name; the
+  module's value was taken (§8.25, §6.20.2).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
