@@ -1676,3 +1676,6 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+
+#[path = "classes/constraint_function_call_state_value.rs"]
+mod constraint_function_call_state_value;
