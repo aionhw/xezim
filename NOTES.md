@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Accept `super.new()` as the first statement of a `begin ... end` block
+  that opens a constructor body; it is still the first statement executed
+  (§8.15).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).

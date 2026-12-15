@@ -2507,29 +2507,34 @@ fn is_leading_nonexec(s: &Statement) -> bool {
     )
 }
 
+/// The `super.new(...)` call that §8.15 allows: the first executable
+/// statement of the constructor. A sequential `begin ... end` block (named
+/// or not) runs its first statement first, so the search looks through
+/// leading blocks (`function new(); begin super.new(); ... end`).
+fn leading_super_new(stmts: &[Statement]) -> Option<&Statement> {
+    let first = stmts.iter().find(|s| !is_leading_nonexec(s))?;
+    match &first.kind {
+        StatementKind::SeqBlock { stmts, .. } => leading_super_new(stmts),
+        _ if stmt_is_super_new(first) => Some(first),
+        _ => None,
+    }
+}
+
 /// §8.15: if a constructor calls `super.new(...)`, it must be the first
-/// executable statement at top level (not nested in conditionals/loops, and
-/// only local declarations may precede it).
+/// executable statement (not nested in conditionals/loops/forks, and only
+/// local declarations may precede it; leading `begin ... end` blocks are
+/// looked through).
 fn check_super_new_first(stmts: &[Statement], errs: &mut Vec<String>) {
-    let mut saw_nested = false;
+    let allowed = leading_super_new(stmts);
+    let mut misplaced = false;
     for s in stmts {
         for_each_stmt(s, &mut |sub| {
-            if !std::ptr::eq(s, sub) && stmt_is_super_new(sub) {
-                saw_nested = true;
+            if stmt_is_super_new(sub) && !allowed.is_some_and(|a| std::ptr::eq(a, sub)) {
+                misplaced = true;
             }
         });
     }
-    if saw_nested {
-        errs.push(
-            "super.new(...) must be the first statement in the constructor (LRM 1800-2017 §8.15)"
-                .to_string(),
-        );
-        return;
-    }
-    let Some(idx) = stmts.iter().position(stmt_is_super_new) else {
-        return;
-    };
-    if stmts[..idx].iter().any(|s| !is_leading_nonexec(s)) {
+    if misplaced {
         errs.push(
             "super.new(...) must be the first statement in the constructor (LRM 1800-2017 §8.15)"
                 .to_string(),
