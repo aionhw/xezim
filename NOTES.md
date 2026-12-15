@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An enum label in a case item of a module below the top names that module's
+  constant again; with another module declaring a label of the same name, the
+  compiled case compared against the other module's value (§6.19, §12.5).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
