@@ -1676,3 +1676,9 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+
+#[path = "classes/typedef_spec_design_param_arg.rs"]
+mod typedef_spec_design_param_arg;
+
+#[path = "classes/typedef_spec_bits_arg.rs"]
+mod typedef_spec_bits_arg;
