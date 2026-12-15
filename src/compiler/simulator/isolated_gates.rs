@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Copies whose complete set of signal operands is known after lowering.
+pub(super) fn parallel_copy(item: &CombItem) -> Option<(usize, &[usize])> {
+    match item {
+        CombItem::FastDirectCopy { dst_id, src_id } => Some((*src_id, std::slice::from_ref(dst_id))),
+        CombItem::FastDirectFanout { src_id, dst_ids } => Some((*src_id, dst_ids)),
+        _ => None,
+    }
+}
+
 impl Simulator {
     /// Isolated counterpart of `exec_fused_gate`: evaluates a fused 1-bit
     /// gate against a mutable signal `view`, recording the dirtied id.
@@ -315,176 +324,6 @@ impl Simulator {
             }
             // AST fallback (ContAssign / AlwaysBlock) — need
             // the full Simulator.
-            CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => false,
-        }
-    }
-
-    /// Fully-static (no `&self`) isolated comb-entry evaluator for the parallel
-    /// BSP level dispatch — worker threads call this with shared refs to the
-    /// design arrays and a raw-aliased `view`, so it must not borrow the
-    /// (non-Sync) Simulator. Only ever called for `comb_par_safe` items, so the
-    /// AST / unsupported arms are unreachable (return false defensively).
-    /// Pushes changed signal ids into `dirtied`; bookkeeping/propagation is done
-    /// serially by the caller after the parallel join.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_comb_item_isolated(
-        item: &CombItem,
-        signal_widths: &[u32],
-        signal_signed: &[bool],
-        shortreal_signals: &HashSet<usize>,
-        signal_two_state: &[bool],
-        signal_gate_driven: &[bool],
-        signal_name_to_id: &NameMap,
-        array_first_id: &HashMap<Arc<str>, (usize, i64, i64)>,
-        view: &mut [Value],
-        vm_regs: &mut Vec<Value>,
-        dirtied: &mut Vec<u32>,
-    ) -> bool {
-        match item {
-            CombItem::Noop => true,
-            // §29 UDPs and timing checks never run on this isolated path
-            // (serial forced).
-            CombItem::Udp { .. } | CombItem::UdpBatch { .. } | CombItem::TimingCheck { .. } => true,
-            CombItem::NetDelay { .. }
-            | CombItem::GateRegion { .. }
-            | CombItem::VectorGate { .. }
-            | CombItem::ScatterGate { .. }
-            | CombItem::CtlGate { .. }
-            | CombItem::BulkArrayCopy { .. } => false,
-            CombItem::FastDirectCopy { dst_id, src_id } => {
-                let (mut sv, mut sx) = view[*src_id].raw_bits();
-                // §6.11.1/§10.7: a 2-state destination drops X/Z (X/Z -> 0).
-                if sx != 0 && signal_two_state.get(*dst_id).copied().unwrap_or(false) {
-                    sv &= !sx;
-                    sx = 0;
-                }
-                let (dv, dx) = view[*dst_id].raw_bits();
-                if (sv != dv || sx != dx) && view[*dst_id].set_inline_bits(sv, sx) {
-                    dirtied.push(*dst_id as u32);
-                }
-                true
-            }
-            CombItem::FastDirectFanout { src_id, dst_ids } => {
-                let (src_v, src_x) = view[*src_id].raw_bits();
-                for &dst_id in dst_ids.iter() {
-                    let (mut sv, mut sx) = (src_v, src_x);
-                    if sx != 0 && signal_two_state.get(dst_id).copied().unwrap_or(false) {
-                        sv &= !sx;
-                        sx = 0;
-                    }
-                    let (dv, dx) = view[dst_id].raw_bits();
-                    if (sv != dv || sx != dx) && view[dst_id].set_inline_bits(sv, sx) {
-                        dirtied.push(dst_id as u32);
-                    }
-                }
-                true
-            }
-            CombItem::DirectCopy {
-                dst_id,
-                src_id,
-                width,
-            } => {
-                let dst_w = signal_widths[*dst_id];
-                let dst_two_state = signal_two_state.get(*dst_id).copied().unwrap_or(false);
-                let mut handled = false;
-                // Inline raw-bit copy when src and dst are <=64-bit matched widths
-                // (2-state targets coerce X/Z -> 0 before write).
-                if *width > 0
-                    && *width <= 64
-                    && dst_w == *width
-                    && signal_widths[*src_id] == *width
-                    && !view[*src_id].is_real
-                    && !view[*src_id].is_fill
-                    && view[*src_id].width == *width
-                    && !view[*dst_id].is_real
-                    && !view[*dst_id].is_fill
-                    && view[*dst_id].width == *width
-                {
-                    let mask = if *width >= 64 {
-                        u64::MAX
-                    } else {
-                        (1u64 << *width) - 1
-                    };
-                    let (mut sv, mut sx) = view[*src_id].raw_bits();
-                    sv &= mask;
-                    sx &= mask;
-                    if dst_two_state {
-                        sv &= !sx;
-                        sx = 0;
-                    }
-                    let (dv, dx) = view[*dst_id].raw_bits();
-                    if sv == (dv & mask) && sx == (dx & mask) {
-                        handled = true;
-                    } else if view[*dst_id].set_inline_bits(sv, sx) {
-                        dirtied.push(*dst_id as u32);
-                        handled = true;
-                    }
-                }
-                if !handled {
-                    let src_val = view[*src_id].clone();
-                    let mut resized = if src_val.width != *width {
-                        src_val.resize(*width)
-                    } else {
-                        src_val
-                    };
-                    if dst_two_state {
-                        resized = resized.to_two_state();
-                    }
-                    if view[*dst_id] != resized {
-                        view[*dst_id] = resized;
-                        dirtied.push(*dst_id as u32);
-                    }
-                }
-                true
-            }
-            CombItem::CompiledContAssign { compiled, .. }
-            | CombItem::CompiledAlwaysBlock { compiled, .. } => {
-                if vm_regs.len() < compiled.num_regs as usize {
-                    vm_regs.resize(compiled.num_regs as usize, Value::zero(1));
-                }
-                let (_nba, unsupported) = Self::exec_comb_block_isolated(
-                    &compiled.instructions,
-                    view,
-                    signal_widths,
-                    signal_signed,
-                    signal_two_state,
-                    shortreal_signals,
-                    signal_name_to_id,
-                    array_first_id,
-                    vm_regs,
-                    dirtied,
-                    0,
-                    compiled.nba_dup_targets,
-                );
-                !unsupported
-            }
-            CombItem::FusedGate { op } => {
-                Self::exec_fused_gate_isolated(op, view, dirtied, signal_gate_driven);
-                true
-            }
-            CombItem::FusedBufFanout { src, dsts, invert } => {
-                for &dst in dsts.iter() {
-                    Self::exec_fused_gate_isolated(
-                        &FusedGate::Buf1 {
-                            dst,
-                            src: *src,
-                            invert: *invert,
-                        },
-                        view,
-                        dirtied,
-                        signal_gate_driven,
-                    );
-                }
-                true
-            }
-            CombItem::FusedAndFanout {
-                common,
-                branches,
-                invert,
-            } => {
-                Self::exec_fused_and_fanout_isolated(*common, branches, *invert, view, dirtied);
-                true
-            }
             CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => false,
         }
     }

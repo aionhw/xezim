@@ -3440,7 +3440,10 @@ impl Simulator {
                         let packed = self.class_coll_elem_packed_dims(class);
                         let mut colls = super::bytecode::ClassColls::default();
                         colls.row_members = owners.iter()
-                            .filter(|(name, (_, cd))| cd.prop_coll_shapes.contains_key(name.as_str()))
+                            .filter(|(name, (_, cd))| {
+                                cd.prop_coll_shapes.contains_key(name.as_str())
+                                    || cd.array_nd_properties.contains_key(name.as_str())
+                            })
                             .map(|(name, _)| name.clone())
                             .collect();
                         let structs = self.class_unpacked_struct_member_names(0, class);

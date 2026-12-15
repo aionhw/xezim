@@ -121,6 +121,8 @@ fn take_pending_interrupt() {
     if !HANDLER_INSTALLED.load(Ordering::Relaxed) || INTERRUPT_SIGNAL.load(Ordering::Relaxed) != 0 {
         return;
     }
+    // SAFETY: these are local sigset_t buffers. sigemptyset initializes the
+    // input set, and pthread_sigmask and sigpending write their output sets.
     let pending = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);

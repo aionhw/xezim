@@ -73,6 +73,45 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   or class-method function is rejected just as it already was in a module
   function.
 
+
+- Apply independent SDF interconnect delays to selected receiver-port bits
+  (§32.4.4, #1944).
+- Marshal DPI byte and shortint scalars at their declared C widths and
+  validate opaque scope handles against the active simulation (§35.5.6, #1933).
+- Keep registered VPI routines and their callsite user data within the
+  simulation that loaded them (§38.33, #1932).
+
+- Keep relational operand signedness when folding select indices and widths
+  (§11.6.1, §11.8.1, #1921).
+- Apply synchronous drives to members of packed-struct clockvars, including
+  renamed clockvars and writes through virtual interfaces (§7.2, §14.16, #1968).
+- Use private temporary build directories for AOT and DPI output, and enable
+  profiling without mutating the process environment (#1938, #1939).
+- Copy class handles through type-parameter formals using the receiver's
+  specialization (§8.25, §13.5.1, #1899).
+- Reject blocking controls in final procedures and preserve array parameter
+  bounds and assignment-pattern type keys (§9.2.3, §10.9.1, §10.10, #1715,
+  aionhw/xezim-core#392, aionhw/xezim-core#394).
+- Fold packed assignment patterns in constant functions and retain the
+  declared clockvar name when an interface input connects to another signal
+  (§10.9.2, §13.4.3, §14.3, #1900, xezim-core#347).
+- Diagnose undeclared interface members in port connections and undeclared
+  clocking inputs (§14.3, §23.8, #1896).
+- Propagate disjoint bit constraints over packed random vectors, including
+  vectors wider than 64 bits (§11.4.8, §18.6.1, #1898).
+- Resolve class types in package subroutine formals and format string
+  results of package functions as text (§6.22.1, §21.2.1, §26.3, #1909, #1910).
+- Evaluate the first index of a multidimensional associative-array read
+  once (§7.8.1, §11.4.2, #1870).
+- Select characters from string-returning calls and preserve fixed class-array
+  row reads in compiled comparisons (§6.16.3, §7.4.5, #1824, #1891).
+- Solve equality counts over random arrays, including a randomly chosen value
+  to count (§7.12.3, §18.6.1, #1889).
+- Report an explicit finish from a `final` procedure even when the event
+  queue drained on its own (§9.2.3, #1715).
+- Bind cached randomization solutions to the current object's fixed arrays,
+  solve sums over index windows, and recognize one-hot integer constraints
+  (§7.12.3, §11.4.8, §18.6.1, #1887, #1888, #1890).
 - Read coverpoint and cross options through a covergroup instance (§19.7).
 - Honor array slices in uniqueness constraints and include object-array
   members selected by a random index in the joint solve (§18.5.5, §18.5.9).
@@ -582,6 +621,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A task may not reference one of its `ref` formal arguments inside a `fork..join_any` or `fork..join_none` block, since the spawned process can outlive the call frame and leave the reference dangling; it is rejected ("ref formal … cannot be used within a fork-join_any or fork_join_none block", §9.3.2). A plain `fork..join` and any use outside a fork stay legal. A subroutine that declares a `ref` formal must be explicitly `automatic`; a static one is rejected, as the reference does (#1716)
 
 **Performance**
+
+- Skip allocation in the multidimensional associative lookup for ordinary
+  single-index reads (§7.8.1, #1778).
 
 - Pending delayed updates (path, wire, gate and continuous-assignment delays) keep a count per net and a bound on the earliest due time, so scheduling, cancelling and the check for a due update no longer scan every pending update of the design while none of the net's is pending or none is due. A 20,000-cell gate-level netlist with SDF IOPATH and INTERCONNECT delays and new inputs every cycle runs in 3.5x fewer instructions; `[PROF] delayed_queue_visits` counts the pending updates examined (§10.3.3, §28.16, §30.4, #1871)
 - The AST continuous-assignment evaluator (`eval_ast_comb_entry`) no longer calls `Instant::now()` on every evaluation when profiling is off: the two per-eval timers are gated behind `profile_timing`, so a non-`XEZIM_PROFILE_TIMING` run stops paying the clock reads on the AST fallback path. The CA and always-block counters (`[PROF] settle_ca/…settle_ab`) still accumulate under profiling; only the timing capture is skipped otherwise (§10.3.3, #1871 Part 2.3)

@@ -149,3 +149,29 @@ fn two_level_assoc_under_queue_outer_creates_entries() {
         "a queue of associative rows lost entries or shared row storage"
     );
 }
+
+/// §7.8.1, §11.4.2 #1870: each key of an associative read is evaluated once.
+#[test]
+fn compound_read_evaluates_first_key_once() {
+    let design = r#"
+module tb;
+  int m[int][int];
+  int first, second, got;
+  initial begin
+    m[0][3] = 11;
+    m[1][3] = 22;
+    first = 0;
+    second = 3;
+    got = m[first++][second++];
+    $display("keys=%0d %0d value=%0d", first, second, got);
+  end
+endmodule
+"#;
+    let result = simulate(design, 100).expect("compound key read");
+    let output: Vec<_> = result
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(output, ["keys=1 4 value=11"]);
+}

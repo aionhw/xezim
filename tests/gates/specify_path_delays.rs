@@ -1048,3 +1048,66 @@ endmodule
     );
     check("--sdf", &out, &want);
 }
+
+/// §32.4.4: each receiver bit keeps its own inertial delay (#1944).
+#[test]
+fn sdf_interconnect_receiver_bits_have_independent_delays() {
+    let src = r#"`timescale 1ps/1ps
+module driver(input [4:6] i, output wire [4:6] o);
+  assign o = i;
+endmodule
+module recv(input [4:6] a);
+endmodule
+module t;
+  reg [4:6] v = 0;
+  wire [4:6] link;
+  driver d(.i(v), .o(link));
+  recv r(.a(link));
+  initial begin
+    #45 $sdf_annotate("d.sdf", t);
+    #55 v[6] = 1;
+    #10 v[4:5] = 2'b11;
+    #10 v[6] = 0;
+    #45 v[6] = 1;
+    #15 v[4] = 0;
+    #80 $finish;
+  end
+  always @(r.a) if ($time > 0) $display("%0d ps a=%b", $time, r.a);
+endmodule
+"#;
+    let sdf = r#"(DELAYFILE (DESIGN "t") (TIMESCALE 1ps)
+      (CELL (CELLTYPE "t") (INSTANCE)
+        (DELAY (ABSOLUTE (INTERCONNECT d.o[6] r.a[6] (30))
+                         (INTERCONNECT d.o[4] r.a\[4\] (40) (15))))))"#;
+    let want = ["110 a=010", "150 a=110", "195 a=011"];
+    let out = run("interconnect_receiver_bits", src, &[("d.sdf", sdf)], &[]);
+    check("$sdf_annotate", &out, &want);
+    let out = run(
+        "interconnect_receiver_bits_cli",
+        &src.replace("$sdf_annotate(\"d.sdf\", t);", ";"),
+        &[("d.sdf", sdf)],
+        &["--sdf", "d.sdf"],
+    );
+    check("--sdf", &out, &want);
+    let case = "interconnect_receiver_bits_image";
+    let compile = run(
+        case,
+        src,
+        &[("d.sdf", sdf)],
+        &["--compile", "-o", "design.xzc"],
+    );
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("specify_path_delays")
+        .join(case);
+    let image = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .current_dir(dir)
+        .arg("design.xzc")
+        .output()
+        .expect("load saved timing design");
+    assert!(image.status.success(), "{compile}\n{:?}", image);
+    check(
+        "runtime annotation after loading the image",
+        &String::from_utf8_lossy(&image.stdout),
+        &want,
+    );
+}

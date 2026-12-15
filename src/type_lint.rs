@@ -255,6 +255,17 @@ fn class_base(n: &str) -> &str {
     }
 }
 
+/// A unique class's bare spelling and its package-qualified spelling can
+/// reach this pass through different declaration paths (§6.22.1, §26.3).
+fn same_class_base(a: &str, b: &str, names: &HashMap<String, usize>) -> bool {
+    let (a, b) = (class_base(a), class_base(b));
+    a == b || [(a, b), (b, a)].into_iter().any(|(bare, scoped)| {
+        !bare.contains("::")
+            && scoped.rsplit_once("::").is_some_and(|(_, leaf)| leaf == bare)
+            && names.get(bare) == Some(&1)
+    })
+}
+
 /// `n` names a DIFFERENT EXPLICIT `#(...)` specialization of the same base
 /// class (the LHS target `n` carries a specialization tag).
 fn is_tagged_class(n: &str) -> bool {
@@ -3194,7 +3205,7 @@ impl<'a> Ck<'a> {
                     if a == b {
                         // Identical base and specialization tag (or both bare).
                         None
-                    } else if class_base(a) == class_base(b) {
+                    } else if same_class_base(a, b, self.env.class_names) {
                         // Same base class, different effective specialization.
                         // §8.25: a bare `C` handle is the DEFAULT specialization
                         // (`C#(1)` when `C #(int W = 1)`), so a bare `C` and a
@@ -3288,7 +3299,7 @@ impl<'a> Ck<'a> {
                     // the reference simulator.
                     let enum_from_int =
                         matches!(**le, Ty::Enum { .. }) && matches!(**re, Ty::Int { .. });
-                    if enum_from_int || equivalent(le, re) == Some(false) {
+                    if enum_from_int || equivalent(le, re, self.env.class_names) == Some(false) {
                         return Some(format!(
                             "element types {} and {} are not equivalent (IEEE 1800-2017 \
                              §6.22.2, §7.6)",
@@ -3429,7 +3440,7 @@ impl<'a> Ck<'a> {
                     let p_ty = p.ty.clone();
                     if actual_ty != Ty::Unknown
                         && p_ty != Ty::Unknown
-                        && Self::not_ref_equivalent(&p_ty, &actual_ty)
+                        && self.not_ref_equivalent(&p_ty, &actual_ty)
                     {
                         self.report(
                             e.span,
@@ -4696,10 +4707,10 @@ impl<'a> Ck<'a> {
         self.elab.parameters.get(n).and_then(|v| v.to_i64())
     }
 
-    fn not_ref_equivalent(lt: &Ty, rt: &Ty) -> bool {
+    fn not_ref_equivalent(&self, lt: &Ty, rt: &Ty) -> bool {
         match (lt, rt) {
             (Ty::Unpacked { dims: ld, elem: le }, Ty::Unpacked { dims: rd, elem: re }) => {
-                if ld.len() != rd.len() || equivalent(le, re) == Some(false) {
+                if ld.len() != rd.len() || equivalent(le, re, self.env.class_names) == Some(false) {
                     return true;
                 }
                 for (a, b) in ld.iter().zip(rd.iter()) {
@@ -4719,7 +4730,7 @@ impl<'a> Ck<'a> {
                 }
                 false
             }
-            _ => equivalent(lt, rt) == Some(false),
+            _ => equivalent(lt, rt, self.env.class_names) == Some(false),
         }
     }
 
@@ -5913,7 +5924,7 @@ fn int_shape(t: &Ty) -> (Option<u64>, bool) {
 
 /// §6.22.2 type equivalence of array elements: Some(false) only when the two
 /// types are definitely not equivalent.
-fn equivalent(a: &Ty, b: &Ty) -> Option<bool> {
+fn equivalent(a: &Ty, b: &Ty, class_names: &HashMap<String, usize>) -> Option<bool> {
     if matches!(a, Ty::Unknown) || matches!(b, Ty::Unknown) {
         return None;
     }
@@ -5948,7 +5959,9 @@ fn equivalent(a: &Ty, b: &Ty) -> Option<bool> {
         (Ty::Enum { key: x, .. }, Ty::Enum { key: y, .. }) => Some(x == y),
         (Ty::Struct(x), Ty::Struct(y)) if !x.packed && !y.packed => Some(x.key == y.key),
         (Ty::Struct(x), Ty::Struct(y)) if x.packed != y.packed => Some(false),
-        (Ty::Class(x), Ty::Class(y)) => Some(x == y),
+        (Ty::Class(x), Ty::Class(y)) => Some(
+            same_class_base(x, y, class_names) && class_tag_sig(x) == class_tag_sig(y)
+        ),
         (Ty::Class(_), _) | (_, Ty::Class(_)) => Some(false),
         _ => None,
     }
@@ -6573,6 +6586,17 @@ pub(crate) fn check_with_selection(
 fn declare_package_items(ck: &mut Ck<'_>, items: &[PackageItem]) {
     for it in items {
         match it {
+            PackageItem::Class(c) => {
+                // §6.22.1, §26.3: a bare class name in a package signature
+                // denotes the same nominal type as pkg::Class at a call site.
+                let name = &c.name.name;
+                let (leaf, qualified) = if let Some((_, leaf)) = name.rsplit_once("::") {
+                    (leaf, name.clone())
+                } else {
+                    (name.as_str(), format!("{}::{name}", ck.owner))
+                };
+                ck.top().types.insert(leaf.to_string(), Ty::Class(qualified.into()));
+            }
             PackageItem::Typedef(td) => ck.declare_typedef(td),
             PackageItem::Nettype(nt) => ck.declare_nettype(nt),
             PackageItem::Parameter(pd) => {

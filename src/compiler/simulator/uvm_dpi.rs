@@ -59,16 +59,14 @@ impl PosixRe {
         let Ok(c_pat) = CString::new(pat) else {
             return Err((libc::REG_BADPAT, "pattern contains a NUL byte".to_string()));
         };
-        // SAFETY: `re` is a zeroed regex_t owned by the Box; regcomp
-        // initializes it and regfree releases it (also after a failed
-        // compile, as uvm_regex.cc does).
+        // SAFETY: regcomp receives writable regex storage and a valid C string.
+        // Only a successful regcomp produces a regex that regfree may release.
         unsafe {
             let mut re: Box<libc::regex_t> = Box::new(std::mem::zeroed());
             let err = libc::regcomp(re.as_mut(), c_pat.as_ptr(), flags);
             if err != 0 {
                 let mut buf = [0 as libc::c_char; 256];
-                libc::regerror(err, re.as_ref(), buf.as_mut_ptr(), buf.len());
-                libc::regfree(re.as_mut());
+                libc::regerror(err, std::ptr::null(), buf.as_mut_ptr(), buf.len());
                 let text = CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned();
                 return Err((err, text));
             }

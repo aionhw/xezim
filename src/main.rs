@@ -2767,12 +2767,9 @@ fn run_main() -> i32 {
                 xezim_core::elaborate::set_relax_driver_conflicts(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
-            // counters). Every reader consults the environment switch, so
-            // the flag sets it before the simulator is constructed.
+            // counters). The CLI flag and environment share the same check.
             "--profile" => {
-                // SAFETY: argument parsing runs single-threaded, before any
-                // simulator thread exists.
-                unsafe { std::env::set_var("XEZIM_PROFILE_REPORT", "1") };
+                xezim::set_profile_report(true);
             }
             "--verbose" => {
                 verbose = true;
@@ -3522,12 +3519,11 @@ fn run_main() -> i32 {
     }
     // Internal engine chatter (run banner, [PHASE] timings, end-of-run engine
     // counters) is off by default: a plain run prints the design's own
-    // output, warnings/errors and the final result line. `--profile` sets
-    // XEZIM_PROFILE_REPORT while parsing, so both spellings turn it on, and
-    // XEZIM_PROFILE_TIMING's timers are only ever read from those lines.
+    // output, warnings/errors and the final result line. Profiling enables
+    // chatter so its timing counters are printed.
     let env_on = |k: &str| env::var(k).ok().as_deref() == Some("1");
     xezim::set_verbose(
-        verbose || sim_debug || env_on("XEZIM_PROFILE_REPORT") || env_on("XEZIM_PROFILE_TIMING"),
+        verbose || sim_debug || xezim::profile_report_enabled() || env_on("XEZIM_PROFILE_TIMING"),
     );
 
     // `--fst-scope-file` given inside an args file.

@@ -200,12 +200,6 @@ impl Simulator {
                         self.vm_regs
                             .resize(compiled.num_regs as usize, Value::zero(1));
                     }
-                    let insns = unsafe {
-                        std::slice::from_raw_parts(
-                            compiled.instructions.as_ptr(),
-                            compiled.instructions.len(),
-                        )
-                    };
                     let saved_ts = self.timescale_scope_override.take();
                     self.timescale_scope_override =
                         Some(entry.cold.scope_hint.clone().unwrap_or_default());
@@ -220,7 +214,7 @@ impl Simulator {
                         .cold
                         .always_pid
                         .map(|p| std::mem::replace(&mut self.current_pid, p));
-                    self.exec_insns(insns);
+                    self.exec_insns(&compiled.instructions);
                     if let Some(p) = saved_pid {
                         self.current_pid = p;
                     }

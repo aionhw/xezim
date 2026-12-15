@@ -208,8 +208,12 @@ pub(super) struct ParallelBlockSlice {
     pub(super) nba_dup: bool,
 }
 
+// SAFETY: edge dispatch makes these views only for compiled blocks it keeps
+// alive and immutable until its scoped worker threads have joined. Workers
+// read pure bytecode from the shared instruction stream and own their registers.
 unsafe impl Send for ParallelBlockSlice {}
 
+// SAFETY: sharing this descriptor grants only the same scoped read access.
 unsafe impl Sync for ParallelBlockSlice {}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -852,7 +856,7 @@ impl NbaFastIndex {
     #[inline(always)]
     pub(super) fn get(&self, id: usize) -> Option<usize> {
         let e = if id < self.dense_entries.len() {
-            unsafe { *self.dense_entries.get_unchecked(id) }
+            self.dense_entries[id]
         } else if self.sparse_entries.is_empty() {
             return None;
         } else {

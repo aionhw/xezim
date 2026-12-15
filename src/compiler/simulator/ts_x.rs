@@ -181,16 +181,19 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn exec_two_state_x(&mut self, insns: &[TsInsn], num_regs: u32) -> bool {
         let n = num_regs as usize;
-        if self.ts_regs.len() < n {
-            self.ts_regs.resize(n, 0);
-        }
-        if self.ts_xregs.len() < n {
-            self.ts_xregs.resize(n, 0);
-        }
-        // Same discipline as the two-state executors: the register vectors
-        // never reallocate inside the block and no callee touches them.
-        let vp: *mut u64 = self.ts_regs.as_mut_ptr();
-        let xp: *mut u64 = self.ts_xregs.as_mut_ptr();
+        let mut values = Self::take_ts_registers(&mut self.ts_regs, n);
+        let mut xz = Self::take_ts_registers(&mut self.ts_xregs, n);
+        let ok = self.exec_two_state_x_inner(insns, &mut values, &mut xz);
+        self.ts_regs = values;
+        self.ts_xregs = xz;
+        ok
+    }
+
+    fn exec_two_state_x_inner(
+        &mut self, insns: &[TsInsn], values: &mut [u64], xz: &mut [u64],
+    ) -> bool {
+        let vp = values.as_mut_ptr();
+        let xp = xz.as_mut_ptr();
         macro_rules! v {
             ($i:expr) => {
                 (*vp.add($i as usize))
@@ -213,6 +216,8 @@ impl Simulator {
         while pc < len {
             let insn = &insns[pc];
             pc += 1;
+            // SAFETY: the compiler supplies register indices within the
+            // detached banks. Neither allocation can move during execution.
             unsafe {
                 match insn {
                     TsInsn::LoadSig { d, sig } => set!(*d, self.sig_planes(*sig)),

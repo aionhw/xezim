@@ -1,4 +1,4 @@
-//! One startup scan for checkpoint calls, including unreachable syntax.
+//! One startup scan for checkpoint and SDF calls, including unreachable syntax.
 //! Like checkpoint's address walker, visit Serde's AST structure without an
 //! encoding or source-text guesses. Only ExprKind::SystemCall's name counts;
 //! strings and ordinary identifiers do not. This covers every serialized AST
@@ -6,13 +6,34 @@
 use super::ElaboratedModule;
 use serde::ser::{self, Serialize};
 
+#[derive(Default)]
+pub(super) struct StartupSystemTasks {
+    pub checkpoint: bool,
+    pub sdf: bool,
+}
+
 /// Inspect executable source roots once, including unreachable syntax. Avoid
 /// walking flattened signal/value/type tables, and deduplicate shared source
 /// bodies across instances. No expression is evaluated (§13.3/§13.4).
-pub(super) fn in_design(module: &ElaboratedModule) -> bool {
-    let mut walk = Walk::default();
-    // Any serialization error conservatively keeps the original lifetime.
-    scan_sources(module, &mut walk).is_err()
+pub(super) fn startup_system_tasks(
+    module: &ElaboratedModule,
+    known: StartupSystemTasks,
+) -> StartupSystemTasks {
+    if known.checkpoint && known.sdf {
+        return known;
+    }
+    let mut walk = Walk {
+        tasks: known,
+        ..Walk::default()
+    };
+    // An unsupported serialization keeps both features available.
+    if matches!(scan_sources(module, &mut walk), Err(Stop::Unsupported)) {
+        return StartupSystemTasks {
+            checkpoint: true,
+            sdf: true,
+        };
+    }
+    walk.tasks
 }
 
 fn scan_sources(module: &ElaboratedModule, walk: &mut Walk) -> Result<(), Stop> {
@@ -89,22 +110,26 @@ fn scan_sources(module: &ElaboratedModule, walk: &mut Walk) -> Result<(), Stop> 
 }
 
 #[derive(Debug)]
-struct Stop;
+enum Stop {
+    FoundBoth,
+    Unsupported,
+}
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("checkpoint call or unsupported serialization")
+        f.write_str("startup task scan complete or unsupported serialization")
     }
 }
 impl std::error::Error for Stop {}
 impl ser::Error for Stop {
     fn custom<T: std::fmt::Display>(_: T) -> Self {
-        Stop
+        Stop::Unsupported
     }
 }
 
 #[derive(Default)]
 struct Walk {
     call_name: bool,
+    tasks: StartupSystemTasks,
     seen: super::HashSet<(u8, usize, usize)>,
 }
 impl Walk {
@@ -236,8 +261,15 @@ impl<'a> ser::Serializer for &'a mut Walk {
         serialize_unit_struct(&'static str)
     );
     fn serialize_str(self, text: &str) -> Result<(), Stop> {
-        if self.call_name && matches!(text, "$save" | "$incsave" | "$restart") {
-            return Err(Stop);
+        if self.call_name {
+            match text {
+                "$save" | "$incsave" | "$restart" => self.tasks.checkpoint = true,
+                "$sdf_annotate" => self.tasks.sdf = true,
+                _ => {}
+            }
+            if self.tasks.checkpoint && self.tasks.sdf {
+                return Err(Stop::FoundBoth);
+            }
         }
         Ok(())
     }

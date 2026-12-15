@@ -118,12 +118,16 @@ struct SiteTable {
     sites: Vec<SystfSite>,
 }
 
+/// A simulation owns the registrations and callsite data for its loaded VPI libraries.
+#[derive(Default)]
+pub(super) struct VpiSystfState {
+    pub(super) entries: HashMap<String, VpiSystf>,
+    sites: SiteTable,
+    /// Registration order and stable C names for `vpi_get_systf_info`.
+    registered: Vec<(String, std::ffi::CString)>,
+}
+
 thread_local! {
-    static SITES: RefCell<SiteTable> = RefCell::new(SiteTable::default());
-    /// Registered `$name`s in registration order, each with a C copy of the
-    /// name that stays put for `vpi_get_systf_info`'s `tfname`.
-    static REGISTERED: RefCell<Vec<(String, std::ffi::CString)>> =
-        const { RefCell::new(Vec::new()) };
     /// Source span of the system task call statement being executed; read
     /// back when that task turns out to be a registered `$systf`.
     static TASK_CALL_SPAN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
@@ -148,7 +152,7 @@ pub(super) fn take_task_call_span() -> crate::ast::Span {
 /// from one place in two module instances, has two instances, while a call
 /// in a loop is the same instance on every iteration. Returns the site and
 /// whether this is its first invocation.
-pub(super) fn systf_site(sim: &Simulator, name: &str, span: crate::ast::Span) -> (usize, bool) {
+pub(super) fn systf_site(sim: &mut Simulator, name: &str, span: crate::ast::Span) -> (usize, bool) {
     let scope = if sim.m_block_active {
         sim.m_block_scope.clone()
     } else {
@@ -160,31 +164,52 @@ pub(super) fn systf_site(sim: &Simulator, name: &str, span: crate::ast::Span) ->
         span.end as usize,
         scope,
     );
-    SITES.with(|t| {
-        let mut t = t.borrow_mut();
-        let next = t.sites.len();
-        let idx = *t.index.entry(key).or_insert(next);
-        if idx == next {
-            t.sites.push(SystfSite {
-                userdata: 0,
-                called: false,
-            });
-        }
-        let first = !t.sites[idx].called;
-        t.sites[idx].called = true;
-        (idx, first)
-    })
+    let table = &mut sim.vpi_systfs.sites;
+    let next = table.sites.len();
+    let idx = *table.index.entry(key).or_insert(next);
+    if idx == next {
+        table.sites.push(SystfSite {
+            userdata: 0,
+            called: false,
+        });
+    }
+    let first = !table.sites[idx].called;
+    table.sites[idx].called = true;
+    (idx, first)
 }
 
-/// Record a `vpi_register_systf` registration (first registration order).
-pub(super) fn note_registered_systf(name: &str) {
-    REGISTERED.with(|r| {
-        let mut r = r.borrow_mut();
-        if !r.iter().any(|(n, _)| n == name) {
-            let c = std::ffi::CString::new(name).unwrap_or_default();
-            r.push((name.to_string(), c));
-        }
-    });
+pub(super) fn register_systf(sim: &mut Simulator, name: &str, entry: VpiSystf) {
+    let state = &mut sim.vpi_systfs;
+    if state.entries.insert(name.to_owned(), entry).is_none() {
+        let c = std::ffi::CString::new(name).unwrap_or_default();
+        state.registered.push((name.to_owned(), c));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn systf_registrations_and_call_sites_belong_to_one_simulation() {
+    let mut first = crate::simulate("module top; endmodule", 0).unwrap();
+    let mut second = crate::simulate("module top; endmodule", 0).unwrap();
+    let name = "$per_simulation";
+    let span = crate::ast::Span::new(0, 1);
+    register_systf(
+        &mut first,
+        name,
+        VpiSystf {
+            calltf: 0,
+            compiletf: 0,
+            sizetf: 0,
+            user_data: 0,
+            tf_type: vpi::SYS_TASK,
+            func_type: 0,
+        },
+    );
+    assert!(first.vpi_systf_registered(name));
+    assert!(!second.vpi_systf_registered(name));
+    assert_eq!(systf_site(&mut first, name, span), (0, true));
+    assert_eq!(systf_site(&mut first, name, span), (0, false));
+    assert_eq!(systf_site(&mut second, name, span), (0, true));
 }
 
 /// The `vpiUserSystf` object for a registered `$name`.
@@ -204,7 +229,12 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
         );
         return std::ptr::null_mut();
     };
-    if h.kind != VpiKind::SysTfCall || !vpi_systf_registered(&h.name) {
+    if h.kind != VpiKind::SysTfCall
+        || !try_active_sim("vpi_handle(vpiUserSystf)", |sim| {
+            sim.vpi_systf_registered(&h.name)
+        })
+        .unwrap_or(false)
+    {
         vpi_error(
             vpi::ERROR,
             "vpi_handle(vpiUserSystf): the reference is not a call of a registered $systf".into(),
@@ -238,13 +268,16 @@ pub extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c
     let Some(site) = systf_call_site(obj, "vpi_put_userdata") else {
         return 0;
     };
-    SITES.with(|t| match t.borrow_mut().sites.get_mut(site) {
-        Some(s) => {
-            s.userdata = userdata as usize;
-            1
+    try_active_sim("vpi_put_userdata", |sim| {
+        match sim.vpi_systfs.sites.sites.get_mut(site) {
+            Some(s) => {
+                s.userdata = userdata as usize;
+                1
+            }
+            None => 0,
         }
-        None => 0,
     })
+    .unwrap_or(0)
 }
 
 /// §38.14: the user data of a call instance; NULL when none was put, or on
@@ -254,12 +287,14 @@ pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
     let Some(site) = systf_call_site(obj, "vpi_get_userdata") else {
         return std::ptr::null_mut();
     };
-    SITES.with(|t| {
-        t.borrow()
+    try_active_sim("vpi_get_userdata", |sim| {
+        sim.vpi_systfs
+            .sites
             .sites
             .get(site)
             .map_or(std::ptr::null_mut(), |s| s.userdata as *mut c_void)
     })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// §38.12: fill `data` from a `vpiUserSystf` handle.
@@ -282,21 +317,23 @@ pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_da
             return;
         }
     };
-    let Some(entry) = VPI_SYSTFS.with(|m| m.borrow().get(&name).copied()) else {
+    let Some((entry, tfname)) = try_active_sim("vpi_get_systf_info", |sim| {
+        let entry = sim.vpi_systfs.entries.get(&name).copied()?;
+        let tfname = sim
+            .vpi_systfs
+            .registered
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(std::ptr::null_mut(), |(_, c)| c.as_ptr().cast_mut());
+        Some((entry, tfname))
+    })
+    .flatten() else {
         vpi_error(
             vpi::ERROR,
             format!("vpi_get_systf_info: '{}' is not registered", name),
         );
         return;
     };
-    let tfname = REGISTERED.with(|r| {
-        r.borrow()
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(std::ptr::null_mut(), |(_, c)| {
-                c.as_ptr() as *mut libc::c_char
-            })
-    });
     let d = unsafe { &mut *data };
     d.type_ = entry.tf_type;
     d.sysfunctype = entry.func_type;
@@ -320,16 +357,18 @@ pub(super) fn iterate_extra(type_: c_int, refh: *mut c_void) -> Option<*mut c_vo
                 );
                 return Some(std::ptr::null_mut());
             }
-            let names: Vec<String> = REGISTERED.with(|r| {
-                r.borrow()
-                    .iter()
-                    .map(|(n, _)| n.clone())
-                    .filter(|n| vpi_systf_registered(n))
-                    .collect()
-            });
-            Some(vpi_make_iterator(
-                names.iter().map(|n| user_systf_handle(n)).collect(),
-            ))
+            Some(
+                try_active_sim("vpi_iterate(vpiUserSystf)", |sim| {
+                    vpi_make_iterator(
+                        sim.vpi_systfs
+                            .registered
+                            .iter()
+                            .map(|(name, _)| user_systf_handle(name))
+                            .collect(),
+                    )
+                })
+                .unwrap_or(std::ptr::null_mut()),
+            )
         }
         vc::MOD_PATH | vc::TCHK => Some(iterate_timing_objects(type_, refh)),
         _ => None,

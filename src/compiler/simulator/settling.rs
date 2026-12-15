@@ -488,72 +488,41 @@ impl Simulator {
                             .min(par_scratch.len())
                             .max(1);
                         let chunk = par_scratch.len().div_ceil(nthreads);
-                        let view_ptr = view.as_mut_ptr() as usize;
-                        let view_len = view.len();
-                        let widths: &[u32] = &self.signal_widths;
-                        let signed: &[bool] = &self.signal_signed;
-                        let shortreal_signals = &self.shortreal_signals;
                         let two_state: &[bool] = &self.signal_two_state;
-                        let gate_driven: &[bool] = &self.signal_gate_driven;
-                        let n2id = &self.signal_name_to_id;
-                        let afi = &self.array_first_id;
-                        // comb_entries' AST variants hold Cell/OnceCell (not
-                        // Sync), so the slice can't cross threads by ref. Pass a
-                        // raw ptr: SAFE because threads only READ par_safe items
-                        // (Compiled/copy/gate — no Cell), and comb_entries is not
-                        // mutated during the scope.
-                        let entries_ptr = self.comb_entries.as_ptr() as usize;
-                        let entries_len = self.comb_entries.len();
-                        let scratch: &[usize] = &par_scratch;
-                        let results: Vec<Vec<u32>> = std::thread::scope(|s| {
-                            let mut handles = Vec::new();
-                            let mut start = 0usize;
-                            while start < scratch.len() {
-                                let end = (start + chunk).min(scratch.len());
-                                let part = &scratch[start..end];
-                                start = end;
+                        let copies: Vec<_> = par_scratch.iter().map(|&i| {
+                            super::isolated_gates::parallel_copy(&self.comb_entries[i].item)
+                                .expect("parallel eligibility only admits resolved copies")
+                        }).collect();
+                        let input = view.as_slice();
+                        // Workers read the finalized earlier levels and return
+                        // values. The main thread is the only signal writer.
+                        let results: Vec<_> = std::thread::scope(|s| {
+                            let mut handles = Vec::with_capacity(nthreads);
+                            for part in copies.chunks(chunk) {
                                 handles.push(s.spawn(move || {
-                                    // SAFETY: par_safe → single-writer, so the
-                                    // dst signals written by this thread's
-                                    // entries are disjoint from every other
-                                    // thread's. Reads hit lower, finalized
-                                    // levels. `view` outlives the scope.
-                                    let v = unsafe {
-                                        std::slice::from_raw_parts_mut(
-                                            view_ptr as *mut Value,
-                                            view_len,
-                                        )
-                                    };
-                                    let entries = unsafe {
-                                        std::slice::from_raw_parts(
-                                            entries_ptr as *const CombEntry,
-                                            entries_len,
-                                        )
-                                    };
-                                    let mut vm: Vec<Value> = Vec::new();
-                                    let mut d: Vec<u32> = Vec::new();
-                                    for &eidx in part {
-                                        Self::eval_comb_item_isolated(
-                                            &entries[eidx].item,
-                                            widths,
-                                            signed,
-                                            shortreal_signals,
-                                            two_state,
-                                            gate_driven,
-                                            n2id,
-                                            afi,
-                                            v,
-                                            &mut vm,
-                                            &mut d,
-                                        );
+                                    let mut writes = Vec::new();
+                                    for &(src, dsts) in part {
+                                        let (v, x) = input[src].raw_bits();
+                                        for &dst in dsts {
+                                            let (v, x) = if two_state.get(dst).copied().unwrap_or(false) {
+                                                (v & !x, 0)
+                                            } else {
+                                                (v, x)
+                                            };
+                                            if input[dst].raw_bits() != (v, x) {
+                                                writes.push((dst, v, x));
+                                            }
+                                        }
                                     }
-                                    d
+                                    writes
                                 }));
                             }
                             handles.into_iter().map(|h| h.join().unwrap()).collect()
                         });
-                        for d in &results {
-                            dirtied.extend_from_slice(d);
+                        for (id, v, x) in results.into_iter().flatten() {
+                            if view[id].set_inline_bits(v, x) {
+                                dirtied.push(id as u32);
+                            }
                         }
                         // Bookkeeping for changed signals (isolated writes only
                         // touched `view`).
@@ -1073,12 +1042,25 @@ impl Simulator {
                     }
                     self.packed_array_copy_values.insert(ids, val.clone());
                 }
-                if runtime.is_some() || delay > 0
-                    || delay_target.is_some_and(|t| t.select_delays.is_some())
-                    || lhs_id.is_some_and(|id| {
-                        self.gate_fall_delay_by_id.contains_key(&id)
-                            || self.gate_off_delay_by_id.contains_key(&id)
-                    })
+                // Runtime-annotatable vector receivers keep the same time-zero
+                // initialization as the direct port-copy path. Explicit HDL
+                // delays still apply to initialization (§10.3.3).
+                let initialize_sdf_input = self.time == 0 && delay > 0 && *explicit_delay == 0
+                    && runtime.is_none()
+                    && lhs_id.is_some_and(|id| self.is_annotatable_vector_port(id));
+                if let Some(id) = lhs_id
+                    && self.time > 0
+                    && self.has_sdf_interconnect_bits(id)
+                {
+                    let value = self.fit_value_to_signal(id, &val);
+                    self.schedule_sdf_interconnect_bits(id, value);
+                } else if !initialize_sdf_input
+                    && (runtime.is_some() || delay > 0
+                        || delay_target.is_some_and(|t| t.select_delays.is_some())
+                        || lhs_id.is_some_and(|id| {
+                            self.gate_fall_delay_by_id.contains_key(&id)
+                                || self.gate_off_delay_by_id.contains_key(&id)
+                        }))
                 {
                     if let Some(id) = lhs_id {
                         // §10.3.3: a delayed continuous assignment must still
@@ -3038,13 +3020,13 @@ impl Simulator {
                     } else if self.ts_has_overflow
                         && let Some(CombPlan::Ts(ts)) = self.comb_plan.get(eidx)
                     {
-                        let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
+                        let ts = std::sync::Arc::clone(ts);
                         if !ts_keep_recs {
                             self.ts_rec_n = 0;
                         }
                         self.ts_direct_writes = true;
                         self.ts_cur_eidx = eidx as u32;
-                        let ok = self.ts_guard_and_exec(unsafe { &*tp });
+                        let ok = self.ts_guard_and_exec(&ts);
                         self.ts_direct_writes = false;
                         if !ok && self.ts_last_xbail {
                             self.ts_xbail_note(0, eidx);

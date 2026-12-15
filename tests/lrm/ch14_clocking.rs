@@ -393,3 +393,54 @@ fn c14_4_clocking_edge_skew_select_alias_and_delay() {
         &[],
     );
 }
+
+/// §14.3, §14.13: clockvar names come from the declaration, even when
+/// their interface ports connect to differently named signals or selects.
+#[test]
+fn interface_clockvar_keeps_its_name_when_an_input_port_is_remapped() {
+    check(
+        "clockvar_name_differs_from_actual",
+        r#"
+interface sampled(input logic clk, input logic [3:0] a);
+    clocking cb @(posedge clk);
+        input a;
+    endclocking
+endinterface
+module top;
+    logic clk = 0;
+    logic [3:0] b = 0;
+    logic [7:0] data = 0;
+    always #5 clk = ~clk;
+    sampled u (.clk(clk), .a(b));
+    sampled v (.clk(clk), .a(data[7:4]));
+    initial begin
+        #12 b = 4'h9;
+        data = 8'ha5;
+        repeat (2) @(u.cb);
+        $display("T|sample=%h %h", u.cb.a, v.cb.a);
+        $finish;
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|sample=9 a"],
+        &[],
+    );
+}
+// §14.16, §7.2: member drives use the bound clockvar storage and skew.
+#[test]
+fn c14_16_clocking_drive_struct_member() {
+    check(
+        "14.16_clocking_drive_struct_member",
+        include_str!("sv/14.16_clocking_drive_struct_member.sv"),
+        "c1416m",
+        Order::Exact,
+        &[
+            "T|14.16|t=6 a=10003 r=10000 c=00000",
+            "T|14.16|t=16 c=0c300",
+            "T|14.16|t=36 b=15a00 r=18090 c=0c300",
+        ],
+        &[],
+    );
+}

@@ -588,9 +588,263 @@ impl Simulator {
         Some(Self::csp_and(nodes))
     }
 
+    /// §11.4.8, §11.8.2: `x & (x-1)` is zero for zero or a one-hot
+    /// value at the comparison width. Preserve the signed-domain value
+    /// of the sign bit, which is one-hot only when it is not sign-extended.
+    fn csp_one_hot_relation(
+        &mut self,
+        csp: &mut Csp,
+        whole: &Expression,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        neg: bool,
+    ) -> Option<Node> {
+        let (pair, zero) = if matches!(
+            Self::unparen(left).kind,
+            ExprKind::Binary {
+                op: BinaryOp::BitAnd,
+                ..
+            }
+        ) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let ExprKind::Binary {
+            op: BinaryOp::BitAnd,
+            left,
+            right,
+        } = &Self::unparen(pair).kind
+        else {
+            return None;
+        };
+        let (var, decrement) = if matches!(
+            Self::unparen(right).kind,
+            ExprKind::Binary {
+                op: BinaryOp::Sub,
+                ..
+            }
+        ) {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let ExprKind::Binary {
+            op: BinaryOp::Sub,
+            left: base,
+            right: one,
+        } = &Self::unparen(decrement).kind
+        else {
+            return None;
+        };
+        let Ae::Var(v, w, signed) = self.csp_ae(csp, var, env)? else {
+            return None;
+        };
+        if !matches!(self.csp_ae(csp, base, env), Some(Ae::Var(u, uw, us)) if (u, uw, us) == (v, w, signed))
+            || !matches!(Self::unparen(one).kind, ExprKind::Number(_))
+            || matches!(
+                Self::unparen(one).kind,
+                ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
+            )
+            || !matches!(Self::unparen(zero).kind, ExprKind::Number(_))
+        {
+            return None;
+        }
+        let one = self.csp_const(one, env)?;
+        let zero = self.csp_const(zero, env)?;
+        if one.to_u64()? != 1 || (one.is_signed && one.to_i64()? != 1) || zero.to_u64()? != 0 {
+            return None;
+        }
+        let sign_extended =
+            signed && one.is_signed && zero.is_signed && w < one.width.max(zero.width);
+        let value_bits = if signed { w.checked_sub(1)? } else { w };
+        let mut set = vec![(0, 0)];
+        set.extend((0..value_bits).map(|i| (1i128 << i, 1i128 << i)));
+        if signed && !sign_extended {
+            let min = -(1i128 << value_bits);
+            set.push((min, min));
+        }
+        let src = self.csp_src(csp, SrcItem::Expr(whole.clone()), env, vec![v]);
+        Some(Node::In {
+            lin: Lin::var(v),
+            set: dom_norm(set),
+            neg,
+            fits: Vec::new(),
+            src,
+            wrap: None,
+        })
+    }
+
+    /// §7.12.3: `a.sum() with (int'(item == value)) == N` is a count,
+    /// not a sum of independent guesses. Use the array's element domains
+    /// when the counted value is constant or one equally typed variable.
+    fn csp_array_count(
+        &mut self,
+        csp: &Csp,
+        reduction: &Expression,
+        required: &Expression,
+        env: &Env,
+    ) -> Option<Node> {
+        use crate::ast::types::{DataType, IntegerAtomType};
+        let ExprKind::WithClause { expr, filter } = &Self::unparen(reduction).kind else {
+            return None;
+        };
+        let ExprKind::Call { func, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::MemberAccess { expr: recv, member } = &func.kind else {
+            return None;
+        };
+        if member.name != "sum" || !args.is_empty() || !self.csp_free(csp, required, env) {
+            return None;
+        }
+        let name = self.csp_member(csp, recv)?;
+        let arr = csp.arrays.get(&name)?;
+        if csp.sizes.contains_key(&name) || arr.elems.iter().any(|&(_, v)| csp.wide.contains(&v)) {
+            return None;
+        }
+        let ExprKind::SystemCall { name, args } = &Self::unparen(filter).kind else {
+            return None;
+        };
+        let [ty, comparison] = args.as_slice() else {
+            return None;
+        };
+        if name != "$__xz_type_cast"
+            || !matches!(&ty.kind, ExprKind::TypeLiteral(dt)
+                if matches!(dt.as_ref(), DataType::IntegerAtom { kind: IntegerAtomType::Int, .. }))
+        {
+            return None;
+        }
+        let ExprKind::Binary {
+            op: BinaryOp::Eq,
+            left,
+            right,
+        } = &Self::unparen(comparison).kind
+        else {
+            return None;
+        };
+        let is_item = |e: &Expression| {
+            matches!(&Self::unparen(e).kind, ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].name.name == "item"
+                    && h.path[0].selects.is_empty())
+        };
+        let other = match (is_item(left), is_item(right)) {
+            (true, false) => right,
+            (false, true) => left,
+            _ => return None,
+        };
+        let value = if let Some(Ae::Var(v, width, signed)) = self.csp_ae(csp, other, env) {
+            if (width, signed) != (arr.width, arr.signed) {
+                return None;
+            }
+            CountedValue::Variable(v)
+        } else if self.csp_free(csp, other, env) {
+            let value = self.csp_const(other, env)?;
+            let signed = arr.signed && value.is_signed;
+            let parsed = Self::as_ctx(i128::from(value.to_u64()?), value.width, signed);
+            let (lo, hi) = ws_range(arr.width, signed);
+            if parsed < lo || parsed > hi {
+                let target = self.csp_const(required, env)?;
+                return Some(if target.to_u64()? == 0 {
+                    Node::True
+                } else {
+                    Node::False
+                });
+            }
+            CountedValue::Constant(Self::as_ctx(parsed, arr.width, arr.signed))
+        } else {
+            return None;
+        };
+        let target = self.csp_const(required, env)?;
+        let required = match usize::try_from(target.to_u64()?) {
+            Ok(n) if n <= arr.elems.len() => n,
+            _ => return Some(Node::False),
+        };
+        Some(Node::Count {
+            elems: arr.elems.iter().map(|&(_, v)| v).collect(),
+            value,
+            required,
+        })
+    }
+
     /// `left op right` (§11.6.1: both sides extended to the context width
     /// and signedness).
     #[allow(clippy::too_many_arguments)]
+    /// Two equal-width packed ranges in `(a & b) == 0`. Any sign extension
+    /// merely repeats the high-bit pair, so the low bits decide the result.
+    pub(super) fn csp_disjoint_ranges(
+        &mut self,
+        csp: &Csp,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        konst: &mut dyn FnMut(&mut Self, &Expression) -> Option<i64>,
+    ) -> Option<[(usize, u32, u32); 2]> {
+        for (bits, zero) in [(left, right), (right, left)] {
+            let ExprKind::Binary {
+                op: BinaryOp::BitAnd,
+                left: a,
+                right: b,
+            } = &Self::unparen(bits).kind
+            else {
+                continue;
+            };
+            if !matches!(&Self::unparen(zero).kind, ExprKind::Number(_)) {
+                continue;
+            }
+            let zero = self.csp_const_any(zero, env);
+            if zero.is_real || zero.is_nonzero() != Some(false) {
+                continue;
+            }
+            let (a, al, aw, _) = self.csp_slice_base_k(csp, a, konst)?;
+            let (b, bl, bw, _) = self.csp_slice_base_k(csp, b, konst)?;
+            if aw > 0 && aw == bw && aw as usize <= MAX_VARS {
+                return Some([(a, al, aw), (b, bl, bw)]);
+            }
+        }
+        None
+    }
+
+    /// §11.4.8: two bits do not overlap iff their sum is no greater than one.
+    /// Work on the packed segments so this propagates for narrow and wide
+    /// rand vectors, including when another constraint fixes a part-select.
+    fn csp_disjoint_relation(
+        &mut self,
+        csp: &mut Csp,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        neg: bool,
+    ) -> Option<Node> {
+        let mut konst = |me: &mut Self, e: &Expression| {
+            if !me.csp_free(csp, e, env) {
+                return None;
+            }
+            me.csp_const(e, env)?.to_i64()
+        };
+        let [(a, al, w), (b, bl, _)] =
+            self.csp_disjoint_ranges(csp, left, right, env, &mut konst)?;
+        let bit_vars = |v: usize, lo: u32| -> Option<Vec<usize>> {
+            if csp.vars[v].width == 1 {
+                return Some(vec![v]);
+            }
+            let bits: Vec<usize> = csp.segs.get(&v)?.iter()
+                .filter(|&&(start, len, _)| len == 1 && (lo..lo + w).contains(&start))
+                .map(|&(_, _, var)| var)
+                .collect();
+            (bits.len() == w as usize).then_some(bits)
+        };
+        let a = bit_vars(a, al)?;
+        let b = bit_vars(b, bl)?;
+        let nodes = a.into_iter().zip(b).map(|(a, b)| {
+            let minus_b = Lin { t: vec![(b, -1)], k: 0 };
+            let (limit, rel) = if neg { (2, Rel::Eq) } else { (1, Rel::Le) };
+            self.csp_wide_lin(csp, &Lin::var(a), &minus_b, -limit, rel)
+        }).collect();
+        Some(if neg { Self::csp_wide_or(nodes) } else { Self::csp_wide_and(nodes) })
+    }
+
     pub(super) fn csp_rel(
         &mut self,
         csp: &mut Csp,
@@ -604,6 +858,17 @@ impl Simulator {
         if matches!(op, BinaryOp::Eq | BinaryOp::CaseEq)
             && !neg
             && let Some(n) = self.csp_concat_eq(csp, left, right, env)
+        {
+            return Some(n);
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq)
+            && let Some(n) = self.csp_disjoint_relation(
+                csp,
+                left,
+                right,
+                env,
+                neg != matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq),
+            )
         {
             return Some(n);
         }
@@ -621,6 +886,31 @@ impl Simulator {
             && let Some(n) = self
                 .csp_wide_fun(csp, whole, left, right, env)
                 .or_else(|| self.csp_wide_fun(csp, whole, right, left, env))
+        {
+            return Some(n);
+        }
+        if !wide
+            && matches!(
+                op,
+                BinaryOp::Eq | BinaryOp::CaseEq | BinaryOp::Neq | BinaryOp::CaseNeq
+            )
+            && let Some(n) = self.csp_one_hot_relation(
+                csp,
+                whole,
+                left,
+                right,
+                env,
+                neg != matches!(op, BinaryOp::Neq | BinaryOp::CaseNeq),
+            )
+        {
+            return Some(n);
+        }
+        if !wide
+            && !neg
+            && matches!(op, BinaryOp::Eq | BinaryOp::CaseEq)
+            && let Some(n) = self
+                .csp_array_count(csp, left, right, env)
+                .or_else(|| self.csp_array_count(csp, right, left, env))
         {
             return Some(n);
         }

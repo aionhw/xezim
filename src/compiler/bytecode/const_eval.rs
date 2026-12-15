@@ -3,9 +3,49 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// Bind the constant names that occur in a relational expression before
+    /// passing it to the same width-aware evaluator used during elaboration.
+    fn bind_relational_constants(
+        &self,
+        e: &Expression,
+        bindings: &mut HashMap<String, Value>,
+    ) -> Option<()> {
+        match &e.kind {
+            ExprKind::Number(_) => Some(()),
+            ExprKind::Ident(h) if h.root.is_none() => {
+                let [seg] = h.path.as_slice() else { return None };
+                if !seg.selects.is_empty() {
+                    return None;
+                }
+                let value = if let Some(&i) = self.const_var_binds.get(&seg.name.name) {
+                    let mut value = Value::from_u64(u64::from(i as u32), 32);
+                    value.is_signed = true;
+                    value
+                } else {
+                    self.fold_const(e)?
+                };
+                bindings.insert(seg.name.name.clone(), value);
+                Some(())
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.bind_relational_constants(inner, bindings)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.bind_relational_constants(left, bindings)?;
+                self.bind_relational_constants(right, bindings)
+            }
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.bind_relational_constants(condition, bindings)?;
+                self.bind_relational_constants(then_expr, bindings)?;
+                self.bind_relational_constants(else_expr, bindings)
+            }
+            _ => None,
+        }
+    }
+
     /// Fold `e` to a compile-time constant, consulting unrolled loop vars.
     /// Conservative: 4-state-clean integers only.
-    pub(super) fn fold_const(&mut self, e: &Expression) -> Option<Value> {
+    pub(super) fn fold_const(&self, e: &Expression) -> Option<Value> {
         let v = match &e.kind {
             ExprKind::Number(n) => self.eval_number_static(n)?,
             ExprKind::Paren(i) => return self.fold_const(i),
@@ -313,6 +353,14 @@ impl<'a> BytecodeCompiler<'a> {
             // producing wrong results for `|(a[N-1:0] & b[N-1:0])`-shape
             // expressions. (Bug seen on c910 axi_fifo pop_req.)
             ExprKind::Binary { op, left, right } => {
+                // §11.8.1: relational operands determine their signedness
+                // and width among themselves, even in a select.
+                if matches!(op, BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq) {
+                    let mut bindings = HashMap::default();
+                    self.bind_relational_constants(e, &mut bindings)?;
+                    let value = crate::compiler::elaborate::eval_const_expr_val_env(e, &bindings);
+                    return (!value.has_xz()).then(|| u32::from(value.is_true()));
+                }
                 // LRM §11.4 operator set, evaluated in u64 (then truncated to
                 // u32 for the slice-bound use-case). Logical && / || short-
                 // circuit on the LHS to match §11.4.7.
@@ -376,34 +424,6 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     BinaryOp::Neq | BinaryOp::CaseNeq => {
                         if l != r {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Lt => {
-                        if (l as i64) < (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Leq => {
-                        if (l as i64) <= (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Gt => {
-                        if (l as i64) > (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Geq => {
-                        if (l as i64) >= (r as i64) {
                             1
                         } else {
                             0

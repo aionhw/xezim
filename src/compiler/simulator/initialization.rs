@@ -160,17 +160,17 @@ impl Simulator {
 
     #[inline(never)]
     pub(super) fn virtual_elem_name(&self, id: usize) -> Option<&str> {
-        if let Some(b) = self.elem_name_cache.borrow().get(&id) {
-            let p: *const str = &**b;
+        if let Some(name) = self.elem_name_cache.borrow().get(&id) {
+            let p = std::sync::Arc::as_ptr(name);
             // SAFETY: cache entries are never removed or replaced, and a
-            // `Box<str>`'s bytes do not move when the map rehashes, so the
+            // `Arc<str>`'s allocation does not move when the map rehashes, so the
             // string lives as long as `self`.
             return Some(unsafe { &*p });
         }
         let name = self.signal_name_to_id.virtual_name_of(id)?;
         let mut cache = self.elem_name_cache.borrow_mut();
-        let b = cache.entry(id).or_insert_with(|| name.into_boxed_str());
-        let p: *const str = &**b;
+        let name = cache.entry(id).or_insert_with(|| name.into());
+        let p = std::sync::Arc::as_ptr(name);
         // SAFETY: as above.
         Some(unsafe { &*p })
     }
@@ -2414,18 +2414,19 @@ impl Simulator {
     }
 
     pub(crate) fn new_for_sdf(mut module: ElaboratedModule, max_time: u64, cli_sdf: bool) -> Self {
-        // §32.4.4: wire delay belongs to the receiver terminal, which
-        // must keep its own id even when an identity port connects it.
-        let preserve_sdf_wiring = cli_sdf
-            || module
-                .source_texts
-                .iter()
-                .any(|s| s.contains("$sdf_annotate"));
-
         let _oom_scope = xezim_core::oom_trace::scope("construct simulator", "", &module.name, "");
         let phase_total = std::time::Instant::now();
-        let checkpoint_requested =
-            checkpoint::command_line_requested() || checkpoint_calls::in_design(&module);
+        let startup_tasks = checkpoint_calls::startup_system_tasks(
+            &module,
+            checkpoint_calls::StartupSystemTasks {
+                checkpoint: checkpoint::command_line_requested(),
+                sdf: cli_sdf,
+            },
+        );
+        let checkpoint_requested = startup_tasks.checkpoint;
+        // §32.4.4: keep receiver wire identities even in compiled artifacts
+        // without source maps, if a runtime SDF annotation can execute.
+        let preserve_sdf_wiring = startup_tasks.sdf;
         let share_task_frames = !checkpoint_requested;
         // The simulator counts ticks of `module.tick_s` (the finest timescale
         // precision; 1 ns by default). Delays were pre-scaled to ticks at
@@ -5414,6 +5415,7 @@ impl Simulator {
             sdf_annotation: None,
             sdf_select: None,
             sdf_delays: Vec::new(),
+            sdf_interconnect_bits: HashMap::default(),
             preserve_sdf_wiring,
             delayed_updates: super::delayed_queue::DelayedQueue::new(),
             delayed_slice_chains: false,
@@ -5774,8 +5776,7 @@ impl Simulator {
             sensitivity_trigger_count: Vec::new(),
             cross_block_wakeup_count: Vec::new(),
             local_quiescence_iterations: Vec::new(),
-            edge_block_stats_enabled: std::env::var("XEZIM_PROFILE_REPORT").ok().as_deref()
-                == Some("1")
+            edge_block_stats_enabled: crate::profile_report_enabled()
                 || std::env::var("XEZIM_EDGE_BLOCK_STATS").ok().as_deref() == Some("1"),
             edge_block_scope: Vec::new(),
             edge_block_needs_hint: Vec::new(),
@@ -6166,7 +6167,7 @@ impl Simulator {
             ts_last_xbail: false,
             ts_comb_abortn: Vec::new(),
             comb_plan_abortn: Vec::new(),
-            profile_report: std::env::var("XEZIM_PROFILE_REPORT").ok().as_deref() == Some("1"),
+            profile_report: crate::profile_report_enabled(),
             proc_fsm_mode: match std::env::var("XEZIM_PROC_FSM").as_deref() {
                 Ok("1") => 1,
                 Ok("0") => 0,
@@ -6370,7 +6371,7 @@ impl Simulator {
                 .unwrap_or(100_000),
             prof_fallback_insns: 0,
             profile_timing: std::env::var("XEZIM_PROFILE_TIMING").ok().as_deref() == Some("1")
-                || std::env::var("XEZIM_PROFILE_REPORT").ok().as_deref() == Some("1"),
+                || crate::profile_report_enabled(),
             trace_comb_paths: std::env::var("XEZIM_COMB_PATHS").ok().as_deref() == Some("1"),
             comb_path_counts: Vec::new(),
             comb_path_last: None,
@@ -6414,7 +6415,7 @@ impl Simulator {
             // (lib.rs / main.rs) overwrite this with the actual CLI.
             vpi_arg_cstrings: Vec::new(),
             vpi_argv: Vec::new(),
-            dpi_scopes: HashMap::default(),
+            dpi_scopes: DpiScopes::default(),
             prof_psettle_calls: 0,
             prof_psettle_deferred: 0,
             dpi_value_change_cbs: HashMap::default(),
@@ -6423,6 +6424,7 @@ impl Simulator {
             elem_rel_bound: Vec::new(),
             rand_tight_mode: false,
             vpi_cb: Box::default(),
+            vpi_systfs: vpi_api::VpiSystfState::default(),
             vpi_assert: Box::default(),
             vpi_assert_on: false,
             vpi_cb_mask: 0,

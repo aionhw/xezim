@@ -991,7 +991,7 @@ impl Simulator {
             if reuse {
                 let mut memo =
                     self.csp_cache.borrow_mut().remove(key).unwrap();
-                memo.csp.handle = handle;
+                memo.csp.rebind_object(handle);
                 memo.csp.draw_free = strict;
                 let out = self.csp_run(&memo.csp, constraints, colls);
                 let is_soft = !memo.csp.soft_priority.is_empty();

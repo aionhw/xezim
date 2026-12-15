@@ -345,7 +345,7 @@ impl Simulator {
                     break;
                 }
             }
-            self.finished = was_finished;
+            self.finished |= was_finished;
         }
         // §9.2.3: end-of-simulation callbacks observe all final procedures.
         // cbEnterInteractive has already been delivered if $stop ended the run.

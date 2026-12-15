@@ -1320,12 +1320,37 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     return r;
                 }
+                // §7.4.5: a local handle's array member can name an
+                // unpacked row. The generic second-index path assumes a
+                // packed selection and can read the wrong member cell.
+                if let ExprKind::Index { expr: root, .. } = &expr.kind
+                    && let ExprKind::MemberAccess { expr: receiver, .. } = &root.kind
+                    && matches!(&receiver.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].selects.is_empty()
+                            && self.names_local(&h.path[0].name.name))
+                {
+                    self.bail("local_member_array_rank");
+                    return None;
+                }
                 // §13.4.1, §7.4.1: two or more indices into a packed-array
                 // member of a call result (`mk().f0[i][j]`) have no shape
                 // here: past the first, each was a bit select of the
                 // element. The AST path takes the member's dimensions.
                 if matches!(&expr.kind, ExprKind::Index { .. }) && chain_has_call_base(expr) {
                     self.bail("call_member_index_chain");
+                    return None;
+                }
+                // §6.16.3: the runtime resolves a call's result type and
+                // selects a character when it returns a string.
+                let mut select_base = expr.as_ref();
+                while let ExprKind::Paren(inner) = &select_base.kind {
+                    select_base = inner;
+                }
+                if matches!(select_base.kind, ExprKind::Call { .. }) {
+                    if let Some(dest) = self.emit_expr_fallback(whole, ctx_width, "call_result_index") {
+                        return Some(dest);
+                    }
+                    self.bail("call_result_index");
                     return None;
                 }
                 // Step 8 (string formals): a select on a string formal takes

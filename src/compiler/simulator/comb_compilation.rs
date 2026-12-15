@@ -1705,12 +1705,9 @@ impl Simulator {
                             )
                         })
                         .or_else(|| {
-                            m.with_unpacked_array_tables(|concat_tables| {
+                            m.with_unpacked_array_tables(|tables| {
                                 crate::compiler::elaborate::concat_array_assign_parts(
-                                    &f.lhs,
-                                    &f.rhs,
-                                    f.delay,
-                                    concat_tables,
+                                    &f.lhs, &f.rhs, f.delay, tables,
                                 )
                             })
                         })
@@ -2442,6 +2439,9 @@ impl Simulator {
             // §30.7, §32.9: a zero-delay specify path can acquire a runtime
             // SDF delay. Keep its driver on the path that also cancels a
             // pending update when the input pulse ends before it matures.
+            // Runtime SDF can independently delay each bit of an input
+            // port. Its port connection must retain the delay-aware evaluator.
+            let annotatable_vector_input = wids.iter().any(|&id| self.is_annotatable_vector_port(id));
             let annotatable_path = self.preserve_sdf_wiring
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
@@ -2464,6 +2464,7 @@ impl Simulator {
                 && !select_target
                 && delay_target.is_none()
                 && !annotatable_path
+                && !annotatable_vector_input
                 && !packed_array_copy
                 && wids.len() == 1
                 && lhs_is_bare_ident
@@ -2546,7 +2547,7 @@ impl Simulator {
                         delay_exprs: cont_delay_exprs,
                     }
                 }
-            } else if has_transition_delay || packed_array_copy || annotatable_path {
+            } else if has_transition_delay || packed_array_copy || annotatable_path || annotatable_vector_input {
                 let cont_delay_exprs = ca.take_delay_exprs();
                 CombItem::ContAssign {
                     lhs: Box::new(ca.lhs),

@@ -109,3 +109,76 @@ endmodule
         );
     }
 }
+
+/// §6.16.3, §8.25 #1824: a string-returning call is evaluated once for its character.
+#[test]
+fn string_return_character_select_uses_result_type() {
+    let design = r#"
+class maker #(type T = string);
+  int calls;
+  function T make(); calls++; return "qrs"; endfunction
+  function int pick(); return make()[2]; endfunction
+  function int missing(); return make()[9]; endfunction
+endclass
+module top;
+  int calls;
+  function string label(); calls++; return "abc"; endfunction
+  function logic [3:0] packed_value(); return 4'b0100; endfunction
+  initial begin
+    maker #(string) m = new;
+    repeat (8) begin
+      if (m.pick() != 115 || m.missing() != 0) $fatal(1, "incorrect character");
+    end
+    $display("methods=%0d", m.calls);
+    $display("function=%0d", label()[1]);
+    $display("calls=%0d", calls);
+    $display("packed=%0d", packed_value()[2]);
+  end
+endmodule
+"#;
+    let result = xezim::simulate(design, 1000).expect("string return select");
+    let output: Vec<_> = result
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(output, ["methods=16", "function=98", "calls=1", "packed=1"]);
+}
+
+/// §7.4.5, §11.4.5 #1891: a comparison reads both unpacked dimensions.
+#[test]
+fn compiled_comparison_reads_fixed_array_rows() {
+    let design = r#"
+class matrix;
+  rand int m[4][4];
+  rand int r[4][4];
+  constraint mirror {
+    foreach (m[i,j]) m[i][j] inside {[0:99]};
+    foreach (r[i,j]) r[i][j] == m[j][3-i];
+  }
+endclass
+module top;
+  function automatic bit validate(matrix obj);
+    for (int i = 0; i < 4; i++)
+      for (int j = 0; j < 4; j++)
+        if (obj.r[i][j] != obj.m[j][3-i]) return 0;
+    return 1;
+  endfunction
+  initial begin
+    int ok = 0;
+    repeat (30) begin
+      automatic matrix obj = new;
+      if (obj.randomize() && validate(obj)) ok++;
+    end
+    $display("matches=%0d", ok);
+  end
+endmodule
+"#;
+    let result = xezim::simulate(design, 1000).expect("array comparison");
+    let output: Vec<_> = result
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(output, ["matches=30"]);
+}

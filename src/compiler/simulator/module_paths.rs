@@ -401,23 +401,33 @@ impl Simulator {
             matched += 1;
         }
         for (name, arcs) in &ann.interconnect_delays {
-            let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
+            let Some((id, bit)) = self.sdf_interconnect_terminal(name) else {
                 unmatched += arcs.len();
                 keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
+            let mut hit = false;
             for arc in arcs {
-                let src = self.sdf_interconnect_source(&arc.input.port);
-                if src.is_none() || src == Some(id) {
+                let src = self.sdf_interconnect_terminal(&arc.input.port);
+                if src.is_none() || src.is_some_and(|(src, _)| src == id) {
                     unmatched += 1;
                     keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
                     continue;
                 }
-                let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
-                self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
-                self.gate_fall_delay_by_id.insert(id, delays[1]);
+                hit = true;
+                if let Some(bit) = bit {
+                    let bits = self.sdf_interconnect_bits.entry(id).or_default();
+                    let delay = Arc::make_mut(bits)
+                        .entry(bit)
+                        .or_insert([self.sdf_delays[id]; 12]);
+                    *delay = annotate_path_delays(*delay, arc);
+                } else {
+                    let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
+                    self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
+                    self.gate_fall_delay_by_id.insert(id, delays[1]);
+                }
             }
-            matched += 1;
+            matched += usize::from(hit);
         }
         eprintln!("[SDF] annotated {matched} signals with delays");
         if unmatched != 0 {
@@ -437,22 +447,57 @@ impl Simulator {
         }
     }
 
-    /// An SDF INTERCONNECT source may identify one bit of a vector port
-    /// (§32.4.4). The packed vector has a signal ID, but its bits do not.
-    fn sdf_interconnect_source(&self, terminal: &str) -> Option<usize> {
+    /// A selected SDF terminal identifies a storage bit of the vector
+    /// (§32.4.4). Declared indices may start above zero or ascend.
+    fn sdf_interconnect_terminal(&self, terminal: &str) -> Option<(usize, Option<usize>)> {
         if let Some(id) = self.resolve_signal_id(terminal) {
-            return Some(id);
+            return Some((id, None));
         }
         let (base, select) = terminal.strip_suffix(']')?.rsplit_once('[')?;
         let base = base.strip_suffix('\\').unwrap_or(base);
-        let label = select.strip_suffix('\\').unwrap_or(select).parse::<i64>().ok()?;
+        let label = select
+            .strip_suffix('\\')
+            .unwrap_or(select)
+            .parse::<i64>()
+            .ok()?;
         let id = self.resolve_signal_id(base)?;
         if self.signal_real[id] {
             return None;
         }
-        let width = self.signal_widths[id];
-        let (left, right) = super::event_bits::vector_decl_dim(&self.module, base, width)?;
-        (left.min(right)..=left.max(right)).contains(&label).then_some(id)
+        let (left, right) =
+            super::event_bits::vector_decl_dim(&self.module, base, self.signal_widths[id])?;
+        (left.min(right)..=left.max(right))
+            .contains(&label)
+            .then(|| (id, Some(label.abs_diff(right) as usize)))
+    }
+
+    pub(super) fn is_annotatable_vector_port(&self, id: usize) -> bool {
+        self.preserve_sdf_wiring
+            && self.signal_widths[id] > 1
+            && self.name_opt(id).is_some_and(|name| {
+                matches!(
+                    self.vpi_port_directions.get(name),
+                    Some(PortDirection::Input | PortDirection::Inout)
+                )
+            })
+    }
+
+    pub(super) fn has_sdf_interconnect_bits(&self, id: usize) -> bool {
+        !self.sdf_interconnect_bits.is_empty() && self.sdf_interconnect_bits.contains_key(&id)
+    }
+
+    /// Keep the per-bit transition delay and the pending pulse state independent
+    /// for each bit. The same scheduler handles transitions of a specify path.
+    pub(super) fn schedule_sdf_interconnect_bits(&mut self, id: usize, value: Value) {
+        let rise = self.sdf_delays[id];
+        let fall = self.gate_fall_delay_by_id.get(&id).copied().unwrap_or(rise);
+        let delays = self.sdf_interconnect_bits[&id].clone();
+        self.schedule_transition_bits(id, value, |bit, transition| {
+            delays.get(&bit).map_or_else(
+                || if transition == 1 { fall } else { rise },
+                |bit_delays| bit_delays[transition],
+            )
+        });
     }
 
     /// When the path's inputs last changed on a qualifying edge.
@@ -550,6 +595,17 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn schedule_module_path(&mut self, id: usize, k: usize, val: Value) {
         let delays = self.module_path_delays(k);
+        self.schedule_transition_bits(id, val, |_, transition| {
+            delays.map_or(0, |delays| delays[transition])
+        });
+    }
+
+    fn schedule_transition_bits(
+        &mut self,
+        id: usize,
+        val: Value,
+        delay: impl Fn(usize, usize) -> u64,
+    ) {
         let old = self.signal_table[id].clone();
         // The net's queued updates, oldest first; each carries every bit
         // changed by the ones before it.
@@ -577,7 +633,7 @@ impl Simulator {
                 .filter(|(_, v)| v.get_bit_code(b) == to)
                 .and_then(|_| pending.iter().find(|(_, v)| v.get_bit_code(b) == to))
                 .map(|(t, _)| *t);
-            let at = in_flight.unwrap_or_else(|| self.time + delays.map_or(0, |ds| ds[t]));
+            let at = in_flight.unwrap_or_else(|| self.time.saturating_add(delay(b, t)));
             when.push((at, b));
         }
         when.sort_unstable_by_key(|&(t, b)| (t, b));

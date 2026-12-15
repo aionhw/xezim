@@ -121,3 +121,63 @@ fn c10_assignments_more() {
         &[],
     );
 }
+
+/// §10.9.1: a continuous array assignment uses a matching type key before
+/// the default. A different element type of the same shape uses the default.
+#[test]
+fn continuous_array_pattern_prefers_matching_type_key() {
+    check(
+        "continuous_array_type_key_precedence",
+        r#"
+module top;
+    typedef int row_t[2];
+    typedef logic [7:0] byte_row_t[2];
+    row_t matching[2], unrelated[2];
+    assign matching = '{row_t:'{7, 8}, default:0};
+    assign unrelated = '{byte_row_t:'{7, 8}, default:0};
+    initial begin
+        #1;
+        $display("T|matching=%0d %0d %0d %0d", matching[0][0], matching[0][1], matching[1][0], matching[1][1]);
+        $display("T|other=%0d %0d %0d %0d", unrelated[0][0], unrelated[0][1], unrelated[1][0], unrelated[1][1]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|matching=7 8 7 8", "T|other=0 0 0 0"],
+        &[],
+    );
+}
+
+#[test]
+fn unpacked_concat_converts_each_typed_operand_element() {
+    check(
+        "unpacked_concat_element_conversion",
+        r#"
+module top;
+    typedef bit [3:0] unsigned_row_t[2];
+    typedef logic signed [3:0] signed_row_t[2];
+    typedef bit [3:0] nibble_t;
+    typedef nibble_t [1:0] byte_t;
+    typedef byte_t byte_row_t[2];
+    logic [7:0] a = 17;
+    int dst[4];
+    int packed_alias[2];
+    assign dst = {unsigned_row_t'{31, a}, signed_row_t'{default: 15}};
+    assign packed_alias = {byte_row_t'{255, 173}};
+    initial begin
+        #1;
+        $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
+        $display("T|alias=%0d %0d", packed_alias[0], packed_alias[1]);
+        a = 18;
+        #1;
+        $display("T|dst=%0d %0d %0d %0d", dst[0], dst[1], dst[2], dst[3]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|dst=15 1 -1 -1", "T|alias=255 173", "T|dst=15 2 -1 -1"],
+        &[],
+    );
+}

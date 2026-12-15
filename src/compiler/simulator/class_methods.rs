@@ -2272,6 +2272,37 @@ impl Simulator {
         self.bound_typedef_dt(&binding?)
     }
 
+    /// §8.25, §13.5.1: classify the method's declared type using its
+    /// receiver, before evaluating an actual in the caller's frame.
+    fn method_decl_type_is_string(&self, handle: usize, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference { name, dimensions, type_args, .. } = dt else {
+            return Self::is_string_data_type(dt);
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() {
+            return false;
+        }
+        let (owner, resolved) = if name.has_scope() {
+            (cname, dt)
+        } else {
+            self.class_typedef_target_chain(cname, &name.name.name).unwrap_or((cname, dt))
+        };
+        let Some(cd) = self.module.classes.get(owner) else {
+            return self.typedef_chain_is_string(resolved);
+        };
+        if let DataType::TypeReference { name, dimensions, type_args, .. } = resolved
+            && !name.has_scope()
+            && dimensions.is_empty()
+            && type_args.is_empty()
+            && cd.type_param_names.iter().any(|tp| *tp == name.name.name)
+        {
+            return self.obj_type_param(handle, owner, &name.name.name)
+                .or_else(|| cd.type_param_defaults.iter()
+                    .find(|(tp, _)| *tp == name.name.name).map(|(_, b)| b.clone()))
+                .is_some_and(|bound| self.bound_type_name_is_string(&bound, cd));
+        }
+        self.dt_names_string(resolved, cd)
+    }
+
     pub(super) fn exec_method_in_class_hierarchy(
         &mut self,
         handle: usize,
@@ -2491,14 +2522,14 @@ impl Simulator {
                             Some(s) => s,
                             None => match &method.kind {
                                 ClassMethodKind::Function(f) => {
-                                    self.method_return_is_string(&f.return_type)
+                                    self.method_decl_type_is_string(handle, cname, &f.return_type)
                                 }
                                 _ => false,
                             },
                         }
                     }
                     (ClassMethodKind::Function(f), _) => {
-                        self.method_return_is_string(&f.return_type)
+                        self.method_decl_type_is_string(handle, cname, &f.return_type)
                     }
                     _ => false,
                 };
@@ -2874,6 +2905,8 @@ impl Simulator {
                         && !self.vif_collection_formal(port)
                         && self.method_formal_vif_kind(handle, cname, &port.data_type)
                             == Some(true);
+                    let formal_is_string = port.dimensions.is_empty()
+                        && self.method_decl_type_is_string(handle, cname, &port.data_type);
                     let mut val = if let Some(value) = ref_storage.as_deref().and_then(|key| self.ref_alias_peek(key)) {
                         value
                     } else if (plain_class || is_vif_formal) && port.direction == PortDirection::Output {
@@ -2929,12 +2962,7 @@ impl Simulator {
                                 None => self.eval_expr(&args[i]),
                             },
                         };
-                        let value = self.fit_string_formal_arg(
-                            &port.data_type,
-                            port.dimensions.is_empty(),
-                            &args[i],
-                            value,
-                        );
+                        let value = self.fit_string_actual(formal_is_string, &args[i], value);
                         self.vif_argument_value_resolved(is_vif_formal, false, &args[i], value)
                     } else if let Some((def, def_owner)) = static_default_override
                         .as_ref()
@@ -2952,12 +2980,7 @@ impl Simulator {
                         self.push_local_frame_typed(locals.clone(), frame_types.clone());
                         self.push_pending_formal_dyn(&formal_dyn);
                         let v = self.eval_formal_default(port, def);
-                        let v = self.fit_string_formal_arg(
-                            &port.data_type,
-                            port.dimensions.is_empty(),
-                            def,
-                            v,
-                        );
+                        let v = self.fit_string_actual(formal_is_string, def, v);
                         let v = self.vif_argument_value_resolved(is_vif_formal, false, def, v);
                         self.pop_pending_formal_dyn();
                         self.pop_local_frame();
@@ -2966,9 +2989,7 @@ impl Simulator {
                         self.this_stack.pop();
                         self.restore_spec_pooled(saved_spec);
                         v
-                    } else if port.dimensions.is_empty()
-                        && self.method_return_is_string(&port.data_type)
-                    {
+                    } else if formal_is_string {
                         Value::zero(0)
                     } else {
                         Value::zero(32)
