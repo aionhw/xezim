@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Run a program's `#0` continuations and event wakeups before the program's
+  nonblocking updates, as the Re-Inactive region requires (§4.5, §24.3.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
