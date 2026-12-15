@@ -149,7 +149,8 @@ impl<'a> Names<'a> {
         for it in keys {
             items.extend(it.map(|k| k.as_str()));
         }
-        items.extend(elab.port_aliases.values().map(|v| v.as_str()));
+        // An alias key names the declared formal. The actual's spelling
+        // alone does not declare a signal (for example a missing iface member).
         let insts: HashMap<&'a str, &'a str> = elab
             .instances
             .iter()
