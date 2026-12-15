@@ -2,6 +2,45 @@
 
 use crate::harness::{Order, check, check_error};
 
+// §11.4.8 / §11.8.1: signed bitwise results keep `is_signed` (both operands
+// signed) and sign-extend a narrower signed operand. Exercises the 4-state
+// bytecode VM loop (always @(posedge clk)) where the old word_ops `vm_bit*`
+// fast paths and `Value::bitwise_*` hardcoded an unsigned result, breaking
+// downstream `>>>` (issue #2026 #8).
+#[test]
+fn c11_4_8_signed_bitwise_keeps_signedness() {
+    check(
+        "signed_bitwise_4state_vm",
+        r#"
+module top;
+    logic clk = 0;
+    logic signed [7:0]  a = -8'sd4, b = -8'sd4;
+    logic signed [15:0] b16 = 16'shAAAA;
+    logic signed [7:0]  r1, r2, r3, r4;
+    logic signed [15:0] ra1, ra2, ra3;
+    always @(posedge clk) begin
+        r1  <= (a & b) >>> 1;   // 0xFC >>> 1 -> 0xFE (arithmetic)
+        r2  <= (a ^ b) >>> 1;   // 0x00 >>> 1 -> 0x00
+        r3  <= (a ~^ b) >>> 1;  // 0xFF >>> 1 -> 0xFF
+        r4  <= (a | b) >>> 1;   // 0xFC >>> 1 -> 0xFE
+        ra1 <= a & b16;         // sign-extend a: 0xFFFC & 0xAAAA = 0xAAA8
+        ra2 <= a | b16;         // 0xFFFC | 0xAAAA = 0xFFFE
+        ra3 <= a ^ b16;         // 0xFFFC ^ 0xAAAA = 0x5556
+    end
+    initial begin
+        #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h %h %h", r1, r2, r3, r4);
+        $display("T|%h %h %h", ra1, ra2, ra3);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|fe 00 ff fe", "T|aaa8 fffe 5556"],
+        &[],
+    );
+}
+
 // §11.6.1, §11.8.1: a select context does not make relational operands unsigned.
 #[test]
 fn signed_relational_operands_in_selects() {
