@@ -159,6 +159,36 @@ endmodule
     );
 }
 
+// §11.13: a let formal bound to an UNPACKED ARRAY actual expands to a
+// parenthesised base expression that the runtime must treat as transparent.
+// `let lget(a, i) = a[i]` called `lget(arr, 2)` and `let lsum3(a) =
+// a[0]+a[1]+a[2]` called `lsum3(arr)` previously fell through to a
+// bit-select of the whole-array read and returned x (issue #2029).
+#[test]
+fn c11_13_let_unpacked_array_formal() {
+    check(
+        "let_unpacked_array_formal",
+        r#"
+module top;
+  let lget(a, i) = a[i];                   // array + index formals
+  let lsum3(a) = a[0] + a[1] + a[2];       // array indexed by literal
+  logic [7:0] arr [3];
+  logic [7:0] r;
+  initial begin
+    arr[0] = 8'd1; arr[1] = 8'd2; arr[2] = 8'd3;
+    r = arr[0] + arr[2];    $display("T|%0d", r);  // 4 (direct)
+    r = lget(arr, 8'd2);    $display("T|%0d", r);  // 3 (array + index formal)
+    r = lsum3(arr);         $display("T|%0d", r);  // 6 (array formal)
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|4", "T|3", "T|6"],
+        &[],
+    );
+}
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {

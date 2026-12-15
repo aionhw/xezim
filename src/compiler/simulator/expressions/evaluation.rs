@@ -307,25 +307,64 @@ impl Simulator {
             // above and below (including the package strip), so the select fell
             // through to a bit-select of the whole-array read and returned 0.
             // Unwrap the wrapper for the package-collection shape and re-enter.
-            if let ExprKind::Index { expr: base, index } = &expr.kind
-                && let ExprKind::Paren(inner) = &base.kind
-                && let ExprKind::Ident(h) = &inner.kind
-                && h.path.len() == 2
-                && h.path[0].selects.is_empty()
-                && self.module.packages.contains(&h.path[0].name.name)
-                && self
-                    .pkg_qual_collection_key(&h.path[0].name.name, &h.path[1].name.name)
-                    .is_some()
-            {
-                let rewritten = Expression::new(
-                    ExprKind::Index {
-                        expr: inner.clone(),
-                        index: index.clone(),
-                    },
-                    expr.span,
-                );
-                return self.eval_expr_ctx(&rewritten, ctx_width);
+            //
+            // Generalised (issue #2029): a `Paren` around a select base is
+            // SEMANTICALLY TRANSPARENT — `(arr)[i]` ≡ `arr[i]`, and a packed
+            // select `(scalar)[i]` ≡ `scalar[i]` — but it defeats EVERY
+            // base-shape probe above and below (the unpacked-array element
+            // reads, nested-collection reads, the package strip). That is the
+            // shape `let_subst` emits when a let actual is an unpacked
+            // array/collection actual (wrapped in a Paren so it binds as one
+            // operand, §11.13), so an array-formal let `let lget(a,i)=a[i]`
+            // called as `lget(arr,2)` fell through to a bit-select of the
+            // whole-array read and returned x. Unwrap and re-enter for ALL
+            // bases; the select then resolves through its normal collection
+            // arms.
+            let unwrap_paren = match &expr.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                ExprKind::RangeSelect { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                _ => false,
+            };
+            if unwrap_paren {
+                match &expr.kind {
+                    ExprKind::Index { expr: base, index } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::Index {
+                                expr: inner.clone(),
+                                index: index.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    ExprKind::RangeSelect {
+                        expr: base, kind, left, right,
+                    } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::RangeSelect {
+                                expr: inner.clone(),
+                                kind: *kind,
+                                left: left.clone(),
+                                right: right.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    _ => unreachable!(),
+                }
             }
+
             // §13.5.2: an indexed / part-selected read through a `ref` formal
             // reads the caller's actual (see `ref_formal_redirect_hier`).
             if matches!(
