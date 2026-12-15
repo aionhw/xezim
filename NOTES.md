@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Split a constraint relation over the arms of a conditional operator whose
+  condition reads random variables, so a soft constraint that conflicts with
+  `m0 >= ((lo >= 0) ? lo : 0)` is dropped instead of failing randomize()
+  (§11.4.11, §18.5.14.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
