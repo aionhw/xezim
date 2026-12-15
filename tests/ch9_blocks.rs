@@ -679,3 +679,144 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn return_in_fork_rejected_in_module_function() {
+    // §9.3.2: `return` is illegal inside any `fork..join*`, including inside a
+    // function body. The reference simulator rejects it ("return statement not
+    // allowed within fork..join"); xezim matches.
+    let src = r#"
+module top;
+  function int f();
+    fork
+      return 3;
+    join_none
+    return 1;
+  endfunction
+  initial $display("never");
+endmodule
+"#;
+    let e = run_expect_err("ret_fork_fn", src);
+    assert!(e.contains("illegal return from fork"), "stderr: {e}");
+}
+
+#[test]
+fn return_in_fork_rejected_in_class_task_and_function() {
+    // §9.3.2 extends to class methods: `return` inside a `fork..join*` in a
+    // class task or class function is rejected, and `fork..join`/`join_any` is
+    // rejected inside a class function.
+    let src = r#"
+class C;
+  task t();
+    fork
+      return;
+    join
+  endtask
+endclass
+module top;
+  C c;
+  initial begin c = new(); c.t(); $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("ret_fork_cls_task", src);
+    assert!(e.contains("illegal return from fork"), "stderr: {e}");
+
+    let src = r#"
+class C;
+  function int f();
+    fork
+      return 3;
+    join_none
+    return 1;
+  endfunction
+endclass
+module top;
+  C c;
+  initial begin c = new(); void'(c.f()); $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("ret_fork_cls_fn", src);
+    assert!(e.contains("illegal return from fork"), "stderr: {e}");
+
+    // `fork..join` / `join_any` inside a class function is rejected outright
+    // (only `join_none` is legal in a function).
+    let src = r#"
+class C;
+  function int f();
+    fork
+      $display("x");
+    join
+    return 1;
+  endfunction
+endclass
+module top;
+  C c;
+  initial begin c = new(); void'(c.f()); $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("forkjoin_cls_fn", src);
+    assert!(
+        e.contains("only fork-join_none is permitted inside a function"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn ref_formal_in_fork_rejected_in_class_automatic_task() {
+    // §9.3.2: a `ref` formal of an automatic subroutine used inside a
+    // `fork..join_any`/`fork..join_none` block is rejected even for class
+    // methods (reference simulator: vlog-13219).
+    let src = r#"
+class C;
+  task automatic t(ref int x);
+    fork
+      #1 x = 5;
+    join_none
+  endtask
+endclass
+module top;
+  C c;
+  int a;
+  initial begin c = new(); c.t(a); $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("ref_fork_cls", src);
+    assert!(
+        e.contains("cannot be used within a fork-join_any or fork_join_none block"),
+        "stderr: {e}"
+    );
+}
+
+#[test]
+fn fork_join_none_in_function_without_return_or_ref_still_legal() {
+    // Control: `fork..join_none` inside a function with no `return` and no
+    // `ref` formal is legal and must still run (reference simulator accepts).
+    let src = r#"
+module top;
+  function int f();
+    int x;
+    fork
+      x = 5;
+    join_none
+    return 2;
+  endfunction
+  initial begin
+    $display("R| %0d", f());
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("forkjoin_none_fn_legal");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("R| 2"),
+        "expected legal fork..join_none in function to run; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
