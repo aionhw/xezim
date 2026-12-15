@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `qq.push_back(f())` into a queue of queues, where `f` returns a queue, appends a copy of the returned queue; it appended an empty queue (§7.10.2.4, §13.4.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
