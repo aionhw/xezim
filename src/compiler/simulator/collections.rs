@@ -5436,7 +5436,12 @@ impl Simulator {
             // once per frame (this probe runs for every bare-name resolve).
             for e in frame.iter().rev() {
                 if e.0 == bare {
-                    if depth > 0 && self.frame_scalar_shadows(bare) {
+                    // §23.9: a caller's local is out of scope in the callee:
+                    // the callee's own scalar, or (in a method) a property of
+                    // its object, owns the name. `data = dat` in a method
+                    // whose caller had a local `data[]` wrote that local and
+                    // left the property empty.
+                    if depth > 0 && (self.frame_scalar_shadows(bare) || self.this_prop_hides(bare)) {
                         return None;
                     }
                     return Some(e);

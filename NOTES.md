@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A method assignment to a collection property (`data = dat;`) writes the property when the calling task has an automatic local of the same name; it wrote the caller's local and left the property empty (§23.9).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
