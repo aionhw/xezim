@@ -293,6 +293,12 @@ impl Simulator {
                         || (cd.properties.get(*name).is_some_and(|s| s.is_const)
                             && !cd.property_order.contains(*name))
                 }).cloned());
+                constant_arrays.extend(
+                    cd.param_order
+                        .iter()
+                        .filter(|name| self.class_param_typedef_unpacked_bounds(cd, name).is_some())
+                        .cloned(),
+                );
                 constant_arrays.extend(cd.static_fixed_arrays.iter().map(|(name, ..)| name.clone()));
                 static_methods.extend(cd.static_methods.iter().cloned());
                 params.extend(cd.type_param_names.iter().cloned());

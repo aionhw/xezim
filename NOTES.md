@@ -10,6 +10,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Initialize unpacked-array parameters from positional initializers,
+  including class parameters backed by an unpacked typedef: `class CP
+  #(parameter ust_t P = '{10, 20})` now binds `P[0]=10, P[1]=20` and a
+  plain `{10, 20}` concatenation form works too. They previously evaluated
+  to a zero-filled array (§6.20.2).
+- Reject an array assignment-pattern index key that folds to an unknown
+  (X/Z) value instead of silently treating it as index 0 — the reference
+  simulator reports an out-of-range index label. Non-constant and
+  out-of-range integer keys were already rejected (§10.9.1).
+
 - Support `type(expr)'{...}` and `type(data_type)'{...}` typed assignment
   patterns (IEEE 1800-2023 §10.9). The `type(...)` operator prefix was
   previously dropped, so `type(x)'{4'hA, 4'h5, ...}` failed to parse with an

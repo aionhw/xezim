@@ -4588,9 +4588,16 @@ fn check_array_pattern_index_keys(
                             (kv.to_string(), false)
                         }
                         None => {
-                            // Non-constant numeric key — only the bare-ident
-                            // case below reports; complex expressions that
-                            // cannot fold are left to the runtime.
+                            let val = xezim_core::elaborate::eval_const_expr_val_env(
+                                k,
+                                &elab.parameters,
+                            );
+                            if val.has_xz() {
+                                errs.push(format!(
+                                    "array assignment pattern index key for '{target}' has \
+                                     unknown (X/Z) value (LRM 1800-2023 §10.9.1)"
+                                ));
+                            }
                             (String::new(), false)
                         }
                     }

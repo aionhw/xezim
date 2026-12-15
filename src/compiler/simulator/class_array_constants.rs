@@ -304,7 +304,8 @@ impl Simulator {
                     return None;
                 };
                 (
-                    cd.array_properties.contains_key(&leaf)
+                    (cd.array_properties.contains_key(&leaf)
+                        || self.class_param_typedef_unpacked_bounds(cd, &leaf).is_some())
                         && (cd.param_order.iter().any(|p| *p == leaf)
                             || (cd.properties.get(&leaf).is_some_and(|s| s.is_const)
                                 && !cd.property_order.contains(&leaf))),
@@ -362,12 +363,17 @@ impl Simulator {
     pub(super) fn class_array_layout(&mut self, class: &str, leaf: &str) -> Option<ClassArrayLayout> {
         use crate::ast::types::UnpackedDimension as UD;
         let cd = self.module.classes.get(class)?.clone();
+        let mut typedef_desc = false;
         let (mut lo, mut hi, fallback_width) =
             cd.array_properties.get(leaf).copied().or_else(|| {
                 cd.static_fixed_arrays
                     .iter()
                     .find(|(n, ..)| n == leaf)
                     .map(|&(_, l, h, w)| (l, h, w))
+            }).or_else(|| {
+                let (l, h, w, d) = self.class_param_typedef_unpacked_bounds(&cd, leaf)?;
+                typedef_desc = d;
+                Some((l, h, w))
             })?;
         let mut param_overrides: HashMap<String, Value> = HashMap::default();
         for (name, _) in &cd.param_defaults {
@@ -377,11 +383,12 @@ impl Simulator {
                 param_overrides.insert(name.clone(), v);
             }
         }
-        let mut descending = cd
-            .array_prop_decl_dims
-            .get(leaf)
-            .and_then(|d| d.first())
-            .is_some_and(|&(l, r)| l > r);
+        let mut descending = typedef_desc
+            || cd
+                .array_prop_decl_dims
+                .get(leaf)
+                .and_then(|d| d.first())
+                .is_some_and(|&(l, r)| l > r);
         if let Some(dim) = cd.param_sized_props.get(leaf).and_then(|d| d.first()) {
             let bounds = match dim {
                 UD::Range { left, right, .. } => {
@@ -532,7 +539,14 @@ impl Simulator {
             .and_then(|p| Self::spec_arg_at(&signature, p))
             .filter(|f| f.trim() != leaf)
             .and_then(Self::parse_spec_arg_expr);
-        let init = explicit.or_else(|| cd.property_inits.get(leaf).cloned())?;
+        let init = explicit
+            .or_else(|| cd.property_inits.get(leaf).cloned())
+            .or_else(|| {
+                cd.param_defaults
+                    .iter()
+                    .find(|(n, _)| n == leaf)
+                    .and_then(|(_, e)| e.clone())
+            })?;
         let saved_spec = self.current_spec.replace((class.to_string(), signature));
         self.class_context_stack.push(Some(class.to_string()));
         self.this_stack.push(None);
@@ -552,6 +566,51 @@ impl Simulator {
         built.map(|_| key)
     }
 
+    pub(super) fn class_param_typedef_unpacked_bounds(
+        &self,
+        cd: &super::elaborate::ElaboratedClass,
+        leaf: &str,
+    ) -> Option<(i64, i64, u32, bool)> {
+        use crate::ast::types::UnpackedDimension as UD;
+        let DataType::TypeReference { name, .. } = cd.property_types.get(leaf)? else {
+            return None;
+        };
+        let dims = self
+            .module
+            .typedef_unpacked_dims
+            .get(&name.qualified())
+            .or_else(|| self.module.typedef_unpacked_dims.get(&name.name.name))?;
+        let (lo, hi, desc) = match dims.first()? {
+            UD::Expression { expr, .. } => {
+                let n = super::elaborate::const_eval_i64_with_params(
+                    expr,
+                    Some(&self.module.parameters),
+                )?;
+                (0, n - 1, false)
+            }
+            UD::Range { left, right, .. } => {
+                let l = super::elaborate::const_eval_i64_with_params(
+                    left,
+                    Some(&self.module.parameters),
+                )?;
+                let r = super::elaborate::const_eval_i64_with_params(
+                    right,
+                    Some(&self.module.parameters),
+                )?;
+                (l.min(r), l.max(r), l > r)
+            }
+            _ => return None,
+        };
+        let resolved = self.resolve_dt(cd.property_types.get(leaf)?);
+        let ew = super::elaborate::resolve_type_width(
+            &resolved,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        )
+        .max(1);
+        Some((lo, hi, ew, desc))
+    }
+
     fn build_class_param_array(
         &mut self,
         class: &str,
@@ -560,9 +619,6 @@ impl Simulator {
         key: &str,
     ) -> Option<()> {
         let layout = self.class_array_layout(class, leaf)?;
-        let ExprKind::AssignmentPattern(items) = &init.peel_typed_pattern().kind else {
-            return None;
-        };
         let count = usize::try_from(layout.hi.checked_sub(layout.lo)?.checked_add(1)?).ok()?;
         let default = layout.default_value();
         // Seed before evaluating element expressions so a malformed cyclic
@@ -577,10 +633,29 @@ impl Simulator {
                 elems: vec![default; count],
             },
         );
-        for (index, value) in self.class_array_pattern_values(items, &layout) {
-            self.class_param_arrays.get_mut(key)?.elems[(index - layout.lo) as usize] = value;
+        match &init.peel_typed_pattern().kind {
+            ExprKind::AssignmentPattern(items) => {
+                for (index, value) in self.class_array_pattern_values(items, &layout) {
+                    self.class_param_arrays.get_mut(key)?.elems[(index - layout.lo) as usize] =
+                        value;
+                }
+                Some(())
+            }
+            ExprKind::Concatenation(exprs) => {
+                for (pos, expr) in exprs.iter().take(count).enumerate() {
+                    let index = if layout.descending {
+                        layout.hi - pos as i64
+                    } else {
+                        layout.lo + pos as i64
+                    };
+                    let value = self.class_array_element_value(expr, &layout);
+                    self.class_param_arrays.get_mut(key)?.elems[(index - layout.lo) as usize] =
+                        value;
+                }
+                Some(())
+            }
+            _ => None,
         }
-        Some(())
     }
 
     /// §8.25: object-qualified and bare method reads of a parameter array
@@ -594,7 +669,8 @@ impl Simulator {
         let Some(cd) = self.module.classes.get(class) else {
             return false;
         };
-        if !cd.array_properties.contains_key(leaf)
+        if (!cd.array_properties.contains_key(leaf)
+            && self.class_param_typedef_unpacked_bounds(cd, leaf).is_none())
             || !(cd.param_order.iter().any(|name| name == leaf)
                 || (cd.properties.get(leaf).is_some_and(|s| s.is_const)
                     && !cd.property_order.iter().any(|p| p == leaf)))

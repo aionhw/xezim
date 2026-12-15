@@ -7359,7 +7359,9 @@ impl Simulator {
                         }
                         continue;
                     }
-                    let ki = self.eval_expr(k).to_i64().unwrap_or(0);
+                    let Some(ki) = self.eval_expr(k).to_i64() else {
+                        continue;
+                    };
                     if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
@@ -7374,7 +7376,9 @@ impl Simulator {
                         continue;
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
-                    let ki = self.eval_expr(&key_expr).to_i64().unwrap_or(0);
+                    let Some(ki) = self.eval_expr(&key_expr).to_i64() else {
+                        continue;
+                    };
                     if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
