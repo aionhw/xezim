@@ -765,3 +765,5 @@ mod sreadmem_strings;
 
 #[path = "misc/timing_scope_issue_regressions.rs"]
 mod timing_scope_issue_regressions;
+#[path = "misc/part_select_cast_bounds_lhs.rs"]
+mod part_select_cast_bounds_lhs;
