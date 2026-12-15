@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep every bit of a member written into a packed-struct local in a
+  compiled process or inlined function (`T ret; ret.data = x.data;` with a
+  64-bit `data`); the value was cut to 32 bits (§7.2.1, §6.20.3, §13.4).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
