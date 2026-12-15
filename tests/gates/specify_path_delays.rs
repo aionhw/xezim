@@ -1053,14 +1053,19 @@ endmodule
 #[test]
 fn sdf_interconnect_receiver_bits_have_independent_delays() {
     let src = r#"`timescale 1ps/1ps
+module driver(input [4:6] i, output wire [4:6] o);
+  assign o = i;
+endmodule
 module recv(input [4:6] a);
 endmodule
 module t;
   reg [4:6] v = 0;
-  recv r(.a(v));
+  wire [4:6] link;
+  driver d(.i(v), .o(link));
+  recv r(.a(link));
   initial begin
-    $sdf_annotate("d.sdf", t);
-    #100 v[6] = 1;
+    #45 $sdf_annotate("d.sdf", t);
+    #55 v[6] = 1;
     #10 v[4:5] = 2'b11;
     #10 v[6] = 0;
     #45 v[6] = 1;
@@ -1072,16 +1077,37 @@ endmodule
 "#;
     let sdf = r#"(DELAYFILE (DESIGN "t") (TIMESCALE 1ps)
       (CELL (CELLTYPE "t") (INSTANCE)
-        (DELAY (ABSOLUTE (INTERCONNECT v[6] r.a[6] (30))
-                         (INTERCONNECT v[4] r.a\[4\] (40) (15))))))"#;
+        (DELAY (ABSOLUTE (INTERCONNECT d.o[6] r.a[6] (30))
+                         (INTERCONNECT d.o[4] r.a\[4\] (40) (15))))))"#;
     let want = ["110 a=010", "150 a=110", "195 a=011"];
     let out = run("interconnect_receiver_bits", src, &[("d.sdf", sdf)], &[]);
     check("$sdf_annotate", &out, &want);
     let out = run(
         "interconnect_receiver_bits_cli",
-        &src.replace("$sdf_annotate(\"d.sdf\", t);", ""),
+        &src.replace("$sdf_annotate(\"d.sdf\", t);", ";"),
         &[("d.sdf", sdf)],
         &["--sdf", "d.sdf"],
     );
     check("--sdf", &out, &want);
+    let case = "interconnect_receiver_bits_image";
+    let compile = run(
+        case,
+        src,
+        &[("d.sdf", sdf)],
+        &["--compile", "-o", "design.xzc"],
+    );
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("specify_path_delays")
+        .join(case);
+    let image = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .current_dir(dir)
+        .arg("design.xzc")
+        .output()
+        .expect("load saved timing design");
+    assert!(image.status.success(), "{compile}\n{:?}", image);
+    check(
+        "runtime annotation after loading the image",
+        &String::from_utf8_lossy(&image.stdout),
+        &want,
+    );
 }
