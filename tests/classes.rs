@@ -1676,3 +1676,5 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+#[path = "classes/static_call_null_property_two_tops.rs"]
+mod static_call_null_property_two_tops;
