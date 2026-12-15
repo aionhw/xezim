@@ -1048,3 +1048,40 @@ endmodule
     );
     check("--sdf", &out, &want);
 }
+
+/// §32.4.4: each receiver bit keeps its own inertial delay (#1944).
+#[test]
+fn sdf_interconnect_receiver_bits_have_independent_delays() {
+    let src = r#"`timescale 1ps/1ps
+module recv(input [4:6] a);
+endmodule
+module t;
+  reg [4:6] v = 0;
+  recv r(.a(v));
+  initial begin
+    $sdf_annotate("d.sdf", t);
+    #100 v[6] = 1;
+    #10 v[4:5] = 2'b11;
+    #10 v[6] = 0;
+    #45 v[6] = 1;
+    #15 v[4] = 0;
+    #80 $finish;
+  end
+  always @(r.a) if ($time > 0) $display("%0d ps a=%b", $time, r.a);
+endmodule
+"#;
+    let sdf = r#"(DELAYFILE (DESIGN "t") (TIMESCALE 1ps)
+      (CELL (CELLTYPE "t") (INSTANCE)
+        (DELAY (ABSOLUTE (INTERCONNECT v[6] r.a[6] (30))
+                         (INTERCONNECT v[4] r.a\[4\] (40) (15))))))"#;
+    let want = ["110 a=010", "150 a=110", "195 a=011"];
+    let out = run("interconnect_receiver_bits", src, &[("d.sdf", sdf)], &[]);
+    check("$sdf_annotate", &out, &want);
+    let out = run(
+        "interconnect_receiver_bits_cli",
+        &src.replace("$sdf_annotate(\"d.sdf\", t);", ""),
+        &[("d.sdf", sdf)],
+        &["--sdf", "d.sdf"],
+    );
+    check("--sdf", &out, &want);
+}

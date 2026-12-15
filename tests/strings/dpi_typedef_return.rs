@@ -92,3 +92,62 @@ endmodule
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// §35.5.5, §35.5.6, and H.7.4: byte and shortint use their declared C width
+/// and sign, including when output and inout values are copied to wider actuals.
+#[test]
+fn narrow_dpi_scalars_use_declared_abi_and_writeback_type() {
+    let dir = scratch("dpi_narrow_scalars");
+    let lib = shared_lib(
+        &dir,
+        "narrow",
+        r#"
+signed char b(signed char v) { return v - 2; }
+unsigned short sh(unsigned short v) { return v + 2; }
+void change(signed char *b, unsigned short *s, short *n) {
+  *b = -7;
+  *s = *s + 1;
+  *n = -1234;
+}
+"#,
+    );
+    std::fs::write(
+        dir.join("top.sv"),
+        r#"
+module top;
+  import "DPI-C" function byte b(input byte v);
+  import "DPI-C" function shortint unsigned sh(input shortint unsigned v);
+  import "DPI-C" function void change(output byte b, inout shortint unsigned s, output shortint n);
+  int a = 1024;
+  int s = 131068;
+  int n = 76677;
+  initial begin
+    $display("T|ret=%0d,%0d widths=%0d,%0d", b(-5), sh(65532), $bits(b(0)), $bits(sh(0)));
+    change(a, s, n);
+    $display("T|out=%0d,%0d,%0d", a, s, n);
+  end
+endmodule
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .arg("--dpi-lib")
+        .arg(&lib)
+        .args(["--no-cache", "-s", "top", "top.sv"])
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run xezim");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    let got: Vec<_> = text.lines().filter(|l| l.starts_with("T|")).collect();
+    assert_eq!(
+        got,
+        ["T|ret=-7,65534 widths=8,16", "T|out=-7,65533,-1234"],
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
