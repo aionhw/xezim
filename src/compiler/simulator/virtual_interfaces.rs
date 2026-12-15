@@ -2341,7 +2341,24 @@ impl Simulator {
             return None;
         }
         let hint = self.name_resolve_hint.borrow().clone();
-        let mut scope = hint.as_deref()?;
+        // §8.3, §23.8: a method of a class declared inside a (non-top)
+        // module resolves an upward reference from the instance that holds
+        // its object, whichever process called it — `b.get()` in a class of
+        // `wrap` names `w.b.get` even when `top`'s initial block runs the
+        // method. A hint inside that instance is the more specific scope.
+        let inst = self
+            .module_class_method_active()
+            .then(|| {
+                let h = self.this_stack.last().copied().flatten()?;
+                self.modclass_instance(h)
+            })
+            .flatten()
+            .filter(|i| {
+                !hint
+                    .as_deref()
+                    .is_some_and(|s| s == i || s.strip_prefix(i.as_str()).is_some_and(|r| r.starts_with('.')))
+            });
+        let mut scope = inst.as_deref().or(hint.as_deref())?;
         loop {
             let cand = format!("{}.{}", scope, path);
             if known(&cand) {

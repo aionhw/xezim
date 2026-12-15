@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A hierarchical task call in a method of a class declared inside a module (`b.get(x)`) runs the task of the instance that holds the class when the method is started from a process outside that instance; it returned at once without running (§23.8, §8.3).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
