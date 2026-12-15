@@ -3442,6 +3442,14 @@ impl Simulator {
                     } else {
                         None
                     };
+                    // §6.18, §6.20.3, §23.10: an element type that is a
+                    // typedef or type parameter of a module INSTANCE
+                    // (`typedef P#(W) lp; lp d[2];` in instance `u`) is
+                    // recorded under its bare name, which names nothing at
+                    // the design level once the instance is elaborated: the
+                    // type lives under the instance scope (`u.lp`). Try that
+                    // name before the bare one.
+                    let elem_cls = self.instance_scoped_elem_type(bh, elem_cls);
                     if let Some(t) = elem_cls.as_deref()
                         && self.construct_covergroup_into(t, lvalue, rvalue)
                     {
@@ -5664,5 +5672,44 @@ impl Simulator {
         } else {
             vec![whole; n]
         }
+    }
+
+    /// The element type of an array of class handles declared in a module
+    /// instance, under the instance scope when the bare recorded name is
+    /// not a type at the design level (§6.18, §6.20.3, §23.10). `elem` is
+    /// the bare name found for the array; the array's own resolved name
+    /// (`u.d`) gives the scope, and the array's recorded element type (or
+    /// its declared type) is read under that name when no bare name was
+    /// found.
+    pub(super) fn instance_scoped_elem_type(
+        &self,
+        bh: &HierarchicalIdentifier,
+        elem: Option<String>,
+    ) -> Option<String> {
+        let full = self.resolve_hier_name(bh).into_owned();
+        let elem = elem
+            .or_else(|| self.module.array_elem_class.get(&full).cloned())
+            .or_else(|| match self.module.var_decl_types.get(&full) {
+                // A fixed array inlined from an instance records only its
+                // declared type.
+                Some(DataType::TypeReference { name, type_args, .. })
+                    if name.scopes.is_empty() && type_args.is_empty() =>
+                {
+                    Some(name.name.name.clone())
+                }
+                _ => None,
+            })?;
+        let Some((scope, _)) = full.rsplit_once('.') else {
+            return Some(elem);
+        };
+        if self.module.classes.contains_key(&elem) || elem.contains('.') || elem.contains("::") {
+            return Some(elem);
+        }
+        // The instance's own typedef shadows a same-named one elsewhere.
+        let scoped = format!("{scope}.{elem}");
+        if self.lookup_typedef_target(&scoped).is_some() {
+            return Some(scoped);
+        }
+        Some(elem)
     }
 }
