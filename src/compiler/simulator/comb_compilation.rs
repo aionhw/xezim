@@ -1672,20 +1672,6 @@ impl Simulator {
                 } else {
                     let f = raw_ca.as_full().expect("promoted to Full above");
                     let m = &self.module;
-                    let is_other_array = |n: &str| {
-                        m.dynamic_arrays.contains(n)
-                            || m.queue_vars.contains(n)
-                            || m.associative_arrays.contains_key(n)
-                    };
-                    let concat_tables = crate::compiler::elaborate::UnpackedArrayTables {
-                        arrays: &m.arrays,
-                        arrays_2d: &m.arrays_2d,
-                        arrays_nd: &m.arrays_nd,
-                        descending: &m.descending_arrays,
-                        decl_dims: &m.unpacked_decl_dims,
-                        params: &m.parameters,
-                        other_array: &is_other_array,
-                    };
                     m.whole_array_driver_parts(&f.lhs, &f.rhs, f.delay, &m.unpacked_decl_dims)
                         .or_else(|| {
                             crate::compiler::elaborate::whole_array_row_assign_parts(
@@ -1719,12 +1705,11 @@ impl Simulator {
                             )
                         })
                         .or_else(|| {
-                            crate::compiler::elaborate::concat_array_assign_parts(
-                                &f.lhs,
-                                &f.rhs,
-                                f.delay,
-                                &concat_tables,
-                            )
+                            m.with_unpacked_array_tables(|tables| {
+                                crate::compiler::elaborate::concat_array_assign_parts(
+                                    &f.lhs, &f.rhs, f.delay, tables,
+                                )
+                            })
                         })
                 };
                 match expanded {
