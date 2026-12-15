@@ -820,3 +820,84 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn lhs_assignment_pattern_destructures_array() {
+    // §10.9: an untyped positional LHS assignment pattern destructures an
+    // unpacked array into its elements. Reference simulator: `R| abc=1,2,3`.
+    let src = r#"
+module top;
+  int a, b, c;
+  logic [7:0] arr[3] = '{8'h1, 8'h2, 8'h3};
+  initial begin
+    '{a, b, c} = arr;
+    $display("R| abc=%0d,%0d,%0d", a, b, c);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("lhs_pat_array");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("R| abc=1,2,3"),
+        "expected array destructure; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn lhs_assignment_pattern_destructures_struct() {
+    // §10.9: destructure an unpacked struct into member-order variables.
+    // Reference simulator: `R| s=100,200`.
+    let src = r#"
+module top;
+  typedef struct { int x; int y; } st_t;
+  st_t s = '{100, 200};
+  int sx, sy;
+  initial begin
+    '{sx, sy} = s;
+    $display("R| s=%0d,%0d", sx, sy);
+    $finish;
+  end
+endmodule
+"#;
+    let d = scratch("lhs_pat_struct");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("R| s=100,200"),
+        "expected struct destructure; stdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn lhs_assignment_pattern_from_pattern_still_rejected() {
+    // §10.9: assigning an untyped pattern to an untyped LHS pattern is illegal
+    // (`'{a,b,c} = '{d,e,f}`), mirroring the reference (vlog-13331).
+    let src = r#"
+module top;
+  int a, b, c, d, e, f;
+  initial begin
+    '{a, b, c} = '{d, e, f};
+    $display("never");
+  end
+endmodule
+"#;
+    let e = run_expect_err("lhs_pat_pattern_rhs", src);
+    assert!(
+        e.contains("assignment pattern is not allowed on the left-hand side"),
+        "stderr: {e}"
+    );
+}

@@ -4852,18 +4852,43 @@ fn check_struct_pattern_coverage(
                       rhs: &Expression,
                       vars: &HashMap<String, (usize, Vec<String>)>,
                       shadowed: &HashSet<String>,
+                      is_continuous: bool,
                       errs: &mut Vec<String>| {
-        // IEEE 1800-2023 §10.9/§10.8: an assignment pattern is not a valid
-        // target for a continuous or procedural assignment unless it carries a
-        // cast (`st'{...}`), which the reference simulators reject otherwise.
+        // IEEE 1800-2023 §10.9: an untyped positional assignment pattern
+        // `'{l1, l2, ...} = rhs` is legal on the LHS of a procedural assignment
+        // (destructuring), except when it is a continuous assignment, carries a
+        // type cast, has non-positional items, or the RHS is also an untyped
+        // assignment pattern.
         if matches!(
             lhs.peel_typed_pattern().kind,
             ExprKind::AssignmentPattern(..)
         ) {
-            errs.push(format!(
-                "assignment pattern is not allowed on the left-hand side of an assignment \
-                 (LRM 1800-2023 §10.9)"
-            ));
+            let mut r = rhs;
+            while let ExprKind::Paren(inner) = &r.kind {
+                r = inner;
+            }
+            let is_legal_destructure = !is_continuous
+                && matches!(
+                    &lhs.kind,
+                    ExprKind::AssignmentPattern(pat)
+                        if !pat.is_empty()
+                            && pat.iter().all(|item| {
+                                matches!(
+                                    item,
+                                    AssignmentPatternItem::Ordered(e)
+                                        if !matches!(e.kind, ExprKind::Replication { .. })
+                                )
+                            })
+                )
+                && !matches!(r.kind, ExprKind::AssignmentPattern(..));
+            if !is_legal_destructure {
+                errs.push(format!(
+                    "assignment pattern is not allowed on the left-hand side of an assignment \
+                     (LRM 1800-2023 §10.9)"
+                ));
+                return;
+            }
+            check_typed_in_expr(rhs, errs);
             return;
         }
         check_typed_in_expr(rhs, errs);
@@ -4900,7 +4925,7 @@ fn check_struct_pattern_coverage(
     for it in items {
         if let ModuleItem::ContinuousAssign(ca) = it {
             for a in &ca.assignments {
-                check_pair(&a.0, &a.1, &vars, &shadowed, errs);
+                check_pair(&a.0, &a.1, &vars, &shadowed, true, errs);
             }
         }
     }
@@ -4956,7 +4981,7 @@ fn check_struct_pattern_coverage(
     }
     for s in &procs {
         for_each_assign_pair(s, &mut |lhs, rhs| {
-            check_pair(lhs, rhs, &vars, &shadowed, errs);
+            check_pair(lhs, rhs, &vars, &shadowed, false, errs);
         });
     }
 }

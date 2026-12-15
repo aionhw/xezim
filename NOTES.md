@@ -10,6 +10,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Support untyped positional LHS assignment patterns `'{l1, l2, ...} = rhs`
+  for destructuring arrays, structs and packed values into a list of
+  lvalues (IEEE 1800-2023 §10.9). They were previously blanket-rejected;
+  now the array/struct element values are captured before any target is
+  written and each target gets a normal width/sign-fitting assign. Keyed,
+  typed, replicated, continuous-assign LHS patterns and pattern-to-pattern
+  assignments remain rejected, matching the reference simulator.
+
 - Enforce IEEE 1800-2023 §9.3.2 fork rules in every subroutine kind, not just
   plain module tasks: a `return` inside any `fork..join*` is now rejected in
   module functions, package subroutines and class methods; a `ref` formal used
