@@ -1102,6 +1102,10 @@ impl Simulator {
                 }
             }
         }
+        // (b0) A fully indexed element of a multidimensional array.
+        if let Some(w) = self.multi_dim_elem_decl_width(expr) {
+            return Some(w);
+        }
         // (b) `base[i]` / `base[a:b]`: the element width of the collection
         //     that `base` names.
         if let ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } =
@@ -1222,6 +1226,56 @@ impl Simulator {
             }
         }
         None
+    }
+
+    /// §7.4.5: the declared element width of a fully indexed element of a
+    /// multidimensional unpacked array (`cv[0][0]` on `bit [63:0] cv[1][1]`),
+    /// a class property (instance or static) or a design array, with one
+    /// index per unpacked dimension. Anything else (a row, a select inside
+    /// the element) answers None. (b) above sizes only a one-dimensional
+    /// element, so a compare with a narrower operand (`cv[0][0] == -1`) was
+    /// never widened to the element's 64 bits (§11.6.1, §11.8.2) and was
+    /// false.
+    fn multi_dim_elem_decl_width(&mut self, expr: &Expression) -> Option<u32> {
+        use crate::ast::expr::ExprKind;
+        let mut root = expr;
+        let mut dims = 0usize;
+        while let ExprKind::Index { expr: base, .. } = &root.kind {
+            root = base;
+            dims += 1;
+        }
+        if dims < 2 {
+            return None;
+        }
+        if let Some((cls, prop, _, _)) = self.declared_prop_chain_type(root) {
+            let cd = self.module.classes.get(&cls)?;
+            let (shape, w) = cd
+                .array_nd_properties
+                .get(&prop)
+                .or_else(|| cd.static_nd_arrays.get(&prop))?;
+            return (shape.len() == dims && *w > 0).then_some(*w);
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        if let [seg] = h.path.as_slice()
+            && self
+                .local_stack
+                .last()
+                .is_some_and(|m| m.contains_key(&seg.name.name))
+        {
+            return None;
+        }
+        let n = self.resolve_hier_name(h);
+        let n = n.as_ref();
+        if let Some(&(_, _, w)) = self.module.arrays_2d.get(n) {
+            return (dims == 2 && w > 0).then_some(w);
+        }
+        let (shape, w) = self.module.arrays_nd.get(n)?;
+        (shape.len() == dims && *w > 0).then_some(*w)
     }
 
     /// The class that owns the property named at the end of a plain property

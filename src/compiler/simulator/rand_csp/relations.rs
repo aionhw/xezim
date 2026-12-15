@@ -968,6 +968,15 @@ impl Simulator {
         };
         let (a, b) = (fill(left, a), fill(right, b));
         let s = sl && sr;
+        // §11.6.1, §11.8.2: a constant operand narrower than the relation
+        // is context-determined: `v == (2**40 - 1)` beside a 64-bit `v`
+        // raises 2 to the 40th at 64 bits, as the evaluator does, where its
+        // self-determined 32-bit value (0, so all ones after the `- 1`) had
+        // the solver pin `v` to a value the check then rejected.
+        let (a, b) = (
+            self.csp_const_in_ctx(csp, left, a, w, s, env),
+            self.csp_const_in_ctx(csp, right, b, w, s, env),
+        );
         let mut fits = Vec::new();
         let mut cx = LinCx::new(csp);
         // Keep affine product equalities on the functional path so an

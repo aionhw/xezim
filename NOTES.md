@@ -10,6 +10,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An element of a multi-dimensional unpacked array of a wide type (`bit [63:0] m [2][2]`) compares, and constrains in `randomize()`, at its element width: `m[i][j] == (2**W-1)` read the element as 32 bits, so the comparison was false and a constraint on it had no solution; a constant operand narrower than the relation is now evaluated at the relation's width (§7.4.5, §11.6.1, §18.5)
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).

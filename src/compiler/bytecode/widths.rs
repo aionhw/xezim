@@ -1170,9 +1170,15 @@ impl<'a> BytecodeCompiler<'a> {
                 // context (`arr[i][2] != i` resized the 8-bit slice down
                 // to one bit and misjudged the equality), so only the
                 // store-backed shapes above were safe.
-                ExprKind::Index { expr: root, .. } => {
-                    self.member_coll_elem_index_width(root).unwrap_or(1)
-                }
+                // §7.4.5: a fully indexed element of a multidimensional
+                // unpacked array (`mv[0][0]` on `bit [63:0] mv[1][1]`) is
+                // the element type's width. Sized as 1 bit, a compare
+                // with a narrower operand (`mv[0][0] == -1`) extended that
+                // operand only to 32 bits (§11.6.1, §11.8.2) and was false.
+                ExprKind::Index { expr: root, .. } => self
+                    .member_coll_elem_index_width(root)
+                    .or_else(|| self.multi_dim_unpacked_elem_width(expr).filter(|&w| w > 0))
+                    .unwrap_or(1),
                 // `this.base[i]`: the same width sources as the bare
                 // spelling, in the same order — multi-dim packed dims
                 // first, then the plan element-width fact.

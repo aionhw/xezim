@@ -276,7 +276,7 @@ thread_local! {}
 // preserve the unpacked rank of fixed class arrays before indexing.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
 // Fall back for expression increments whose lvalue indices have side effects.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a9;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31aa;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

@@ -407,6 +407,39 @@ impl Simulator {
         v
     }
 
+    /// `ae`, the operand tree of `e`, with `e` re-evaluated at the context
+    /// width `w` (and signedness `signed`) of the relation it is an operand
+    /// of, when `e` is a constant narrower than `w` that is not a bare
+    /// literal (§11.6.1, §11.8.2: operators inside it, `2**40` among them,
+    /// work at the context width, so its self-determined value can differ).
+    pub(super) fn csp_const_in_ctx(
+        &mut self,
+        csp: &Csp,
+        e: &Expression,
+        ae: Ae,
+        w: u32,
+        signed: bool,
+        env: &Env,
+    ) -> Ae {
+        let narrower = Self::csp_ws(&ae).0 < w;
+        if !narrower
+            || matches!(Self::unparen(e).kind, ExprKind::Number(_))
+            || !self.csp_free(csp, e, env)
+        {
+            return ae;
+        }
+        let real = Self::csp_obj_real(e);
+        let e = real.as_ref().unwrap_or(e);
+        let frame = self.csp_frame(&env.binds);
+        self.push_local_frame(frame);
+        let v = self.eval_expr_typed(e, w, !signed);
+        self.pop_local_frame();
+        if v.has_xz() || v.is_real || v.width == 0 || v.width > 64 {
+            return ae;
+        }
+        Ae::Const(v)
+    }
+
     pub(super) fn csp_const(&mut self, e: &Expression, env: &Env) -> Option<Value> {
         let v = self.csp_const_any(e, env);
         (!v.has_xz() && !v.is_real && v.width > 0 && v.width <= 64).then_some(v)
