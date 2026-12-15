@@ -514,20 +514,10 @@ impl<'a> BytecodeCompiler<'a> {
                 value,
                 cached_val,
             } => {
-                // §5.7.1 — see `Value::unsized_integer_width`.
-                let w = match size {
-                    Some(sz) => *sz,
-                    None => Value::unsized_integer_width(
-                        value,
-                        match base {
-                            NumberBase::Binary => 2,
-                            NumberBase::Octal => 8,
-                            NumberBase::Hex => 16,
-                            NumberBase::Decimal => 10,
-                        },
-                        *signed,
-                    ),
-                };
+                // §5.7.1 self-determined literal width, from the shared
+                // oracle (Part 3.2 ConstEnv consolidation) — identical to
+                // `Value::unsized_integer_width` for unsized literals.
+                let w = super::elaborate::number_literal_width(num);
                 // §5.7.1: unsized all-x/all-z literal is a FILL (see
                 // `Value::unsized_xz_fill_char`) — replicate to context.
                 let xz_fill = size.is_none() && Value::unsized_xz_fill_char(value).is_some();

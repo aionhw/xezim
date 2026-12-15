@@ -1284,9 +1284,7 @@ impl Simulator {
     /// shows up in enum encodings.
     pub(super) fn const_expr_u64(e: &Expression, params: &HashMap<String, Value>) -> Option<u64> {
         match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer {
-                size,
-                signed,
+            ExprKind::Number(num @ NumberLiteral::Integer {
                 base,
                 value,
                 cached_val,
@@ -1298,7 +1296,10 @@ impl Simulator {
                     NumberBase::Hex => 16,
                     NumberBase::Decimal => 10,
                 };
-                let w = size.unwrap_or_else(|| Value::unsized_integer_width(value, r, *signed));
+                // §5.7.1 self-determined literal width from the shared oracle
+                // (Part 3.2 ConstEnv consolidation) — identical to
+                // `Value::unsized_integer_width` for unsized literals.
+                let w = super::elaborate::number_literal_width(num);
                 if let Some((vb, xz, cw)) = cached_val.get() {
                     if cw == w {
                         return Value::from_inline(vb, xz, w).to_u64();
