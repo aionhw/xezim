@@ -242,3 +242,27 @@ endmodule
     assert_eq!(sim.assertion_site_count(), 0);
     assert_eq!(sim.assertion_pass_total(), 0);
 }
+
+/// §16.13.6: `triggered` and `matched` combine with other operands in a
+/// property on the sequence's own clock: the covers see the match ending at
+/// 15 together with `c`, and `c |-> s.triggered` does not fail. `c` is 1 only
+/// around the tick at 15.
+#[test]
+fn triggered_and_matched_combine_in_a_property_on_the_same_clock() {
+    let src = r#"
+module t;
+  bit clk = 0, a = 0, b = 0, c = 0;
+  int nt = 0, nm = 0;
+  sequence s; @(posedge clk) a ##1 b; endsequence
+  always #5 clk = ~clk;
+  initial begin #2 a = 1; #10 a = 0; b = 1; c = 1; #10 b = 0; c = 0; end
+  cover property (@(posedge clk) s.triggered && c) nt++;
+  cover property (@(posedge clk) s.matched && c) nm++;
+  assert property (@(posedge clk) c |-> s.triggered)
+    else $display("TM fail t=%0t", $time);
+  initial #40 begin $display("TM nt=%0d nm=%0d", nt, nm); $finish; end
+endmodule
+"#;
+    let (_, out) = lines(src, 1_000, "TM ");
+    assert_eq!(out, ["TM nt=1 nm=1"], "{out:?}");
+}
