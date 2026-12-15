@@ -30,6 +30,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A row of a subroutine-local queue of queues passed by value (`show(lq[0])`) now reaches the callee as that row; the callee saw an empty queue while `foreach` ran over the bits of its element type (§13.5.1, §7.10).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
