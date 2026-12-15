@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Expand unpacked-array elements inside an unpacked-array concatenation (UAC)
+  used to bind a module-instance port: `.p({v3, 40, 50})` with
+  `v3 = '{10,20,30}` now connects the port as `10,20,30,40,50` and
+  `.p({v2, v4})` flattens both arrays, matching the Cadence Xcelium
+  reference (Questa does not expand). Nested `{...}`/patterns stay
+  self-determined single elements (§10.10.3).
+
 - Initialize unpacked-array parameters from positional initializers,
   including class parameters backed by an unpacked typedef: `class CP
   #(parameter ust_t P = '{10, 20})` now binds `P[0]=10, P[1]=20` and a
