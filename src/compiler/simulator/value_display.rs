@@ -1789,6 +1789,17 @@ impl Simulator {
         Some(self.render_p_class_prop_struct(handle, &key, &su))
     }
 
+    /// §6.16: property `prop` of object `handle` is declared `string`, by
+    /// the keyword, a typedef or a type parameter, as `%p` of the whole
+    /// object reads it (`class_object_members`).
+    pub(super) fn class_prop_declared_string(&self, handle: usize, prop: &str) -> bool {
+        self.class_prop_declarer(handle, prop).is_some_and(|k| {
+            k.string_properties.contains(prop)
+                || self.class_prop_typedef_is_string(&k, prop)
+                || self.class_prop_param_is_string(handle, prop)
+        })
+    }
+
     /// The class on `handle`'s `extends` chain (leaf first) that declares
     /// property `prop`.
     pub(super) fn class_prop_declarer(

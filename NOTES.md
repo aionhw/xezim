@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print a class property declared `string`, by the keyword or a typedef,
+  selected through a handle (`$display("%p", o.s)`) as a quoted string, not
+  as the integer of its bytes (§21.2.1.7).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
