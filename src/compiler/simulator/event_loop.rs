@@ -2641,6 +2641,16 @@ impl Simulator {
             if self.t0_starts_remaining == 0 {
                 self.release_time0_held();
             }
+            // §9.2.2.2: an always_comb with no inputs runs once at time zero
+            // (at the end of the time-0 active region). With nothing else due
+            // at time 0 (no initial procedure, no delay) the loop left before
+            // that slot ran, and the block's outputs stayed x.
+            if self.time == 0
+                && !self.comb_time0_deferred_done
+                && !self.comb_time0_deferred.is_empty()
+            {
+                start = true;
+            }
         }
         while !self.finished && iters < max_iters {
             iters += 1;
