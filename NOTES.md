@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep the forced value of a released variable that only procedural
+  blocks (`always_comb`, `always @*`) write until the next procedural
+  assignment, instead of recomputing it at the release (§10.6.2).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
