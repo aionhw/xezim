@@ -1034,3 +1034,5 @@ mod package_wildcard_struct_member_write;
 
 #[path = "types/block_local_param_dims.rs"]
 mod block_local_param_dims;
+#[path = "types/self_determined_ternary_mixed_signed_width.rs"]
+mod self_determined_ternary_mixed_signed_width;
