@@ -262,13 +262,32 @@ fn c9_4_5_intra_event_or_iff() {
         include_str!("sv/c09_4_2_intra_event_or_iff.sv"),
         "c09i17",
         Order::Exact,
-        &[
-            "T|t5|1 1 1",
-            "T|t8|0 7",
-            "T|t10|1",
-            "T|t17|0",
-            "T|t20|0",
-        ],
+        &["T|t5|1 1 1", "T|t8|0 7", "T|t10|1", "T|t17|0", "T|t20|0"],
         &[],
     );
+}
+
+/// §9.2.3 #1715: explicitly finishing in `final` survives event-queue exhaustion.
+#[test]
+fn explicit_finish_in_final_is_reported() {
+    let src = r#"
+module top;
+    bit activity;
+    initial #1 activity = 1;
+    final begin
+        $display("T|entered=%0d", activity);
+        $finish;
+        $display("T|after finish");
+    end
+    final $display("T|subsequent final");
+endmodule
+"#;
+    let sim = xezim::simulate(src, 100).expect("final procedure simulation");
+    let output: Vec<_> = sim
+        .output
+        .iter()
+        .map(|line| line.message.as_str())
+        .collect();
+    assert_eq!(output, ["T|entered=1"]);
+    assert!(sim.finished);
 }
