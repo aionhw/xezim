@@ -196,6 +196,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   vectors wider than 64 bits (§11.4.8, §18.6.1, #1898).
 - Resolve class types in package subroutine formals and format string
   results of package functions as text (§6.22.1, §21.2.1, §26.3, #1909, #1910).
+- Fold a class specialization's value argument written over module
+  parameters or `$bits` of a type (`typedef B #(M*8) t;`, `typedef C
+  #(DATA_W) t;` with a class parameter also named `DATA_W`, `extends mem
+  #($bits(addr_t))`) instead of giving the class its default or sizing its
+  types wrong (§8.25, §20.6.2, §23.10).
 - Evaluate the first index of a multidimensional associative-array read
   once (§7.8.1, §11.4.2, #1870).
 - Select characters from string-returning calls and preserve fixed class-array

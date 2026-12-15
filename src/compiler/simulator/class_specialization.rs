@@ -196,6 +196,13 @@ impl Simulator {
             Some(format!("{sz}'{sgn}{b}{value}"))
         }
         let base_cd = cd.extends.as_ref().and_then(|b| self.module.classes.get(b));
+        let shadowed: Vec<&str> = cd
+            .type_param_names
+            .iter()
+            .chain(cd.param_order.iter())
+            .chain(cd.typedef_names.iter())
+            .map(String::as_str)
+            .collect();
         let mut updates: Vec<(usize, String)> = Vec::new();
         for (i, (text, expr)) in cd
             .extends_type_args
@@ -213,6 +220,10 @@ impl Simulator {
                 } => x.as_ref(),
                 _ => expr,
             };
+            // §20.6.2: `extends mem #($bits(addr_t))` sizes by the width of
+            // a design typedef the class's own names do not hide.
+            let bits_folded = self.fold_spec_bits_of_types(inner, &shadowed);
+            let inner = &bits_folded;
             // Determine whether the target base parameter is a typed integral
             // parameter: untyped parameters must preserve width/signing of
             // based/sized literals (`extends cpl#(-8'd5)`, `extends cpl#('h10)`).
@@ -3144,6 +3155,155 @@ impl Simulator {
             return None;
         }
         super::elaborate::const_eval_class_param_i64(e, Some(&ptab)).map(|n| n.to_string())
+    }
+
+    /// §20.6.2: the width of the type named in a `$bits` argument of a
+    /// specialization argument: a type written out, or a typedef of the
+    /// design that no name in `shadowed` (the enclosing class's own
+    /// parameters and typedefs) hides. None for anything else.
+    fn spec_bits_of_type(&self, a: &Expression, shadowed: &[&str]) -> Option<i64> {
+        let dt = match &a.kind {
+            ExprKind::TypeLiteral(dt) => (**dt).clone(),
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let nm = h.path[0].name.name.as_str();
+                if shadowed.contains(&nm) {
+                    return None;
+                }
+                self.module.typedef_types.get(nm)?.clone()
+            }
+            _ => return None,
+        };
+        let w = super::elaborate::resolve_type_width(
+            &dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(i64::from(w))
+    }
+
+    /// `e` with each `$bits(type)` that `spec_bits_of_type` sizes replaced
+    /// by its width as a decimal literal.
+    fn fold_spec_bits_of_types(&self, e: &Expression, shadowed: &[&str]) -> Expression {
+        if let ExprKind::SystemCall { name, args } = &e.kind
+            && name == "$bits"
+            && args.len() == 1
+            && let Some(w) = self.spec_bits_of_type(&args[0], shadowed)
+        {
+            return Expression::new(
+                ExprKind::Number(NumberLiteral::Integer {
+                    size: None,
+                    signed: true,
+                    base: NumberBase::Decimal,
+                    value: w.to_string(),
+                    cached_val: crate::ast::cache::LiteralCache::new(None),
+                }),
+                e.span,
+            );
+        }
+        let mut out = e.clone();
+        match &mut out.kind {
+            ExprKind::SystemCall { args, .. } => {
+                for a in args.iter_mut() {
+                    *a = self.fold_spec_bits_of_types(a, shadowed);
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                **x = self.fold_spec_bits_of_types(x, shadowed);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                **left = self.fold_spec_bits_of_types(left, shadowed);
+                **right = self.fold_spec_bits_of_types(right, shadowed);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                **condition = self.fold_spec_bits_of_types(condition, shadowed);
+                **then_expr = self.fold_spec_bits_of_types(then_expr, shadowed);
+                **else_expr = self.fold_spec_bits_of_types(else_expr, shadowed);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// §8.25, §6.20.2, §23.10: a value argument written over the design's
+    /// own integral parameters (`typedef C #(DATA_W) t;`, `typedef B #(M*8)
+    /// t;` in a module), folded to the number it names. Kept as text, an
+    /// operand spelled like one of the class's own parameters (`DATA_W`) read
+    /// back as that parameter's default inside the class, and an expression
+    /// that is not a package constant was dropped, so the parameter kept its
+    /// default. Only outside any class, where no class parameter can shadow
+    /// the name. None when the argument names anything else.
+    pub(super) fn fold_design_param_expr(&self, e: &Expression) -> Option<String> {
+        if self.current_spec.is_some()
+            || self.class_context_stack.last().is_some_and(|c| c.is_some())
+        {
+            return None;
+        }
+        fn operands(sim: &Simulator, e: &Expression, named: &mut bool) -> bool {
+            use crate::ast::types::{DataType, IntegerAtomType};
+            match &e.kind {
+                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { .. }) => true,
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => operands(sim, x, named),
+                ExprKind::Binary { left, right, .. } => {
+                    operands(sim, left, named) && operands(sim, right, named)
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    operands(sim, condition, named)
+                        && operands(sim, then_expr, named)
+                        && operands(sim, else_expr, named)
+                }
+                ExprKind::SystemCall { name, args }
+                    if matches!(name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
+                {
+                    args.iter().all(|a| operands(sim, a, named))
+                }
+                // §20.6.2: `$bits` of a named type is a constant.
+                ExprKind::SystemCall { name, args } if name == "$bits" && args.len() == 1 => {
+                    let ok = sim.spec_bits_of_type(&args[0], &[]).is_some();
+                    *named |= ok;
+                    ok
+                }
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    let nm = h.path[0].name.name.as_str();
+                    let integral = match sim.module.param_decl_types.get(nm) {
+                        None => true,
+                        Some(DataType::IntegerVector { .. }) => true,
+                        Some(DataType::IntegerAtom { kind, .. }) => {
+                            !matches!(kind, IntegerAtomType::Time)
+                        }
+                        Some(_) => false,
+                    };
+                    let ok = integral
+                        && sim.module.declared_parameters.contains(nm)
+                        && sim
+                            .module
+                            .parameters
+                            .get(nm)
+                            .is_some_and(|v| !v.is_real && v.width <= 64);
+                    *named |= ok;
+                    ok
+                }
+                _ => false,
+            }
+        }
+        let mut named = false;
+        if !operands(self, e, &mut named) || !named {
+            return None;
+        }
+        let folded = self.fold_spec_bits_of_types(e, &[]);
+        super::elaborate::const_eval_class_param_i64(&folded, Some(&self.module.parameters))
+            .map(|n| n.to_string())
     }
 
     /// §8.25, §6.20.2: a constant expression over the ACTIVE specialization's
