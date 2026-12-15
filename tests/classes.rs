@@ -374,6 +374,8 @@ mod constraint_foreach_conditional;
 mod constraint_funcs_aggregates;
 #[path = "classes/constraint_inline_caller_scope.rs"]
 mod constraint_inline_caller_scope;
+#[path = "classes/multi_dim_element_wide_compare.rs"]
+mod multi_dim_element_wide_compare;
 #[path = "classes/constraint_inline_enclosing_scope.rs"]
 mod constraint_inline_enclosing_scope;
 #[path = "classes/constraint_inside_rand_bound.rs"]
