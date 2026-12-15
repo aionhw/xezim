@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Bind a virtual-interface variable assigned through a hierarchical name
+  (`top.vif = a;`) and resolve members reached through one (`hb.v.d`)
+  (§23.6, §25.9).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).

@@ -2047,6 +2047,19 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §23.6, §25.9: a virtual-interface variable named hierarchically
+        // (`top.vif = a;`) is assigned as its bare name is.
+        let hier_lvalue = match &lvalue.kind {
+            ExprKind::Ident(h) => h.path.len() >= 2,
+            ExprKind::Index { .. } => true,
+            _ => false,
+        };
+        if hier_lvalue && self.any_vif_possible() {
+            if let Some(lv) = self.hier_vif_lvalue(lvalue) {
+                self.exec_stmt_blocking_assign_body(stmt, &lv, rvalue);
+                return;
+            }
+        }
         // §11.4.1: an lvalue index with a side effect (`x[i++] = v`)
         // is evaluated exactly ONCE. The assign_value machinery
         // re-evaluates the index in several candidate branches, so
