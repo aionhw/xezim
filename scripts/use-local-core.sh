@@ -43,9 +43,10 @@ fi
 
 # The git URL the dependency is pinned to. The patch has to name that exact
 # source: a [patch] for any other URL is accepted and does nothing, and cargo
-# then builds the pinned core without a word.
-URL=$(grep -o 'https://[^"]*xezim-core\.git' Cargo.toml | head -1)
-[ -n "$URL" ] || { echo "error: no xezim-core git URL found in Cargo.toml" >&2; exit 1; }
+# then builds the pinned core without a word. Without a pinned URL (no
+# Cargo.toml, or none naming xezim-core) the upstream URL is assumed.
+URL=$(grep -so 'https://[^"]*xezim-core\.git' Cargo.toml | head -1 || true)
+URL=${URL:-https://github.com/aionhw/xezim-core.git}
 
 mkdir -p .cargo
 cat > "$CFG" <<CFGEOF
