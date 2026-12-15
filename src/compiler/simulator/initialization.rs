@@ -2414,18 +2414,19 @@ impl Simulator {
     }
 
     pub(crate) fn new_for_sdf(mut module: ElaboratedModule, max_time: u64, cli_sdf: bool) -> Self {
-        // §32.4.4: wire delay belongs to the receiver terminal, which
-        // must keep its own id even when an identity port connects it.
-        let preserve_sdf_wiring = cli_sdf
-            || module
-                .source_texts
-                .iter()
-                .any(|s| s.contains("$sdf_annotate"));
-
         let _oom_scope = xezim_core::oom_trace::scope("construct simulator", "", &module.name, "");
         let phase_total = std::time::Instant::now();
-        let checkpoint_requested =
-            checkpoint::command_line_requested() || checkpoint_calls::in_design(&module);
+        let startup_tasks = checkpoint_calls::startup_system_tasks(
+            &module,
+            checkpoint_calls::StartupSystemTasks {
+                checkpoint: checkpoint::command_line_requested(),
+                sdf: cli_sdf,
+            },
+        );
+        let checkpoint_requested = startup_tasks.checkpoint;
+        // §32.4.4: keep receiver wire identities even in compiled artifacts
+        // without source maps, if a runtime SDF annotation can execute.
+        let preserve_sdf_wiring = startup_tasks.sdf;
         let share_task_frames = !checkpoint_requested;
         // The simulator counts ticks of `module.tick_s` (the finest timescale
         // precision; 1 ns by default). Delays were pre-scaled to ticks at

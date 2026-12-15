@@ -1042,18 +1042,25 @@ impl Simulator {
                     }
                     self.packed_array_copy_values.insert(ids, val.clone());
                 }
+                // Runtime-annotatable vector receivers keep the same time-zero
+                // initialization as the direct port-copy path. Explicit HDL
+                // delays still apply to initialization (§10.3.3).
+                let initialize_sdf_input = self.time == 0 && delay > 0 && *explicit_delay == 0
+                    && runtime.is_none()
+                    && lhs_id.is_some_and(|id| self.is_annotatable_vector_port(id));
                 if let Some(id) = lhs_id
                     && self.time > 0
                     && self.has_sdf_interconnect_bits(id)
                 {
                     let value = self.fit_value_to_signal(id, &val);
                     self.schedule_sdf_interconnect_bits(id, value);
-                } else if runtime.is_some() || delay > 0
-                    || delay_target.is_some_and(|t| t.select_delays.is_some())
-                    || lhs_id.is_some_and(|id| {
-                        self.gate_fall_delay_by_id.contains_key(&id)
-                            || self.gate_off_delay_by_id.contains_key(&id)
-                    })
+                } else if !initialize_sdf_input
+                    && (runtime.is_some() || delay > 0
+                        || delay_target.is_some_and(|t| t.select_delays.is_some())
+                        || lhs_id.is_some_and(|id| {
+                            self.gate_fall_delay_by_id.contains_key(&id)
+                                || self.gate_off_delay_by_id.contains_key(&id)
+                        }))
                 {
                     if let Some(id) = lhs_id {
                         // §10.3.3: a delayed continuous assignment must still

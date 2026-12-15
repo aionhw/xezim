@@ -471,6 +471,17 @@ impl Simulator {
             .then(|| (id, Some(label.abs_diff(right) as usize)))
     }
 
+    pub(super) fn is_annotatable_vector_port(&self, id: usize) -> bool {
+        self.preserve_sdf_wiring
+            && self.signal_widths[id] > 1
+            && self.name_opt(id).is_some_and(|name| {
+                matches!(
+                    self.vpi_port_directions.get(name),
+                    Some(PortDirection::Input | PortDirection::Inout)
+                )
+            })
+    }
+
     pub(super) fn has_sdf_interconnect_bits(&self, id: usize) -> bool {
         !self.sdf_interconnect_bits.is_empty() && self.sdf_interconnect_bits.contains_key(&id)
     }

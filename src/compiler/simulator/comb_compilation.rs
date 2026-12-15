@@ -2441,13 +2441,7 @@ impl Simulator {
             // pending update when the input pulse ends before it matures.
             // Runtime SDF can independently delay each bit of an input
             // port. Its port connection must retain the delay-aware evaluator.
-            let annotatable_vector_input = self.preserve_sdf_wiring && wids.iter().any(|&id| {
-                self.signal_widths[id] > 1
-                    && self.name_opt(id).is_some_and(|name| matches!(
-                        self.vpi_port_directions.get(name),
-                        Some(PortDirection::Input | PortDirection::Inout)
-                    ))
-            });
+            let annotatable_vector_input = wids.iter().any(|&id| self.is_annotatable_vector_port(id));
             let annotatable_path = self.preserve_sdf_wiring
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
