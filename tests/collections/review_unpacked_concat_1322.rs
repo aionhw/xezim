@@ -488,3 +488,42 @@ endmodule
 
 
 
+
+#[test]
+fn short_bounded_queue_returns_keep_their_length() {
+    // §7.10.5, §13.4.1: the bound caps a returned bounded queue; a shorter
+    // return, through the function-name variable or a `return`, keeps its
+    // own length, and an empty one stays empty.
+    check(
+        r#"
+module top;
+  typedef int q_t[$:3];
+  function automatic q_t fall(); fall.push_back(7); endfunction
+  function automatic q_t none(); endfunction
+  function automatic q_t one(); return {7}; endfunction
+  function automatic q_t empty(); return {}; endfunction
+  function automatic q_t over(); return {1, 2, 3, 4, 5}; endfunction
+  initial begin
+    q_t r;
+    r = fall();
+    $display("T| fall size=%0d v0=%0d", r.size(), r[0]);
+    r = none();
+    $display("T| none size=%0d", r.size());
+    r = one();
+    $display("T| one size=%0d v0=%0d direct=%0d", r.size(), r[0], one().size());
+    r = empty();
+    $display("T| empty size=%0d", r.size());
+    r = over();
+    $display("T| over size=%0d v3=%0d", r.size(), r[3]);
+  end
+endmodule
+"#,
+        &[
+            "T| fall size=1 v0=7",
+            "T| none size=0",
+            "T| one size=1 v0=7 direct=1",
+            "T| empty size=0",
+            "T| over size=4 v3=4",
+        ],
+    );
+}
