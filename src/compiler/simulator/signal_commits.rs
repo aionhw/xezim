@@ -2782,17 +2782,6 @@ impl Simulator {
         }
     }
 
-    /// Whether a bytecode array operand names a packed-arena array.
-    pub(super) fn array_operand_is_packed(&self, a: &super::bytecode::ArrayOperand) -> bool {
-        match a {
-            super::bytecode::ArrayOperand::Dense { first_id, .. } => is_packed_id(*first_id),
-            super::bytecode::ArrayOperand::Named(name) => self
-                .array_first_id
-                .get(name.as_str())
-                .is_some_and(|&(first, _, _)| is_packed_id(first)),
-        }
-    }
-
     /// Write a cell by id; returns true when it changed. A packed cell has no
     /// comb dependents of its own (admission requires an unnamed bulk array),
     /// so only the table-modified flag needs updating.

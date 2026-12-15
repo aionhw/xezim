@@ -14,13 +14,14 @@ module top;
     wire a = x[(-4 < 0) ? 7 : 0];
     wire b = x[(0 > -4) ? 7 : 0];
     wire c = x[(-4 < 32'd0) ? 7 : 0];
+    wire d = x[(8'sd127 + 8'sd1 < 16'sd0) ? 7 : 0];
     wire [7:0] w = {1'b1, x[7 -: ((N - 20 < 0) ? 3 : 5)]};
-    initial #1 $display("T|%b%b%b %h", a, b, c, w);
+    initial #1 $display("T|%b%b%b%b %h", a, b, c, d, w);
 endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|110 0c"],
+        &["T|1100 0c"],
         &[],
     );
 }

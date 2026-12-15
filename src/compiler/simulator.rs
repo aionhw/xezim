@@ -274,7 +274,8 @@ thread_local! {}
 // layout of an inlined callee's own variables.
 // §6.16.3, §7.4.5 (#1824, #1891): resolve the result type of a call and
 // preserve the unpacked rank of fixed class arrays before indexing.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a7;
+// §11.8.1 (#1921): constant select conditions retain relational operand signedness.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a8;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -693,7 +694,8 @@ macro_rules! write_sig {
 // expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB099";
+// §11.8.1 (#1921): constant select conditions retain relational operand signedness.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB100";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
