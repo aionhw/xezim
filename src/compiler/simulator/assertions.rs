@@ -3300,6 +3300,8 @@ impl Simulator {
                 tick_time: None,
                 explicit_disable: false,
                 disable_scope: String::new(),
+                seq_endpoint: None,
+                seq_reads: Vec::new(),
                 ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
             });
             let stat_key_for_event = self.sva_sites.last().unwrap().stat_key;
