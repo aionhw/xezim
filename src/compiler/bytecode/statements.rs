@@ -622,7 +622,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// An increment/decrement operand that can be read and written as two
     /// separate evaluations: names, constant or name-valued selects and
     /// member selects, with no call, assignment or nested increment.
-    fn incdec_operand_pure(e: &Expression) -> bool {
+    pub(super) fn incdec_operand_pure(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Ident(h) => h
                 .path

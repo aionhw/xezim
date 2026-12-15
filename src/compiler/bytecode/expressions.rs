@@ -575,6 +575,10 @@ impl<'a> BytecodeCompiler<'a> {
                         UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
                     )
                 {
+                    if !Self::incdec_operand_pure(operand) {
+                        self.bail("Expr_IncrExprIndex");
+                        return None;
+                    }
                     let width = self.infer_lhs_width(operand);
                     let start = self.insns.len();
                     let start_reg = self.next_reg;

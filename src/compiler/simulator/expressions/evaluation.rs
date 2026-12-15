@@ -1977,26 +1977,8 @@ impl Simulator {
                 // after, so `~a + 32'd0` printed 0000005c for ffffff5c while
                 // the identical assign was right. Reductions/! stay
                 // self-determined.
-                let v = if ctx_width > 0
-                    && matches!(op, UnaryOp::Minus | UnaryOp::BitNot | UnaryOp::Plus)
-                {
-                    let v0 = self.eval_expr_typed(operand, ctx_width, unsigned_context);
-                    if ctx_width > v0.width {
-                        v0.resize(ctx_width)
-                    } else {
-                        v0
-                    }
-                } else {
-                    self.eval_expr(operand)
-                };
-                // §11.4.2: an inc/dec lvalue's index expression is evaluated
-                // exactly ONCE for both the read and the write. `assign_value`
-                // re-evaluates the index in several candidate branches (and this
-                // read already ran it once), so fold side-effecting indices
-                // (`x[i++]`) to the literal of their value before both. `v` was
-                // computed above from the original operand (one evaluation); the
-                // write below uses the frozen target, whose index is now a
-                // literal, so it cannot advance again.
+                // §11.4.2: freeze side-effecting indices before the read
+                // so the increment reads and writes the same element.
                 let own_operand;
                 let write_operand: &Expression = if matches!(
                     op,
@@ -2014,6 +1996,18 @@ impl Simulator {
                     }
                 } else {
                     operand
+                };
+                let v = if ctx_width > 0
+                    && matches!(op, UnaryOp::Minus | UnaryOp::BitNot | UnaryOp::Plus)
+                {
+                    let v0 = self.eval_expr_typed(operand, ctx_width, unsigned_context);
+                    if ctx_width > v0.width {
+                        v0.resize(ctx_width)
+                    } else {
+                        v0
+                    }
+                } else {
+                    self.eval_expr(write_operand)
                 };
                 match op {
                     UnaryOp::Plus => v,

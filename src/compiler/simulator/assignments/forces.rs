@@ -198,6 +198,22 @@ impl Simulator {
     /// Expressions containing non-signal reads retain the conservative prior
     /// behavior and run once per refresh.
     ///
+    fn eval_override_rhs(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+    ) -> Value {
+        let value = if !Self::rhs_takes_context(rvalue) {
+            self.eval_expr(rvalue)
+        } else if let Some((_, _, width)) = slice {
+            self.eval_expr_ctx(rvalue, width)
+        } else {
+            self.eval_target_rhs(lvalue, rvalue)
+        };
+        Self::apply_concat_slice(&value, slice)
+    }
+
     /// §10.6.2 concat-member: fit `v` to the concat's total width and range-
     /// select the member's `[msb:lsb]` slice before applying it.
     #[inline]
@@ -309,13 +325,7 @@ impl Simulator {
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context so a wider
             // target keeps carry bits.
-            let mut v = if Self::rhs_takes_context(&rvalue) {
-                self.eval_target_rhs(&lvalue, &rvalue)
-            } else {
-                self.eval_expr(&rvalue)
-            };
-            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
-            v = Self::apply_concat_slice(&v, slice);
+            let v = self.eval_override_rhs(&lvalue, &rvalue, slice);
             let target = self.force_target(&lvalue);
             match target {
                 Some((_, Some(id))) if is_packed_id(id) => {
@@ -436,13 +446,7 @@ impl Simulator {
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context (same rule
             // as the initial `assign`), so a wider target keeps carry bits.
-            let mut v = if Self::rhs_takes_context(&rvalue) {
-                self.eval_target_rhs(&lvalue, &rvalue)
-            } else {
-                self.eval_expr(&rvalue)
-            };
-            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
-            v = Self::apply_concat_slice(&v, slice);
+            let v = self.eval_override_rhs(&lvalue, &rvalue, slice);
             let blocked = {
                 // A force on this target owns the value while it is active;
                 // the assign records its fresh value for when the force
@@ -530,13 +534,7 @@ impl Simulator {
             *self.name_resolve_hint.borrow_mut() = hint;
             // §10.7: re-evaluate with the target's width context so a wider
             // target keeps carry bits after a force releases.
-            let mut v = if Self::rhs_takes_context(&rv) {
-                self.eval_target_rhs(&lv, &rv)
-            } else {
-                self.eval_expr(&rv)
-            };
-            // §10.6.2 concat member: re-slice the freshly evaluated RHS.
-            v = Self::apply_concat_slice(&v, slice);
+            let v = self.eval_override_rhs(&lv, &rv, slice);
             *self.name_resolve_hint.borrow_mut() = saved_hint;
             self.proc_assign_signals.insert(id, v.clone());
             if is_packed_id(id) {

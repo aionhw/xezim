@@ -10,6 +10,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep the whole concatenation width when refreshing procedural force and assign
+  expressions. Evaluate a side-effecting index once for an expression increment
+  (§10.6.2, §11.4.2, #2001, #2005).
+- Accept connected UPF supply ports in the HDL supply functions and honor
+  repeated switch controls, explicit off states, and isolation controls
+  (#2007, #2021, #2022, #2023, #2024).
+- Apply UPF variable substitution as commands execute and corrupt fixed-size
+  unpacked array elements at power-down (#2020, #2031).
+- Ignore `$exit` outside a program initial procedure and handle scaled
+  random constraints with wrapping arithmetic (§24.7, §18.5, #2010, #1984).
+
 - Apply independent SDF interconnect delays to selected receiver-port bits
   (§32.4.4, #1944).
 - Marshal DPI byte and shortint scalars at their declared C widths and
