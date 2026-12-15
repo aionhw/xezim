@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A part-select target whose bounds are casts (`a[unsigned'(63):unsigned'(0)] = ...`,
+  `c[int'(63):0]`) in a continuous assignment or an always_comb writes every bit
+  again; the compiled store took a 32-bit default width and wrote only the low
+  32 bits (§11.5.1, §6.24.1).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
