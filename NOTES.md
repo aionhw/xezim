@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Return every element of a multi-dimensional fixed unpacked array from a
+  function (`typedef int arr_t [2][3]; function arr_t f();`), to procedural
+  and continuous assignments; the caller read zeros (§13.4, §7.6).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).

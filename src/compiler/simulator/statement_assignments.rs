@@ -744,7 +744,20 @@ impl Simulator {
             return false;
         }
         let Some((lo, hi, _)) = self.array_bounds_opt(name) else {
-            return false;
+            // §7.4.5, §13.4.1: a multi-dimensional fixed return hands over
+            // its leaves, left to right in every dimension.
+            let Some(leaves) = self.ret_fixed_leaf_names(name) else {
+                return false;
+            };
+            const RET_SNAP: &str = "__xz_ret_coll__";
+            for (pos, leaf) in leaves.iter().enumerate() {
+                if let Some(v) = self.get_signal_value_by_name(leaf) {
+                    self.set_signal_value_by_name(&format!("{RET_SNAP}[{pos}]"), v);
+                }
+            }
+            self.set_queue_size(RET_SNAP, leaves.len() as u64);
+            self.pending_ret_collection = Some(RET_SNAP.to_string());
+            return true;
         };
         let descending = self.is_descending_array(name);
         // §7.2, §13.4.1: an unpacked-struct element has member leaves and no
@@ -769,6 +782,63 @@ impl Simulator {
         self.set_queue_size(RET_SNAP, (hi - lo + 1) as u64);
         self.pending_ret_collection = Some(RET_SNAP.to_string());
         true
+    }
+
+    /// The element names of the multi-dimensional fixed unpacked array
+    /// `name` of scalar elements, left to right in every dimension (§7.4.5,
+    /// §7.6); `None` for a one-dimensional, dynamic or struct-element array.
+    pub(super) fn ret_fixed_leaf_names(&self, name: &str) -> Option<Vec<String>> {
+        if !self.has_array_2d_or_nd(name)
+            || self.has_dynamic_array(name)
+            || self.queue_elem_struct(name).is_some()
+        {
+            return None;
+        }
+        let (dims, _) = self.unpacked_decl_shape(name)?;
+        if dims.len() < 2
+            || dims
+                .iter()
+                .try_fold(1u64, |n, &(l, r)| n.checked_mul(l.abs_diff(r) + 1))
+                .is_none_or(|n| n > 1 << 20)
+        {
+            return None;
+        }
+        let lists: Vec<Vec<i64>> = dims
+            .iter()
+            .map(|&(l, r)| if l <= r { (l..=r).collect() } else { (r..=l).rev().collect() })
+            .collect();
+        Some(
+            Self::cartesian_indices(&lists)
+                .into_iter()
+                .map(|t| {
+                    let mut leaf = name.to_string();
+                    for i in t {
+                        leaf.push('[');
+                        leaf.push_str(&i.to_string());
+                        leaf.push(']');
+                    }
+                    leaf
+                })
+                .collect(),
+        )
+    }
+
+    /// The multi-dimensional fixed array a call's returned elements are
+    /// copied into (`A = f(..)` with `A` declared `int A[2][3]`); `None` for
+    /// any other destination, which `pending_coll_dst` resolves.
+    fn pending_coll_dst_nd(&self, lvalue: &Expression) -> Option<String> {
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return None;
+        };
+        if h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let bare = h.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
+        let n = self
+            .dyn_name_lookup(bare)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
+        self.has_array_2d_or_nd(&n).then_some(n)
     }
 
     /// §7.4.6 Table 7-1: assign declared member defaults when reading an
@@ -835,7 +905,9 @@ impl Simulator {
             self.settle_after_proc_write();
             return true;
         }
-        let dst: Option<String> = self.pending_coll_dst(lvalue);
+        let dst: Option<String> = self
+            .pending_coll_dst(lvalue)
+            .or_else(|| self.pending_coll_dst_nd(lvalue));
         let Some(dst) = dst else {
             return false;
         };
@@ -866,6 +938,16 @@ impl Simulator {
                         if let Some(v) = self.get_signal_value_by_name(&format!("{src}[{pos}]")) {
                             self.set_signal_value_by_name(&format!("{dst}[{idx}]"), v);
                         }
+                    }
+                }
+            } else if let Some(leaves) = self.ret_fixed_leaf_names(&dst)
+                && self.get_queue_size(&src) == leaves.len() as u64
+            {
+                // §7.6: a multi-dimensional fixed destination takes the
+                // returned elements left to right in every dimension.
+                for (pos, leaf) in leaves.iter().enumerate() {
+                    if let Some(v) = self.get_signal_value_by_name(&format!("{src}[{pos}]")) {
+                        self.set_signal_value_by_name(leaf, v);
                     }
                 }
             } else {
