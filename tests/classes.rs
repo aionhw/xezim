@@ -1676,3 +1676,5 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+#[path = "classes/new_into_array_of_instance_typedef.rs"]
+mod new_into_array_of_instance_typedef;
