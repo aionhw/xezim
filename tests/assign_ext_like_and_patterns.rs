@@ -481,4 +481,20 @@ module top;
 endmodule
 "#;
     assert_eq!(run("item11_param_ok", ok), vec!["a=0,7,0"]);
+
+    // Item 10 (§10.9.2): an enum-member identifier is a constant expression and
+    // is a legal array-pattern index key (Questa and Xcelium both accept it).
+    let eok = r#"
+module top;
+  typedef enum { A, B } en_t;
+  en_t e;
+  int m[2];
+  initial begin
+    m = '{A: 7, B: 8};
+    e = B;
+    $display("R| m=%0d,%0d mB=%0d", m[0], m[1], m[e]); $finish;
+  end
+endmodule
+"#;
+    assert_eq!(run("item10_enumkey_ok", eok), vec!["m=7,8 mB=8"]);
 }

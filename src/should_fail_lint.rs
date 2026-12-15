@@ -4616,7 +4616,17 @@ fn check_array_pattern_index_keys(
             };
             if is_constant {
                 let name = &key_display;
-                if !elab.declared_parameters.contains(name) {
+                // §10.9.2: over an unpacked array every key is an index key and
+                // must be a constant expression. A bare `Named` key is constant
+                // when the identifier is a declared `parameter`/`localparam`, or
+                // an enum member constant (module/package/class-local enums are
+                // registered bare-name into `elab.parameters`/
+                // `package_enum_members`), or an imported package constant.
+                // Anything else (an ordinary variable) is an invalid index key.
+                let is_param = elab.declared_parameters.contains(name)
+                    || elab.parameters.contains_key(name)
+                    || elab.package_enum_members.contains_key(name);
+                if !is_param {
                     errs.push(format!(
                         "array assignment pattern index key '{name}' is not a constant \
                          expression (LRM 1800-2023 §10.9.2)"
