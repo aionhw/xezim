@@ -121,3 +121,30 @@ fn c10_assignments_more() {
         &["T|10.3.4c|"],
     );
 }
+
+/// §10.9.1: a continuous array assignment uses a matching type key before
+/// the default. A different element type of the same shape uses the default.
+#[test]
+fn continuous_array_pattern_prefers_matching_type_key() {
+    check(
+        "continuous_array_type_key_precedence",
+        r#"
+module top;
+    typedef int row_t[2];
+    typedef logic [7:0] byte_row_t[2];
+    row_t matching[2], unrelated[2];
+    assign matching = '{row_t:'{7, 8}, default:0};
+    assign unrelated = '{byte_row_t:'{7, 8}, default:0};
+    initial begin
+        #1;
+        $display("T|matching=%0d %0d %0d %0d", matching[0][0], matching[0][1], matching[1][0], matching[1][1]);
+        $display("T|other=%0d %0d %0d %0d", unrelated[0][0], unrelated[0][1], unrelated[1][0], unrelated[1][1]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|matching=7 8 7 8", "T|other=0 0 0 0"],
+        &[],
+    );
+}

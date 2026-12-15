@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Copy class handles through type-parameter formals using the receiver's
+  specialization (§8.25, §13.5.1, #1899).
+- Reject blocking controls in final procedures and preserve array parameter
+  bounds and assignment-pattern type keys (§9.2.3, §10.9.1, §10.10, #1715,
+  aionhw/xezim-core#392, aionhw/xezim-core#394).
 - Fold packed assignment patterns in constant functions and retain the
   declared clockvar name when an interface input connects to another signal
   (§10.9.2, §13.4.3, §14.3, #1900, xezim-core#347).
