@@ -1676,3 +1676,5 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+#[path = "classes/struct_formal_hides_same_named_property.rs"]
+mod struct_formal_hides_same_named_property;
