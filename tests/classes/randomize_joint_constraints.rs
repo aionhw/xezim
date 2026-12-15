@@ -390,3 +390,44 @@ endmodule
 "#);
     assert_eq!(o, ["wide=20", "narrow=1", "extended=0"]);
 }
+
+/// §7.12.3, §18.6.1 #1889: integer-cast comparisons count constrained values.
+#[test]
+fn joint_solve_counts_fixed_and_random_values() {
+    let o = out(r#"
+class fixed_counts;
+  rand int a[10];
+  constraint choose {
+    foreach (a[i]) a[i] inside {[0:5]};
+    a.sum() with (int'(item == 0)) == 4;
+    a.sum() with (int'(item == 1)) == 3;
+    a.sum() with (int'(item == 2)) == 2;
+    a.sum() with (int'(item == 3)) == 1;
+  }
+endclass
+class random_value;
+  rand byte a[5];
+  rand byte v;
+  constraint choose { a.sum() with (int'(item == v)) == 3; }
+endclass
+module top;
+  initial begin
+    int fixed_ok = 0;
+    int random_ok = 0;
+    repeat (20) begin
+      automatic fixed_counts x = new;
+      automatic random_value y = new;
+      automatic int n = 0;
+      if (x.randomize()) fixed_ok++;
+      if (y.randomize()) begin
+        foreach (y.a[i]) if (y.a[i] == y.v) n++;
+        if (n != 3) $fatal(1, "incorrect random-value count");
+        random_ok++;
+      end
+    end
+    $display("counts=%0d %0d", fixed_ok, random_ok);
+  end
+endmodule
+"#);
+    assert_eq!(o, ["counts=20 20"]);
+}
