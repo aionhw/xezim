@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Wait on an event control whose expression combines virtual-interface
+  members with operators (`@(posedge vif.clk && vif.en)`) instead of
+  returning at once (§9.4.2, §25.9).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
