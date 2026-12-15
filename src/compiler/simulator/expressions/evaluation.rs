@@ -3071,6 +3071,29 @@ impl Simulator {
                 inner.replicate(n as usize)
             }
             ExprKind::Index { expr, index } => {
+                // §7.8.1, §11.4.2: probing whether an associative row is
+                // a queue must not consume the first key's side effects.
+                if self.has_any_assoc_arrays()
+                    && let ExprKind::Index { expr: root, index: first } = &expr.kind
+                    && !Self::cond_expr_is_effect_free(first, false)
+                    && self.assoc_array_storage_name(root).is_some()
+                {
+                    let row = Expression::new(
+                        ExprKind::Index {
+                            expr: root.clone(),
+                            index: Box::new(self.capture_index_literal(first, root)),
+                        },
+                        expr.span,
+                    );
+                    let frozen = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(row),
+                            index: index.clone(),
+                        },
+                        whole.span,
+                    );
+                    return self.eval_expr_ctx_inner(&frozen, ctx_width, unsigned_context);
+                }
                 // §7.4.1/§11.5.1: a bit of a vector the call frame holds, at
                 // the bit its declared range labels; it hides a design
                 // variable of its name.
