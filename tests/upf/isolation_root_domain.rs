@@ -93,3 +93,40 @@ fn isolation_on_a_named_child_instance_still_clamps() {
         "{text}"
     );
 }
+
+/// IEEE 1801 §11.2.3.3.4, #2007.
+#[test]
+fn connected_supply_port_names_drive_the_supply() {
+    let src = r#"
+module core;
+  logic q;
+endmodule
+module tb;
+  import UPF::*;
+  core dut();
+  initial begin
+    if (!supply_on("VDD_IN", 1.0) || !supply_on("/tb/VSS_IN", 0.0))
+      $fatal(1, "could not power the domain through its supply ports");
+    #1 dut.q = 1'b1;
+    #1;
+    if (dut.q !== 1'b1 || get_supply_on_state("tb.VDD_IN") != 1)
+      $fatal(1, "the connected net did not follow the supply port");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let upf = r#"
+set_design_top tb
+create_supply_port VDD_IN
+create_supply_port VSS_IN
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports {VDD_IN}
+connect_supply_net VSS -ports {VSS_IN}
+create_power_domain PD -elements {dut}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+"#;
+    let text = run("connected_supply_ports", src, upf, None);
+    assert!(text.contains("TEST PASS"), "{text}");
+}

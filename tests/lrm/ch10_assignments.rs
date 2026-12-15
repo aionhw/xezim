@@ -181,3 +181,43 @@ endmodule
         &[],
     );
 }
+
+/// §10.6.2 and §11.4.2, #2001 and #2005.
+#[test]
+fn force_concat_refresh_and_indexed_postincrement() {
+    check(
+        "force_concat_refresh_and_indexed_postincrement",
+        r#"
+module tb;
+  logic [7:0] hi, lo, src;
+  int x[4] = '{10, 20, 30, 40};
+  int i;
+  int y;
+  initial begin
+    src = 1;
+    force {hi, lo} = src << 8;
+    #1;
+    $display("T|force=%h%h", hi, lo);
+    src = 2;
+    #1;
+    $display("T|refresh=%h%h", hi, lo);
+    y = x[i++]++;
+    $display("T|assignment=%0d i=%0d x=%0d,%0d,%0d", y, i, x[0], x[1], x[2]);
+    $display("T|argument=%0d", x[i++]++);
+    $display("T|after i=%0d x=%0d,%0d,%0d", i, x[0], x[1], x[2]);
+    $finish;
+  end
+endmodule
+"#,
+        "tb",
+        Order::Exact,
+        &[
+            "T|force=0100",
+            "T|refresh=0200",
+            "T|assignment=10 i=1 x=11,20,30",
+            "T|argument=20",
+            "T|after i=2 x=11,21,30",
+        ],
+        &[],
+    );
+}
