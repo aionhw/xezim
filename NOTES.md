@@ -10,6 +10,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate the first index of a multidimensional associative-array read
+  once (§7.8.1, §11.4.2, #1870).
 - Select characters from string-returning calls and preserve fixed class-array
   row reads in compiled comparisons (§6.16.3, §7.4.5, #1824, #1891).
 - Solve equality counts over random arrays, including a randomly chosen value

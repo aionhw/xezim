@@ -1376,8 +1376,9 @@ impl Simulator {
         // root). Below a queue row (`q["x"][5][0]` of
         // `int q[string][int][$]`) the last key is the element index, and
         // the compound key is that row's element name.
-        let mut key = base_name.clone();
-        for idx in rev.iter().rev() {
+        let first_key = self.nested_level_key(&base_name, &base_name, &k0);
+        let mut key = format!("{base_name}[{first_key}]");
+        for idx in rev.iter().rev().skip(1) {
             let kv = self.eval_expr(idx);
             let ks = self.nested_level_key(&key, &base_name, &kv);
             key = format!("{}[{}]", key, ks);

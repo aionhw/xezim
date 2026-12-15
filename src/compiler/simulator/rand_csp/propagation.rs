@@ -216,7 +216,10 @@ impl Simulator {
                     ..
                 } if order_count => {
                     for &elem in elems {
-                        if elem != *var && !aux.preds[elem].contains(var) {
+                        if elem != *var
+                            && aux.dists[elem].is_empty()
+                            && !aux.preds[elem].contains(var)
+                        {
                             aux.preds[elem].push(*var);
                             aux.succs[*var].push(elem);
                         }

@@ -1320,6 +1320,18 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     return r;
                 }
+                // §7.4.5: a local handle's array member can name an
+                // unpacked row. The generic second-index path assumes a
+                // packed selection and can read the wrong member cell.
+                if let ExprKind::Index { expr: root, .. } = &expr.kind
+                    && let ExprKind::MemberAccess { expr: receiver, .. } = &root.kind
+                    && matches!(&receiver.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].selects.is_empty()
+                            && self.names_local(&h.path[0].name.name))
+                {
+                    self.bail("local_member_array_rank");
+                    return None;
+                }
                 // §13.4.1, §7.4.1: two or more indices into a packed-array
                 // member of a call result (`mk().f0[i][j]`) have no shape
                 // here: past the first, each was a bit select of the
