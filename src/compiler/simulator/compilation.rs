@@ -5,17 +5,23 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
-    fn has_structural_startup_event(&self, event: &EventControl, scope: Option<&str>) -> bool {
+    fn has_structural_startup_event(
+        &self,
+        event: &EventControl,
+        scope: Option<&str>,
+        structural_outputs: &[bool],
+    ) -> bool {
         let saved = self.name_resolve_hint.replace(scope.map(str::to_owned));
         let structural = !self.is_clocking_event(event)
             && self.resolve_sens_ids(&self.event_to_sens(event)).iter().any(|term| {
-                !term.cell && (term.alias_t0 != 0 || self.cont_driven.contains(&term.signal_id))
+                !term.cell && (term.alias_t0 != 0
+                    || structural_outputs.get(term.signal_id).copied().unwrap_or(false))
             });
         self.name_resolve_hint.replace(saved);
         structural
     }
 
-    fn prearm_initial_structural_event_waits(&mut self) {
+    fn prearm_initial_structural_event_waits(&mut self, structural_outputs: &[bool]) {
         let eligible = |stmt: &Statement| {
             Self::plain_structural_event_head(stmt).is_some() && !Self::stmt_has_static_decl(stmt)
         };
@@ -24,7 +30,7 @@ impl Simulator {
         let should_prearm = |ib: &xezim_core::elaborate::InitialBlock| {
             !Self::stmt_has_static_decl(&ib.stmt)
                 && Self::plain_structural_event_head(&ib.stmt).is_some_and(|event| {
-                    self.has_structural_startup_event(event, Some(&ib.scope))
+                    self.has_structural_startup_event(event, Some(&ib.scope), structural_outputs)
                 })
         };
         let mut listeners: Vec<_> = initial.extract_if(.., |ib| should_prearm(ib)).collect();
@@ -1828,6 +1834,24 @@ impl Simulator {
         // Arm it before the structural settle, so the first transition can
         // wake that process even when its body can suspend.
         let startup_waiters = std::mem::take(&mut self.t0_structural_wait_heads);
+        // Use the compiled write targets, which include bit and part select
+        // drivers of a vector and UDP outputs. A whole-net driver table alone
+        // misses those.
+        let mut structural_outputs = vec![false; self.signal_table.len()];
+        for entry in &self.comb_entries {
+            if !matches!(
+                entry.item,
+                CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+                    | CombItem::TimingCheck { .. }
+            ) && !entry.cold.time0_effects && !entry.defer_at_time0
+            {
+                for &id in &entry.cold.write_signal_ids {
+                    if let Some(driven) = structural_outputs.get_mut(id as usize) {
+                        *driven = true;
+                    }
+                }
+            }
+        }
         // A process FSM flushes pending combinational work when it parks.
         // Hold that flush until every startup listener has registered.
         let was_settling = std::mem::replace(&mut self.settling, true);
@@ -1844,7 +1868,9 @@ impl Simulator {
                         None
                     };
                     event.is_some_and(|event| self.has_structural_startup_event(
-                        event, self.process_scope_hint.get(&pid).map(String::as_str),
+                        event,
+                        self.process_scope_hint.get(&pid).map(String::as_str),
+                        &structural_outputs,
                     ))
                 };
                 if structural_wait {
@@ -1854,7 +1880,8 @@ impl Simulator {
                 }
             }
         }
-        self.prearm_initial_structural_event_waits();
+        self.prearm_initial_structural_event_waits(&structural_outputs);
+        drop(structural_outputs);
         self.settling = was_settling;
         self.settle_combinatorial();
         self.fire_time0_input_port_blocks();
