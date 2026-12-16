@@ -165,6 +165,39 @@ endmodule
     );
 }
 
+// §7.4.6 / issue #2028 #4: a slice of an unpacked array that is COMPLETELY
+// out of bounds (`a[100 +: 2]` on `a[0:3]`) still names a value array whose
+// elements read as the default (x for a 4-state type, 0 for a 2-state one);
+// the assignment must proceed and fill defaults rather than being skipped and
+// leaving the destination stale.
+#[test]
+fn c11_5_1_fully_oob_unpacked_slice_reads_defaults() {
+    check(
+        "fully_oob_unpacked_slice_reads_defaults",
+        r#"
+module top;
+    int a[0:3] = '{1, 2, 3, 4};
+    int dst[0:1] = '{99, 99}, dst2[0:1] = '{99, 99};
+    bit f[0:3] = '{1, 0, 1, 0};        // 2-state: OOB reads 0
+    bit fb[0:1] = '{1, 1};
+    int oob_p = 10, oob_n = -5;
+    logic [15:0] p;
+    initial begin
+        dst  = a[oob_p +: 2];   // fully OOB (high): defaults
+        dst2 = a[oob_n +: 2];   // fully OOB (negative base): defaults
+        fb   = f[oob_p +: 2];   // 2-state OOB: reads 0,0
+        p = {dst[0], dst[1], dst2[0], dst2[1], fb[0], fb[1]};
+        $display("T|%h", p);   // all defaults packed to 0
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0000"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their

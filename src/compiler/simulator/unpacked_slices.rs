@@ -696,11 +696,16 @@ impl Simulator {
     }
 
     /// `unpacked_operand_elems` when every in-range element is a value
-    /// signal.
+    /// signal. When the select is COMPLETELY out of bounds every name is
+    /// `None`; that still identifies a value array whose elements read as
+    /// the default, so it is not treated as "not a value operand" —
+    /// otherwise `dst = a[oob +: 2]` skipped the write and left `dst`
+    /// stale (§7.4.6, issue #2028 #4).
     fn unpacked_value_elems(&mut self, e: &Expression) -> Option<UnpackedElems> {
         let el = self.unpacked_operand_elems(e)?;
-        let first = el.names.iter().flatten().next()?;
-        self.get_signal_value_by_name(first)?;
+        if let Some(first) = el.names.iter().flatten().next() {
+            self.get_signal_value_by_name(first)?;
+        }
         Some(el)
     }
 
