@@ -78,4 +78,4 @@ fn pending_delayed_updates_are_not_rescanned_per_operation() {
     );
 }
 
-const CEILING: u64 = 2_000_000;
+const CEILING: u64 = 1_250_000;
