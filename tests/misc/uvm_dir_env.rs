@@ -391,6 +391,80 @@ endmodule
     assert!(sim.output.iter().any(|out| out.message == "T|4 7 2"));
 }
 
+/// IEEE 1800-2023 §8.10 and §13.5. The method body controls recursion, and
+/// each invocation evaluates its input argument once.
+#[test]
+fn register_method_uses_regular_argument_binding_and_recursion() {
+    let sim = xezim::simulate(
+        r#"
+module top;
+  int evaluations;
+  function automatic int actual_value();
+    evaluations++;
+    return 5;
+  endfunction
+  class recorder;
+    int calls;
+    function int register(int value);
+      calls++;
+      if (calls == 1) return this.register(value) + 1;
+      return value;
+    endfunction
+  endclass
+  initial begin
+    recorder r = new();
+    int result = r.register(actual_value());
+    $display("T|register %0d %0d %0d", result, r.calls, evaluations);
+  end
+endmodule
+"#,
+        10,
+    )
+    .expect("simulate");
+    assert!(
+        sim.output
+            .iter()
+            .any(|out| out.message == "T|register 6 2 1")
+    );
+}
+
+/// IEEE 1800-2023 §6.18 and §8.25. A class-local typedef used as a type
+/// argument resolves to its declared target with the enclosing parameters.
+#[test]
+fn this_type_typedef_resolves_to_its_declared_specialization() {
+    let sim = xezim::simulate(
+        r#"
+class packet #(int N = 2);
+  static function int width(); return N; endfunction
+endclass
+class endpoint #(type T = packet#(2));
+  static function int read(); return T::width(); endfunction
+endclass
+class driver #(int N = 3);
+  typedef packet#(N) this_type;
+  typedef endpoint#(this_type) route;
+  static function int width(); return 99; endfunction
+  static function int read(); return route::read(); endfunction
+endclass
+typedef driver#(17) active_driver;
+class caller;
+  typedef packet#(5) this_type;
+  static function int read(); return active_driver::route::read(); endfunction
+endclass
+module top;
+  initial $display("T|typedef %0d %0d", active_driver::read(), caller::read());
+endmodule
+"#,
+        10,
+    )
+    .expect("simulate");
+    assert!(
+        sim.output
+            .iter()
+            .any(|out| out.message == "T|typedef 17 17")
+    );
+}
+
 /// IEEE 1800.2-2020 §9.8 and Annex B.3.2. Compile Accellera's released
 /// SystemVerilog sources with their normal DPI imports and run their bodies.
 #[test]
@@ -411,7 +485,14 @@ package tb;
   import uvm_pkg::*;
   `include "uvm_macros.svh"
 
-  class seq_lib extends uvm_sequence_library #(uvm_sequence_item);
+  class packet extends uvm_sequence_item;
+    `uvm_object_utils(packet)
+    function new(string name="packet"); super.new(name); endfunction
+  endclass
+
+  typedef uvm_sequencer #(packet) packet_sequencer_t;
+
+  class seq_lib extends uvm_sequence_library #(packet);
     `uvm_object_utils(seq_lib)
     `uvm_sequence_library_utils(seq_lib)
     function new(string name="seq_lib");
@@ -420,7 +501,7 @@ package tb;
     endfunction
   endclass
 
-  class seq extends uvm_sequence #(uvm_sequence_item);
+  class seq extends uvm_sequence #(packet);
     `uvm_object_utils(seq)
     `uvm_add_to_seq_lib(seq, seq_lib)
     function new(string name="seq"); super.new(name); endfunction
@@ -431,7 +512,12 @@ package tb;
 
   class smoke extends uvm_test;
     `uvm_component_utils(smoke)
+    packet_sequencer_t q;
     function new(string name, uvm_component parent); super.new(name, parent); endfunction
+    function void build_phase(uvm_phase phase);
+      super.build_phase(phase);
+      q = packet_sequencer_t::type_id::create("q", this);
+    endfunction
     task run_phase(uvm_phase phase);
       seq_lib lib = seq_lib::type_id::create("lib", this);
       seq s = seq::type_id::create("s", this);
@@ -439,7 +525,8 @@ package tb;
       phase.raise_objection(this);
       lib.get_sequences(types);
       $display("T|sequences=%0d", types.size());
-      s.start(null);
+      $display("T|sequencer=%b", q != null && q.seq_item_export != null);
+      s.start(q);
       #1;
       phase.drop_objection(this);
     endtask
@@ -492,6 +579,7 @@ endmodule
         "T|packed=8 10",
         "T|hash=ac24824d ac24824d",
         "T|sequences=1",
+        "T|sequencer=1",
         "[SEQ] sequence body ran",
         "UVM_ERROR :    0",
         "UVM_FATAL :    0",
