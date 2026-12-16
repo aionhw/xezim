@@ -2235,6 +2235,7 @@ impl Simulator {
                     {
                         let hier = HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path,
                             span: expr.span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
