@@ -205,7 +205,7 @@ fn print_usage() {
     eprintln!("  --compile        Parse + elaborate, report diagnostics (no simulation)");
     eprintln!("  --simulate       Parse + elaborate + simulate (default)");
     eprintln!("Options:");
-    eprintln!("  -V               Print version and exit");
+    eprintln!("  -V, --version, -version  Print version and exit");
     eprintln!("  -I <dir>         Add directory to include search path");
     eprintln!("  -D <name>[=val]  Define a macro");
     eprintln!("  -uvm, --uvm      Add the UVM library named by XEZIM_UVM_DIR (its src include");
@@ -218,6 +218,7 @@ fn print_usage() {
     eprintln!(
         "  --max-time <n>[fs|ps|ns|us|ms|s]   Maximum simulation time; bare <n> is ns (default: 100ms)"
     );
+    eprintln!("                   0 or none: no cap, run until $finish or no events remain");
     eprintln!("  --save-at <time>[,<file>]  Save a checkpoint at the end of the last time slot at");
     eprintln!(
         "                   or before <time> (<n>[fs|ps|ns|us|ms|s], bare <n> is ns; file default"
@@ -555,9 +556,14 @@ fn parse_timescale_value(d: &str) -> Result<(i32, i32), String> {
 /// `1ms`, `2s` (case-insensitive; `us` or `µs`). Returns nanoseconds.
 /// A customer run set `--max-time 30000000` intending picoseconds under a
 /// 1ps timescale and got 30 ms — the unit was invisible and unspellable.
+/// `none` or a bare `0` lifts the cap, as `-do "run -all"` does: the run
+/// goes until `$finish` or no events remain. Zero with a unit stays an error.
 fn parse_max_time(raw: &str) -> Result<u64, String> {
     let t = raw.trim();
     let lower = t.to_ascii_lowercase();
+    if lower == "none" {
+        return Ok(RUN_ALL_NS);
+    }
     let (num_str, factor_ns): (&str, f64) = if let Some(n) = lower
         .strip_suffix("fs")
         .filter(|n| n.trim().parse::<f64>().is_ok())
@@ -580,10 +586,13 @@ fn parse_max_time(raw: &str) -> Result<u64, String> {
     };
     let num: f64 = num_str.trim().parse().map_err(|_| {
         format!(
-            "invalid --max-time value '{}' (expected <n>[fs|ps|ns|us|ms|s])",
+            "invalid --max-time value '{}' (expected <n>[fs|ps|ns|us|ms|s], or none)",
             raw
         )
     })?;
+    if num == 0.0 && num_str == lower {
+        return Ok(RUN_ALL_NS);
+    }
     if !(num > 0.0) {
         return Err(format!("--max-time must be positive, got '{}'", raw));
     }
@@ -2207,7 +2216,7 @@ fn main() {
     if env::args().len() == 1
         || matches!(
             env::args().nth(1).as_deref(),
-            Some("-V" | "-h" | "--help" | "--show-env-avail")
+            Some("-V" | "--version" | "-version" | "-h" | "--help" | "--show-env-avail")
         )
     {
         std::process::exit(run_main());
@@ -2796,7 +2805,7 @@ fn run_main() -> i32 {
             "--no-strict-top" => {
                 xezim::set_strict_top(false);
             }
-            "-V" => {
+            "-V" | "--version" | "-version" => {
                 print_version();
                 std::process::exit(0);
             }
