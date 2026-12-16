@@ -395,6 +395,15 @@ impl Simulator {
 
     /// Evaluate a variable-free expression with the foreach indices bound.
     pub(super) fn csp_const_any(&mut self, e: &Expression, env: &Env) -> Value {
+        self.csp_const_in_context(e, env, None)
+    }
+
+    pub(super) fn csp_const_in_context(
+        &mut self,
+        e: &Expression,
+        env: &Env,
+        context: Option<(u32, bool)>,
+    ) -> Value {
         let real = Self::csp_obj_real(e);
         let e = real.as_ref().unwrap_or(e);
         let mut frame = self.csp_frame(&env.binds);
@@ -402,7 +411,10 @@ impl Simulator {
             frame.insert(format!("{iter}.index"), Self::signed_loop_val(*index));
         }
         self.push_local_frame(frame);
-        let v = self.eval_expr(e);
+        let v = match context {
+            Some((width, signed)) => self.eval_expr_typed(e, width, !signed),
+            None => self.eval_expr(e),
+        };
         self.pop_local_frame();
         v
     }

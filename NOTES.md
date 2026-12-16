@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve packed ranges on non-ANSI typedef ports, sign-extend dynamic select indices, and size conditional branches to their common width (#2046, #2048, #2061).
+- Resolve class method types and named string returns in their declaration scopes. Preserve inherited cast sizes, package constants in child generates, and shadowed constant-function locals (#2038, #2050, core #413, #418, #420, #424).
+- Track sampled clockvar fields and nested generate signals in event and assignment dependencies (#2042, #2044).
+- Preserve arithmetic width in random constraints and tolerance ranges. Pass typed values between randsequence productions (#2040, core #412, #429).
+- Resolve each net driven by a concatenated module output and accept open ordered UDP inputs (core #422, #426).
+- Apply typed UPF corruption defaults, input isolation, retention exclusions, and additive isolation updates (#2051, #2059, #2062, #2063).
+
 - Preserve independent assignment, net and SDF interconnect delay stages, and carry structural delay modes into compiled artifacts (§6.7.1, §10.3.3, §32.4.4, #2000, #2033, core #391).
 - Deliver startup transitions to suspendable event-controlled processes and run held assertions when propagation converges at the settle limit (§9.2.2.1, §9.4.2, #2018, #2036).
 - Resolve constant expressions and wildcard ports in their lexical scopes. Bind cross-file extern headers and preserve alias slices, widths and wired resolution (§10.11, §13.4.3, §23.4, §23.5, core #390, #407–#409).

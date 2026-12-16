@@ -54,8 +54,8 @@ Simulated:
 | `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net is a state (FULL_ON, OFF, UNDETERMINED) plus a voltage; ports are the nets the testbench drives. |
 | `create_power_switch` | The output supply follows the input while an `-on_state` boolean over the control ports holds; an `x` control yields UNDETERMINED. Multiple `-on_state`/`-off_state` clauses are honoured. |
 | `create_power_domain -elements` | While a domain's primary power or ground is not FULL_ON, every variable, net and output inside its elements reads `x` and keeps `x` until written after power-up. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
-| `set_isolation`, `set_isolation_control` | While the control is active (`-isolation_sense`), the domain's isolated outputs read their `-clamp_value` at the domain boundary; the drivers resume when the control releases. Element-specific strategies override `-applies_to outputs`; `-update` merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |
-| `set_retention` (+ `set_retention_control`) | Retained elements are exempt from corruption and keep their values through the power-down. |
+| `set_isolation`, `set_isolation_control` | While the control is active (`-isolation_sense`), the domain's selected inputs and outputs read their `-clamp_value` at the domain boundary; the drivers resume when the control releases. `-applies_to` selects inputs, outputs or both. `-update` adds elements and merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |
+| `set_retention` (+ `set_retention_control`) | Retained elements keep their values through power-down. `-exclude_elements` removes children or signals from a strategy's retention selection. |
 | `load_upf [-scope inst]` | Nested files load relative to the loading file; with `-scope` their commands apply below that instance, and a `set_design_top` inside them names that instance's module. |
 | `set_scope`, `set`, `$var`, `puts` | Tcl subset: braces, quotes, `\` continuation, `#` comments, `;` separators, variable substitution. |
 
@@ -81,5 +81,5 @@ and isolation-control checks.
 
 PST legality checks at run time, supply-set functions (`PD.primary.power`),
 `add_power_state` evaluation, level shifters (transparent), the `latch` clamp
-value, `-applies_to inputs`, retention save/restore timing, and elements
+value, retention save/restore timing, and elements
 inside instance arrays or generate blocks.

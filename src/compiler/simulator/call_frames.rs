@@ -144,7 +144,6 @@ pub(super) struct RetPlan {
     /// tables).
     pub(super) is_string: Option<bool>,
     /// The declared type is `string` (declaration only).
-    pub(super) decl_string: bool,
     /// `dyn_ret_type` of the call path (declaration only).
     pub(super) dyn_ret: Option<DataType>,
     /// `unpacked_struct_of` (type tables).

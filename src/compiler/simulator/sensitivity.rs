@@ -1805,6 +1805,23 @@ impl Simulator {
         })
     }
 
+    fn clockvar_member_sensitivity(
+        &self,
+        segs: &[&str],
+        expr: &Expression,
+        edge: EdgeKind,
+        iff: Option<Rc<Expression>>,
+    ) -> Option<Sensitivity> {
+        let (block, clockvar) = self.clocking_member_split(segs)?;
+        let mirror = Self::clocking_mirror_name(&self.module, &block, segs[clockvar]);
+        self.signal_name_to_id.contains_key(mirror.as_str()).then(|| Sensitivity {
+            signal_name: mirror,
+            edge,
+            iff,
+            value_of: Some(Rc::new(expr.clone())),
+        })
+    }
+
     pub(super) fn collect_expr_reads(
         expr: &Expression,
         module: &ElaboratedModule,
@@ -4348,6 +4365,12 @@ impl Simulator {
                         // §27.6: `@(gen[1].cb)` names the block of copy 1.
                         let scoped = Self::clocking_scoped_segs(h);
                         let csegs = Self::clocking_segs(h, &scoped);
+                        if let Some(sensitivity) = self.clockvar_member_sensitivity(
+                            &csegs, &ee.expr, edge, iff.clone(),
+                        ) {
+                            out.push(sensitivity);
+                            continue;
+                        }
                         // §14.13 `@(cb.sig)` — sensitize to the hidden sample
                         // mirror so the event lands at the clocking edge and
                         // only when the sample actually changed.
@@ -4499,6 +4522,18 @@ impl Simulator {
                     // the event lands at the clocking edge, only on a change.
                     // Without this the sensitivity came out EMPTY and the
                     // always block fired once at t=0 and never again.
+                    if idents.is_empty()
+                        && !self.clocking_meta.is_empty()
+                        && let Some(segs) = Self::flatten_member_path(&ee.expr)
+                    {
+                        let refs: Vec<_> = segs.iter().map(String::as_str).collect();
+                        if let Some(sensitivity) = self.clockvar_member_sensitivity(
+                            &refs, &ee.expr, edge, iff.clone(),
+                        ) {
+                            out.push(sensitivity);
+                            continue;
+                        }
+                    }
                     if idents.is_empty() && ee.edge.is_none() {
                         if let Some(segs) = Self::flatten_member_path(&ee.expr) {
                             // §15.5.3 `@(<hier>.<event>.triggered)` — the

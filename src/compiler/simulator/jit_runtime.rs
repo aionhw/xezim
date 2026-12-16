@@ -1102,6 +1102,30 @@ impl Simulator {
                 }
             }
         }
+        // §11.6.1: every unpacked dimension must be consumed before
+        // the expression has the width of one packed element.
+        if matches!(expr.kind, ExprKind::Index { .. }) {
+            let mut base = expr;
+            let mut depth = 0;
+            while let ExprKind::Index { expr, .. } = &base.kind {
+                base = Self::peel_parens(expr);
+                depth += 1;
+            }
+            if depth >= 2
+                && let Some((handle, prop)) = self.class_prop_receiver(base)
+            {
+                let scoped = format!("{handle}#{prop}");
+                if depth == 2 && let Some((_, _, width)) = self.array_2d_opt(&scoped) {
+                    return Some(width);
+                }
+                if let Some((dims, width)) = self.array_nd_opt(&scoped)
+                    .or_else(|| self.extra_fixed_dims_for(&scoped))
+                    && dims.len() == depth
+                {
+                    return Some(width);
+                }
+            }
+        }
         // (b) `base[i]` / `base[a:b]`: the element width of the collection
         //     that `base` names.
         if let ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } =

@@ -998,7 +998,8 @@ impl Simulator {
                 BinaryOp::ShiftLeft
                 | BinaryOp::ArithShiftLeft
                 | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftRight => self.exact_leaves(left, out),
+                | BinaryOp::ArithShiftRight
+                | BinaryOp::Power => self.exact_leaves(left, out),
                 _ => None,
             },
             // Everything else (identifiers, `$signed({1'b0, l_val})`, packed
@@ -1051,6 +1052,16 @@ impl Simulator {
             }
             ExprKind::Binary { op, left, right } => {
                 let l = self.exact_fold(left, leaves, k, w, s)?;
+                if *op == BinaryOp::Power {
+                    // §11.6.1: only the base takes the comparison width.
+                    let mut base = Value::from_u64(Self::bits_at(l, w) as u64, w);
+                    base.is_signed = s;
+                    let exponent = self.eval_expr(right);
+                    if exponent.is_real {
+                        return None;
+                    }
+                    return base.power(&exponent).to_u64().map(i128::from);
+                }
                 if matches!(
                     op,
                     BinaryOp::ShiftLeft
