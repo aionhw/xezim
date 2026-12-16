@@ -278,7 +278,8 @@ thread_local! {}
 // Fall back for expression increments whose lvalue indices have side effects.
 // §6.20.2: class parameters can resolve to fixed unpacked arrays.
 // §11.5.1, §11.6.1: widen signed select labels and conditional arms.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ab;
+// §11.6.1: use the element width after all unpacked dimensions are indexed.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ac;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
