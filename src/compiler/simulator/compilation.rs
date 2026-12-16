@@ -5,26 +5,45 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    fn has_structural_startup_event(&self, event: &EventControl, scope: Option<&str>) -> bool {
+        let saved = self.name_resolve_hint.replace(scope.map(str::to_owned));
+        let structural = !self.is_clocking_event(event)
+            && self.resolve_sens_ids(&self.event_to_sens(event)).iter().any(|term| {
+                !term.cell && (term.alias_t0 != 0 || self.cont_driven.contains(&term.signal_id))
+            });
+        self.name_resolve_hint.replace(saved);
+        structural
+    }
+
     fn prearm_initial_structural_event_waits(&mut self) {
         let eligible = |stmt: &Statement| {
             Self::plain_structural_event_head(stmt).is_some() && !Self::stmt_has_static_decl(stmt)
         };
-        let mut listeners: Vec<_> = self.module.initial_blocks
-            .extract_if(.., |ib| eligible(&ib.stmt))
-            .collect();
-        listeners.extend(self.module.pending_initial
-            .extract_if(.., |ib| eligible(&ib.source))
-            .map(|ib| ib.materialize()));
+        let mut initial = std::mem::take(&mut self.module.initial_blocks);
+        let mut pending = std::mem::take(&mut self.module.pending_initial);
+        let should_prearm = |ib: &xezim_core::elaborate::InitialBlock| {
+            !Self::stmt_has_static_decl(&ib.stmt)
+                && Self::plain_structural_event_head(&ib.stmt).is_some_and(|event| {
+                    self.has_structural_startup_event(event, Some(&ib.scope))
+                })
+        };
+        let mut listeners: Vec<_> = initial.extract_if(.., |ib| should_prearm(ib)).collect();
+        pending.retain(|pending| {
+            if !eligible(&pending.source) {
+                return true;
+            }
+            let ib = pending.clone().materialize();
+            if should_prearm(&ib) {
+                listeners.push(ib);
+                false
+            } else {
+                true
+            }
+        });
+        self.module.initial_blocks = initial;
+        self.module.pending_initial = pending;
 
         for ib in listeners {
-            let saved = self.name_resolve_hint.replace(Some(ib.scope.clone()));
-            let clocking = Self::plain_structural_event_head(&ib.stmt)
-                .is_some_and(|event| self.is_clocking_event(event));
-            self.name_resolve_hint.replace(saved);
-            if clocking {
-                self.module.initial_blocks.push(ib);
-                continue;
-            }
             let ib = self.cov_initial(ib);
             let pid = self.next_pid;
             self.next_pid += 1;
@@ -1814,7 +1833,21 @@ impl Simulator {
         let was_settling = std::mem::replace(&mut self.settling, true);
         if !startup_waiters.is_empty() {
             for (pid, continuation) in self.event_queue.remove(0) {
-                if startup_waiters.contains(&pid) {
+                let structural_wait = startup_waiters.contains(&pid) && {
+                    let event = if let Some(fsm) = self.proc_fsm.get(&pid) {
+                        fsm.waits.first().map(|(event, _, _)| event)
+                    } else if let Some(Statement { kind: StatementKind::Forever { body }, .. }) =
+                        continuation.first()
+                    {
+                        Self::plain_structural_event_head(body)
+                    } else {
+                        None
+                    };
+                    event.is_some_and(|event| self.has_structural_startup_event(
+                        event, self.process_scope_hint.get(&pid).map(String::as_str),
+                    ))
+                };
+                if structural_wait {
                     self.run_scheduled_process(pid, &continuation);
                 } else {
                     self.event_queue.schedule(0, pid, continuation);
