@@ -19,6 +19,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate Accellera UVM 2020.3.2 through its SystemVerilog functions,
+  factories, sequence methods and enumerations. Resolve package-qualified
+  typedefs and forward class references in virtual method signatures.
 - Keep property and sequence declarations in clocking blocks and use their declared clock (core #435, #2067).
 - Annotate SDF PORT, NETDELAY and DEVICE delays and report skipped constructs (core #438, #2072).
 - Resolve relative and absolute UPF names and support power-domain updates (core #436).

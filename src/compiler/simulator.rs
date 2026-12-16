@@ -280,6 +280,7 @@ thread_local! {}
 // §11.5.1, §11.6.1: widen signed select labels and conditional arms.
 // §11.6.1: use the element width after all unpacked dimensions are indexed.
 // §9.4: classify user task suspension from the declared body.
+// §6.19, §8.25: resolve declared enum members and class specializations.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ae;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
