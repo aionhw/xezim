@@ -2271,15 +2271,20 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(dest);
                 }
 
-                let mut regs = Vec::with_capacity((exprs.len() * n as usize).max(1));
-                for _ in 0..n {
-                    for e in exprs {
-                        let r = self.compile_expr(e, 0)?;
-                        regs.push(r);
-                    }
+                // Multi-term `{N{a,b}}`: compile the terms ONCE into a
+                // concat, then replicate the whole template. Compiling each
+                // term inside the N loop ran any side effect (a call, an
+                // event) N times, whereas the LRM evaluates the replication
+                // operands exactly once (issue #2027 #2).
+                let mut regs = Vec::with_capacity(exprs.len());
+                for e in exprs {
+                    let r = self.compile_expr(e, 0)?;
+                    regs.push(r);
                 }
+                let tmp = self.alloc_reg();
+                self.emit(Insn::Concat(tmp, Box::new(regs)));
                 let dest = self.alloc_reg();
-                self.emit(Insn::Concat(dest, Box::new(regs)));
+                self.emit(Insn::Replicate(dest, tmp, n));
                 Some(dest)
             }
             ExprKind::Concatenation(parts) => {
