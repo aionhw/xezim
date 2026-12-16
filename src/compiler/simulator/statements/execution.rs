@@ -2044,7 +2044,7 @@ impl Simulator {
                     // The unclocked property's outcomes land on the site's
                     // own entry (file, line, kind and label), not on a
                     // locationless one keyed by a synthetic name.
-                    let src = self.current_src_file();
+                    let src = self.assert_src_file(None);
                     let stat_key = Self::assert_stat_key(a.span.start as usize, src);
                     self.note_assert_label(stat_key, site_label.as_deref());
                     let kind: u8 = match a.kind {
@@ -2084,7 +2084,7 @@ impl Simulator {
                     AssertionKind::Assume => 1,
                     AssertionKind::Cover => 2,
                 };
-                let src = self.current_src_file();
+                let src = self.assert_src_file(None);
                 let stat_key = Self::assert_stat_key(a.span.start as usize, src);
                 self.note_assert_label(stat_key, site_label.as_deref());
                 let entry = self

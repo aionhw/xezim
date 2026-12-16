@@ -1127,7 +1127,7 @@ impl Simulator {
             crate::ast::stmt::AssertionKind::Assume => 1,
             crate::ast::stmt::AssertionKind::Cover => 2,
         };
-        let src = self.current_src_file();
+        let src = self.assert_src_file(None);
         let stat_key = Self::assert_stat_key(a.span.start as usize, src);
         self.note_assert_label(stat_key, label);
         // An `always_comb` / `always @*` the settle runs as a comb entry is

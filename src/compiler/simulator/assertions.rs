@@ -4899,7 +4899,7 @@ impl Simulator {
             AssertionKind::Assume => 1,
             AssertionKind::Cover => 2,
         };
-        let src = self.current_src_file();
+        let src = self.assert_src_file(data.callee.as_deref());
         let stat_key = Self::assert_stat_key(a.span.start as usize, src);
         self.note_assert_label(stat_key, data.label.as_deref());
         let entry = self.assertion_stats.entry(stat_key).or_insert_with(|| {

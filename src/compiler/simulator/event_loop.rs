@@ -1173,6 +1173,56 @@ impl Simulator {
         f
     }
 
+    /// Source file of the assertion statement executing now. The spans of
+    /// a package subroutine or a class method index the file declaring it
+    /// (§26.2), not the caller's, so those resolve through their
+    /// package, module or compilation unit; other code through
+    /// `current_src_file`. `callee` is the subroutine a compiled assertion
+    /// was inlined from.
+    pub(super) fn assert_src_file(&mut self, callee: Option<&str>) -> Option<u32> {
+        let declared = match callee {
+            Some(key) => {
+                let chain = self.subroutine_key_m_entry(key);
+                self.subroutine_src_file(chain.first().map(String::as_str))
+            }
+            None => self.subroutine_src_file(self.m_scope_stack.first().map(String::as_str)),
+        };
+        declared.or_else(|| self.current_src_file())
+    }
+
+    /// File of the package or class declaring the running subroutine, from
+    /// the first `m_scope_stack` entry of its frame.
+    fn subroutine_src_file(&self, first: Option<&str>) -> Option<u32> {
+        let files = &self.module.src_file_of_module;
+        if let Some(root) = first.and_then(|f| f.strip_prefix(M_ROOT_MARK)) {
+            return files
+                .get(root)
+                .filter(|_| self.module.packages.contains(root))
+                .copied();
+        }
+        if first.is_some_and(|f| f.starts_with(M_SUBR_MARK)) {
+            return None;
+        }
+        let Some(Some(cname)) = self.class_context_stack.last() else {
+            return None;
+        };
+        let mut outer = cname.as_str();
+        for _ in 0..16 {
+            match self.module.classes.get(outer).and_then(|c| c.enclosing.as_deref()) {
+                Some(enc) => outer = enc,
+                None => break,
+            }
+        }
+        let unit = match self.module.class_decl_pkg.get(outer) {
+            Some(pkg) => pkg.as_str(),
+            None => match self.module.classes.get(outer).and_then(|c| c.declaring_module.as_deref()) {
+                Some(m) => m,
+                None => self.class_source_name(outer),
+            },
+        };
+        files.get(unit).copied()
+    }
+
     /// File and line of a span, resolved like `span_file_line_in`.
     pub(super) fn span_file_and_line(
         &self,
