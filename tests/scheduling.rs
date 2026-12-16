@@ -699,3 +699,5 @@ mod program_exit_24_7;
 mod sequence_triggered_matched;
 #[path = "scheduling/sva_empty_repetition.rs"]
 mod sva_empty_repetition;
+#[path = "scheduling/clocking_block_property.rs"]
+mod clocking_block_property;

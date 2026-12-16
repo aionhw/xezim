@@ -953,7 +953,6 @@ fn c16_assertions_misc() {
 // §16.4.4, §16.12.17, §16.12.18: sequence methods, property operators, clocking-block properties
 #[test]
 fn c16_assertions_more() {
-    // Known gap (§16.18): `16.18`: 3 reference lines differ from xezim's 9, e.g. reference `cb P t=25`, xezim `cb F t=5`
     // Assertions that complete in the same time step report from separate processes; IEEE 1800 §4.7 leaves their order open.
     check(
         "c16_more",
@@ -983,21 +982,11 @@ fn c16_assertions_more() {
             "T|16.11|match a t=85",
             "T|16.9.3|sampled t=95 a=0 s=0",
             "T|16.18|cb F t=95",
-        ],
-        &[
             "T|16.18|cb P t=25",
-            "T|16.18|cb F t=5",
             "T|16.18|cb P t=55",
-            "T|16.18|cb F t=15",
             "T|16.18|cb P t=65",
-            "T|16.18|cb F t=25",
-            "T|16.18|cb F t=35",
-            "T|16.18|cb F t=45",
-            "T|16.18|cb F t=55",
-            "T|16.18|cb F t=65",
-            "T|16.18|cb F t=75",
-            "T|16.18|cb F t=85",
         ],
+        &[],
     );
 }
 
