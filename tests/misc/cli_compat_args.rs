@@ -10,7 +10,7 @@ use std::process::Command;
 #[path = "../../src/cli_compat.rs"]
 mod cli_compat;
 
-use cli_compat::{DoPlan, DoRun, bare_top_name, c_takes_file, plan_do_scripts};
+use cli_compat::{DoPlan, DoRun, bare_top_name, c_takes_file, coverage_types, plan_do_scripts};
 
 fn xezim() -> String {
     // Cargo names the binary it built for the integration tests.
@@ -153,6 +153,85 @@ fn bare_names_and_dash_c() {
     assert!(!c_takes_file(Some("tb_top"), &libs));
     assert!(!c_takes_file(Some("work.tb_top"), &libs));
     assert!(!c_takes_file(None, &libs));
+}
+
+/// `-coverage <types>`: `all`/`A` or a `:` list of B, E, F, T, U in either
+/// case. Blocks are statements and branch arms; xezim has no expression or
+/// FSM coverage; functional coverage is always on. Anything else is not a
+/// list, and `-coverage` then takes no value.
+#[test]
+fn coverage_type_lists() {
+    use xezim::compiler::simulator::{KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE};
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE;
+    let none = String::new();
+    assert_eq!(coverage_types("all"), Some((all, none.clone())));
+    assert_eq!(coverage_types("ALL"), Some((all, none.clone())));
+    assert_eq!(coverage_types("A"), Some((all, none.clone())));
+    assert_eq!(coverage_types("B:T"), Some((all, none.clone())));
+    assert_eq!(
+        coverage_types("b"),
+        Some((KIND_STATEMENT | KIND_BRANCH, none.clone()))
+    );
+    assert_eq!(coverage_types("T"), Some((KIND_TOGGLE, none.clone())));
+    assert_eq!(
+        coverage_types("B:E:F:U:e"),
+        Some((KIND_STATEMENT | KIND_BRANCH, "ef".to_string()))
+    );
+    assert_eq!(coverage_types("U"), Some((0, none)));
+    for bad in ["", "tb", "B:", ":T", "B,T", "x", "t.sv", "+cover=s"] {
+        assert_eq!(coverage_types(bad), None, "{}", bad);
+    }
+}
+
+/// `-coverage <types>` in an args file selects those types, but a source
+/// file whose name reads as types stays a source file: in the working
+/// directory, and in an args file, where a relative name is also looked up
+/// beside the args file.
+#[test]
+fn coverage_types_never_take_a_source_file() {
+    let d = scratch("covsrc");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    let src = "module tb; logic a; initial begin a = 0; #1 a = 1; \
+               $display(\"RAN\"); end endmodule\n";
+    std::fs::write(d.join("cfg/all"), src).unwrap();
+    std::fs::write(d.join("cfg/tb.sv"), src).unwrap();
+    std::fs::write(d.join("cfg/all.f"), "-coverage all\n").unwrap();
+    std::fs::write(d.join("cfg/toggle.f"), "-coverage T\ntb.sv\n").unwrap();
+    for (dir, args, kinds) in [
+        (
+            d.clone(),
+            &["-f", "cfg/all.f"][..],
+            "\"statement\", \"branch\", \"toggle\"",
+        ),
+        (
+            d.join("cfg"),
+            &["-coverage", "all"],
+            "\"statement\", \"branch\", \"toggle\"",
+        ),
+        (d.clone(), &["-f", "cfg/toggle.f"], "\"toggle\""),
+    ] {
+        let _ = std::fs::remove_file(dir.join("xezim_cov.json"));
+        let out = Command::new(xezim())
+            .current_dir(&dir)
+            .env_remove("XEZIM_COV_DB")
+            .env_remove("XEZIM_CODE_COVERAGE")
+            .args(args)
+            .output()
+            .expect("run xezim");
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{:?}: {}{}", args, stdout, stderr);
+        assert!(stdout.contains("RAN"), "{:?}: {}", args, stdout);
+        let cov = std::fs::read_to_string(dir.join("xezim_cov.json")).unwrap_or_default();
+        assert!(
+            cov.contains(&format!("\"kinds\": [{}]", kinds)),
+            "{:?}: {}",
+            args,
+            cov
+        );
+    }
 }
 
 const TIMED: &str = "\
@@ -335,6 +414,29 @@ fn defines_incdirs_and_args_files() {
     .unwrap();
     assert_eq!(ok_stdout(&d.join("run"), &["-F", "../files.f"]), native);
     assert_eq!(ok_stdout(&d, &["-file", "files.f"]), native);
+}
+
+/// `-define` and `-incdir` are `-D` and `-I`, on the command line and in
+/// args files (where `-incdir`, like `-I`, is relative to the file). Their
+/// values used to be read as source files.
+#[test]
+fn long_define_and_incdir() {
+    let d = scratch("long");
+    std::fs::create_dir_all(d.join("inc1")).unwrap();
+    std::fs::write(d.join("inc1/one.svh"), "`define ONE 11\n").unwrap();
+    std::fs::write(
+        d.join("t.sv"),
+        "`include \"one.svh\"\n\
+         module tb; initial $display(\"VAL=%0d ONE=%0d\", `VAL, `ONE); endmodule\n",
+    )
+    .unwrap();
+    let native = ok_stdout(&d, &["-D", "VAL=7", "-I", "inc1", "t.sv"]);
+    assert!(native.contains("VAL=7 ONE=11"), "{}", native);
+    let (code, out, err) = run_in(&d, &["-define", "VAL=7", "-incdir", "inc1", "t.sv"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, native.as_str(), ""));
+    std::fs::create_dir_all(d.join("run")).unwrap();
+    std::fs::write(d.join("files.f"), "-define VAL=7\n-incdir inc1\nt.sv\n").unwrap();
+    assert_eq!(ok_stdout(&d.join("run"), &["-f", "../files.f"]), native);
 }
 
 /// `+incdir+.` in a `-F` file elsewhere is the file's own directory. `.`

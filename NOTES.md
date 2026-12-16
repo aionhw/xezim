@@ -685,6 +685,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   run, stage as before (§38.34, #721, #1382).
 - `--verilog-2005-initializers` schedules module variable declaration
   assignments in `.v` inputs as time-zero procedures (#1545).
+- More of other simulators' options run as-is: `-define` and `-incdir`
+  (same as `-D`, `-I`), `-coverage <types>` (`all`, or `B`, `T`, `U`, `E`,
+  `F` joined by `:`; `E` and `F` are warned about, as `+cover=e`/`f` are)
+  and `-covworkdir`/`-covscope`/`-covtest` (the results file goes in
+  `<dir>/<scope>/<test>/`). Their values used to be read as source files or
+  top names.
 
 * A `-v`/`-y` library file is preprocessed with the command-line defines
   (`+define+`, `-D`) only, as in the reference simulator, so library files no
