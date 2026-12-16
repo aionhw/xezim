@@ -393,32 +393,18 @@ impl Simulator {
             return None;
         }
         // Stmt 0: BlockingAssign(VAR, CONST)
-        let (seed_lhs_name, seed_val) = match &stmts[0].kind {
+        let (seed_lhs_name, seed_expr) = match &stmts[0].kind {
             StatementKind::BlockingAssign { lvalue, rvalue } => {
                 let n = match &lvalue.kind {
                     ExprKind::Ident(h) => Self::clock_gen_ident(h)?,
                     _ => return None,
                 };
-                // RHS must be a compile-time constant (plain integer,
-                // Paren-wrapped, or parameter reference). CRUCIAL: a clock seed
-                // is never a function call — bail before evaluating if the RHS
-                // contains one, so this *detection* pass can't run a
-                // side-effecting function (the real execution evaluates it
-                // again, which double-ran every `x = side_effecting_F();`).
-                if Self::expr_contains_call(rvalue) {
-                    return None;
-                }
-                let v = self.eval_expr(rvalue);
-                // Reject X/Z seeds; we need a determinate start value.
-                if v.has_xz() {
-                    return None;
-                }
-                (n, v)
+                (n, rvalue)
             }
             _ => return None,
         };
         // Stmt 1: Forever containing #d VAR = ~VAR
-        let (half_period, tog_hier) = match &stmts[1].kind {
+        let (delay_expr, tog_hier) = match &stmts[1].kind {
             StatementKind::Forever { body } => {
                 let inner = match &body.kind {
                     StatementKind::SeqBlock { stmts: s, .. } if s.len() == 1 => &s[0],
@@ -433,25 +419,6 @@ impl Simulator {
                     } => (d, stmt.as_ref()),
                     _ => return None,
                 };
-                // Evaluate the delay at extraction time. Route through
-                // `eval_delay_ticks`, which handles a REAL-valued half-period
-                // (`#(real_period/2)`) — a plain `eval_expr(..).to_u64()` reads
-                // a real's raw IEEE-754 bits as the tick count (a huge number,
-                // so the clock never fired) — and applies §3.14.3 module-
-                // precision rounding, matching the normal `#delay` path. A
-                // zero (or unevaluable) delay is NOT a valid clock-gen
-                // half-period; fall back to the general forever path.
-                let delay = self.eval_delay_ticks(d_expr);
-                if delay == 0 {
-                    return None;
-                }
-                // A runtime-variable delay (`forever #(half) clk = ~clk` with
-                // `half` reprogrammed at runtime) must re-evaluate each toggle,
-                // so it cannot be a fixed-period ClockGen — fall back to the
-                // general forever path (which re-reads the delay every loop).
-                if self.delay_expr_is_dynamic(d_expr) {
-                    return None;
-                }
                 // assign_body (or inner SeqBlock): BA VAR = ~VAR
                 let ba_target = match &assign_body.kind {
                     StatementKind::BlockingAssign { lvalue, rvalue } => (lvalue, rvalue),
@@ -485,7 +452,7 @@ impl Simulator {
                 if ln != rn {
                     return None;
                 }
-                (delay, lh)
+                (d_expr, lh)
             }
             _ => return None,
         };
@@ -498,6 +465,22 @@ impl Simulator {
         // signal ending in `.clk` — another interface's `clk` — so the real
         // clock never toggled.
         let sid = self.clock_gen_signal_id(tog_hier)?;
+        // §11.4.2: probing an initial block must never execute an increment
+        // or another side effect. Check the whole clock shape before reading
+        // its seed. A dynamic delay must be evaluated on each toggle.
+        if Self::expr_contains_call(seed_expr)
+            || !Self::cond_expr_is_effect_free(seed_expr, false)
+            || !Self::cond_expr_is_effect_free(delay_expr, false)
+            || self.delay_expr_is_dynamic(delay_expr)
+        {
+            return None;
+        }
+        let seed_val = self.eval_expr(seed_expr);
+        // Use the same real-delay conversion and rounding as a normal #delay.
+        let half_period = self.eval_delay_ticks(delay_expr);
+        if seed_val.has_xz() || half_period == 0 {
+            return None;
+        }
         // Apply seed: sets signal_table[sid] + marks dirty so settle sees it.
         let width = self.signal_widths[sid];
         let seed = seed_val.resize(width);
