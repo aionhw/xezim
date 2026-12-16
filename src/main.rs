@@ -244,7 +244,11 @@ fn print_usage() {
                    (two continuous assigns, continuous plus procedural writes,
                    an always_comb/always_latch/always_ff variable written by
                    another process; §6.5, §9.2.2) as a warning instead of an
-                   error. Also enabled by XEZIM_RELAX_DRIVER_CONFLICTS=1."
+                   error. Also enabled by XEZIM_RELAX_DRIVER_CONFLICTS=1.
+  --compat         Other simulators' defaults in one flag: no time cap (an
+                   explicit --max-time or -do run time still sets one),
+                   --relax-implicit-static, --relax-driver-conflicts and
+                   --error-exit. Also enabled by XEZIM_COMPAT=1."
     );
     for f in sv_parser::relax_flags() {
         eprintln!("  --relax-{}  Accept, with a warning: {}.", f.name, f.help);
@@ -3398,6 +3402,20 @@ fn run_main() -> i32 {
             },
         }
         i += 1;
+    }
+    // `--compat` (or XEZIM_COMPAT=1): other simulators' defaults, so a flow
+    // written for one runs with one flag. The run goes until `$finish` or
+    // no events remain (an explicit `--max-time` or a `-do "run <time>"`
+    // still sets the length), implicitly static initializers (§6.21) and
+    // conflicting variable drivers (§6.5, §9.2.2) are warnings, and an
+    // `$error` fails the run (§20.10).
+    if compat.compat_mode || env::var("XEZIM_COMPAT").is_ok_and(|v| v == "1") {
+        xezim_core::elaborate::set_relax_implicit_static(true);
+        xezim_core::elaborate::set_relax_driver_conflicts(true);
+        error_exit = true;
+        if !max_time_explicit {
+            max_time = RUN_ALL_NS;
+        }
     }
     // `--sv2017`/`--sv2023`, or a `-sv*compat` flag here or in an args file.
     let sv2023_mode = sv_parser::is_sv2023();

@@ -13,6 +13,10 @@ use std::path::Path;
 /// State collected from these spellings that outlives the token that set it.
 #[derive(Default)]
 pub(crate) struct CompatArgs {
+    /// `--compat`: other simulators' defaults (no time cap, conflicting
+    /// drivers and implicitly static initializers accepted with a warning,
+    /// a failing exit status after `$error`). Applied in main.rs.
+    pub compat_mode: bool,
     /// `-g`/`-G` overrides in command-line order: (module named by a
     /// `/top/NAME` path, parameter name, value text, `-G`).
     pub param_overrides: Vec<(Option<String>, String, String, bool)>,
@@ -174,6 +178,11 @@ pub(crate) fn handle_flag(
         }
         "-uvm" | "--uvm" => {
             cx.uvm = true;
+            Ok(1)
+        }
+        // `--compat`; see `CompatArgs::compat_mode`.
+        "--compat" => {
+            cx.compat_mode = true;
             Ok(1)
         }
         "-wlf" => {
