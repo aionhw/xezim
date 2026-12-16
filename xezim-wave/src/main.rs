@@ -2873,7 +2873,7 @@ impl App {
         }
         self.finish_restart();
         self.finish_cov();
-        if self.restarting.is_some() {
+        if self.restarting.is_some() || self.cov_job.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -8080,6 +8080,24 @@ mod ui_tests {
             app.cov.is_some(),
             "the finished file has the old time but a new size"
         );
+    }
+
+    #[test]
+    fn a_read_in_flight_asks_for_another_frame() {
+        let mut app = with_dump();
+        let (_tx, rx) = std::sync::mpsc::channel(); // never answers
+        app.cov_job = Some(CovJob {
+            rx,
+            shown: "x".into(),
+            forced: true,
+        });
+        let ctx = egui::Context::default();
+        for _ in 0..5 {
+            frame(&ctx, &mut app, vec![]); // let the start-up repaints settle
+        }
+        let out = frame_out(&ctx, &mut app);
+        let d = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(d <= std::time::Duration::from_millis(100), "{d:?}");
     }
 
     #[test]

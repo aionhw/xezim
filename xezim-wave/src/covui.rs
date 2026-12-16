@@ -144,6 +144,7 @@ fn assertions(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
         Some((k, r)) if k == key => r,
         _ => assertion_rows(cov, &st.filter, st.sort),
     };
+    more(ui, rows.len()); // above the list, where it is seen
     egui::Grid::new("cov-assertions")
         .striped(true)
         .spacing([14.0, 3.0])
@@ -198,12 +199,6 @@ fn assertions(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
                 ui.end_row();
             }
         });
-    if rows.len() > MAX_ROWS {
-        ui.weak(format!(
-            "the first {MAX_ROWS} of {} rows: type a filter to narrow",
-            rows.len()
-        ));
-    }
     st.cache = Some((key, rows));
 }
 
