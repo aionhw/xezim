@@ -969,13 +969,19 @@ impl Simulator {
         };
         let s = sl && sr;
         let mut widen_const = |expr: &Expression, operand: Ae, width: u32| {
+            if matches!(
+                &Self::unparen(expr).kind,
+                ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized('0' | '1'))
+            ) {
+                return fill(expr, operand);
+            }
             if width < w && !matches!(operand, Ae::Var(..)) && self.csp_free(csp, expr, env) {
                 let value = self.csp_const_in_context(expr, env, Some((w, s)));
                 if !value.has_xz() && !value.is_real {
                     return Ae::Const(value);
                 }
             }
-            fill(expr, operand)
+            operand
         };
         let (a, b) = (widen_const(left, a, wl), widen_const(right, b, wr));
         let mut fits = Vec::new();

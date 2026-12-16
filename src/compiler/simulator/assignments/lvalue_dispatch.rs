@@ -957,9 +957,25 @@ impl Simulator {
                         if holds {
                             let fitted = self.fit_class_prop(handle, &key, val);
                             if let Some(Some(instance)) = self.heap.get_mut(handle) {
-                                instance.write_prop(&key, fitted);
-                                return true;
+                                instance.write_prop(&key, fitted.clone());
                             }
+                            // §7.4.5: multidimensional unpacked-struct array
+                            // properties use flat `<handle>#<prop>[i][j]...`
+                            // cells when accessed via `ClassAggRef::Flat` or
+                            // assignment patterns; keep them in sync when a
+                            // bare lvalue was flattened to a single `Ident`.
+                            let prop_end = key.find('.').unwrap_or(key.len());
+                            if key[..prop_end].contains("][") {
+                                let prop = key.split(['.', '[']).next().unwrap_or("");
+                                if self
+                                    .unpacked_decl_shape(&format!("{handle}#{prop}"))
+                                    .is_some_and(|(dims, _)| dims.len() > 1)
+                                {
+                                    let scoped = format!("{handle}#{key}");
+                                    self.write_leaf_by_name(&scoped, fitted);
+                                }
+                            }
+                            return true;
                         }
                     }
                     // Static class property assigned bare inside a method.
