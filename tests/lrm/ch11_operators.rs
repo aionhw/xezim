@@ -125,6 +125,46 @@ endmodule
     );
 }
 
+// §11.5.1 / issue #2028 #3: an indexed-down part-select `x[idx -: W]` whose
+// unsigned `idx` is smaller than `W-1` underflows the low bound `idx-(W-1)`
+// below 0. The bytecode `Sub` (32-bit, unsigned) previously wrapped that to
+// 4294967294, so the runtime dropped the whole write instead of keeping only
+// the in-range low bits. Both the blocking and NBA paths must mark the bound
+// signed so `to_index` recovers the negative lsb (issue #2028 #3).
+#[test]
+fn c11_5_1_indexed_down_part_select_underflow() {
+    check(
+        "indexed_down_part_select_underflow",
+        r#"
+module top;
+    logic clk = 0;
+    logic [7:0] xn, xb;   // NBA and blocking targets
+    logic [3:0] idx;
+    always @(posedge clk) begin
+        xb[idx -: 4] = 4'b1001;    // blocking
+        xn[idx -: 4] <= 4'b1001;   // NBA
+    end
+    initial begin
+        // in range: low bound = idx-3 = 4 -> bits [7:4]
+        idx = 4'd7; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 90 90
+        // underflow: low bound = 2-3 = -1 -> bits [0:2] written (value's bit
+        // 0 drops below bit 0), so only bits [2:1:0]=100 remain -> 0x04
+        idx = 4'd2; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 04 04
+        // deeper underflow: low bound = 0-3 = -3 -> only bit [0] written
+        idx = 4'd0; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 01 01  (4'b1001 low 1 bit = 1)
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|90 90", "T|04 04", "T|01 01"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
