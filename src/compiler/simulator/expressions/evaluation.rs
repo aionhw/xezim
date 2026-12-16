@@ -1215,6 +1215,13 @@ impl Simulator {
                             if self.name_stats_on {
                                 self.name_stats[3].set(self.name_stats[3].get() + 1);
                             }
+                            let prop_end = key.find('.').unwrap_or(key.len());
+                            if key[..prop_end].contains("][")
+                                && let Some(v) =
+                                    self.get_signal_value_by_name(&format!("{handle}#{key}"))
+                            {
+                                return v;
+                            }
                             if let Some(Some(instance)) = self.heap.get(handle) {
                                 if let Some(val) = instance.read_prop(key) {
                                     return val.clone();
