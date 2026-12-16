@@ -16,6 +16,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   validate opaque scope handles against the active simulation (§35.5.6, #1933).
 - Keep registered VPI routines and their callsite user data within the
   simulation that loaded them (§38.33, #1932).
+- Treat the implicit return variable of a parameterized-class function as
+  a string when its type parameter is bound to `string` (§8.25, §13.4.1,
+  #2050).
 
 - Keep relational operand signedness when folding select indices and widths
   (§11.6.1, §11.8.1, #1921).
