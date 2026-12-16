@@ -694,6 +694,13 @@ impl Simulator {
         if let Some(k) = self.static_class_event_key(e) {
             return Some(self.instance_slot_triggered_now(&k, now));
         }
+        // §16.13.6: an assertion can read a sequence's end point in the
+        // Observed region before its associated named event is fired.
+        if self.active_sva_site.is_some()
+            && let Some(value) = self.seq_method_read(e, "triggered")
+        {
+            return Some(value.is_true());
+        }
         let mut keys: Vec<String> = Vec::new();
         if let Some(k) = self.event_ref_key(e) {
             keys.push(k);
