@@ -206,7 +206,23 @@ pub(crate) fn handle_flag(
         // Design visibility for debug: xezim keeps every object visible.
         // Assertions and covergroups are always compiled and evaluated.
         "+acc" | "+fcover" | "-sva" | "-assertdebug" => Ok(1),
-        _ if t.starts_with("+acc=") => Ok(1),
+        _ if t.starts_with("+acc=") || t.starts_with("+access+") => Ok(1),
+        "-access" => {
+            value()?;
+            Ok(2)
+        }
+        // No license to queue for, and no elaborated snapshot to rerun
+        // (`-R`): every run compiles the sources it is given. Here, ahead of
+        // the glued `-l<file>`, which read `-licqueue` as `-l icqueue`.
+        "-licqueue" | "-R" => Ok(1),
+        // xezim reports compile errors and stops, and never stops a
+        // simulation on an error count.
+        "-errormax" => {
+            value()?;
+            Ok(2)
+        }
+        // xezim replaces its results file on every run.
+        "-covoverwrite" => Ok(1),
         // Code coverage; see `cover_request`.
         "+cover" => {
             cx.cover = Some(String::new());
@@ -276,7 +292,7 @@ pub(crate) fn handle_flag(
             Ok(1)
         }
         // Message-number suppression: the numbers belong to another tool.
-        "-suppress" => {
+        "-suppress" | "-nowarn" => {
             value()?;
             Ok(2)
         }

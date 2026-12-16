@@ -689,8 +689,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (same as `-D`, `-I`), `-coverage <types>` (`all`, or `B`, `T`, `U`, `E`,
   `F` joined by `:`; `E` and `F` are warned about, as `+cover=e`/`f` are)
   and `-covworkdir`/`-covscope`/`-covtest` (the results file goes in
-  `<dir>/<scope>/<test>/`). Their values used to be read as source files or
-  top names.
+  `<dir>/<scope>/<test>/`). `-covoverwrite`, `-licqueue`, `-R`, `-access`,
+  `+access+`, `-nowarn` and `-errormax` are accepted with no effect. Their
+  values used to be read as source files or top names, and `-licqueue` as
+  `-l icqueue`, which sent the transcript to a file named `icqueue`.
 
 * A `-v`/`-y` library file is preprocessed with the command-line defines
   (`+define+`, `-D`) only, as in the reference simulator, so library files no
