@@ -108,6 +108,7 @@ class TestXezimInterface(unittest.TestCase):
         simif = XezimInterface(prefix="prefix", output_path="")
         self.project.add_source_file("a.sv", "lib", file_type="systemverilog", include_dirs=["inc"])
         self.project.add_source_file("b.sv", "lib", file_type="verilog", defines={"B": "2"})
+        self.project.get_source_files_in_order()[1].compile_options["xezim.compile_flags"] = ["-DOTHER=1"]
         config = self._config(
             generics={"runner_cfg": "a : b,c", "w": "8"},
             sim_options={"seed": "3", "xezim.sim_flags": ["-uvm"]},
@@ -117,9 +118,18 @@ class TestXezimInterface(unittest.TestCase):
         self.assertEqual(
             cmd,
             [XEZIM, "--simulate", "--error-exit"]
-            + ["-I", "inc", "-DB=2"]
-            + ["-s", "tb", "-Grunner_cfg=a : b,c", "-Gw=8", "+seed=3", "-uvm", "a.sv", "b.sv"],
+            + ["-I", "inc", "-DB=2", "-DOTHER=1"]
+            + ["-s", "tb", "-G/tb/runner_cfg=a : b,c", "-G/tb/w=8", "+seed=3", "-uvm", "a.sv", "b.sv"],
         )
+
+    def test_conflicting_defines_are_rejected(self):
+        simif = XezimInterface(prefix="prefix", output_path="")
+        self.project.add_source_file("a.sv", "lib", file_type="systemverilog", defines={"A": "1"})
+        self.project.add_source_file("b.sv", "lib", file_type="systemverilog", defines={"A": "2"})
+        simif.setup_library_mapping(self.project)
+        with mock.patch("vunit_xezim.interface.Process") as process:
+            self.assertFalse(simif.simulate("output", "suite", self._config(), False))
+            process.assert_not_called()
 
     def test_elaborate_only_compiles_without_simulating(self):
         simif = XezimInterface(prefix="prefix", output_path="")
@@ -138,7 +148,17 @@ class TestXezimInterface(unittest.TestCase):
     def test_gui_writes_an_fst_and_opens_it_in_the_viewer_also_after_a_nonzero_exit(self, _find, call):
         simif = XezimInterface(prefix="prefix", output_path="", gui=True, viewer="viewer", viewer_args="-x")
         self.project.add_source_file("b.sv", "lib", file_type="systemverilog")
-        status, cmd = self._simulate(simif, self._config(), exit_code=1)
+        def write_waveform(flags):
+            path = Path(flags[flags.index("--fst") + 1])
+            path.touch()
+            raise Process.NonZeroExitCode
+
+        with mock.patch("vunit_xezim.interface.Process") as process:
+            process.NonZeroExitCode = Process.NonZeroExitCode
+            process.side_effect = write_waveform
+            simif.setup_library_mapping(self.project)
+            status = simif.simulate("output", "suite", self._config(), False)
+            cmd = process.call_args[0][0]
         wave_file = str(Path("output") / "xezim" / "tb.fst")
         self.assertFalse(status)
         self.assertEqual(cmd[cmd.index("--fst") + 1], wave_file)
