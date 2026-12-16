@@ -1570,7 +1570,6 @@ impl Simulator {
                 };
                 Some(RetPlan {
                     is_string,
-                    decl_string: Self::is_string_data_type(rt),
                     dyn_ret,
                     unpacked: self.unpacked_struct_of(rt),
                     width: self.specialized_decl_width(rt).unwrap_or_else(|| {
@@ -3286,7 +3285,7 @@ impl Simulator {
                     } else if let (ClassMethodKind::Function(f), Some(rp)) =
                         (&method.kind, plan.ret.as_ref())
                     {
-                        if rp.decl_string {
+                        if ret_is_string {
                             Value::from_string("")
                         } else {
                             // Size the implicit return cell to the declared
@@ -3347,7 +3346,7 @@ impl Simulator {
                     };
                     if let Some(rp) = plan.ret.as_ref()
                         && rp.class.is_none()
-                        && !rp.decl_string
+                        && !ret_is_string
                         && !rp.collection
                     {
                         init.is_signed = rp.signed;
@@ -3828,14 +3827,9 @@ impl Simulator {
                             }
                         }
                     }
-                    let string_ret = match &method.kind {
-                        ClassMethodKind::Function(f)
-                            if plan.ret.as_ref().is_some_and(|r| r.decl_string) =>
-                        {
-                            Some(f.name.name.name.as_str())
-                        }
-                        _ => None,
-                    };
+                    // §8.25, §13.4.1: the implicit result variable has
+                    // the specialization's resolved type, like the result.
+                    let string_ret = fn_ret_name.filter(|_| ret_is_string);
                     let string_frame = self.method_string_frame_begin(
                         cname,
                         ports,

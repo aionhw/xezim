@@ -592,8 +592,11 @@ impl Simulator {
             .then(|| stored.to_string())
     }
 
-    fn fold_indexed_modport_reads(&self, expr: &mut Expression) {
-        if let Some(folded) = self.indexed_modport_member(expr) {
+    fn fold_indexed_scope_reads(&self, expr: &mut Expression) {
+        if let Some(folded) = self.indexed_modport_member(expr).or_else(|| {
+            Self::select_entered_member_shape(expr)
+                .then(|| self.fold_indexed_hier_path(expr))?
+        }) {
             *expr = folded;
             return;
         }
@@ -601,7 +604,7 @@ impl Simulator {
             ExprKind::Unary { operand, .. }
             | ExprKind::Paren(operand)
             | ExprKind::MemberAccess { expr: operand, .. } => {
-                self.fold_indexed_modport_reads(operand);
+                self.fold_indexed_scope_reads(operand);
             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Index {
@@ -609,8 +612,8 @@ impl Simulator {
                 index: right,
             }
             | ExprKind::Range(left, right) => {
-                self.fold_indexed_modport_reads(left);
-                self.fold_indexed_modport_reads(right);
+                self.fold_indexed_scope_reads(left);
+                self.fold_indexed_scope_reads(right);
             }
             ExprKind::Conditional {
                 condition,
@@ -618,29 +621,29 @@ impl Simulator {
                 else_expr,
             } => {
                 for part in [condition, then_expr, else_expr] {
-                    self.fold_indexed_modport_reads(part);
+                    self.fold_indexed_scope_reads(part);
                 }
             }
             ExprKind::RangeSelect { expr, left, right, .. } => {
                 for part in [expr, left, right] {
-                    self.fold_indexed_modport_reads(part);
+                    self.fold_indexed_scope_reads(part);
                 }
             }
             ExprKind::Replication { count, exprs } => {
-                self.fold_indexed_modport_reads(count);
+                self.fold_indexed_scope_reads(count);
                 for part in exprs {
-                    self.fold_indexed_modport_reads(part);
+                    self.fold_indexed_scope_reads(part);
                 }
             }
             ExprKind::Concatenation(parts)
             | ExprKind::Call { args: parts, .. }
             | ExprKind::SystemCall { args: parts, .. } => {
                 for part in parts {
-                    self.fold_indexed_modport_reads(part);
+                    self.fold_indexed_scope_reads(part);
                 }
             }
             ExprKind::NamedArg { expr: Some(value), .. } => {
-                self.fold_indexed_modport_reads(value);
+                self.fold_indexed_scope_reads(value);
             }
             _ => {}
         }
@@ -721,7 +724,12 @@ impl Simulator {
     pub(super) fn has_indexed_scopes(&self) -> bool {
         *self
             .indexed_scopes
-            .get_or_init(|| self.module.instances.iter().any(|i| i.path.contains('[')))
+            .get_or_init(|| {
+                self.module.instances.iter().any(|i| i.path.contains('['))
+                    || self.signal_name_to_id.keys().any(|name| {
+                        name.rsplit_once('.').is_some_and(|(scope, _)| scope.contains('['))
+                    })
+            })
     }
 
     /// Whether `e` is a select chain over a member reached through a select
@@ -1821,8 +1829,8 @@ impl Simulator {
                 if let Some(folded) = self.fold_indexed_hier_path(&ca.lhs) {
                     ca.lhs = folded;
                 }
-                if !self.modport_names.is_empty() && self.has_indexed_scopes() {
-                    self.fold_indexed_modport_reads(&mut ca.rhs);
+                if self.has_indexed_scopes() {
+                    self.fold_indexed_scope_reads(&mut ca.rhs);
                 }
             }
                     ready_cas.extend(expanded_cas.drain(..));

@@ -5367,11 +5367,18 @@ fn check_subroutine_port_types(
     errs: &mut Vec<String>,
 ) {
     for it in items {
-        let (sub, ports) = match it {
-            ModuleItem::FunctionDeclaration(f) => (&f.name.name.name, &f.ports),
-            ModuleItem::TaskDeclaration(t) => (&t.name.name.name, &t.ports),
+        let (name, ports) = match it {
+            ModuleItem::FunctionDeclaration(f) => (&f.name, &f.ports),
+            ModuleItem::TaskDeclaration(t) => (&t.name, &t.ports),
             _ => continue,
         };
+        let sub = &name.name.name;
+        // §8.24: an out-of-block method's formal types belong to its class.
+        let owner = name.scopes.last().and_then(|scope| {
+            let qualified = name.scopes.iter()
+                .map(|scope| scope.name.name.as_str()).collect::<Vec<_>>().join("::");
+            elab.classes.get(&qualified).or_else(|| elab.classes.get(&scope.name.name))
+        });
         for p in ports {
             let DataType::TypeReference { name, .. } = &p.data_type else {
                 continue;
@@ -5380,7 +5387,17 @@ fn check_subroutine_port_types(
             if name.has_scope() || n.is_empty() || is_builtin_type(n) {
                 continue;
             }
-            let known = local_types.contains(n)
+            let mut class = owner;
+            let mut class_type = false;
+            for _ in 0..64 {
+                let Some(current) = class else { break };
+                if current.type_param_names.contains(n) || current.typedef_targets.contains_key(n) {
+                    class_type = true;
+                    break;
+                }
+                class = current.extends.as_deref().and_then(|base| elab.classes.get(base));
+            }
+            let known = class_type || local_types.contains(n)
                 || pkg_names.contains(n)
                 || elab.typedefs.contains_key(n)
                 || elab.classes.contains_key(n)

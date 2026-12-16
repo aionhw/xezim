@@ -966,8 +966,17 @@ impl Simulator {
             }
             _ => ae,
         };
-        let (a, b) = (fill(left, a), fill(right, b));
         let s = sl && sr;
+        let mut widen_const = |expr: &Expression, operand: Ae, width: u32| {
+            if width < w && !matches!(operand, Ae::Var(..)) && self.csp_free(csp, expr, env) {
+                let value = self.csp_const_in_context(expr, env, Some((w, s)));
+                if !value.has_xz() && !value.is_real {
+                    return Ae::Const(value);
+                }
+            }
+            fill(expr, operand)
+        };
+        let (a, b) = (widen_const(left, a, wl), widen_const(right, b, wr));
         let mut fits = Vec::new();
         let mut cx = LinCx::new(csp);
         // Keep affine product equalities on the functional path so an

@@ -1202,13 +1202,9 @@ impl<'a> BytecodeCompiler<'a> {
                 let arms_unsigned = unsigned_context
                     || self.expr_signedness(then_expr) == Some(false)
                     || self.expr_signedness(else_expr) == Some(false);
-                let arm_ctx = if arms_unsigned {
-                    ctx_width
-                        .max(self.lrm_self_width(then_expr))
-                        .max(self.lrm_self_width(else_expr))
-                } else {
-                    ctx_width
-                };
+                let arm_ctx = ctx_width
+                    .max(self.lrm_self_width(then_expr))
+                    .max(self.lrm_self_width(else_expr));
                 // §11.4.11: a known condition evaluates only the selected
                 // arm, which matters when an arm has an effect (`h == null ?
                 // "" : h.name()` must not call through null).
@@ -1240,6 +1236,9 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let str_cond = self.expr_has_string_type_static(then_expr)
                     || self.expr_has_string_type_static(else_expr);
+                // §11.6.1: a self-determined integral conditional
+                // still extends both arms to the wider arm's width.
+                let result_width = if str_cond { ctx_width } else { arm_ctx };
                 let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
                 let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {
@@ -1260,7 +1259,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // 0000009c). And §11.4.11's x-condition per-bit merge must
                 // happen at the CONTEXT width — merging at arm width and
                 // zero-extending after produced 000000XX for xxxxxxXX.
-                if ctx_width > 0 {
+                if result_width > 0 {
                     let ts = self.expr_signedness(then_expr);
                     let es = self.expr_signedness(else_expr);
                     if ts == Some(false) || es == Some(false) {
@@ -1271,8 +1270,8 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::ClearSigned(else_reg));
                         }
                     }
-                    self.emit(Insn::Resize(then_reg, ctx_width));
-                    self.emit(Insn::Resize(else_reg, ctx_width));
+                    self.emit(Insn::Resize(then_reg, result_width));
+                    self.emit(Insn::Resize(else_reg, result_width));
                 }
                 let Some((to_then, to_else, dest)) = pick else {
                     let dest = self.alloc_reg();
@@ -1298,11 +1297,11 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![r])));
                         r = tr;
                     }
-                    if ctx_width > 0 {
+                    if result_width > 0 {
                         if mixed && !arms_unsigned && !self.operand_scrub_is_noop(arm) {
                             self.emit(Insn::ClearSigned(r));
                         }
-                        self.emit(Insn::Resize(r, ctx_width));
+                        self.emit(Insn::Resize(r, result_width));
                     }
                     self.emit(Insn::Move(dest, r));
                     ends.push(self.insns.len());
@@ -1957,7 +1956,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let idx = self.compile_expr(index, 0)?;
                 let idx = match sel_dim {
-                    Some(d) => self.emit_packed_slot_index(Some(d), idx),
+                    Some(d) => {
+                        let idx = self.widen_part_select_base(index, idx);
+                        self.emit_packed_slot_index(Some(d), idx)
+                    },
                     None => idx,
                 };
                 let dest = self.alloc_reg();
@@ -2205,10 +2207,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     let idx = self.compile_expr(left, 0)?;
-                    let idx = match elem {
-                        Some(_) => self.widen_part_select_base(left, idx),
-                        None => idx,
-                    };
+                    let idx = self.widen_part_select_base(left, idx);
                     // §7.4.6/§11.5.1: the base index is a DECLARED index, but
                     // `RangeSelect` takes physical bit offsets — rebase it for a
                     // non-zero-based vector exactly as the plain bit select
