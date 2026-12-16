@@ -185,9 +185,70 @@ fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay
 }
 
 impl Simulator {
+    /// §30.4: module paths into an output port that is a variable (`output
+    /// reg q` written by a procedure), mapped to the net that carries them.
+    /// A procedural write to the variable has no continuous driver to delay,
+    /// so the port's connection `parent = q` takes the path: the net `parent`
+    /// when it is the connection's only reader of `q` and `q` has no
+    /// continuous driver of its own. Paths into nets are left as they are.
+    fn path_port_nets(&self, dsts: &[&String]) -> Vec<(String, String)> {
+        let vars: HashMap<&str, usize> = dsts
+            .iter()
+            .filter(|d| !self.module.nets.contains(d.as_str()))
+            .enumerate()
+            .map(|(i, d)| (d.as_str(), i))
+            .collect();
+        if vars.is_empty() {
+            return Vec::new();
+        }
+        // Per variable: (continuously driven, readers by whole-net links).
+        let mut seen: Vec<(bool, Vec<String>)> = vec![(false, Vec::new()); vars.len()];
+        for ca in &self.module.continuous_assigns {
+            if let Some(lhs) = ca.lhs_ident_name()
+                && let Some(&i) = vars.get(lhs.as_ref())
+            {
+                seen[i].0 = true;
+            }
+            if let Some(rhs) = ca.rhs_ident_name()
+                && let Some(&i) = vars.get(rhs.as_ref())
+                && let Some(lhs) = ca.lhs_ident_name()
+            {
+                seen[i].1.push(lhs.into_owned());
+            }
+        }
+        let mut moved = Vec::new();
+        for (dst, i) in vars {
+            let (driven, readers) = &seen[i];
+            if !driven
+                && let [parent] = readers.as_slice()
+                && self.module.nets.contains(parent.as_str())
+                && !self.module.module_paths.contains_key(parent.as_str())
+            {
+                moved.push((dst.to_string(), parent.clone()));
+            }
+        }
+        moved
+    }
+
     /// Resolve specify module paths to their runtime nets and watches.
     pub(super) fn build_module_paths(&mut self, map_delay: impl Fn(u64) -> u64) {
-        let paths = std::mem::take(&mut self.module.module_paths);
+        let dsts: Vec<&String> = self.module.module_paths.keys().collect();
+        let moved = self.path_port_nets(&dsts);
+        let mut paths = std::mem::take(&mut self.module.module_paths);
+        for (dst, parent) in moved {
+            if let Some(p) = paths.remove(&dst) {
+                paths.insert(parent.clone(), p);
+            }
+            if let (Some(&from), Some(&to)) = (
+                self.signal_name_to_id.get(dst.as_str()),
+                self.signal_name_to_id.get(parent.as_str()),
+            ) && from < self.sdf_delays.len()
+                && to < self.sdf_delays.len()
+            {
+                self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
+                self.sdf_delays[from] = 0;
+            }
+        }
         let mut names: Vec<&String> = paths.keys().collect();
         names.sort();
         let mut mp = ModulePaths {
