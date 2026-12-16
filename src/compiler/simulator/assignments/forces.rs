@@ -882,6 +882,7 @@ impl Simulator {
                     // whole chain's resolution.
                     let ph = crate::ast::expr::HierarchicalIdentifier {
                         root: h.root.clone(),
+                        module_scoped: h.module_scoped,
                         path: h.path[..k].to_vec(),
                         span: h.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),

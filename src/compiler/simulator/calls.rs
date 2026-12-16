@@ -3258,6 +3258,7 @@ impl Simulator {
                     let recv = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: hier.path[..hier.path.len() - 1].to_vec(),
                             span: hier.span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),

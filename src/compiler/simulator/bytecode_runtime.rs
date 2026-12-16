@@ -2184,6 +2184,7 @@ impl Simulator {
                         args.push(Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
+                                module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier {
                                         name: nm.clone(),
@@ -2555,6 +2556,7 @@ impl Simulator {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(HierarchicalIdentifier {
                                         root: None,
+                                        module_scoped: false,
                                         path: vec![HierPathSegment {
                                             name: crate::ast::Identifier {
                                                 name: member.to_string(),
@@ -2609,6 +2611,7 @@ impl Simulator {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(HierarchicalIdentifier {
                                         root: None,
+                                        module_scoped: false,
                                         path: vec![HierPathSegment {
                                             name: crate::ast::Identifier {
                                                 name: member.to_string(),
@@ -2658,6 +2661,7 @@ impl Simulator {
                             let lhs = Expression::new(
                                 ExprKind::Ident(HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![HierPathSegment {
                                         name: crate::ast::Identifier {
                                             name: member.to_string(),

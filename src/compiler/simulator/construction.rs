@@ -1528,6 +1528,7 @@ impl Simulator {
         let expr = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: t.to_string(),
@@ -3315,6 +3316,7 @@ impl Simulator {
                     Expression::new(
                         ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: b.to_string(),

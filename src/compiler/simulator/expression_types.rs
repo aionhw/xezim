@@ -1301,6 +1301,7 @@ impl Simulator {
             };
             let sh = HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![seg(&target), seg(m)],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

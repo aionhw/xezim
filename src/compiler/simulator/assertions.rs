@@ -3549,6 +3549,7 @@ impl Simulator {
                 let selects = std::mem::take(&mut path.last_mut()?.selects);
                 let base = HierarchicalIdentifier {
                     root: h.root.clone(),
+                    module_scoped: h.module_scoped,
                     path,
                     span: h.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

@@ -227,6 +227,7 @@ impl<'a> BytecodeCompiler<'a> {
         let member = h.path.last()?.name.name.as_str();
         let base = HierarchicalIdentifier {
             root: h.root.clone(),
+            module_scoped: h.module_scoped,
             path: h.path[..h.path.len() - 1].to_vec(),
             span: h.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),

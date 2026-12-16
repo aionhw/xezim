@@ -1581,6 +1581,7 @@ impl Simulator {
         let mut acc = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: h.root.clone(),
+                module_scoped: h.module_scoped,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: h.path[0].name.name.clone(),
@@ -4282,6 +4283,7 @@ impl Simulator {
         for k in 0..segs.len() - 1 {
             let bh = crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: segs[0..=k]
                     .iter()
                     .map(|n| crate::ast::expr::HierPathSegment {

@@ -1542,6 +1542,7 @@ pub(crate) fn ident_expr(id: &crate::ast::Identifier) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: id.clone(),
                 selects: Vec::new(),

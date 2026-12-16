@@ -2637,6 +2637,7 @@ impl Simulator {
             let idx = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: v.clone(),
                         selects: Vec::new(),
@@ -3952,6 +3953,7 @@ impl Simulator {
                     let segs = Self::flatten_member_path(e)?;
                     let fh = crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: segs
                             .into_iter()
                             .map(|n| crate::ast::expr::HierPathSegment {

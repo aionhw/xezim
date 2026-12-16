@@ -1848,6 +1848,7 @@ impl Simulator {
         let mut e = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: ident(&names[0]),
                     selects: Vec::new(),

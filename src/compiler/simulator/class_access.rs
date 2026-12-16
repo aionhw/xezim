@@ -317,6 +317,7 @@ impl Simulator {
         }
         let base = HierarchicalIdentifier {
             root: hier.root.clone(),
+            module_scoped: hier.module_scoped,
             path: hier.path[..keep].to_vec(),
             span: hier.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -389,6 +390,7 @@ impl Simulator {
         let head = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: hier.root.clone(),
+                module_scoped: hier.module_scoped,
                 path: hier.path[..hier.path.len() - 2].to_vec(),
                 span: hier.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

@@ -1708,6 +1708,7 @@ impl Simulator {
                                 let var_lval = Expression::new(
                                     ExprKind::Ident(HierarchicalIdentifier {
                                         root: None,
+                                        module_scoped: false,
                                         path: vec![HierPathSegment {
                                             name: var.clone(),
                                             selects: Vec::new(),

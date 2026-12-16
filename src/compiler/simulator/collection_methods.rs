@@ -1912,6 +1912,7 @@ impl Simulator {
                         let prefix = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: h.root,
+                                module_scoped: h.module_scoped,
                                 path: h.path[..cut].to_vec(),
                                 span: h.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2023,6 +2024,7 @@ impl Simulator {
                         let prefix = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: h.root,
+                                module_scoped: h.module_scoped,
                                 path: h.path[..cut].to_vec(),
                                 span: h.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

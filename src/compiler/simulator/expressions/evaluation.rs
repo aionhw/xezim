@@ -886,6 +886,7 @@ impl Simulator {
                     head.selects.clear();
                     let head_id = HierarchicalIdentifier {
                         root: hier.root.clone(),
+                        module_scoped: hier.module_scoped,
                         path: vec![head],
                         span: hier.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1162,7 +1163,12 @@ impl Simulator {
                             return v;
                         }
                     }
-                    if let Some(locals) = self.local_stack.last() {
+                    // §11.13: a free identifier of a design-element `let` body
+                    // binds in the let's declaring scope — a same-named CALLER
+                    // block local does not shadow it.
+                    if !hier.module_scoped
+                        && let Some(locals) = self.local_stack.last()
+                    {
                         if let Some(val) = locals.get(name) {
                             return val.clone();
                         }

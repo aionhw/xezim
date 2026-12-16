@@ -1098,6 +1098,7 @@ impl Simulator {
                     *lvalue = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: q.clone(),
@@ -1748,6 +1749,7 @@ impl Simulator {
             Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: name.to_string(),
@@ -3079,6 +3081,7 @@ impl Simulator {
                 Expression::new(
                     ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: crate::ast::Identifier {
                                 name: nm.to_string(),

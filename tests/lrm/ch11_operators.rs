@@ -221,6 +221,39 @@ endmodule
     );
 }
 
+// §11.13 / #2029 #5: a free identifier of a design-element (module) `let`
+// body binds in the let's DECLARING scope, never at a call site. Here a
+// block-local `x` shadows the module `x`; `add_x(5)` must still read the
+// module `x` (10), giving 15, not the caller's local (100 → 105). The same
+// holds whether the local is a compile-time constant or runtime-assigned.
+#[test]
+fn c11_13_let_free_ident_binds_in_declaring_scope() {
+    check(
+        "let_declaring_scope",
+        r#"
+module top;
+  int x = 10;
+  let add_x(a) = a + x;
+  int r1, r2;
+  initial begin
+    int x;
+    x = 100;                 // runtime-assigned caller local, same bare name
+    r1 = add_x(5);           // module x=10, not the local 100
+    begin
+      int x = 100;           // compile-time local in a nested block
+      r2 = add_x(5);
+    end
+    $display("T|r1=%0d r2=%0d", r1, r2);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r1=15 r2=15"],
+        &[],
+    );
+}
+
 
 // §11.4.12.1: string replication
 #[test]

@@ -688,6 +688,7 @@ impl Simulator {
                 let lvalue = crate::ast::expr::Expression::new(
                     crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: d.name.clone(),
                             selects: Vec::new(),
@@ -2755,6 +2756,7 @@ impl Simulator {
                         let id = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
+                                module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: name.name.clone(),
                                     selects: Vec::new(),
@@ -2803,6 +2805,7 @@ impl Simulator {
         let lv = crate::ast::expr::Expression::new(
             crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: d.name.name.clone(),

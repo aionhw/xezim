@@ -1444,6 +1444,7 @@ impl Simulator {
         Some(Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root,
+                module_scoped: false,
                 path,
                 span: e.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1924,6 +1925,7 @@ impl Simulator {
             let stripped = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: h.root.clone(),
+                    module_scoped: h.module_scoped,
                     path,
                     span: h.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

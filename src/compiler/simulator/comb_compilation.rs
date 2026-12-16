@@ -659,6 +659,7 @@ impl Simulator {
         Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name: flat, span },
                     selects: Vec::new(),
@@ -707,6 +708,7 @@ impl Simulator {
         }
         let hier = crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span: e.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -894,6 +896,7 @@ impl Simulator {
         }
         let hier = crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span: member.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1772,6 +1775,7 @@ impl Simulator {
                             c.lhs = Expression::new(
                                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: crate::ast::Identifier {
                                             name: n,
@@ -1813,6 +1817,7 @@ impl Simulator {
                         ca.lhs = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
+                                module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier { name: leaf, span },
                                     selects: Vec::new(),
@@ -2988,6 +2993,7 @@ impl Simulator {
                     // settle activity happened to occur).
                     let hier = HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: r
                             .split('.')
                             .map(|seg| HierPathSegment {
@@ -3343,6 +3349,7 @@ impl Simulator {
                         let span = crate::ast::Span::dummy();
                         let ident = crate::ast::expr::HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: r.clone(),

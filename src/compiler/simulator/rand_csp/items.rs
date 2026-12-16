@@ -150,6 +150,7 @@ impl Simulator {
                 return Expression::new(
                     ExprKind::Ident(HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path,
                         span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -163,6 +164,7 @@ impl Simulator {
             let mut base = Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![seg(prop.split('.').next().unwrap_or(prop), span)],
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

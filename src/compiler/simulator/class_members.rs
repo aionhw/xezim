@@ -139,6 +139,7 @@ impl Simulator {
             let class_ref = Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: spec.0.clone(),
@@ -181,6 +182,7 @@ impl Simulator {
         let flat_root = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![seg(&spec.0), seg(member)],
                 span: root.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1848,6 +1850,7 @@ impl Simulator {
                     let arr_ident = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: h.root.clone(),
+                            module_scoped: h.module_scoped,
                             path: vec![HierPathSegment {
                                 name: h.path[0].name.clone(),
                                 selects: Vec::new(),
@@ -6049,6 +6052,7 @@ impl Simulator {
                     return Some(Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path,
                             span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),

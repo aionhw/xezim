@@ -1447,6 +1447,7 @@ impl Simulator {
                 }
                 let hier = HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path,
                     span: cur.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3455,6 +3456,7 @@ impl Simulator {
                 let span = crate::ast::Span::dummy();
                 let ident = crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier {
                             name: r.clone(),
