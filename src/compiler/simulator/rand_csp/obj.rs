@@ -1259,66 +1259,101 @@ impl Simulator {
                 subst(c, arr, name, k);
             }
         }
-        let mut skip = HashSet::default();
-        loop_vars(it, &mut skip);
-        let mut work = vec![it.clone()];
-        // Each round splits one picker; a few cover any real constraint.
-        for _ in 0..4 {
-            let mut next = Vec::with_capacity(work.len());
-            let mut split = false;
-            for item in work {
-                let mut probe = item.clone();
-                let mut pick = None;
-                Self::csp_item_exprs_mut(&mut probe, &mut |e| {
-                    if pick.is_none() {
-                        pick = find(e, elems, &skip);
-                    }
-                    true
-                });
-                let Some((arr, name)) = pick else {
-                    next.push(item);
-                    continue;
-                };
-                split = true;
+        fn lower(
+            mut item: ConstraintItem,
+            elems: &HashMap<String, Vec<i64>>,
+            skip: &HashSet<String>,
+            splits_left: usize,
+        ) -> ConstraintItem {
+            if splits_left == 0 {
+                return item;
+            }
+            let mut pick = None;
+            // A generated index bound belongs to the item that evaluates
+            // the access. A pick in the condition is unconditional here,
+            // while a pick in the body belongs under that condition.
+            match &mut item {
+                ConstraintItem::Implication { condition, .. }
+                | ConstraintItem::IfElse { condition, .. } => {
+                    pick = find(condition, elems, skip);
+                }
+                ConstraintItem::Foreach { array, .. } => {
+                    pick = find(array, elems, skip);
+                }
+                ConstraintItem::Block(_) | ConstraintItem::Soft(_) => {}
+                _ => {
+                    Simulator::csp_item_exprs_mut(&mut item, &mut |e| {
+                        if pick.is_none() {
+                            pick = find(e, elems, skip);
+                        }
+                        pick.is_none()
+                    });
+                }
+            }
+            if let Some((arr, name)) = pick {
                 let span = crate::ast::Span::dummy();
                 let picker = ident_expr(vec![seg(&name, span)], span);
-                let ks = &elems[&arr];
-                for &k in ks {
+                let keys = &elems[&arr];
+                let mut items = Vec::with_capacity(keys.len() + 1);
+                for &k in keys {
                     let mut body = item.clone();
-                    Self::csp_item_exprs_mut(&mut body, &mut |e| {
+                    Simulator::csp_item_exprs_mut(&mut body, &mut |e| {
                         subst(e, &arr, &name, k);
                         true
                     });
-                    next.push(ConstraintItem::Implication {
+                    items.push(ConstraintItem::Implication {
                         condition: Expression::new(
                             ExprKind::Binary {
                                 op: BinaryOp::Eq,
                                 left: Box::new(picker.clone()),
-                                right: Box::new(Self::csp_int_lit(k, span)),
+                                right: Box::new(Simulator::csp_int_lit(k, span)),
                             },
                             span,
                         ),
-                        constraint: Box::new(body),
+                        constraint: Box::new(lower(body, elems, skip, splits_left - 1)),
                         span,
                     });
                 }
-                next.push(ConstraintItem::Inside {
+                items.push(ConstraintItem::Inside {
                     expr: picker,
-                    range: ks
+                    range: keys
                         .iter()
-                        .map(|&k| ConstraintRange::Value(Self::csp_int_lit(k, span)))
+                        .map(|&k| ConstraintRange::Value(Simulator::csp_int_lit(k, span)))
                         .collect(),
                     is_dist: false,
                     dist_weights: Vec::new(),
                     span,
                 });
+                return ConstraintItem::Block(items);
             }
-            work = next;
-            if !split {
-                break;
+
+            let child = |child| lower(child, elems, skip, splits_left);
+            match &mut item {
+                ConstraintItem::Implication { constraint, .. }
+                | ConstraintItem::Foreach { item: constraint, .. }
+                | ConstraintItem::Soft(constraint) => {
+                    **constraint = child((**constraint).clone());
+                }
+                ConstraintItem::IfElse { then_item, else_item, .. } => {
+                    **then_item = child((**then_item).clone());
+                    if let Some(else_item) = else_item {
+                        **else_item = child((**else_item).clone());
+                    }
+                }
+                ConstraintItem::Block(items) => {
+                    *items = std::mem::take(items).into_iter().map(child).collect();
+                }
+                _ => {}
             }
+            item
         }
-        out.extend(work);
+
+        let mut skip = HashSet::default();
+        loop_vars(it, &mut skip);
+        match lower(it.clone(), elems, &skip, 4) {
+            ConstraintItem::Block(items) => out.extend(items),
+            item => out.push(item),
+        }
     }
 
     /// A 32-bit signed decimal literal, an `int` like a constant index.

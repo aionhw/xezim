@@ -1148,6 +1148,16 @@ impl Simulator {
     /// process's module (memoized per process), or, for code that runs
     /// outside its own process, the module `current_module_def` names.
     pub(super) fn current_src_file(&mut self) -> Option<u32> {
+        // The same lexical package root used for %m identifies the source
+        // file while a package task is running, including after suspension.
+        if let [root, subroutine, ..] = self.m_scope_stack.as_slice()
+            && subroutine.starts_with(M_SUBR_MARK)
+            && let Some(pkg) = root.strip_prefix(M_ROOT_MARK)
+            && self.module.packages.contains(pkg)
+            && let Some(&file) = self.module.src_file_of_module.get(pkg)
+        {
+            return Some(file);
+        }
         // An edge block, a settle entry and a subroutine dispatched into
         // another instance run outside any process of their own, so
         // `current_pid` is whatever ran last: an immediate assertion in a

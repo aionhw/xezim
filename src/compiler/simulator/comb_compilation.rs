@@ -1925,6 +1925,17 @@ impl Simulator {
                 .as_ref()
                 .and_then(|e| e.origin.as_ref())
                 .map(|(_, s)| Arc::clone(s));
+            if delay_mode() != 0 {
+                ca.delay = apply_delay_mode(ca.delay);
+                if delay_mode() == 1 {
+                    ca.set_delay_fall(None);
+                    ca.set_delay_off(None);
+                    ca.set_delay_exprs(None);
+                } else {
+                    ca.set_delay_fall(ca.delay_fall().map(apply_delay_mode));
+                    ca.set_delay_off(ca.delay_off().map(apply_delay_mode));
+                }
+            }
             let explicit_delay = ca.delay;
             // Captured before `ca.lhs` may be moved into the CombItem below.
             let ca_span = ca.lhs.span;

@@ -2003,6 +2003,26 @@ impl Simulator {
         }
     }
 
+    pub(super) fn plain_structural_event_head(stmt: &Statement) -> Option<&EventControl> {
+        let event = match &stmt.kind {
+            StatementKind::SeqBlock { stmts, .. } => {
+                return Self::plain_structural_event_head(stmts.first()?);
+            }
+            StatementKind::TimingControl { control: TimingControl::Event(event), .. } => event,
+            _ => return None,
+        };
+        let plain_name = |expr: &Expression| matches!(&expr.kind, ExprKind::Ident(name)
+            if name.path.iter().all(|segment| segment.selects.is_empty()));
+        match event {
+            EventControl::Identifier(_) => Some(event),
+            EventControl::HierIdentifier(expr) if plain_name(expr) => Some(event),
+            EventControl::EventExpr(terms) if terms.iter().all(|term| {
+                term.iff.is_none() && plain_name(&term.expr)
+            }) => Some(event),
+            _ => None,
+        }
+    }
+
     fn register_event_always_process(&mut self, ab: &AlwaysBlock) {
         let forever_stmt = Statement::new(
             StatementKind::Forever {
@@ -2038,8 +2058,21 @@ impl Simulator {
                 *self.name_resolve_hint.borrow_mut() = saved;
                 !clocking
             });
+        let plain_event_head = ab.kind == AlwaysKind::Always
+            && Self::plain_structural_event_head(&ab.stmt).is_some_and(|event| {
+                let saved = self.name_resolve_hint.borrow().clone();
+                if !ab.scope.is_empty() {
+                    *self.name_resolve_hint.borrow_mut() = Some(ab.scope.clone());
+                }
+                let clocking = self.is_clocking_event(event);
+                *self.name_resolve_hint.borrow_mut() = saved;
+                !clocking
+            });
         let first_pid = self.next_pid;
         let remaining = self.classify_always_block(ab, lazy);
+        if plain_event_head {
+            self.t0_structural_wait_heads.extend(first_pid..self.next_pid);
+        }
         if event_head {
             self.t0_event_heads.extend(first_pid..self.next_pid);
         }

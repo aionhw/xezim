@@ -2534,7 +2534,10 @@ impl Simulator {
         // pre-eval value would otherwise re-trigger each other forever.
         let mut net_snap: Vec<(usize, Value)> = Vec::new();
 
-        for _iteration in 0..limit {
+        // A converged batch can spend its last propagation pass before its
+        // read-only observers run. Let that observer pass complete.
+        while total_iters < limit || obs_pass_next {
+            let _iteration = total_iters;
             total_iters += 1;
             let mut evaluated_any = false;
             let obs_pass = std::mem::take(&mut obs_pass_next);

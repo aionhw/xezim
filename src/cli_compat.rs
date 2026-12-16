@@ -41,6 +41,18 @@ pub(crate) struct CompatArgs {
     /// among the design files (src/dpi_sources.rs), split on whitespace.
     pub dpi_cflags: Vec<String>,
     pub dpi_ldflags: Vec<String>,
+    /// The last valid seed in argument order, including explicit plusargs.
+    pub rng_seed: Option<String>,
+}
+
+impl CompatArgs {
+    pub fn note_seed_plusarg(&mut self, arg: &str) {
+        if let Some(seed) = arg.strip_prefix("+seed=").map(str::trim)
+            && (seed.eq_ignore_ascii_case("random") || seed.parse::<u64>().is_ok())
+        {
+            self.rng_seed = Some(seed.to_owned());
+        }
+    }
 }
 
 /// The code coverage `+cover[=<letters>]` and `-coverage` ask for, as
@@ -114,7 +126,6 @@ pub(crate) fn handle_flag(
     toks: &[String],
     i: usize,
     cx: &mut CompatArgs,
-    plusargs: &mut Vec<String>,
 ) -> Result<usize, String> {
     let t = toks[i].as_str();
     let value = || {
@@ -135,7 +146,7 @@ pub(crate) fn handle_flag(
                 flag, seed
             ));
         }
-        plusargs.push(format!("+seed={}", seed));
+        cx.rng_seed = Some(seed);
         return Ok(used);
     }
     match t {

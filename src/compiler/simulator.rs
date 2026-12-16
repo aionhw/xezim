@@ -3173,6 +3173,8 @@ pub struct Simulator {
     /// no blocking call); see `order_time0_processes`.
     t0_timing_free: HashSet<usize>,
     t0_event_heads: HashSet<usize>,
+    /// Simple, leading always event controls armed before the t=0 settle.
+    t0_structural_wait_heads: HashSet<usize>,
     /// Time-0 activation index of each process queued at time 0, consulted
     /// by `clock_rank_on_pop` until the first drain settles the generators.
     t0_pid_ord: HashMap<usize, usize>,

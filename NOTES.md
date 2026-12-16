@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve independent assignment, net and SDF interconnect delay stages, and carry structural delay modes into compiled artifacts (§6.7.1, §10.3.3, §32.4.4, #2000, #2033, core #391).
+- Deliver startup transitions to suspendable event-controlled processes and run held assertions when propagation converges at the settle limit (§9.2.2.1, §9.4.2, #2018, #2036).
+- Resolve constant expressions and wildcard ports in their lexical scopes. Bind cross-file extern headers and preserve alias slices, widths and wired resolution (§10.11, §13.4.3, §23.4, §23.5, core #390, #407–#409).
+- Check child procedural drivers and short-circuit writes in static net resolvers (§6.6.7, §9.2.2.2, #2017, core #411).
+- Keep first-slot UPF initializations when supplies turn on, guard random object-array index bounds, and attribute package task assertions to their declaration files (#2008, #2032, #2034).
+- Set the RNG from seed switches without adding an HDL-visible plusarg (#2035).
+
 - Keep the whole concatenation width when refreshing procedural force and assign
   expressions. Evaluate a side-effecting index once for an expression increment
   (§10.6.2, §11.4.2, #2001, #2005).

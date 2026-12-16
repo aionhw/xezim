@@ -2,6 +2,20 @@
 
 use super::*;
 
+thread_local! {
+    static CLI_RNG_SEED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Hand off the last CLI seed to the simulator initialized by this command.
+pub fn set_cli_rng_seed(seed: Option<String>) {
+    CLI_RNG_SEED.with(|value| *value.borrow_mut() = seed);
+}
+
+pub(super) fn take_cli_rng_seed() -> Option<String> {
+    CLI_RNG_SEED.with(|value| value.take())
+}
+
 static SIM_DEBUG_ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// `--dump-timescales`: print every module's timescale before the run starts.
@@ -108,14 +122,19 @@ pub(super) fn nospecify() -> bool {
 /// fast functional GLS), 2 = `+delay_mode_unit` (every nonzero structural delay
 /// becomes 1 time unit). Affects specify path delays and SDF back-annotation;
 /// procedural `#` delays are unaffected, per the LRM's delay_mode scope.
-static DELAY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static DELAY_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
 
 pub fn set_delay_mode(mode: u8) {
     DELAY_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
 }
 
+pub fn configured_delay_mode() -> Option<u8> {
+    let mode = DELAY_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    (mode != u8::MAX).then_some(mode)
+}
+
 pub(crate) fn delay_mode() -> u8 {
-    DELAY_MODE.load(std::sync::atomic::Ordering::Relaxed)
+    configured_delay_mode().unwrap_or_default()
 }
 
 /// Map a structural delay through the active `+delay_mode_*`: zero → 0,

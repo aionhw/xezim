@@ -2427,6 +2427,9 @@ impl Simulator {
         // §32.4.4: keep receiver wire identities even in compiled artifacts
         // without source maps, if a runtime SDF annotation can execute.
         let preserve_sdf_wiring = startup_tasks.sdf;
+        if preserve_sdf_wiring {
+            xezim_core::elaborate::stage_delayed_sdf_inputs(&mut module);
+        }
         let share_task_frames = !checkpoint_requested;
         // The simulator counts ticks of `module.tick_s` (the finest timescale
         // precision; 1 ns by default). Delays were pre-scaled to ticks at
@@ -5795,6 +5798,7 @@ impl Simulator {
             clock_gen_src: Vec::new(),
             t0_timing_free: HashSet::default(),
             t0_event_heads: HashSet::default(),
+            t0_structural_wait_heads: HashSet::default(),
             t0_pid_ord: HashMap::default(),
             fast_delay_always: HashMap::default(),
             lazy_initial: HashMap::default(),
@@ -6722,16 +6726,12 @@ impl Simulator {
         // one from system entropy. The last seed given is the run's, and it is
         // printed on stdout, so the output and the `-l` log name it: a seed
         // you cannot see is a run you cannot replay.
-        let mut chosen: Option<(u64, bool)> = None;
+        let mut chosen = None;
         for a in &self.plusargs {
             if let Some(v) = a.strip_prefix("seed=").or_else(|| a.strip_prefix("+seed=")) {
                 let v = v.trim();
-                if v.eq_ignore_ascii_case("random") {
-                    use rand::Rng;
-                    let seed = rand::rngs::StdRng::from_entropy().r#gen::<u64>();
-                    chosen = Some((seed, true));
-                } else if let Ok(seed) = v.parse::<u64>() {
-                    chosen = Some((seed, false));
+                if v.eq_ignore_ascii_case("random") || v.parse::<u64>().is_ok() {
+                    chosen = Some(v);
                 } else {
                     eprintln!(
                         "[xezim][warning] ignoring malformed +seed={} (want an integer or 'random')",
@@ -6740,7 +6740,17 @@ impl Simulator {
                 }
             }
         }
-        if let Some((seed, random)) = chosen {
+        let cli_seed = take_cli_rng_seed();
+        if let Some(value) = cli_seed.as_deref().or(chosen) {
+            let random = value.eq_ignore_ascii_case("random");
+            let seed = if random {
+                use rand::Rng;
+                rand::rngs::StdRng::from_entropy().r#gen::<u64>()
+            } else if let Ok(seed) = value.parse::<u64>() {
+                seed
+            } else {
+                return;
+            };
             self.rng = SvRng::from_seed(seed);
             self.run_seed = Some(seed);
             if random {

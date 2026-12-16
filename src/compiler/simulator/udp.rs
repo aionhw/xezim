@@ -117,6 +117,8 @@ impl Simulator {
         // without the design sources at hand.
         let pv = xezim_core::primitive_verbose();
         for inst in insts {
+            let rise = apply_delay_mode(inst.delay);
+            let fall = apply_delay_mode(inst.delay_fall.unwrap_or(inst.delay));
             if inst.is_sequential {
                 pv_seq += 1;
             }
@@ -293,8 +295,8 @@ impl Simulator {
                 pv_event_filtered += 1;
             }
             if !inst.is_sequential
-                && inst.delay == 0
-                && inst.delay_fall.unwrap_or(0) == 0
+                && rise == 0
+                && fall == 0
                 && n <= 3
                 && in_refs.iter().all(|input| input.sig_id != u32::MAX)
             {
@@ -344,8 +346,8 @@ impl Simulator {
                 out_ref,
                 in_refs,
                 is_sequential: inst.is_sequential,
-                delay: inst.delay,
-                delay_fall: inst.delay_fall.unwrap_or(inst.delay),
+                delay: rise,
+                delay_fall: fall,
                 rows,
                 transition_lut,
                 lut_input_states,

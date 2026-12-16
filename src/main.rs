@@ -453,7 +453,7 @@ fn print_usage() {
     );
     eprintln!("                   (instance values still win); -g/<top>/NAME=VAL: one module only");
     eprintln!("  -GNAME=VAL       Same, and it also replaces instance and defparam values");
-    eprintln!("  -sv_seed <n|random>  Same as +seed=<n|random>; also -svseed, -seed and the");
+    eprintln!("  -sv_seed <n|random>  Set the RNG seed without adding a plusarg; aliases -svseed, -seed and the");
     eprintln!("                   =<n> forms (-sv_seed=5), on the command line or in -f files");
     eprintln!("  -sv_lib <name>, -sv_root <dir>  DPI library <dir>/<name>.so (see --dpi-lib)");
     eprintln!("  -CFLAGS \"<args>\", -LDFLAGS \"<args>\"  Extra compiler / linker arguments");
@@ -789,7 +789,9 @@ fn handle_gls_flag(flag: &str) -> bool {
         }
         // Path delays are what xezim already uses when a specify block is
         // present — recognized, no behavior change.
-        "+delay_mode_path" | "-delay_mode_path" => {}
+        "+delay_mode_path" | "-delay_mode_path" => {
+            xezim::compiler::simulator::set_delay_mode(0);
+        }
         "+no_notifier" => xezim::compiler::simulator::set_no_notifier(true),
         "+no_tchk_msg" => xezim::compiler::simulator::set_no_tchk_msg(true),
         // Negative limits are always honored; the rest have no xezim analogue.
@@ -1036,7 +1038,7 @@ fn process_command_file(
         let mut i = 0usize;
         while i < toks.len() {
             let t = toks[i].as_str();
-            let used = cli_compat::handle_flag(&toks, i, compat, plusargs)
+            let used = cli_compat::handle_flag(&toks, i, compat)
                 .map_err(|e| format!("{} (in args file '{}')", e, path))?;
             if used > 0 {
                 i += used;
@@ -1274,6 +1276,7 @@ fn process_command_file(
                     top_modules.push(t[2..].to_string());
                 }
                 _ if t.starts_with('+') => {
+                    compat.note_seed_plusarg(t);
                     plusargs.push(t.to_string());
                 }
                 _ if t.starts_with('-') => {
@@ -2426,7 +2429,7 @@ fn run_main() -> i32 {
         let arg = &args[i];
         // Other simulators' spellings first: several (`-sv_seed`, `-suppress`,
         // `-lib`) would otherwise read as the glued `-s<top>` / `-l<file>`.
-        match cli_compat::handle_flag(&args, i, &mut compat, &mut plusargs) {
+        match cli_compat::handle_flag(&args, i, &mut compat) {
             Ok(0) => {}
             Ok(n) => {
                 i += n;
@@ -2732,6 +2735,7 @@ fn run_main() -> i32 {
                     xezim::compiler::simulator::set_warn_x_limit(n);
                 }
                 direct_plusarg_positions.push(i);
+                compat.note_seed_plusarg(arg);
                 plusargs.push(arg.clone());
             }
             // `-v <file>` — a library FILE (traditional library semantics): its
@@ -3389,6 +3393,8 @@ fn run_main() -> i32 {
     // `--sv2017`/`--sv2023`, or a `-sv*compat` flag here or in an args file.
     let sv2023_mode = sv_parser::is_sv2023();
     dpi_libs.extend(cli_compat::resolve_sv_libs(&compat));
+    xezim::compiler::simulator::set_cli_rng_seed(compat.rng_seed.take());
+
     if !compat.param_overrides.is_empty() {
         xezim_core::set_param_overrides(
             compat
@@ -3823,6 +3829,15 @@ suppressed but the explicit SDF annotation still applies."
             if head.len() == 8 && head[..7] == xezim::XEZIM_BYTECODE_MAGIC[..7] {
                 match xezim::read_compiled(sf) {
                     Ok(Some(elab)) => {
+                        use xezim::compiler::simulator as simulation;
+                        if simulation::configured_delay_mode().is_none()
+                            && let Some(mode) = elab.artifact_delay_mode
+                        {
+                            simulation::set_delay_mode(mode);
+                        }
+                        if elab.artifact_nospecify {
+                            simulation::set_nospecify(true);
+                        }
                         if !elab.adopted_libs.is_empty() {
                             xezim_core::restore_adopted_libs(&elab.adopted_libs);
                         }
@@ -4274,6 +4289,9 @@ suppressed but the explicit SDF annotation still applies."
                     }
                     xezim_core::scope_tree::clear();
                     xezim_core::release_free_memory();
+                    elab.artifact_delay_mode =
+                        xezim::compiler::simulator::configured_delay_mode();
+                    elab.artifact_nospecify = nospecify;
                     match xezim::write_compiled(&elab, out) {
                         Ok(()) => println!("Wrote compiled artifact to {}", out),
                         Err(e) => {

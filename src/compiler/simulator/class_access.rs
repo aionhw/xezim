@@ -94,7 +94,7 @@ impl Simulator {
         span: crate::ast::Span,
         pkg: Option<&str>,
     ) -> Vec<String> {
-        let (prefix, leaf) = match full.rsplit_once('.') {
+        let (prefix, leaf) = match full.split_once("::").or_else(|| full.rsplit_once('.')) {
             Some((p, l)) => (Some(p), l),
             None => (None, full),
         };

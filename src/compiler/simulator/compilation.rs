@@ -5,6 +5,37 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    fn prearm_initial_structural_event_waits(&mut self) {
+        let eligible = |stmt: &Statement| {
+            Self::plain_structural_event_head(stmt).is_some() && !Self::stmt_has_static_decl(stmt)
+        };
+        let mut listeners: Vec<_> = self.module.initial_blocks
+            .extract_if(.., |ib| eligible(&ib.stmt))
+            .collect();
+        listeners.extend(self.module.pending_initial
+            .extract_if(.., |ib| eligible(&ib.source))
+            .map(|ib| ib.materialize()));
+
+        for ib in listeners {
+            let saved = self.name_resolve_hint.replace(Some(ib.scope.clone()));
+            let clocking = Self::plain_structural_event_head(&ib.stmt)
+                .is_some_and(|event| self.is_clocking_event(event));
+            self.name_resolve_hint.replace(saved);
+            if clocking {
+                self.module.initial_blocks.push(ib);
+                continue;
+            }
+            let ib = self.cov_initial(ib);
+            let pid = self.next_pid;
+            self.next_pid += 1;
+            self.process_origin.insert(pid, (ib.stmt.span, "initial block"));
+            if !ib.scope.is_empty() {
+                self.process_scope_hint.insert(pid, ib.scope);
+            }
+            self.run_scheduled_process(pid, &vec![ib.stmt].into());
+        }
+    }
+
     pub fn compile(&mut self) {
         if self.compiled {
             return;
@@ -1774,9 +1805,31 @@ impl Simulator {
         self.snapshot_edge_signals_full();
         self.hold_time0_effect_entries();
         self.in_pre_process_settle = true;
+        // §9.2.2.1: a plain leading event control only parks its process.
+        // Arm it before the structural settle, so the first transition can
+        // wake that process even when its body can suspend.
+        let startup_waiters = std::mem::take(&mut self.t0_structural_wait_heads);
+        // A process FSM flushes pending combinational work when it parks.
+        // Hold that flush until every startup listener has registered.
+        let was_settling = std::mem::replace(&mut self.settling, true);
+        if !startup_waiters.is_empty() {
+            for (pid, continuation) in self.event_queue.remove(0) {
+                if startup_waiters.contains(&pid) {
+                    self.run_scheduled_process(pid, &continuation);
+                } else {
+                    self.event_queue.schedule(0, pid, continuation);
+                }
+            }
+        }
+        self.prearm_initial_structural_event_waits();
+        self.settling = was_settling;
         self.settle_combinatorial();
         self.fire_time0_input_port_blocks();
         self.record_time0_port_edges();
+        // These listeners were armed against the pre-settle net values.
+        // Capture the wakeups before any later startup pass changes their
+        // baselines, then resume them through the normal Active queue.
+        let structural_wakeups = self.drain_triggered_event_waiters();
         self.in_pre_process_settle = false;
         self.time0_settled = true;
         mark_compile_phase("time-0 settle", &mut compile_phase_start);
@@ -2179,6 +2232,9 @@ impl Simulator {
             }
         }
         self.order_time0_processes();
+        for (pid, continuation) in structural_wakeups {
+            self.event_queue.schedule(0, pid, continuation);
+        }
         // LRM §24: `program` initial blocks execute in the reactive region.
         // Stash each program-initial's statements into `pending_reactive` so
         // `drain_reactive_region` picks them up at the first time-0 reactive

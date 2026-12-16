@@ -2481,7 +2481,21 @@ impl Simulator {
     /// one (from 0). A formal's state comes from the elaborator (its own net
     /// is gone); an identity net shares its source's, the collapse requires
     /// that. `name` is spelled as the key that resolved it.
+    fn has_implicit_time0_driver(&self, name: &str) -> bool {
+        use super::elaborate::ResolvedNetKind;
+        matches!(
+            self.module.resolved_net_kinds.get(name),
+            Some(ResolvedNetKind::Supply0 | ResolvedNetKind::Supply1
+                | ResolvedNetKind::Tri0 | ResolvedNetKind::Tri1)
+        )
+    }
+
     pub(super) fn alias_t0_kind(&self, name: &str, id: usize) -> u8 {
+        if self.time == 0
+            && self.name_opt(id).is_some_and(|name| self.has_implicit_time0_driver(name))
+        {
+            return 3;
+        }
         if self.collapsed_port_children.is_empty() || !self.collapsed_port_children.contains(name) {
             return 0;
         }
@@ -2495,18 +2509,19 @@ impl Simulator {
     /// The value an alias of kind `kind` (see `alias_t0_kind`) holds before
     /// its time-0 update, for a `w`-bit signal (raw v, x).
     fn alias_t0_prev(kind: u8, w: u32) -> (u64, u64) {
-        if kind == 2 {
-            (0, 0)
-        } else {
-            (0, if w >= 64 { u64::MAX } else { (1u64 << w) - 1 })
+        let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+        match kind {
+            2 => (0, 0),
+            3 => Value::all_z(w).raw_bits(),
+            _ => (0, mask),
         }
     }
 
     fn alias_t0_prev_wide(kind: u8, w: u32) -> Value {
-        if kind == 2 {
-            Value::zero(w)
-        } else {
-            Value::all_x(w)
+        match kind {
+            2 => Value::zero(w),
+            3 => Value::all_z(w),
+            _ => Value::all_x(w),
         }
     }
 
@@ -2521,7 +2536,10 @@ impl Simulator {
     /// (§6.8). A source the settle changed already delivers its own edge
     /// to every reader.
     pub(super) fn record_time0_port_edges(&mut self) {
-        if self.module.input_port_actuals.is_empty() && self.collapsed_port_children.is_empty() {
+        if self.module.input_port_actuals.is_empty()
+            && self.collapsed_port_children.is_empty()
+            && self.module.resolved_net_kinds.is_empty()
+        {
             return;
         }
         let top = format!("{}.", self.module.name);
@@ -2586,7 +2604,11 @@ impl Simulator {
         let mut aliases: Vec<(usize, (u64, u64))> = Vec::new();
         let mut wide_aliases: Vec<(usize, Value)> = Vec::new();
         let mut seen_alias_ids: HashSet<usize> = HashSet::default();
-        for name in &self.collapsed_port_children {
+        // §6.6.3, §6.6.5: pull and supply nets already hold the implicit
+        // driver's value in the initial signal table. Deliver their first
+        // drive to listeners in the same slot as other structural updates.
+        let implicit = self.module.resolved_net_kinds.keys().filter(|name| self.has_implicit_time0_driver(name));
+        for name in self.collapsed_port_children.iter().chain(implicit) {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 continue;
             };
