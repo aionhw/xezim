@@ -1140,10 +1140,25 @@ impl Simulator {
                     }
                     if let Some((class, prop, _, _)) = self.declared_prop_chain_type(base)
                         && let Some(decl) = self.module.classes.get(&class)
-                        && let Some((dims, width)) = decl.static_nd_arrays.get(&prop)
-                        && dims.len() == depth
                     {
-                        return Some(*width);
+                        if let Some((dims, width)) = decl.static_nd_arrays.get(&prop)
+                            && dims.len() == depth
+                        {
+                            return Some(*width);
+                        }
+                        if let Some((dims, width)) = decl.array_nd_properties.get(&prop)
+                            && dims.len() == depth
+                            && *width > 0
+                        {
+                            return Some(*width);
+                        }
+                        if let Some(tail) = decl.dynamic_tail_properties.get(&prop)
+                            && 1 + tail.len() == depth
+                            && let Some(&(width, _)) = decl.queue_properties.get(&prop)
+                            && width > 0
+                        {
+                            return Some(width);
+                        }
                     }
                 }
             }
