@@ -126,7 +126,13 @@ impl Simulator {
     }
 
     pub(super) fn settle_dispatch(&mut self) {
-        if self.has_udp
+        // Only the serial settle holds an observer until the others
+        // converge (see `held_obs`), so a design with one stays on it.
+        if !self.settling && self.comb_observer.len() != self.comb_entries.len() {
+            self.build_comb_observer();
+        }
+        if self.comb_has_observer
+            || self.has_udp
             || self.has_timing_checks
             || self.proc_settle_defer
             || !self.deferred_proc_entries.is_empty()
@@ -2534,7 +2540,12 @@ impl Simulator {
         // pre-eval value would otherwise re-trigger each other forever.
         let mut net_snap: Vec<(usize, Value)> = Vec::new();
 
-        for _iteration in 0..limit {
+        // One pass past the limit is left for the held observers, so a
+        // settle that converges (or gives up) on its last pass still runs them.
+        for _iteration in 0..=limit {
+            if _iteration == limit && !obs_pass_next {
+                break;
+            }
             total_iters += 1;
             let mut evaluated_any = false;
             let obs_pass = std::mem::take(&mut obs_pass_next);
