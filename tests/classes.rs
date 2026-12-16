@@ -1668,3 +1668,6 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+
+#[path = "classes/param_class_named_string_return.rs"]
+mod param_class_named_string_return;
