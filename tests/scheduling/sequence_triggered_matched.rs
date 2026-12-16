@@ -266,3 +266,29 @@ endmodule
     let (_, out) = lines(src, 1_000, "TM ");
     assert_eq!(out, ["TM nt=1 nm=1"], "{out:?}");
 }
+
+/// §16.13.6 and §16.9.5: a wait on the end point and a named-event wait
+/// observe the same match. The sequence's match item executes once.
+#[test]
+fn sequence_event_and_triggered_share_a_single_match() {
+    let src = r#"
+module top;
+  bit clk = 0, a = 0, b = 0;
+  int calls, events;
+  function void count_match();
+    calls++;
+  endfunction
+  sequence s; @(posedge clk) (a, count_match()) ##1 b; endsequence
+  always #5 clk = ~clk;
+  always @(s) events++;
+  initial begin #2 a = 1; #10 a = 0; b = 1; #10 b = 0; end
+  initial begin wait (s.triggered); $display("TM triggered=%0d", $time); end
+  initial #26 begin
+    $display("TM calls=%0d events=%0d", calls, events);
+    $finish;
+  end
+endmodule
+"#;
+    let (_, out) = lines(src, 1_000, "TM ");
+    assert_eq!(out, ["TM triggered=15", "TM calls=1 events=1"], "{out:?}");
+}

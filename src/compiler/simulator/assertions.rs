@@ -3133,9 +3133,26 @@ impl Simulator {
             .map(|k| (k.clone(), 0))
             .collect();
         for (name, _) in keys {
+            // A pre-registered endpoint already evaluates this declaration.
+            // Reuse its result to notify the named event (§16.13.6).
+            if let Some(site) = self.sva_sites.iter().find(|site| {
+                site.seq_endpoint.as_ref().is_some_and(|endpoint| endpoint.key == name)
+            }) {
+                self.seq_monitor_names.insert(site.stat_key, name);
+                continue;
+            }
             let Some(body) = self.module.property_decls.get(name.as_str()) else {
                 continue;
             };
+            // A later subroutine can read the endpoint after start-up.
+            // Record it on this monitor so that read does not start another.
+            let seq_endpoint = matches!(body.kind, ExprKind::SvaClocked { .. }).then(|| {
+                Box::new(SeqEndpoint {
+                    key: name.clone(),
+                    last_end: None,
+                    consumed: Vec::new(),
+                })
+            });
             let mut body = self.sva_expand_named(body, 0);
             self.sva_fold_scopes(&mut body);
             let mut inner = &body;
@@ -3300,7 +3317,7 @@ impl Simulator {
                 tick_time: None,
                 explicit_disable: false,
                 disable_scope: String::new(),
-                seq_endpoint: None,
+                seq_endpoint,
                 seq_reads: Vec::new(),
                 ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
             });
@@ -4703,16 +4720,18 @@ impl Simulator {
             if self.vpi_assert_on && !is_monitor {
                 self.vpi_assert_fire_steps(i, skip);
             }
-            if is_monitor && self.sva_sites[i].seq_endpoint.is_none() {
-                // §16.9.5 (#1717): a standalone sequence monitor fires its
-                // event at most once per site per tick when any attempt
-                // matched (`fire_named_event` toggles the backing signal, so
-                // more than one call in a tick would cancel its edge).
-                if results.iter().any(|r| *r == SvaOutcome::Pass)
-                    && let Some(name) = self.seq_monitor_names.get(&self.sva_sites[i].stat_key).cloned()
-                {
-                    self.seq_monitor_fired.push(name);
-                    self.seq_monitor_wake = true;
+            if is_monitor {
+                if results.contains(&SvaOutcome::Pass) {
+                    let site = &mut self.sva_sites[i];
+                    if let Some(endpoint) = site.seq_endpoint.as_mut() {
+                        endpoint.last_end = Some(self.time);
+                        note_event_trigger();
+                    }
+                    // Queue the event once per match tick (§16.9.5).
+                    if let Some(name) = self.seq_monitor_names.get(&site.stat_key).cloned() {
+                        self.seq_monitor_fired.push(name);
+                        self.seq_monitor_wake = true;
+                    }
                 }
             } else {
                 self.sva_report_outcomes(i, results, result_meta);
@@ -4756,18 +4775,6 @@ impl Simulator {
         results: Vec<SvaOutcome>,
         metas: Vec<SvaAttemptMeta>,
     ) {
-        // §16.13.6: a match of a sequence whose end points are tracked ends
-        // in this time step; `triggered` and `matched` read it from the
-        // Observed region on. Nothing is reported.
-        let now = self.time;
-        if let Some(ep) = self.sva_sites[i].seq_endpoint.as_mut() {
-            if results.iter().any(|r| matches!(r, SvaOutcome::Pass)) {
-                ep.last_end = Some(now);
-                // Like an event trigger: a parked `wait (s.triggered)` re-checks.
-                note_event_trigger();
-            }
-            return;
-        }
         let span_key = self.sva_sites[i].stat_key;
         let site_loc = self.sva_sites[i].stat_loc;
         let site_kind = self.sva_sites[i].kind;
