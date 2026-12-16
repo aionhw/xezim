@@ -409,8 +409,6 @@ impl Simulator {
                     }
                 }
             }
-            ident_slow.insert("UVM_ACTIVE".to_string());
-            ident_slow.insert("UVM_PASSIVE".to_string());
             let mut param_first = [false; 256];
             for n in &params {
                 if let Some(&b) = n.as_bytes().first() {

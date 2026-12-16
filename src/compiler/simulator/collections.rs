@@ -2526,18 +2526,6 @@ impl Simulator {
             if !self.module.classes.contains_key(&base) {
                 return None;
             }
-            // Defer to the pre-supported framework machinery for framework
-            // infrastructure classes (registry, callbacks, config_db,
-            // typed_callbacks, ...). Their static methods (`get`,
-            // `get_type`, `create`) are serviced by dedicated singleton /
-            // factory / callback handling that builds correctly-wired
-            // objects; dispatching them through the generic static-method
-            // path constructs unwired instances and the later lookups
-            // resolve to null ("get_type not implemented", "Null callback",
-            // factory type-mismatch). User classes (the §8.25.1 / factory-
-            // delegation pattern under test) are still dispatched here.
-            // The `uvm_` prefix is the well-defined boundary between user
-            // code and the pre-supported library classes.
             let frag_of = |e: &Expression| -> Option<String> {
                 // Check for `this_type` BEFORE expr_to_spec_fragment
                 // resolves it to just the base class name (without the

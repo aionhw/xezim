@@ -1084,12 +1084,6 @@ impl Simulator {
                 }
                 if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
                     let name = &hier.path[0].name.name;
-                    if name == "UVM_ACTIVE" {
-                        return Value::from_u64(1, 32);
-                    }
-                    if name == "UVM_PASSIVE" {
-                        return Value::from_u64(0, 32);
-                    }
                     // §13.5.2: an ALIASED `ref` formal reads the caller's
                     // storage NOW — external writes made while this call was
                     // suspended must be visible (see `ref_alias_stack`). The

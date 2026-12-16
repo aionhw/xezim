@@ -6594,9 +6594,6 @@ impl Simulator {
                 }
                 if h.path.len() == 1 && h.path[0].selects.is_empty() {
                     let name = h.path[0].name.name.as_str();
-                    if name == "UVM_ACTIVE" || name == "UVM_PASSIVE" {
-                        return true;
-                    }
                     if self
                         .ref_alias_stack
                         .last()
