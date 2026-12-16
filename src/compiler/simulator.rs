@@ -279,7 +279,8 @@ thread_local! {}
 // §6.20.2: class parameters can resolve to fixed unpacked arrays.
 // §11.5.1, §11.6.1: widen signed select labels and conditional arms.
 // §11.6.1: use the element width after all unpacked dimensions are indexed.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ac;
+// §9.4: classify user task suspension from the declared body.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ad;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -2146,11 +2147,6 @@ pub struct Simulator {
     /// `static_cell_width` per static cell key (class tables are fixed at
     /// run time, and a key names one specialization).
     static_cell_width_cache: std::cell::RefCell<HashMap<String, Option<(u32, bool)>>>,
-    /// Tracks class names currently being constructed via the `type_id::create()`
-    /// shortcut, to prevent infinite recursion when a parameterized
-    /// class's constructor or static initializers re-enter `type_id::create()`
-    /// for the same class.
-    type_id_create_in_progress: HashSet<String>,
     /// Tracks which `(base, sig)` specializations have already had their
     /// static-call initializers run. Per §8.25/§6.21, each parameterized-class
     /// specialization has its own set of static properties, and side-effecting

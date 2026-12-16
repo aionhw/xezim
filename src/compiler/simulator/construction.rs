@@ -2879,45 +2879,6 @@ impl Simulator {
         self.instantiate_class_with_type_args(class_def, args, None)
     }
 
-    /// Resolve a factory-requested type name to the concrete
-    /// elaborated class. A class registration macro registers C under name "C", so
-    /// the requested name usually IS the class name; also reverse-resolve via
-    /// `type_id` typedef targets (`registry#(C,"N")` -> N) for the rare
-    /// case the registered name differs. Returns the class def to construct.
-    pub(super) fn pure_factory_lookup(
-        &self,
-        requested: &str,
-    ) -> Option<std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>> {
-        use crate::ast::types::DataType;
-        if let Some(cd) = self.module.classes.get(requested) {
-            return Some(cd.clone());
-        }
-        for cd in self.module.classes.values() {
-            // A specialization's class entry repeats its origin's `type_id`.
-            if self.spec_clone_origin.contains_key(&cd.name) {
-                continue;
-            }
-            if let Some(DataType::TypeReference {
-                name, type_args, ..
-            }) = cd.typedef_targets.get("type_id")
-            {
-                if name.name.name.contains("registry") && type_args.len() >= 2 {
-                    if let ExprKind::StringLiteral(n) = &type_args[1].kind {
-                        if n == requested {
-                            // type_args[0] is the registered class.
-                            if let Some(tc) = Self::leaf_ident_name(&type_args[0]) {
-                                if let Some(c) = self.module.classes.get(&tc) {
-                                    return Some(c.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
     /// Resolve a class PROPERTY's declared `#(...)` specialization args by
     /// walking the current `this` instance's class hierarchy. Locals are in
     /// `var_type_args` and module-level decls in `class_type_args`, but a

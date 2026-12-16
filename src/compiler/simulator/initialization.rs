@@ -5554,7 +5554,6 @@ impl Simulator {
             spec_prop_is_dyn: std::cell::RefCell::new(HashMap::default()),
             spec_prop_width_cache: std::cell::RefCell::new(HashMap::default()),
             static_cell_width_cache: std::cell::RefCell::new(HashMap::default()),
-            type_id_create_in_progress: HashSet::default(),
             initialized_spec_statics: std::collections::HashSet::default(),
             referenced_class_typedefs,
             factory_reg_in_progress: std::collections::HashSet::default(),

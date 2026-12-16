@@ -2966,7 +2966,7 @@ impl Simulator {
             // thin wrappers whose body is a single call; such a wrapper is
             // blocking-via-call even though it has no structural wait, so it
             // must inline for the eventual suspend point to reach the
-            // suspend-aware path. Recognise the canonical blocking task names.
+            // suspend-aware path. Follow the declared body of a user task.
             StatementKind::Expr(e) => {
                 // §9.7: `process_handle.await()` blocks the calling process
                 // until the target terminates. A `forever { h.await(); ... }`
@@ -2982,10 +2982,8 @@ impl Simulator {
                 }
                 // Follow user task calls into their bodies so blocking tasks
                 // reached through loop/conditional bodies still use the
-                // suspend-aware runner. The name whitelist remains useful for
-                // built-in or canonical blocking task calls whose source
-                // declaration is unavailable.
-                Self::call_is_blocking_task(e) || self.callee_transitively_blocks(e)
+                // suspend-aware runner. Built-in mailbox operations have no body.
+                Self::call_is_blocking_mailbox_task(e) || self.callee_transitively_blocks(e)
             }
             StatementKind::Repeat { body, .. } => self.stmt_is_blocking(body),
             _ => false,
@@ -3064,9 +3062,7 @@ impl Simulator {
                 if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
-                // A call whose name matches the built-in blocking task
-                // whitelist has no visible body — assume it suspends.
-                if Self::call_is_blocking_task(e) {
+                if Self::call_is_blocking_mailbox_task(e) {
                     return true;
                 }
                 // Follow user task/function calls into their bodies.
@@ -3081,20 +3077,20 @@ impl Simulator {
                     _ => None,
                 };
                 let Some(n) = name else { return false };
-                // Resolve against both the leaf name and the instance-scoped
-                // key the elaborator bakes in (`u_inst.the_task`).
-                let items = self.module.tasks.get(n).map(|t| &t.items).or_else(|| {
-                    self.module
-                        .tasks
-                        .iter()
-                        .find(|(k, _)| k.rsplit('.').next() == Some(n))
-                        .map(|(_, t)| &t.items)
+                // Include package-qualified and instance-scoped declarations
+                // and check the materialized body when it was deferred.
+                let task = self.module.tasks.get_key_value(n).or_else(|| {
+                    self.module.tasks.iter().find(|(key, _)| {
+                        key.rsplit(['.', ':']).next() == Some(n)
+                    })
                 });
-                match items {
-                    Some(its) => its
+                if let Some((key, task)) = task {
+                    self.module
+                        .resolved_task_items(key, task)
                         .iter()
-                        .any(|s| self.stmt_needs_process_context(s, depth + 1)),
-                    None => false,
+                        .any(|s| self.stmt_needs_process_context(s, depth + 1))
+                } else {
+                    self.subroutine_name_blocks(n)
                 }
             }
             _ => false,
@@ -3142,7 +3138,7 @@ impl Simulator {
     pub(super) fn subroutine_name_blocks_uncached(&self, name: &str) -> bool {
         let mut blocks = false;
         if let Some(t) = self.module.tasks.get(name) {
-            blocks = self.stmts_have_blocking(&t.items);
+            blocks = self.stmts_have_blocking(&self.module.resolved_task_items(name, t));
         }
         if !blocks {
             if let Some(f) = self.module.functions.get(name) {
@@ -3159,9 +3155,10 @@ impl Simulator {
             // task keyed `*.name` blocks, treat the call as blocking (the
             // suspend-aware path is correct for non-blocking bodies too,
             // merely slower).
-            let dotted = format!(".{}", name);
-            for (key, t) in self.module.tasks.iter() {
-                if key.ends_with(dotted.as_str()) && self.stmts_have_blocking(&t.items) {
+            for (key, task) in self.module.tasks.iter() {
+                if key.rsplit(['.', ':']).next() == Some(name)
+                    && self.stmts_have_blocking(&self.module.resolved_task_items(key, task))
+                {
                     blocks = true;
                     break;
                 }
@@ -3189,54 +3186,20 @@ impl Simulator {
         blocks
     }
 
-    /// True if `expr` is a call to a built-in or canonical blocking task/method
-    /// (e.g. mailbox `put`/`get`/`peek`, TLM pull, sequencer arbitration, or
-    /// sequence control). Used to inline thin forwarding wrappers so their
-    /// nested waits suspend.
-    pub(super) fn call_is_blocking_task(expr: &Expression) -> bool {
+    /// Mailboxes implement these blocking methods intrinsically (§15.4.1).
+    fn call_is_blocking_mailbox_task(expr: &Expression) -> bool {
         let func = match &expr.kind {
             ExprKind::Call { func, .. } => func,
             _ => return false,
         };
         let name = match &func.kind {
-            ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() > 1 => {
+                h.path.last().map(|s| s.name.name.as_str())
+            }
             ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
             _ => None,
         };
-        matches!(
-            name,
-            Some(
-                "get_next_item"
-                    | "try_next_item"
-                    | "peek"
-                    | "get"
-                    // §15.4.1: `put` blocks on a FULL bounded mailbox, so a
-                    // block containing one must flatten into the suspend-aware
-                    // runner. A non-mailbox / unbounded `put` simply falls
-                    // through the park handler (its handle has no bound).
-                    | "put"
-                    | "wait_for_sequences"
-                    | "get_response"
-                    | "finish_item"
-                    | "start_item"
-                    | "wait_for_grant"
-                    | "wait_for_item_done"
-                    | "body"
-                    | "start"
-                    | "m_select_sequence"
-                    | "m_wait_for_available_sequence"
-                    | "m_wait_for_arbitration_completed"
-                    | "m_wait_arb_not_equal"
-                    | "m_safe_select_item"
-                    | "uvm_wait_for_nba_region"
-                    | "execute_item"
-                    | "send_request"
-                    | "do_get"
-                    | "do_peek"
-                    | "transport"
-                    | "wait_for_state"
-            )
-        )
+        matches!(name, Some("put" | "get" | "peek"))
     }
 
     /// For a statement-position method call (`obj.task(...)`, or `obj.a.task(...)`)

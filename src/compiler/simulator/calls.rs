@@ -48,29 +48,6 @@ impl Simulator {
         r
     }
 
-    /// Does the RECEIVER of this member call resolve to a live object whose
-    /// class chain implements `mname` with a real body? Used to gate the
-    /// pure-SV factory/sequencer bridges below: they predate real UVM
-    /// execution and must not shadow an actual implementation.
-    pub(super) fn receiver_implements_method(&mut self, recv: &Expression, mname: &str) -> bool {
-        let h = self
-            .eval_handle_expr(recv)
-            .or_else(|| self.eval_expr(recv).to_u64().map(|v| v as usize))
-            .unwrap_or(0);
-        if h == 0 {
-            return false;
-        }
-        let Some(cn) = self
-            .heap
-            .get(h)
-            .and_then(|o| o.as_ref())
-            .map(|i| i.class_name.to_string())
-        else {
-            return false;
-        };
-        self.class_has_method(&cn, mname)
-    }
-
     /// §26.3 / §35.5.4: preserve a package import's declaring scope while
     /// ordinary objects and local declarations retain their receiver meaning.
     pub(super) fn package_dpi_call_key(&self, func: &Expression) -> Option<String> {
@@ -615,7 +592,7 @@ impl Simulator {
                 }
             }
         }
-        // Intercept framework method calls.
+        // Handle member and scope-qualified calls.
         if let ExprKind::MemberAccess { expr, member } = &func.kind {
             let mname = member.name.as_str();
 
@@ -1859,146 +1836,6 @@ impl Simulator {
                 }
             }
 
-            if mname == "get_next_item" && !self.receiver_implements_method(expr, "get_next_item") {
-                if let Some(arg) = args.first() {
-                    // Create a simple_transaction
-                    if let Some(class_def) = self.module.classes.get("simple_transaction").cloned()
-                    {
-                        let handle = self.instantiate_class(&class_def, &[]);
-                        // Hardcode data to something
-                        if let Some(Some(inst)) =
-                            self.heap.get_mut(handle.to_u64().unwrap_or(0) as usize)
-                        {
-                            inst.write_prop("data", Value::from_u64(42, 32));
-                        }
-                        let w = self.infer_lhs_width(arg);
-                        self.assign_value(arg, &handle.resize(w));
-                    }
-                }
-                return Value::zero(32);
-            }
-            // `ClassName::type_id::create(name[, parent])`: resolve from the
-            // design's own `typedef <registry>#(T,"N") type_id;` registration
-            // and construct the registered type `T` directly — the LRM-faithful
-            // net effect of the real factory's `type_id::create`.
-            if mname == "create" {
-                if let ExprKind::MemberAccess {
-                    expr: inner_expr,
-                    member: inner_member,
-                } = &expr.kind
-                {
-                    if inner_member.name.as_str() == "type_id" {
-                        if let ExprKind::Ident(hier) = &inner_expr.kind {
-                            let class_name = hier.path[0].name.name.clone();
-                            // Guard against infinite recursion: a parameterized
-                            // component's constructor (or its static/property
-                            // initializers) may re-enter `type_id::create()` for
-                            // the same class during construction. If we're already
-                            // constructing this class via the shortcut, fall
-                            // through to the factory bridge instead.
-                            if !self.type_id_create_in_progress.contains(&class_name) {
-                                if let Some(target) = self.resolve_type_id_target_class(&class_name)
-                                {
-                                    if let Some(class_def) =
-                                        self.module.classes.get(&target).cloned()
-                                    {
-                                        self.type_id_create_in_progress.insert(class_name.clone());
-                                        let r = self.instantiate_class(&class_def, args);
-                                        self.type_id_create_in_progress.remove(&class_name);
-                                        return r;
-                                    }
-                                }
-                            }
-                            // `typedef Sequencer#(item) sqr_t; sqr_t::type_id::
-                            // create(...)` — the name is a typedef for a
-                            // parameterized class, not a class itself, so
-                            // resolve_type_id_target_class found nothing. Resolve
-                            // the typedef to its base class + type args and
-                            // construct directly (its `new` builds the ports —
-                            // else null → the driver's connect fails with a build error).
-                            if let Some(DataType::TypeReference {
-                                name, type_args, ..
-                            }) = self.module.typedef_types.get(&class_name).cloned()
-                            {
-                                if let Some(class_def) =
-                                    self.module.classes.get(&name.name.name).cloned()
-                                {
-                                    let ta: Option<&[Expression]> = if type_args.is_empty() {
-                                        None
-                                    } else {
-                                        Some(&type_args)
-                                    };
-                                    return self
-                                        .instantiate_class_with_type_args(&class_def, args, ta);
-                                }
-                            }
-                            // A TYPE-PARAMETER receiver: `T::type_id::create(...)`
-                            // where `T` is a type parameter of the enclosing
-                            // parameterized class (e.g. `BUSTYPE::type_id::create("t")`).
-                            // The nested `type_id` class is never elaborated (nested
-                            // classes are not registered in `module.classes`),
-                            // so without resolving `T` to its concrete
-                            // specialization argument here, `create` returns
-                            // null and the constructed object's
-                            // `get_type_name()` is empty — which silently
-                            // breaks the factory's `m_type_name` cache.
-                            if let Some(resolved) = self.resolve_type_param_binding(&class_name) {
-                                if let Some((base, sig)) = self.extract_spec_from_string(&resolved)
-                                {
-                                    self.ensure_spec_statics(&base, &sig);
-                                    let saved = self.current_spec.clone();
-                                    self.current_spec = Some((base.clone(), sig));
-                                    if let Some(class_def) = self.module.classes.get(&base).cloned()
-                                    {
-                                        self.type_id_create_in_progress.insert(class_name.clone());
-                                        let r = self.instantiate_class(&class_def, args);
-                                        self.type_id_create_in_progress.remove(&class_name);
-                                        self.current_spec = saved;
-                                        return r;
-                                    }
-                                    self.current_spec = saved;
-                                } else if let Some(class_def) =
-                                    self.module.classes.get(&resolved).cloned()
-                                {
-                                    self.type_id_create_in_progress.insert(class_name.clone());
-                                    let r = self.instantiate_class(&class_def, args);
-                                    self.type_id_create_in_progress.remove(&class_name);
-                                    return r;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // Same factory bridge, but resolve the requested name through
-            // `pure_factory_lookup` (class name OR a `type_id` registry
-            // typedef's registered name) and construct the real class — the
-            // net effect of the real `wrapper.create_component`/`create_object`
-            // (which runs `T::new`).
-            if (mname == "create_component_by_name" || mname == "create_object_by_name")
-                && !self.receiver_implements_method(expr, mname)
-            {
-                let type_name = args
-                    .first()
-                    .map(|a| self.eval_expr(a).to_sv_string())
-                    .unwrap_or_default();
-                if let Some(cd) = self.pure_factory_lookup(&type_name) {
-                    let ctor_args: Vec<Expression> = if mname == "create_component_by_name" {
-                        let mut v = Vec::new();
-                        if let Some(n) = args.get(2) {
-                            v.push(n.clone());
-                        }
-                        if let Some(p) = args.get(3) {
-                            v.push(p.clone());
-                        }
-                        v
-                    } else {
-                        args.get(2).cloned().into_iter().collect()
-                    };
-                    return self.instantiate_class(&cd, &ctor_args);
-                }
-                return Value::zero(32);
-            }
             if let ExprKind::Ident(hier) = &expr.kind {
                 if hier.path.last().unwrap().name.name == "super" {
                     if let Some(Some(handle)) = self.this_stack.last() {
@@ -2269,7 +2106,7 @@ impl Simulator {
             // Alias::member_type::method (or pkg::Alias::member_type::method).
             // Following the real class's member typedef executes the registry
             // method, including factory overrides, rather than constructing
-            // the aliased class directly at the type_id::create shortcut.
+            // the aliased class directly.
             if (len == 3 || len == 4 && self.module.packages.contains(&path[0].name.name))
                 && path.iter().all(|s| s.selects.is_empty())
                 && !self
@@ -2751,32 +2588,6 @@ impl Simulator {
                 )
             {
                 return value;
-            }
-
-            // When `C` is a typedef alias (e.g. `typedef base_seq#(T) my_sqr`)
-            // whose class declares no `type_id`, resolve the alias through
-            // `typedef_types` and instantiate the parameterised target. The
-            // plain form `C::type_id::create(...)` is deliberately NOT
-            // intercepted here so it reaches the real UVM factory, which
-            // applies type and instance overrides and counts their use.
-            if len >= 3
-                && path[len - 1].name.name == "create"
-                && path[len - 2].name.name == "type_id"
-            {
-                let class_name = path[len - 3].name.name.clone();
-                if let Some(DataType::TypeReference {
-                    name, type_args, ..
-                }) = self.module.typedef_types.get(&class_name).cloned()
-                {
-                    if let Some(class_def) = self.module.classes.get(&name.name.name).cloned() {
-                        let ta: Option<&[Expression]> = if type_args.is_empty() {
-                            None
-                        } else {
-                            Some(&type_args)
-                        };
-                        return self.instantiate_class_with_type_args(&class_def, args, ta);
-                    }
-                }
             }
 
             // §6.19.6: enum method with ARGS through a scoped/flattened path —
