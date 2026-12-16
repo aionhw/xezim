@@ -961,8 +961,8 @@ fn coverage_work_area() {
         None,
     );
     assert!(read("cw/s/t2/xezim_cov.json").contains("\"kinds\": [\"toggle\"]"));
-    go(&["-coverage", "-covscope", "s3"], None);
-    assert!(d.join("cov_work/s3/test/xezim_cov.json").exists());
+    go(&["-coverage", "B", "-coverage", "-covscope", "s3"], None);
+    assert!(read("cov_work/s3/test/xezim_cov.json").contains("\"toggle\""));
     go(
         &["-coverage", "all", "-covtest", "t4"],
         Some(d.join("env.json")),

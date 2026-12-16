@@ -14,8 +14,9 @@ from vunit import VUnit
 
 vu = VUnit.from_argv()
 vu.add_package("vunit-xezim", allow_setup=True)   # before anything that selects the simulator
+lib = vu.add_library("lib")
 vu.add_verilog_builtins()
-...
+lib.add_source_files("tb_*.sv")
 vu.main()
 ```
 
