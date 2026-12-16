@@ -282,7 +282,8 @@ thread_local! {}
 // §9.4: classify user task suspension from the declared body.
 // §6.19, §8.25: resolve declared enum members and class specializations.
 // §8.25, §13.5: honor typedef targets and evaluate arguments once.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31af;
+// §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
