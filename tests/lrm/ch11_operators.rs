@@ -233,6 +233,39 @@ endmodule
     );
 }
 
+// §11.4.13 / issue #2027 #3: `inside` over an unpacked operand enumerates its
+// element values — a multi-dimensional array flattens to all scalar elements,
+// and a slice / sub-array / negative-base row enumerates its own elements.
+// The value-range enumeration previously only scanned a whole flat array
+// (`name[i]` leaves), missing N-D arrays and slice operands entirely.
+#[test]
+fn c11_4_13_inside_unpacked_multi_dim_and_slices() {
+    check(
+        "inside_unpacked_multi_dim_and_slices",
+        r#"
+module top;
+    int m[2][2] = '{'{1, 2}, '{3, 4}};
+    int cube[2][2][2] = '{'{ '{0,1}, '{2,3} }, '{ '{4,5}, '{6,7} }};
+    int neg[-2:1] = '{10, 20, 30, 40};
+    logic r1, r2, r3, r4, r5, r6;
+    initial begin
+        r1 = (5 inside {m});          // 0 (whole 2-D array)
+        r2 = (7 inside {cube});       // 1 (whole 3-D array)
+        r3 = (9 inside {cube});       // 0
+        r4 = (30 inside {neg});       // 1 (negative-base 1-D)
+        r5 = (3 inside {m[1]});       // 1 (second row)
+        r6 = (20 inside {neg[-1:0]}); // 1 (slice of negative-base)
+        $display("T|%b %b %b %b %b %b", r1, r2, r3, r4, r5, r6);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 1 0 1 1 1"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their

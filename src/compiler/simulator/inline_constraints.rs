@@ -756,11 +756,54 @@ impl Simulator {
                     .collect(),
             );
         }
-        self.array_operand_name(expr).map(|name| {
+        // A slice or sub-array operand of a FIXED unpacked array (`m[1]`, a
+        // fixed-array row) enumerates its element values via the
+        // unpacked-slice machinery. Skip operands the flat scan below already
+        // resolves (whole arrays and queue/dynamic-collection members such as
+        // `miq[1]` on `int miq[3][$]`): unpacked would flatten those to the
+        // wrong leaves (issue #2027 #3).
+        if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })
+            && self.array_operand_name(expr).is_none()
+            && let Some(el) = self.unpacked_operand_elems(expr)
+        {
+            return Some(self.read_unpacked_elems(&el));
+        }
+        // A whole fixed N-D unpacked array: resolve its name directly
+        // because `array_operand_name` records only the flat `arrays` map and
+        // misses `arrays_2d`/`arrays_nd` entries, so a whole multi-dimensional
+        // array (`3 inside {m}`) was missed entirely (issue #2027 #3).
+        let name = self
+            .array_operand_name(expr)
+            .or_else(|| self.multi_dim_array_name(expr))?;
+        if !self.has_dynamic_array(&name)
+            && (self.array_2d_opt(&name).is_some() || self.array_nd_opt(&name).is_some())
+            && let Some(el) = self.unpacked_operand_elems(expr)
+        {
+            return Some(self.read_unpacked_elems(&el));
+        }
+        Some(
             (0..self.get_queue_size(&name))
                 .filter_map(|i| self.get_signal_value_by_name(&format!("{}[{}]", name, i)))
-                .collect()
-        })
+                .collect(),
+        )
+    }
+
+    /// The storage name of a bare operation that names a fixed multi-dimensional
+    /// unpacked array (`m`, `m[1]`) recorded outside the flat `arrays` map.
+    fn multi_dim_array_name(&mut self, expr: &Expression) -> Option<String> {
+        let e = Self::unparen(expr);
+        let base = match &e.kind {
+            ExprKind::Ident(h) => self.resolve_hier_name(h),
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.resolve_hier_name(match &expr.kind {
+                    ExprKind::Ident(h) => h,
+                    _ => return None,
+                })
+            }
+            _ => return None,
+        };
+        (self.array_2d_opt(&base).is_some() || self.array_nd_opt(&base).is_some())
+            .then_some(base.into_owned())
     }
 
     /// Storage for a package-qualified collection inside a subroutine. Only a
