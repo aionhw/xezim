@@ -969,6 +969,15 @@ impl<'a> BytecodeCompiler<'a> {
                                         (other, idx)
                                     } else {
                                         self.emit(Insn::Sub(other, idx, delta));
+                                        // §11.5.1 / issue #2028 #3: the low
+                                        // bound `idx - (W-1)` can be negative
+                                        // (unsigned `idx < W-1` underflows a
+                                        // 32-bit `Sub` to 2^32-2). Mark it
+                                        // signed so the runtime `to_index`
+                                        // recovers the negative bound and
+                                        // clips only the dropped low bits
+                                        // instead of clobbering the vector.
+                                        self.emit(Insn::SetSigned(other));
                                         (idx, other)
                                     }
                                 };
@@ -2564,6 +2573,10 @@ impl<'a> BytecodeCompiler<'a> {
                                         (other, idx)
                                     } else {
                                         self.emit(Insn::Sub(other, idx, delta));
+                                        // §11.5.1 / issue #2028 #3: see the
+                                        // NBA path above — the low bound can
+                                        // be negative, so mark it signed.
+                                        self.emit(Insn::SetSigned(other));
                                         (idx, other)
                                     }
                                 };
