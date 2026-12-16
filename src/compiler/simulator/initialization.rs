@@ -5485,6 +5485,7 @@ impl Simulator {
             may_bind_static_vif: true,
             static_vif_array_names: HashSet::default(),
             recv_call_memo: Vec::new(),
+            let_call_chain: Vec::new(),
             vif_tokens_stored: false,
             tb_cache: task_suspend::CycleMemo::default(),
             ts: task_suspend::TsState::default(),

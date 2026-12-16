@@ -2013,6 +2013,12 @@ pub struct Simulator {
     /// A virtual-interface handle token has been stored in a collection
     /// element (see `queue_eval_arg`): receivers may then resolve BY VALUE.
     vif_tokens_stored: bool,
+    /// Active package/unit `let` expansion chain (by name) for cycle
+    /// detection (issue #2029 #7): §11.13 forbids recursive `let`
+    /// declarations, direct or mutual. A `let_call_ctx`/`exec_let_call`
+    /// re-enter a name already in this chain, so report a clean
+    /// elaboration/simulation error instead of overflowing the stack.
+    let_call_chain: Vec<String>,
     /// Memo for transitive blocking-task detection (pure-LRM mode only): maps a
     /// subroutine name to whether its body — following calls — eventually hits a
     /// blocking construct (`#`/`@`/`wait`/`fork…join[_any]`). Lets a task that

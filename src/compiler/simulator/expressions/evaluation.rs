@@ -1983,7 +1983,12 @@ impl Simulator {
                                 .is_some_and(|owner| owner == &hier.path[0].name.name);
                         let instance_fn =
                             !package_head && self.module.functions.contains_key(&joined);
-                        if package_fn || instance_fn {
+                        let package_let = package_head
+                            && self.get_signal_value_by_name(leaf).is_none()
+                            && (self.module.lets.contains_key(&scoped)
+                                || self.module.lets.contains_key(leaf));
+                        let instance_let = !package_head && self.module.lets.contains_key(&joined);
+                        if package_fn || package_let || instance_fn || instance_let {
                             return self.eval_call(expr, &[]);
                         }
 
