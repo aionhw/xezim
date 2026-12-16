@@ -1,0 +1,3 @@
+[package]
+requires = 'vunit >= "5.0.0.dev15"'
+simulator = "vunit_xezim.interface:XezimInterface"
