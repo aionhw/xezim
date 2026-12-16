@@ -343,8 +343,8 @@ impl App {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
+            remove_dump(&self.path); // only a dump this window made, never one it was given
         }
-        remove_dump(&self.path);
         (self.child, self.ctl, self.path) = (Some(s.child), s.ctl, s.path);
         (self.msg_rx, self.log_rx) = (Some(s.msg_rx), Some(s.log_rx));
         self.msgs.clear();
@@ -8358,6 +8358,8 @@ mod ui_tests {
         app.poll();
         wait_cov(&mut app);
         assert!(app.cov.is_some(), "{:?}", app.log);
+        // the dump it was given is not the window's to delete (other tests share it)
+        assert!(std::path::Path::new(&crate::testutil::dump()).exists());
     }
 
     #[test]
