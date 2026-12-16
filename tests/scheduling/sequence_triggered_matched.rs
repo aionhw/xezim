@@ -90,6 +90,27 @@ endmodule
     assert_eq!(sim.assertion_fail_total(), 0);
 }
 
+/// §6.21, §15.5.3, §16.13.6: an action's local event shadows a sequence with
+/// the same name, even while the action runs for a concurrent assertion.
+#[test]
+fn assertion_action_reads_its_local_event() {
+    let src = r#"
+module top;
+  bit clk = 0;
+  always #5 clk = ~clk;
+  sequence s; @(posedge clk) 1'b0; endsequence
+  cover property (@(posedge clk) 1'b1) begin
+    event s;
+    -> s;
+    $display("TM t=%0t event=%0d", $time, s.triggered);
+  end
+  initial #16 $finish;
+endmodule
+"#;
+    let (_, out) = lines(src, 1_000, "TM ");
+    assert_eq!(out, ["TM t=5 event=1", "TM t=15 event=1"], "{out:?}");
+}
+
 /// §16.13.6, §16.13.5: `s.matched` on another clock holds each match until
 /// the first tick of that clock after it (21 for the match at 15, 49 for the
 /// one at 45) and is false at the later ticks; `s.triggered` there never
