@@ -138,3 +138,6 @@ mod sdf_escaped_names;
 
 #[path = "gates/sdf_nothing_annotated.rs"]
 mod sdf_nothing_annotated;
+
+#[path = "gates/sdf_port_device_netdelay.rs"]
+mod sdf_port_device_netdelay;
