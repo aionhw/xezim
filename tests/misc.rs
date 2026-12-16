@@ -756,3 +756,6 @@ mod proc_fsm_general_initial;
 
 #[path = "misc/sreadmem_strings.rs"]
 mod sreadmem_strings;
+
+#[path = "misc/timing_scope_issue_regressions.rs"]
+mod timing_scope_issue_regressions;
