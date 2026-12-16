@@ -41,6 +41,8 @@ fn informational_commands_do_not_spawn_a_worker() {
     for stack in [None, Some("1536")] {
         for (flag, expected) in [
             ("-V", "xezim version"),
+            ("--version", "xezim version"),
+            ("-version", "xezim version"),
             ("-h", "Usage: xezim"),
             ("--help", "Usage: xezim"),
             ("--show-env-avail", "XEZIM_STACK_MB"),

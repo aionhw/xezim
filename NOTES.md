@@ -685,6 +685,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   run, stage as before (§38.34, #721, #1382).
 - `--verilog-2005-initializers` schedules module variable declaration
   assignments in `.v` inputs as time-zero procedures (#1545).
+- `--max-time none` (or a bare `0`) lifts the 100 ms cap, so the run goes
+  until `$finish` or no events remain, as with `-do "run -all"`. The default
+  is unchanged: a design that never finishes still stops.
+- `--version` and `-version` print the version, git revision and tag, as
+  `-V` does, and exit 0. They used to be ignored as unknown flags.
 
 * A `-v`/`-y` library file is preprocessed with the command-line defines
   (`+define+`, `-D`) only, as in the reference simulator, so library files no
