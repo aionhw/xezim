@@ -8118,7 +8118,16 @@ mod ui_tests {
             toggle: cov::Ratio::default(),
             holes: vec![],
         };
+        let assertion = |i: usize| cov::Assertion {
+            name: format!("a{i}"),
+            kind: "assert".into(),
+            file: "f.sv".into(),
+            line: 1,
+            pass: 1,
+            fail: 0,
+        };
         app.cov = Some(cov::Cov {
+            assertions: (0..2500).map(assertion).collect(),
             groups: (0..2500).map(group).collect(),
             code: Some(cov::Code {
                 kinds: vec!["statement".into()],
@@ -8129,7 +8138,7 @@ mod ui_tests {
         });
         app.show_cov = true;
         let ctx = egui::Context::default();
-        for tab in [covui::Tab::Groups, covui::Tab::Code] {
+        for tab in [covui::Tab::Assertions, covui::Tab::Groups, covui::Tab::Code] {
             app.cov_ui.tab = tab;
             for _ in 0..3 {
                 frame(&ctx, &mut app, vec![]);
