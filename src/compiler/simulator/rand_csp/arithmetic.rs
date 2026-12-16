@@ -1014,7 +1014,14 @@ impl Simulator {
                     // Two variables (`cnt * pitch`): their product is a
                     // variable of its own, exact as an integer; computed at
                     // `w` bits it wraps like any other operand, which the
-                    // side fits of the relation see. A factor with a
+                    // side fits of the relation see.
+                    if *ca == 1 && *cb == 1 && x.k == 0 && y.k == 0 {
+                        return Some(Lin::var(cx.prod(*a, *b)?));
+                    }
+                    if !cx.allow_affine_products {
+                        return None;
+                    }
+                    // A factor with a
                     // coefficient or an offset (`t * (p + 1)`) distributes
                     // (§11.4.3): ca·cb·(a·b) + ca·yk·a + cb·xk·b + xk·yk.
                     let rest = Lin::var(*a)

@@ -752,6 +752,7 @@ struct LinCx<'a> {
     nodes: &'a [Node],
     soft_node_indices: &'a [usize],
     base: usize,
+    allow_affine_products: bool,
     /// The next free variable number.
     next: usize,
     carries: Vec<Carry>,
@@ -771,6 +772,7 @@ impl<'a> LinCx<'a> {
             nodes: &csp.nodes,
             soft_node_indices: &csp.soft_node_indices,
             base: csp.vars.len(),
+            allow_affine_products: false,
             next: csp.vars.len(),
             carries: Vec::new(),
             prods: Vec::new(),

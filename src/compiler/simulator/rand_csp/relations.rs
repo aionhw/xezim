@@ -970,6 +970,12 @@ impl Simulator {
         let s = sl && sr;
         let mut fits = Vec::new();
         let mut cx = LinCx::new(csp);
+        // Keep affine product equalities on the functional path so an
+        // ordered output does not count as an independent solution choice.
+        cx.allow_affine_products = matches!(
+            op,
+            BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq
+        );
         let (Some(la), Some(lb)) = (
             Self::csp_lin(&a, w, s, &mut fits, &mut cx),
             Self::csp_lin(&b, w, s, &mut fits, &mut cx),
