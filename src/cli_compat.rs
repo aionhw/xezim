@@ -255,13 +255,9 @@ pub(crate) fn handle_flag(
                 .get(i + 1)
                 .filter(|n| !Path::new(n.as_str()).exists() && !base.join(n.as_str()).exists())
                 .and_then(|n| coverage_types(n).map(|k| (n.clone(), k)));
-            match types {
-                Some(types) => {
-                    cx.coverage_types = Some(types);
-                    Ok(2)
-                }
-                None => Ok(1),
-            }
+            let used = if types.is_some() { 2 } else { 1 };
+            cx.coverage_types = types;
+            Ok(used)
         }
         "-covworkdir" => {
             cx.cov_workdir = Some(value()?);

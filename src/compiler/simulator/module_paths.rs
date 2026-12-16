@@ -429,12 +429,10 @@ impl Simulator {
             for arc in arcs {
                 // §32.4.4: PORT and NETDELAY name no source; the delay is from
                 // every source on the net.
-                let src = if arc.input.port.is_empty() {
-                    Some((usize::MAX, None))
-                } else {
-                    self.sdf_interconnect_terminal(&arc.input.port)
-                };
-                if src.is_none() || src.is_some_and(|(src, _)| src == id) {
+                if !arc.input.port.is_empty()
+                    && self.sdf_interconnect_terminal(&arc.input.port)
+                        .is_none_or(|(src, _)| src == id)
+                {
                     unmatched += 1;
                     keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
                     continue;
