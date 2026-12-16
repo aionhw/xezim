@@ -1,26 +1,6 @@
-//! IEEE 1800-2023 §8.25.4 / nested-class static-method dispatch: a TYPE
-//! PARAMETER used as the receiver of `type_id::create` must resolve to its
-//! concrete specialization argument and construct THAT class.
-//!
-//! UVM models its factory with a per-class nested `type_id` class whose
-//! static `create` method returns a fresh instance, e.g. inside
-//! `uvm_reg_predictor#(BUSTYPE)::type_name()`:
-//!
-//! ```sv
-//! BUSTYPE t;
-//! t = BUSTYPE::type_id::create("t");
-//! m_type_name = {"uvm_reg_predictor #(", t.get_type_name(), ")"};
-//! ```
-//!
-//! xezim does not elaborate nested classes (they are never registered in
-//! `module.classes`); it instead INTERCEPTS `ClassName::type_id::create`
-//! and constructs the class directly. That interception previously only
-//! handled a direct class name (and a typedef alias) as the receiver —
-//! NOT a type parameter (`BUSTYPE`). The call returned null, so the
-//! constructed object's virtual `get_type_name()` returned "", and the
-//! factory's `m_type_name` cache was built as `"uvm_reg_predictor #()"`
-//! instead of `"uvm_reg_predictor #(uvm_sequence_item)"`. This pins the
-//! type-parameter receiver case.
+//! IEEE 1800-2023 §8.25.4. A class-scoped typedef accessed through a type
+//! parameter must resolve under the concrete specialization and dispatch
+//! the static method the typedef's target declares.
 
 use std::process::Command;
 
@@ -31,26 +11,33 @@ fn xezim() -> String {
 #[test]
 fn type_param_type_id_create_constructs_concrete_class() {
     let src = r#"
-class uvm_object_base;
+class packet_base;
   function new(string name = ""); endfunction
   virtual function string get_type_name();
-    return "uvm_object_base";
+    return "packet_base";
   endfunction
 endclass
 
-class uvm_sequence_item extends uvm_object_base;
+class constructor_proxy #(type C = packet_base);
+  static function C create(string name);
+    C obj = new(name);
+    return obj;
+  endfunction
+endclass
+
+class axi_packet extends packet_base;
+  typedef constructor_proxy #(axi_packet) type_id;
+  string label;
   function new(string name = "");
     super.new(name);
+    label = name;
   endfunction
   virtual function string get_type_name();
-    return "uvm_sequence_item";
+    return {"axi_packet:", label};
   endfunction
 endclass
 
-// Enclosing parameterized class: BUSTYPE is a TYPE PARAMETER. Its static
-// type_name() calls BUSTYPE::type_id::create — the receiver is a type
-// parameter, the exact UVM pattern from uvm_reg_predictor.
-class predictor #(type BUSTYPE = int) extends uvm_object_base;
+class predictor #(type BUSTYPE = int) extends packet_base;
   static function string type_name();
     static string m_type_name;
     if (m_type_name == "") begin
@@ -70,9 +57,9 @@ endclass
 
 module top;
   initial begin
-    predictor #(uvm_sequence_item) p;
+    predictor #(axi_packet) p;
     p = new("p");
-    if (p.get_type_name() == "predictor #(uvm_sequence_item)")
+    if (p.get_type_name() == "predictor #(axi_packet:t)")
       $display("TAG_PASS");
     else
       $display("TAG_FAIL got=[%s]", p.get_type_name());

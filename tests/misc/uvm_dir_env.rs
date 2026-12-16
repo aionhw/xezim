@@ -343,3 +343,163 @@ endmodule
     assert!(so.contains("UVM_ERROR :    0"), "stdout:\n{}", so);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// IEEE 1800-2023 §13.4 and §13.5.4: the declaration supplies the body and
+/// binds named/default arguments, even when an unrelated library uses its name.
+#[test]
+fn user_function_names_do_not_select_library_implementations() {
+    let sim = xezim::simulate(
+        r#"
+package p;
+  function int unsigned uvm_oneway_hash(string text, int unsigned seed = 17);
+    return text.len() + seed;
+  endfunction
+endpackage
+
+module top;
+  initial begin
+    $display("T|%0d %0d %0d", p::uvm_oneway_hash("abc"),
+      p::uvm_oneway_hash("abc", 10), p::uvm_oneway_hash(.seed(10), .text("abc")));
+    $finish;
+  end
+endmodule
+"#,
+        10,
+    )
+    .expect("simulate");
+    assert!(sim.output.iter().any(|out| out.message == "T|20 13 13"));
+}
+
+#[test]
+fn user_signals_keep_their_declared_values_and_wait_dependencies() {
+    let sim = xezim::simulate(
+        r#"
+module top;
+  int UVM_ACTIVE = 0;
+  localparam int UVM_PASSIVE = 7;
+  initial #2 UVM_ACTIVE = 4;
+  initial begin
+    wait (UVM_ACTIVE == 4);
+    $display("T|%0d %0d %0t", UVM_ACTIVE, UVM_PASSIVE, $time);
+    $finish;
+  end
+endmodule
+"#,
+        10,
+    )
+    .expect("simulate");
+    assert!(sim.output.iter().any(|out| out.message == "T|4 7 2"));
+}
+
+/// IEEE 1800.2-2020 §9.8 and Annex B.3.2. Compile Accellera's released
+/// SystemVerilog sources with their normal DPI imports and run their bodies.
+#[test]
+#[ignore = "requires the Accellera 2020.3.2 release in XEZIM_UVM_DIR"]
+fn accellera_2020_3_2_runs_its_systemverilog() {
+    let release = PathBuf::from(std::env::var_os("XEZIM_UVM_DIR").expect("set XEZIM_UVM_DIR"));
+    let src = resolve_uvm_src(&release, None)
+        .expect("find Accellera 2020.3.2 src")
+        .canonicalize()
+        .expect("canonicalize source directory");
+    let compat = src.parent().expect("release root").join("compat");
+    let work = scratch("accellera_2020_3_2");
+    write(
+        &work.join("top.sv"),
+        r#"
+`timescale 1ns/1ns
+package tb;
+  import uvm_pkg::*;
+  `include "uvm_macros.svh"
+
+  class seq_lib extends uvm_sequence_library #(uvm_sequence_item);
+    `uvm_object_utils(seq_lib)
+    `uvm_sequence_library_utils(seq_lib)
+    function new(string name="seq_lib");
+      super.new(name);
+      init_sequence_library();
+    endfunction
+  endclass
+
+  class seq extends uvm_sequence #(uvm_sequence_item);
+    `uvm_object_utils(seq)
+    `uvm_add_to_seq_lib(seq, seq_lib)
+    function new(string name="seq"); super.new(name); endfunction
+    task body();
+      `uvm_info("SEQ", "sequence body ran", UVM_NONE)
+    endtask
+  endclass
+
+  class smoke extends uvm_test;
+    `uvm_component_utils(smoke)
+    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+    task run_phase(uvm_phase phase);
+      seq_lib lib = seq_lib::type_id::create("lib", this);
+      seq s = seq::type_id::create("s", this);
+      uvm_object_wrapper types[$];
+      phase.raise_objection(this);
+      lib.get_sequences(types);
+      $display("T|sequences=%0d", types.size());
+      s.start(null);
+      #1;
+      phase.drop_objection(this);
+    endtask
+  endclass
+endpackage
+
+module top;
+  import uvm_pkg::*;
+  import tb::*;
+  initial begin
+    uvm_compat_pkg::uvm_compat_packer legacy = new();
+    uvm_packer packer = legacy;
+    bit stream[];
+    packer.flush();
+    packer.pack_field_int(8'ha6, 8);
+    packer.get_packed_bits(stream);
+    $display("T|packed=%0d %b%b", stream.size(), stream[0], stream[1]);
+    $display("T|hash=%08h %08h", uvm_oneway_hash("abc", 10),
+      uvm_oneway_hash(.seed(10), .string_in("abc")));
+    run_test("smoke");
+  end
+endmodule
+"#,
+    );
+    let out = Command::new(xezim())
+        .current_dir(&work)
+        .args([
+            "--no-cache",
+            "--error-exit",
+            "--max-time",
+            "100",
+            "-s",
+            "top",
+            "-I",
+        ])
+        .arg(&src)
+        .arg("-I")
+        .arg(&compat)
+        .arg(src.join("uvm_pkg.sv"))
+        .arg(compat.join("uvm_compat_pkg.sv"))
+        .args(["top.sv", "+seed=1"])
+        .output()
+        .expect("run xezim");
+    let _ = std::fs::remove_dir_all(&work);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    for expected in [
+        "Accellera:1800.2:UVM:2020.3.2",
+        "T|packed=8 10",
+        "T|hash=ac24824d ac24824d",
+        "T|sequences=1",
+        "[SEQ] sequence body ran",
+        "UVM_ERROR :    0",
+        "UVM_FATAL :    0",
+        "Simulation finished at time 1 ($finish called)",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected}\n{stdout}\n{stderr}"
+        );
+    }
+}
