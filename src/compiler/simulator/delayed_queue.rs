@@ -84,7 +84,7 @@ impl DelayedQueue {
         } else {
             UNKNOWN
         };
-        if k % BLOCK == 0 {
+        if k.is_multiple_of(BLOCK) {
             self.block_min.push(t);
         } else {
             let m = &mut self.block_min[k / BLOCK];
