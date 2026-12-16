@@ -2110,35 +2110,43 @@ impl Simulator {
                 {
                     return value;
                 }
-                // Short-circuit evaluation for logical operators (IEEE §11.3.5)
-                // §11.6.1 Table 11-21: the operands of `&&`, `||`, `->` and
-                // `<->` are self-determined, so the surrounding width does
-                // not reach them: `(a << 1) || 1'b0` for `logic [7:0] a =
+                // Short-circuit evaluation for logical operators (IEEE §11.3.5,
+                // §11.4.7). §11.6.1 Table 11-21: the operands of `&&`, `||`,
+                // `->` and `<->` are self-determined, so the surrounding width
+                // does not reach them: `(a << 1) || 1'b0` for `logic [7:0] a =
                 // 8'h80` shifts at 8 bits and is 0 in a 32-bit context too.
-                if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
+                //
+                // The truth probe is `is_nonzero()` over the WHOLE value, not
+                // `to_u64()`: a `>64`-bit operand whose low words are zero
+                // (e.g. `128'd1 << 64`) must still be treated as truthy
+                // (issue #2026 #3).
+                if matches!(
+                    op,
+                    BinaryOp::LogAnd | BinaryOp::LogOr | BinaryOp::LogImplies
+                ) {
                     let l = self.eval_expr(left);
-                    match op {
-                        BinaryOp::LogAnd => {
-                            // §11.3.5: `&&` short-circuits only when the left is a
-                            // KNOWN logic 0. An X/Z left is ambiguous — the right
-                            // (with its side effects) must still be evaluated,
-                            // because `x && 1` is x, not 0. `z.to_u64()` yields
-                            // Some(0), so guard on has_xz too.
-                            if !l.has_xz() && l.to_u64() == Some(0) {
-                                return Value::from_u64(0, 1);
-                            }
-                            let r = self.eval_expr(right);
-                            return l.logic_and(&r);
-                        }
-                        BinaryOp::LogOr => {
-                            if l.to_u64().is_some_and(|v| v != 0) {
-                                return Value::from_u64(1, 1);
-                            }
-                            let r = self.eval_expr(right);
-                            return l.logic_or(&r);
-                        }
-                        _ => unreachable!(),
+                    // Some(false)=logical 0, Some(true)=nonzero, None=X/Z.
+                    let l_truth = l.is_nonzero();
+                    match (op, l_truth) {
+                        // `&&` short-circuits to 0 when the left is a KNOWN
+                        // logic 0. An X/Z left is ambiguous — the right (with
+                        // its side effects) must still be evaluated, because
+                        // `x && 1` is x, not 0.
+                        (BinaryOp::LogAnd, Some(false)) => return Value::from_u64(0, 1),
+                        // `||` short-circuits to 1 when the left is nonzero.
+                        (BinaryOp::LogOr, Some(true)) => return Value::from_u64(1, 1),
+                        // `a -> b` is `!a || b`: a KNOWN false left makes `!a`
+                        // true, so the right never needs to run.
+                        (BinaryOp::LogImplies, Some(false)) => return Value::from_u64(1, 1),
+                        _ => {}
                     }
+                    let r = self.eval_expr(right);
+                    return match op {
+                        BinaryOp::LogAnd => l.logic_and(&r),
+                        BinaryOp::LogOr => l.logic_or(&r),
+                        BinaryOp::LogImplies => l.logic_impl(&r),
+                        _ => unreachable!(),
+                    };
                 }
                 if let Some(frozen) = self.freeze_binary_effect_selects(expr, *op, left, right) {
                     return self.eval_expr_ctx_inner(&frozen, ctx_width, unsigned_context);

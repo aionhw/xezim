@@ -255,6 +255,90 @@ endmodule
 }
 
 
+// §11.3.5 / §11.4.7: `&&`, `||` and `->` short-circuit — the right operand
+// (and its side effects) is not evaluated once the left decides the result.
+// `a -> b` is `!a || b`: a definite 0 `a` makes it 1 without running `b`.
+// Exercises both the AST interpreter path ($display / initial block) and the
+// 4-state bytecode VM path (always @(posedge clk)), where short-circuiting
+// previously only ran in compiled methods (issue #2026 #2).
+#[test]
+fn c11_3_5_logical_short_circuit_ast_and_bytecode() {
+    check(
+        "logical_short_circuit",
+        r#"
+module top;
+  // --- AST path (initial block) ---
+  int c1=0, c2=0, c3=0, c4=0, c5=0;
+  function bit f1(); c1++; return 1; endfunction
+  function bit f2(); c2++; return 1; endfunction
+  function bit f3(); c3++; return 1; endfunction
+  function int f4(); c4++; return 42; endfunction
+  function int f5(); c5++; return 99; endfunction
+  logic zero = 0, one = 1, r1, r2, r3;
+  int r4;
+  initial begin
+    r1 = zero && f1();
+    r2 = one  || f2();
+    r3 = zero -> f3();
+    r4 = one ? f4() : f5();
+    $display("T|a %b%b%b %0d %0d,%0d,%0d,%0d,%0d", r1, r2, r3, r4, c1, c2, c3, c4, c5);
+  end
+
+  // --- Bytecode path ---
+  logic clk = 0;
+  int x = 0, y = 0;
+  logic a = 0, b = 1, br1, br2, br3;
+  int br4;
+  function bit bump_x(); x++; return 1; endfunction
+  function bit bump_y(); y++; return 1; endfunction
+  always @(posedge clk) begin
+    br1 <= a && bump_x();
+    br2 <= b || bump_x();
+    br3 <= a -> bump_x();
+    br4 <= b ? 10 : (bump_y() ? 20 : 30);
+  end
+  initial begin
+    #5 clk = 1; #5;
+    $display("T|b %b%b%b %0d %0d,%0d", br1, br2, br3, br4, x, y);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|a 011 42 0,0,0,1,0", "T|b 011 10 0,0"],
+        &[],
+    );
+}
+
+// §11.3.5 / §11.6.1: short-circuit checks conservatively test the WHOLE
+// operand, not its low 64 bits. A `>64`-bit truthy value whose low word is
+// zero (`128'd1 << 64`) still makes `&&` short-circuit to 1 and `||` skip its
+// right operand's effect (issue #2026 #3).
+#[test]
+fn c11_3_5_wide_operand_short_circuit() {
+    check(
+        "logical_short_circuit_wide",
+        r#"
+module top;
+  logic [127:0] w = 128'd1 << 64;
+  int calls = 0;
+  function bit f(); calls++; return 1'b1; endfunction
+  logic r1, r3;
+  initial begin
+    r1 = (w && 1'b1);
+    r3 = (w || f());
+    $display("T|%b %b %0d", r1, r3, calls);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 0"],
+        &[],
+    );
+}
+
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {
