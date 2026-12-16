@@ -93,10 +93,15 @@ impl Simulator {
             }
             // A referenced sequence/property: take the top-level clock of its
             // declaration body, both for a bare `sa` and an instance `sa(…)`.
+            // §14.3: `cb.p` names a property declared in clocking block `cb`,
+            // kept as `cb::p`; a package-qualified name likewise.
             ExprKind::Ident(h) if h.path.iter().all(|p| p.selects.is_empty()) => {
-                if let Some(name) = h.path.last().map(|s| s.name.name.as_str()) {
-                    if let Some(body) = sim.module.property_decls.get(name).cloned() {
-                        if seen.insert(name.to_string()) {
+                let key = sim
+                    .sva_named_key(e)
+                    .or_else(|| h.path.last().map(|s| s.name.name.clone()));
+                if let Some(name) = key {
+                    if let Some(body) = sim.module.property_decls.get(&name).cloned() {
+                        if seen.insert(name.clone()) {
                             Self::collect_sva_clocks(&body, sim, lists, seen);
                         }
                     }
