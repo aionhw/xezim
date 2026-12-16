@@ -3,7 +3,8 @@
 //! statements at the same offset merged into one entry), and an
 //! `illegal_bins` hit fails a `--error-exit` run, and a labelled assertion
 //! or cover site carries its label, and an assertion in an instance's
-//! edge or `always_comb` block reports its own file and line.
+//! edge or `always_comb` block, or in a package subroutine or class
+//! method, reports its own file and line.
 use std::process::Command;
 
 fn xezim() -> String {
@@ -407,5 +408,79 @@ fn instance_always_comb_cover_in_another_file_carries_its_file_and_line() {
         "{json}"
     );
     assert!(json.contains("\"assertion_sites\": 1"), "{json}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Immediate and deferred assertions in a package task, a package function
+/// and a package class method report the package's file and line (§16.3,
+/// §16.4, §26.2, #2034). They ran under the calling process, so they took
+/// the caller's file and mapped their byte offset into it, a line of
+/// `top.sv` that holds no assertion. `top.sv` is the longer file here, so
+/// every package offset fits inside it.
+#[test]
+fn package_subroutine_assertions_carry_the_package_file_and_line() {
+    let d = scratch("pkg_file");
+    let pkg = d.join("pkg.sv");
+    let top = d.join("top.sv");
+    std::fs::write(
+        &pkg,
+        "package tp;\n\
+        \x20 // line 2\n\
+        \x20 task automatic chk(input int v); a_task : assert (v >= 0); endtask\n\
+        \x20 function automatic void fn(int v); a_fn : assert #0 (v >= 0); endfunction\n\
+        \x20 class C;\n\
+        \x20   function void m(int v); a_cls : assert (v >= 0); endfunction\n\
+        \x20 endclass\n\
+        endpackage\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &top,
+        "module top;\n\
+        \x20 import tp::*;\n\
+        \x20 initial begin\n\
+        \x20   C c = new;\n\
+        \x20   chk(1);\n\
+        \x20   fn(2);\n\
+        \x20   c.m(3);\n\
+        \x20 end\n\
+        \x20 // padding so that every offset of pkg.sv falls inside this file\n\
+        \x20 // padding so that every offset of pkg.sv falls inside this file\n\
+        \x20 // padding so that every offset of pkg.sv falls inside this file\n\
+        \x20 // padding so that every offset of pkg.sv falls inside this file\n\
+        \x20 // padding so that every offset of pkg.sv falls inside this file\n\
+        endmodule\n",
+    )
+    .unwrap();
+    let db = d.join("cov.json");
+    let out = Command::new(xezim())
+        .env("XEZIM_COV_DB", &db)
+        .arg("--no-cache")
+        .arg(&pkg)
+        .arg(&top)
+        .output()
+        .expect("run xezim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = std::fs::read_to_string(&db).expect("coverage file");
+    let has = |name: &str, line: u32| {
+        let head = format!(
+            "{{\"name\": \"{}\", \"file\": \"{}\", \"line\": {}, \"span_start\": ",
+            name,
+            pkg.display(),
+            line
+        );
+        let tail = "\"kind\": \"assert\", \"pass\": 1, \"fail\": 0}";
+        json.lines()
+            .map(|l| l.trim().trim_end_matches(','))
+            .any(|l| l.starts_with(&head) && l.ends_with(tail))
+    };
+    assert!(has("a_task", 3), "{json}");
+    assert!(has("a_fn", 4), "{json}");
+    assert!(has("a_cls", 6), "{json}");
+    assert!(json.contains("\"assertion_sites\": 3"), "{json}");
     let _ = std::fs::remove_dir_all(&d);
 }
