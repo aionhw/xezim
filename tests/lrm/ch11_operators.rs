@@ -198,6 +198,41 @@ endmodule
     );
 }
 
+// §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
+// its operands exactly ONCE, then replicates the bit template N times. The
+// bytecode compiler previously compiled each term inside the N loop, running a
+// side-effecting operand (here a count-incrementing call) N times.
+#[test]
+fn c11_4_12_1_multi_term_replication_evaluates_once() {
+    check(
+        "multi_term_replication_evaluates_once",
+        r#"
+module top;
+    logic clk = 0;
+    int cnt = 0;
+    logic [23:0] r1;    // {3{a,c}} -> 48-bit, low 24 = c,a,c
+    logic [31:0] r2;    // {2{x,y,z}} -> low 32 = z,y,x,z
+    function automatic logic [7:0] mk(input logic [7:0] v);
+        cnt++;
+        return v;
+    endfunction
+    always @(posedge clk) begin
+        r1 <= {3{mk(8'h5A), mk(8'hC3)}};
+        r2 <= {2{mk(8'h11), mk(8'h22), mk(8'h33)}};
+    end
+    initial begin
+        #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h cnt=%0d", r1, r2, cnt);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|c35ac3 33112233 cnt=5"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
