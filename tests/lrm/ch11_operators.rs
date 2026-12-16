@@ -235,6 +235,39 @@ endmodule
     );
 }
 
+// §11.6.1 / issue #2028 #7: the `**` (power) result is sized from the LEFT
+// operand only — the exponent is self-determined and must not widen the
+// result. Previously both the AST and bytecode sized `a ** e` by the MAX of
+// the two operand widths, so with a 4-bit base and a 16-bit exponent the
+// power computed at 16 bits (2**4 = 16) instead of the 4-bit base (2**4
+// overflows to 0). `eq_c` stayed 0 and `sum` read 17; the reference sizes
+// the power at the base width → `eq_c=1`, `sum=1`.
+#[test]
+fn c11_4_3_power_result_width_is_left_operand() {
+    check(
+        "power_result_width_is_left_operand",
+        r#"
+module top;
+    logic [3:0] a = 4'd2;
+    logic [15:0] e = 16'd4;
+    logic signed [7:0] s = -8'sd2;
+    logic [3:0] e3 = 4'd3;
+    logic eq_c, lt_c;
+    assign eq_c = ((a ** e) == 4'd0);
+    assign lt_c = ((s ** e3) < 0);
+    initial begin
+        #1;
+        $display("T|eq_c=%b lt_c=%b sum=%0d", eq_c, lt_c, (a ** e) + 4'd1);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|eq_c=1 lt_c=1 sum=1"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a

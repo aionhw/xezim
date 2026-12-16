@@ -919,9 +919,14 @@ impl<'a> BytecodeCompiler<'a> {
                         | BinaryOp::ShiftRight
                         | BinaryOp::ArithShiftLeft
                         | BinaryOp::ArithShiftRight
+                        | BinaryOp::Power
                 ) {
-                    // §11.4.10: a shift result has the left operand's width;
-                    // the self-determined right operand cannot widen it.
+                    // §11.4.10/§11.6.1: a shift result and a `**` result have
+                    // the LEFT operand's width; the self-determined right
+                    // operand (shift amount / exponent) cannot widen it.
+                    // Without the Power case, `a ** e` with a 4-bit base and
+                    // 16-bit exponent probed 16 bits and the comparison
+                    // widened the computed power — issue #2028 #7.
                     self.expr_max_width(left)
                 } else {
                     self.expr_max_width(left).max(self.expr_max_width(right))

@@ -1944,12 +1944,32 @@ impl Simulator {
             ExprKind::Binary { op, .. } if Self::binary_yields_one_bit(*op) => (1, true),
             ExprKind::Unary { op, .. } if Self::unary_yields_one_bit(*op) => (1, true),
             ExprKind::Inside { .. } => (1, true),
-            ExprKind::Binary { left, right, .. } => {
-                let w = self.infer_width(left).max(self.infer_width(right));
-                (
-                    w,
-                    left.cached_width.get().is_some() && right.cached_width.get().is_some(),
-                )
+            ExprKind::Binary { op, left, right, .. } => {
+                // §11.6.1: the `**` result and a shift result are sized from
+                // the LEFT operand only (the exponent / shift amount is
+                // self-determined and does not widen the result). Without
+                // this `**` sized `max(left, right)`, so `a ** e` with a 4-bit
+                // base and 16-bit exponent probed 16 bits, widened the
+                // computed power and leaked the exponent width into the
+                // operation — issue #2028 #7.
+                if matches!(
+                    op,
+                    BinaryOp::ShiftLeft
+                        | BinaryOp::ShiftRight
+                        | BinaryOp::ArithShiftLeft
+                        | BinaryOp::ArithShiftRight
+                        | BinaryOp::Power
+                ) {
+                    let w = self.infer_width(left);
+                    (w, left.cached_width.get().is_some())
+                } else {
+                    let w = self.infer_width(left).max(self.infer_width(right));
+                    (
+                        w,
+                        left.cached_width.get().is_some()
+                            && right.cached_width.get().is_some(),
+                    )
+                }
             }
             ExprKind::Unary { operand, .. } => (
                 self.infer_width(operand),
