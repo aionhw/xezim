@@ -19,6 +19,8 @@ mod process_kill_finished;
 mod process_state_enum;
 #[path = "misc/always_timing_lint_forms.rs"]
 mod always_timing_lint_forms;
+#[path = "misc/language_and_upf_regressions.rs"]
+mod language_and_upf_regressions;
 #[path = "misc/batch20_standalone_fixes.rs"]
 mod batch20_standalone_fixes;
 #[path = "misc/stop_batch_exit_and_message.rs"]
