@@ -527,6 +527,7 @@ impl App {
     fn export_csv(&mut self, file: &str, pat: Option<&str>) -> Result<(), String> {
         use std::io::Write;
         let idxs = self.targets(pat)?;
+        export_size_ok(idxs.len())?;
         let (a, b) = self.window();
         self.wave.ensure(&idxs)?;
         let mut times = vec![a];
@@ -545,7 +546,8 @@ impl App {
             idxs.iter()
                 .map(|&i| model::csv_field(&self.wave.signals[i].path)),
         );
-        let mut text = head.join(",") + "\n";
+        let io = |e: std::io::Error| format!("{file}: {e}");
+        writeln!(out, "{}", head.join(",")).map_err(io)?;
         let mut at = vec![0usize; idxs.len()]; // per signal: changes at or before the time
         for &t in &times {
             // the time as a number in the display unit: the label without its unit
@@ -567,15 +569,9 @@ impl App {
                         .unwrap_or_default(),
                 ));
             }
-            text += &(row.join(",") + "\n");
-            if text.len() > 1 << 20 {
-                out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-                text.clear();
-            }
+            writeln!(out, "{}", row.join(",")).map_err(io)?;
         }
-        out.write_all(text.as_bytes())
-            .and_then(|_| out.flush())
-            .map_err(|e| format!("{file}: {e}"))?;
+        out.flush().map_err(io)?;
         self.log.push(format!(
             "exported {} rows of {} signals to {file}",
             times.len(),
@@ -2346,15 +2342,22 @@ impl App {
                     paste,
                 )
             });
-            if copy && !self.sel.is_empty() {
+            // not over a text copy: a selection in the transcript is egui's to copy
+            let text_selected = ui
+                .ctx()
+                .plugin::<egui::text_selection::LabelSelectionState>()
+                .lock()
+                .has_selection();
+            if copy && !self.sel.is_empty() && !text_selected {
                 if let Ok(t) = self.targets(None) {
                     ui.ctx().copy_text(self.copy_names(&t));
                 }
             }
             // only lines that are paths: other text on the clipboard is not a command
             for l in paste.iter().flat_map(|t| t.lines()).take(1000) {
-                if l.trim().starts_with('/') {
-                    self.queue.push_back(format!("add wave {{{}}}", l.trim()));
+                let path = l.trim();
+                if path.starts_with('/') && !self.matching(path).is_empty() {
+                    self.queue.push_back(format!("add wave {{{path}}}"));
                 }
             }
         }
@@ -5111,6 +5114,18 @@ struct CovJob {
 /// the window starts must still count.)
 const COV_SLACK: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// `wave export` reads every signal it writes into memory and runs on the window's thread.
+const EXPORT_MAX: usize = 500;
+
+fn export_size_ok(n: usize) -> Result<(), String> {
+    if n > EXPORT_MAX {
+        return Err(format!(
+            "export: {n} signals is too many (the limit is {EXPORT_MAX}): name a narrower pattern"
+        ));
+    }
+    Ok(())
+}
+
 /// What a double-click or F2 on a name is editing.
 struct RenameEdit {
     row: usize,
@@ -7127,6 +7142,30 @@ mod ui_tests {
             .parse()
             .unwrap();
         assert!((20..=80).contains(&last), "{rows:?}");
+    }
+
+    #[test]
+    fn a_huge_export_is_refused_and_a_pasted_non_signal_adds_nothing() {
+        assert!(export_size_ok(EXPORT_MAX).is_ok());
+        assert!(
+            export_size_ok(EXPORT_MAX + 1)
+                .unwrap_err()
+                .contains("narrower")
+        );
+        let (ctx, mut app) = two_signal_app();
+        app.exec("wave clear");
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::Paste("/home/me/foo.sv\n/t/cnt".into())],
+        );
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.view.rows.len(), 1);
+        assert!(
+            app.log.iter().all(|l| !l.starts_with("error")),
+            "{:?}",
+            app.log
+        );
     }
 
     #[test]
