@@ -2221,6 +2221,27 @@ impl Simulator {
             // containment — interface members are not yet there at the time
             // this is called.
             ExprKind::MemberAccess { expr: e, member } => {
+                // §9.2.2.2, §27.6: the storage key of a nested generate
+                // member includes the index on every enclosing scope.
+                if Self::select_entered_member_shape(expr) {
+                    let mut path = Vec::new();
+                    if Self::fold_hier_path_segments(expr, &mut path)
+                        && path.iter().filter(|segment| !segment.selects.is_empty()).count() >= 2
+                    {
+                        let hier = HierarchicalIdentifier {
+                            root: None,
+                            path,
+                            span: expr.span,
+                            cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                            cached_resolved_name: crate::ast::cache::NameCache::new(),
+                            bound: crate::ast::binding::Bound::UNSET,
+                        };
+                        let name = Self::resolve_hier_name_static(&hier, module);
+                        note_whole_read(&name);
+                        reads.insert(name);
+                        return;
+                    }
+                }
                 let mut parts: Vec<String> = vec![member.name.clone()];
                 let mut cur: &Expression = e.as_ref();
                 let mut flattened = false;
