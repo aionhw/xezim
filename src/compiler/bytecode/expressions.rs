@@ -652,9 +652,14 @@ impl<'a> BytecodeCompiler<'a> {
                 // ~a in 8 bits and zero-extended, giving 0000004b where
                 // ffffff4b is required (and 0000004c for `-a`). Resize
                 // explicitly; the value carries its own signedness, so a
-                // signed operand still sign-extends.
+                // signed operand still sign-extends. The resize WIDENS only:
+                // an operand already wider than the target ctx keeps its full
+                // width, else `-b` on an 8-bit `b` with an X bit 7 assigned to
+                // a 4-bit target resized `b` down to 4 bits and dropped the
+                // unknown (issue #2028 #9).
+                let resize_ctx = ctx_width.max(self.lrm_self_width(operand));
                 let src = if operand_ctx > 0 && matches!(op, UnaryOp::Minus | UnaryOp::BitNot) {
-                    self.emit(Insn::Resize(src, operand_ctx));
+                    self.emit(Insn::Resize(src, resize_ctx));
                     src
                 } else {
                     src
@@ -960,8 +965,23 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::ClearSigned(r));
                         }
                     }
-                    self.emit(Insn::Resize(l, ctx_width));
-                    self.emit(Insn::Resize(r, ctx_width));
+                    // Issue #2028 #9: context-resize arithmetic operands only
+                    // WIDEN them — an operand already at least as wide as the
+                    // target context must keep its full width, or its high
+                    // bits (including X/z unknowns) are truncated before the
+                    // operation: `r1 <= a + b` with 8-bit a, b and 4-bit r1
+                    // truncated both operands to 4 bits, so an X in b's bit 7
+                    // was masked away and the sum had no unknown to propagate.
+                    // max(...) with the operand's declared width is the same
+                    // pattern the shift arms use (`opw = ctx_width.max(lw)`);
+                    // a self width of 0 (unknown) keeps the historical
+                    // `ctx_width` resize.
+                    let (lctx, rctx) = (
+                        ctx_width.max(self.lrm_self_width(left)),
+                        ctx_width.max(self.lrm_self_width(right)),
+                    );
+                    self.emit(Insn::Resize(l, lctx));
+                    self.emit(Insn::Resize(r, rctx));
                 }
                 let dest = self.alloc_reg();
                 match op {
