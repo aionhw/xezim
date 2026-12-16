@@ -8,7 +8,20 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+**Command line**
+
+- Accept version aliases, uncapped runs, compatibility defaults, and additional coverage and preprocessor options (#2055, #2056, #2058).
+- Add an experimental VUnit adapter for Verilog and SystemVerilog (#2073).
+
+**Performance**
+
+- Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
+
 **Correctness**
+
+- Keep property and sequence declarations in clocking blocks and use their declared clock (core #435, #2067).
+- Annotate SDF PORT, NETDELAY and DEVICE delays and report skipped constructs (core #438, #2072).
+- Resolve relative and absolute UPF names and support power-domain updates (core #436).
 
 - Preserve packed ranges on non-ANSI typedef ports, sign-extend dynamic select indices, and size conditional branches to their common width (#2046, #2048, #2061).
 - Resolve class method types and named string returns in their declaration scopes. Preserve inherited cast sizes, package constants in child generates, and shadowed constant-function locals (#2038, #2050, core #413, #418, #420, #424).
