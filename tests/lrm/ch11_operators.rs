@@ -298,6 +298,39 @@ endmodule
     );
 }
 
+// §11.6.1 / issue #2028 #9: arithmetic operands are context-resized only to
+// WIDEN — an operand already as wide as the target context must keep its full
+// width or its high unknowns are truncated before the operation. With 8-bit
+// `a`, `b` (b's bit 7 X) and a 4-bit target, `r1 <= a + b` and `r2 <= -b`
+// must compute at 8 bits and propagate the X/carry: the reference gives
+// `xxxx xxxx`, where the buggy bytecode computed both operands at 4 bits and
+// lost the X (`0010 1111`).
+#[test]
+fn c11_4_3_bytecode_arith_propagates_wide_unknowns() {
+    check(
+        "bytecode_arith_propagates_wide_unknowns",
+        r#"
+module top;
+    logic clk = 0;
+    logic [7:0] a = 8'b1000_0001, b = 8'bx000_0001;
+    logic [3:0] r1, r2;
+    always @(posedge clk) begin
+        r1 <= a + b;
+        r2 <= -b;
+    end
+    initial begin
+        #5 clk = 1; #5;
+        $display("T|r1=%b r2=%b", r1, r2);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r1=xxxx r2=xxxx"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a
