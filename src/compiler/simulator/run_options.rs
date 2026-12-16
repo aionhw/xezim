@@ -3,16 +3,16 @@
 use super::*;
 
 thread_local! {
-    static CLI_RNG_SEED: std::cell::RefCell<Option<String>> =
+    static CLI_RNG_SEED: std::cell::RefCell<Option<(String, bool)>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Hand off the last CLI seed to the simulator initialized by this command.
-pub fn set_cli_rng_seed(seed: Option<String>) {
+pub fn set_cli_rng_seed(seed: Option<(String, bool)>) {
     CLI_RNG_SEED.with(|value| *value.borrow_mut() = seed);
 }
 
-pub(super) fn take_cli_rng_seed() -> Option<String> {
+pub(super) fn take_cli_rng_seed() -> Option<(String, bool)> {
     CLI_RNG_SEED.with(|value| value.take())
 }
 

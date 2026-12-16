@@ -6741,7 +6741,9 @@ impl Simulator {
             }
         }
         let cli_seed = take_cli_rng_seed();
-        if let Some(value) = cli_seed.as_deref().or(chosen) {
+        if let Some((value, plusarg)) = cli_seed.as_ref().map(|(seed, plusarg)| (seed.as_str(), *plusarg))
+            .or_else(|| chosen.map(|seed| (seed, true)))
+        {
             let random = value.eq_ignore_ascii_case("random");
             let seed = if random {
                 use rand::Rng;
@@ -6754,7 +6756,8 @@ impl Simulator {
             self.rng = SvRng::from_seed(seed);
             self.run_seed = Some(seed);
             if random {
-                println!("[xezim] random seed: {} (replay with +seed={})", seed, seed);
+                let flag = if plusarg { "+seed=" } else { "-sv_seed " };
+                println!("[xezim] random seed: {seed} (replay with {flag}{seed})");
             } else {
                 println!("[xezim] seed: {}", seed);
             }
