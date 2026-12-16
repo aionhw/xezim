@@ -469,9 +469,14 @@ fn print_usage() {
         "  -work/-L/-Lf/-lib <lib>  Ignored with one warning: every run compiles from source"
     );
     eprintln!("  -sv12compat, -sv17compat  Same as --sv2017 (-sv05compat/-sv09compat warn)");
+    eprintln!("  -define <N>[=<v>], -incdir <dir>  Same as -D, -I");
     eprintln!("  +cover[=<letters>], -coverage  Code coverage (see --code-coverage): s, b, t");
     eprintln!("                   = stmt, branch, toggle; bare = all three. Other letters are");
     eprintln!("                   ignored with a warning");
+    eprintln!("  -coverage <types>  all, or B:E:F:T:U letters: B = stmt + branch, T = toggle;");
+    eprintln!("                   E and F are ignored with a warning, U adds nothing");
+    eprintln!("  -covworkdir <dir>, -covscope <name>, -covtest <name>  Write the results to");
+    eprintln!("                   <dir>/<scope>/<test>/xezim_cov.json (cov_work/scope/test)");
     eprintln!("  -sv, -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
     eprintln!("  -suppress <ids>, +fcover, -sva,");
     eprintln!("  -assertdebug     Accepted, no effect");
@@ -1051,7 +1056,7 @@ fn process_command_file(
         let mut i = 0usize;
         while i < toks.len() {
             let t = toks[i].as_str();
-            let used = cli_compat::handle_flag(&toks, i, compat)
+            let used = cli_compat::handle_flag(&toks, i, base, compat)
                 .map_err(|e| format!("{} (in args file '{}')", e, path))?;
             if used > 0 {
                 i += used;
@@ -1073,13 +1078,13 @@ fn process_command_file(
                     toks.get(i + 1).map(|s| s.as_str()),
                     &compat.libs,
                 ) => {}
-                "-I" => {
+                "-I" | "-incdir" => {
                     i += 1;
                     if i < toks.len() {
                         include_dirs.push(resolve_rel(base, &toks[i]));
                     }
                 }
-                "-D" => {
+                "-D" | "-define" => {
                     i += 1;
                     if i < toks.len() {
                         push_define_token(&toks[i], defines);
@@ -2442,7 +2447,7 @@ fn run_main() -> i32 {
         let arg = &args[i];
         // Other simulators' spellings first: several (`-sv_seed`, `-suppress`,
         // `-lib`) would otherwise read as the glued `-s<top>` / `-l<file>`.
-        match cli_compat::handle_flag(&args, i, &mut compat) {
+        match cli_compat::handle_flag(&args, i, Path::new("."), &mut compat) {
             Ok(0) => {}
             Ok(n) => {
                 i += n;
@@ -2462,7 +2467,9 @@ fn run_main() -> i32 {
                 xezim::env_vars::print_env_avail();
                 std::process::exit(0);
             }
-            "-I" => {
+            // `-incdir <dir>` and `-define <NAME>[=<val>]` are other
+            // simulators' long spellings of `-I` and `-D`.
+            "-I" | "-incdir" => {
                 i += 1;
                 if i < args.len() {
                     include_dirs.push(args[i].clone());
@@ -2471,7 +2478,7 @@ fn run_main() -> i32 {
             _ if arg.starts_with("-I") && arg.len() > 2 => {
                 include_dirs.push(arg[2..].to_string());
             }
-            "-D" => {
+            "-D" | "-define" => {
                 i += 1;
                 if i < args.len() {
                     push_define_token(&args[i], &mut defines);
@@ -3477,7 +3484,7 @@ fn run_main() -> i32 {
     // Code coverage: `--code-coverage` wins over XEZIM_CODE_COVERAGE, which
     // wins over other simulators' `+cover` / `-coverage`.
     let cover_request = cli_compat::cover_request(&compat);
-    if let (Some(spec), Some((kinds, unsupported))) = (&compat.cover, &cover_request) {
+    if let Some((kinds, unsupported, spelling)) = &cover_request {
         if !unsupported.is_empty() {
             let names: Vec<String> = unsupported
                 .chars()
@@ -3499,8 +3506,8 @@ fn run_main() -> i32 {
             .map(|(_, n)| *n)
             .collect();
             eprintln!(
-                "Warning: +cover={}: xezim has no {} coverage; collecting {}",
-                spec,
+                "Warning: {}: xezim has no {} coverage; collecting {}",
+                spelling,
                 names.join(", "),
                 if kept.is_empty() {
                     "no code coverage".to_string()
@@ -3524,7 +3531,7 @@ fn run_main() -> i32 {
     };
     let code_cov = code_cov_kinds
         .or(env_cov)
-        .or(cover_request.map(|(k, _)| k))
+        .or(cover_request.map(|(k, _, _)| k))
         .unwrap_or(0);
     if code_cov != 0 {
         xezim::compiler::simulator::set_code_coverage(Some(
@@ -3535,6 +3542,23 @@ fn run_main() -> i32 {
         ));
     } else if !code_cov_scopes.is_empty() {
         eprintln!("Warning: --code-coverage-scope has no effect without --code-coverage");
+    }
+    // `-covworkdir`/`-covscope`/`-covtest`: the results file goes in the
+    // test's directory of a coverage work area, created here, unless
+    // XEZIM_COV_DB names a file.
+    if let Some(db) = cli_compat::cov_db(&compat)
+        .filter(|_| mode == Mode::Simulate && env::var_os("XEZIM_COV_DB").is_none())
+    {
+        if let Err(e) = std::fs::create_dir_all(db.parent().unwrap_or(Path::new("."))) {
+            eprintln!(
+                "Warning: cannot create the coverage directory for {}: {}",
+                db.display(),
+                e
+            );
+        }
+        // SAFETY: still argument handling: the simulator has started no
+        // thread, and the memory watchdog never reads the environment.
+        unsafe { env::set_var("XEZIM_COV_DB", &db) };
     }
 
     // Opt-in statistics footer: the CLI flag wins over XEZIM_REPORT_STATS.
