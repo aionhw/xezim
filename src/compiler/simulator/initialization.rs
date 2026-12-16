@@ -6722,13 +6722,15 @@ impl Simulator {
         let len = self.plusargs.len();
         let at = option.as_ref().map_or(len, |(at, _)| *at).min(len);
         let (before, after) = self.plusargs.split_at(at);
-        let plusarg = |a: &String| a.strip_prefix("seed=").or_else(|| a.strip_prefix("+seed="));
+        fn plusarg(a: &str) -> Option<&str> {
+            a.strip_prefix("seed=").or_else(|| a.strip_prefix("+seed="))
+        }
         let given = before
             .iter()
-            .filter_map(plusarg)
+            .filter_map(|a| plusarg(a))
             .map(|v| ("+seed=", v))
             .chain(option.as_ref().map(|(_, v)| ("-sv_seed ", v.as_str())))
-            .chain(after.iter().filter_map(plusarg).map(|v| ("+seed=", v)));
+            .chain(after.iter().filter_map(|a| plusarg(a)).map(|v| ("+seed=", v)));
         let mut chosen: Option<(u64, bool, &str)> = None;
         for (flag, v) in given {
             let v = v.trim();
