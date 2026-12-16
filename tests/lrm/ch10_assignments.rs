@@ -221,3 +221,27 @@ endmodule
         &[],
     );
 }
+
+/// §11.4.2, #2005: clock-generator detection must leave the index untouched
+/// before the assignment runs in Active, even in a two-statement initial.
+#[test]
+fn indexed_postincrement_in_two_statement_initial() {
+    check(
+        "indexed_postincrement_in_two_statement_initial",
+        r#"
+module top;
+  int x[4] = '{10, 20, 30, 40};
+  int i = 0;
+  int y;
+  initial begin
+    y = x[i++]++;
+    $display("T|y=%0d i=%0d x=%0d %0d %0d", y, i, x[0], x[1], x[2]);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|y=10 i=1 x=11 20 30"],
+        &[],
+    );
+}
