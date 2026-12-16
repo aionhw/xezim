@@ -1852,14 +1852,18 @@ impl Simulator {
                 // §27.6: `gen[1].cb.v` reads the block of copy 1.
                 .or_else(|| Self::clocking_term_segs(expr))
         {
-            if segs.len() >= 2 {
-                let cb = segs[..segs.len() - 1].join(".");
-                if module.clocking_blocks.contains_key(&cb) {
-                    reads.insert(Self::clocking_mirror_name(
-                        module,
-                        &cb,
-                        &segs[segs.len() - 1],
-                    ));
+            // The sampled expression can select a packed member of the
+            // clockvar. Resolve the longest block prefix and watch the
+            // full sample so writes to its fields wake dependent logic.
+            for clockvar in (1..segs.len()).rev() {
+                let block = segs[..clockvar].join(".");
+                let member = segs[clockvar].as_str();
+                if module.clocking_blocks.get(&block).is_some_and(|decl| {
+                    decl.signals.iter().any(|signal| {
+                        signal.name.name.rsplit('.').next() == Some(member)
+                    })
+                }) {
+                    reads.insert(Self::clocking_mirror_name(module, &block, member));
                     return;
                 }
             }
