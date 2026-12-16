@@ -936,3 +936,41 @@ endmodule
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// §6.21, §9.3.2: a fork-local declaration hides the ref binding while
+/// the child executes. The task can still write through the formal afterward.
+#[test]
+fn fork_local_does_not_write_through_a_shadowed_ref_formal() {
+    let src = r#"
+class worker;
+  task run(ref int value);
+    fork
+      begin
+        int value;
+        value = 5;
+        $display("R|local=%0d", value);
+      end
+    join_none
+    wait fork;
+    $display("R|formal=%0d", value);
+    value = 7;
+  endtask
+endclass
+module top;
+  int value;
+  worker w = new;
+  initial begin
+    w.run(value);
+    $display("R|actual=%0d", value);
+  end
+endmodule
+"#;
+    let d = scratch("fork_ref_shadow");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim()).args(["--no-cache", "-s", "top", "tb.sv"])
+        .current_dir(&d).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trace = stdout.lines().filter(|line| line.starts_with("R|")).collect::<Vec<_>>();
+    assert_eq!(trace, ["R|local=5", "R|formal=0", "R|actual=7"]);
+}

@@ -292,6 +292,7 @@ pub(super) struct BlockScopeSave {
     pub(super) string_kinds: Vec<(String, Option<bool>)>,
     /// Virtual-interface aliases hidden by this block.
     pub(super) vif_aliases: Vec<(String, Option<String>)>,
+    pub(super) ref_shadowed: Vec<RefBindingShadow>,
     /// A suspend-aware for/foreach loop closes its variable scope at the same sentinel.
     pub(super) loop_vars: Vec<LoopVarSnapshot>,
     pub(super) owns_loop_frame: bool,
@@ -310,6 +311,15 @@ pub(super) struct BlockScopeSave {
     /// Legacy checkpoint slot. Collection captures now track which
     /// declarations outlive the block.
     pub(super) pid_mark: usize,
+}
+
+/// Reference-formal routing hidden by a block-local declaration.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct RefBindingShadow {
+    pub(super) name: String,
+    pub(super) binding: Option<Expression>,
+    pub(super) alias: Option<String>,
+    pub(super) identity: bool,
 }
 
 /// Deferred teardown for an inlined blocking task/method call: the work

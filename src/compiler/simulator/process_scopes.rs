@@ -2443,6 +2443,23 @@ impl Simulator {
             for d in declarators {
                 let nm = d.name.name.as_str();
                 sv.declared_names.push(nm.to_string());
+                // §6.21: the local owns its name, including when an enclosing
+                // subroutine has a ref formal bound directly to caller storage.
+                let binding = self.ref_binding_stack.last_mut().and_then(|m| m.remove(nm));
+                let alias = self.ref_alias_stack.last_mut().and_then(|m| m.remove(nm));
+                let identity = self.ref_identity_stack.last_mut().is_some_and(|names| {
+                    let before = names.len();
+                    names.retain(|name| name != nm);
+                    names.len() != before
+                });
+                if binding.is_some() || alias.is_some() || identity {
+                    sv.ref_shadowed.push(super::call_frames::RefBindingShadow {
+                        name: nm.to_string(),
+                        binding,
+                        alias,
+                        identity,
+                    });
+                }
                 // §13.5 / §25.9: a variable of any type hides a key left under
                 // its name by an enclosing or a caller's binding too.
                 let alias_hit = self
@@ -2500,6 +2517,9 @@ impl Simulator {
                     }
                 }
             }
+        }
+        if !sv.ref_shadowed.is_empty() {
+            self.refresh_ref_redirect_hot();
         }
         Some(sv)
     }
@@ -2605,6 +2625,26 @@ impl Simulator {
                     }
                 }
             }
+        }
+        if !sv.ref_shadowed.is_empty() {
+            for shadow in sv.ref_shadowed {
+                if let Some(binding) = shadow.binding
+                    && let Some(frame) = self.ref_binding_stack.last_mut()
+                {
+                    frame.insert(shadow.name.clone(), binding);
+                }
+                if let Some(alias) = shadow.alias
+                    && let Some(frame) = self.ref_alias_stack.last_mut()
+                {
+                    frame.insert(shadow.name.clone(), alias);
+                }
+                if shadow.identity
+                    && let Some(frame) = self.ref_identity_stack.last_mut()
+                {
+                    frame.push(shadow.name);
+                }
+            }
+            self.refresh_ref_redirect_hot();
         }
         self.restore_decl_shadows(sv.declarations);
         for (name, kind) in sv.string_kinds {

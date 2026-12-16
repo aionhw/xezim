@@ -70,6 +70,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §16.13: SvaClockedSite::sub_clocks, SvaNfa::clk and SvaEdge::Sync (multiclocked sequences).
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
 // §38.34: PendingPut::sticky and active sticky deposits.
+// §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\x36";
 
 #[derive(Default)]
