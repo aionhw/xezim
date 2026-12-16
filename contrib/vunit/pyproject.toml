@@ -6,8 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "vunit-xezim"
 version = "0.1.0"
 description = "xezim SystemVerilog simulator interface for VUnit (experimental)"
-requires-python = ">=3.8"
-dependencies = ["vunit-hdl"]
+requires-python = ">=3.11"
+dependencies = ["vunit-hdl>=5.0.0.dev16"]
 
 [tool.setuptools]
 packages = ["vunit_xezim"]

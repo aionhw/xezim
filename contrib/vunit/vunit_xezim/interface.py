@@ -11,7 +11,7 @@ Interface for the xezim SystemVerilog simulator (Verilog/SystemVerilog only)
 
 from os import environ, makedirs, remove
 from pathlib import Path
-from sys import stdout  # To avoid output catched in non-verbose mode
+from sys import stdout  # Keep the viewer command visible in non-verbose mode
 import logging
 import shlex
 import subprocess
@@ -117,10 +117,22 @@ class XezimInterface(SimulatorInterface, ViewerMixin):
         """
         cmd = [self._tool(), "--compile" if elaborate_only else "--simulate", "--error-exit"]
         files = [f for f in self._project.get_source_files_in_order() if f.is_any_verilog]
+        defines = {}
+        include_dirs = dict.fromkeys(str(directory) for f in files for directory in f.include_dirs)
+        compile_flags = dict.fromkeys(tuple(f.compile_options.get("xezim.compile_flags", [])) for f in files)
         for source_file in files:
-            cmd += self._source_flags(source_file)
+            for name, value in source_file.defines.items():
+                if name in defines and defines[name] != value:
+                    LOGGER.error("xezim compiles one unit: conflicting values for define %s", name)
+                    return False
+                defines[name] = value
+        for directory in include_dirs:
+            cmd += ["-I", directory]
+        cmd += [f"-D{name}={value}" for name, value in defines.items()]
+        for flags in compile_flags:
+            cmd += flags
         cmd += ["-s", config.design_unit_name]
-        cmd += [f"-G{name}={value}" for name, value in config.generics.items()]
+        cmd += [f"-G/{config.design_unit_name}/{name}={value}" for name, value in config.generics.items()]
         if config.sim_options.get("seed") is not None:
             cmd += [f"+seed={config.sim_options['seed']}"]
         cmd += config.sim_options.get("xezim.sim_flags", [])
@@ -143,7 +155,7 @@ class XezimInterface(SimulatorInterface, ViewerMixin):
             status = False
 
         # Also after a nonzero exit: a passing VUnit test ends with $stop, which exits 1
-        if wave_file is not None:
+        if wave_file is not None and wave_file.is_file():
             viewer_cmd = [self._get_viewer(config)] + shlex.split(self._viewer_args) + [str(wave_file)]
             init_file = config.sim_options.get("xezim.viewer_script.gui", None)
             if init_file is not None:
