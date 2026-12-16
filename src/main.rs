@@ -478,7 +478,8 @@ fn print_usage() {
     eprintln!("  -covworkdir <dir>, -covscope <name>, -covtest <name>  Write the results to");
     eprintln!("                   <dir>/<scope>/<test>/xezim_cov.json (cov_work/scope/test)");
     eprintln!("  -sv, -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
-    eprintln!("  -suppress <ids>, +fcover, -sva,");
+    eprintln!("  -suppress <ids>, -nowarn <ids>, -access <spec>, +access+.., -licqueue, -R,");
+    eprintln!("  -errormax <n>, -covoverwrite, +fcover, -sva,");
     eprintln!("  -assertdebug     Accepted, no effect");
     eprintln!("  -sfcu, -t <res>, -wlf <file>  Accepted with a warning (one compilation unit;");
     eprintln!("                   finest precision; waveforms come from --fst/--wave)");

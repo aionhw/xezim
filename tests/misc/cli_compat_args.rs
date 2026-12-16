@@ -416,6 +416,38 @@ fn defines_incdirs_and_args_files() {
     assert_eq!(ok_stdout(&d, &["-file", "files.f"]), native);
 }
 
+/// Options that change nothing in xezim are accepted silently, with their
+/// values: coverage overwrite, license queueing, rerunning a snapshot, debug
+/// access, message suppression and an error cap. The run is the same as
+/// without them, no value is read as a source file or a top name, and
+/// `-licqueue` is not the glued `-l icqueue`, which sent the transcript to a
+/// file named `icqueue`.
+#[test]
+fn accepted_without_effect() {
+    let d = scratch("noeffect");
+    std::fs::write(d.join("tb.sv"), RANDOM).unwrap();
+    let native = ok_stdout(&d, &["tb.sv", "+seed=3"]);
+    let ignored = [
+        "-covoverwrite",
+        "-licqueue",
+        "-R",
+        "-access",
+        "+rwc",
+        "+access+r",
+        "-nowarn",
+        "W123",
+        "-errormax",
+        "15",
+    ];
+    let mut args = ignored.to_vec();
+    args.extend(["tb.sv", "+seed=3"]);
+    let (code, out, err) = run_in(&d, &args);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, native.as_str(), ""));
+    assert!(!d.join("icqueue").exists());
+    std::fs::write(d.join("files.f"), format!("{}\ntb.sv\n", ignored.join(" "))).unwrap();
+    assert_eq!(ok_stdout(&d, &["-f", "files.f", "+seed=3"]), native);
+}
+
 /// `-define` and `-incdir` are `-D` and `-I`, on the command line and in
 /// args files (where `-incdir`, like `-I`, is relative to the file). Their
 /// values used to be read as source files.
