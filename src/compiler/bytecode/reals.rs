@@ -368,9 +368,16 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<RegId> {
         let l = self.compile_expr(left, 0)?;
         let dest = self.alloc_reg();
+        // The left operand decides the result when it reduces to `decides`:
+        // `&&` stops on a 0 left (result 0); `->` also stops on a 0 left
+        // (because `a -> b` is `!a || b`, so a false `a` makes the whole
+        // expression 1); `||` stops on a truthy left. In the decided case
+        // `dest` already holds the result `init`.
         let (decides, init) = match op {
             BinaryOp::LogAnd => (0, 0),
-            _ => (1, 1),
+            BinaryOp::LogImplies => (0, 1),
+            BinaryOp::LogOr => (1, 1),
+            _ => return None,
         };
         self.emit(Insn::LoadConst(dest, Box::new(Value::from_u64(init, 1))));
         let red = self.alloc_reg();
@@ -386,6 +393,12 @@ impl<'a> BytecodeCompiler<'a> {
         let r = self.compile_expr(right, 0)?;
         match op {
             BinaryOp::LogAnd => self.emit(Insn::LogAnd(dest, l, r)),
+            // `a -> b == !a || b`: when the left did not decide (it is
+            // truthy) the right must still be folded in.
+            BinaryOp::LogImplies => {
+                self.emit(Insn::LogNot(dest, l));
+                self.emit(Insn::LogOr(dest, dest, r));
+            }
             _ => self.emit(Insn::LogOr(dest, l, r)),
         }
         let end = self.insns.len() as u32;

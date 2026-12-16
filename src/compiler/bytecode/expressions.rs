@@ -688,12 +688,16 @@ impl<'a> BytecodeCompiler<'a> {
                 Some(dest)
             }
             ExprKind::Binary { op, left, right } => {
-                // §11.4.7: `&&` / `||` do not evaluate the right operand once
-                // the left decides the result. Matters when it has an effect
-                // (`h != null && h.f()` must not call through null).
-                if self.method_mode
-                    && matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr)
-                    && Self::expr_has_effect(right)
+                // §11.4.7: `&&` / `||` / `->` do not evaluate the right operand
+                // once the left decides the result. Matters whenever it has an
+                // effect (`h != null && h.f()` must not call through null;
+                // `a && bump()` must run `bump()` at most once). Applies in
+                // ordinary procedural bytecode too, not only compiled methods
+                // (issue #2026 #2).
+                if matches!(
+                    op,
+                    BinaryOp::LogAnd | BinaryOp::LogOr | BinaryOp::LogImplies
+                ) && Self::expr_has_effect(right)
                 {
                     return self.compile_short_circuit(*op, left, right);
                 }
@@ -1205,9 +1209,11 @@ impl<'a> BytecodeCompiler<'a> {
                     .max(self.lrm_self_width(else_expr));
                 // §11.4.11: a known condition evaluates only the selected
                 // arm, which matters when an arm has an effect (`h == null ?
-                // "" : h.name()` must not call through null).
-                let short = self.method_mode
-                    && (Self::expr_has_effect(then_expr) || Self::expr_has_effect(else_expr));
+                // "" : h.name()` must not call through null). Applies in
+                // ordinary procedural bytecode too, not only compiled methods
+                // (issue #2026 #2).
+                let short =
+                    Self::expr_has_effect(then_expr) || Self::expr_has_effect(else_expr);
                 // Each arm is lowered twice below, so nested ones double per
                 // level; a deep nest stays interpreted.
                 if short && Self::ternary_depth(then_expr).max(Self::ternary_depth(else_expr)) > 6 {
