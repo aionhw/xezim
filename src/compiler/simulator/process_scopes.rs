@@ -5657,42 +5657,33 @@ impl Simulator {
         if !self.delayed_updates.may_be_due(self.time) {
             return false;
         }
-        self.delayed_updates.note_visits(self.delayed_updates.len());
         let mut applied = false;
-        let mut i = 0;
-        let mut later = u64::MAX;
-        while i < self.delayed_updates.len() {
-            let t = self.delayed_updates[i].0;
-            if t <= self.time {
-                let (_, id, mut val, mask) = self.delayed_updates.swap_remove(i);
-                if let Some(mask) = mask {
-                    // Merge at maturity, not when the driver first schedules.
-                    // Other bits may have changed in the intervening time.
-                    for bit in 0..val.width as usize {
-                        if mask.get_bit_code(bit) != 1 {
-                            val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
-                        }
+        let mut from = 0;
+        while let Some((_, id, mut val, mask)) =
+            self.delayed_updates.take_due(&mut from, self.time)
+        {
+            if let Some(mask) = mask {
+                // Merge at maturity, not when the driver first schedules.
+                // Other bits may have changed in the intervening time.
+                for bit in 0..val.width as usize {
+                    if mask.get_bit_code(bit) != 1 {
+                        val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
                     }
                 }
-                // The committed value carries the TARGET's signedness — a
-                // delayed NBA of a signed 32-bit literal into a plain
-                // `reg [3:0]` must not read back signed (-7 for 4'b1001).
-                val.is_signed = self.signal_signed[id];
-                if self.signal_table[id] != val {
-                    write_sig!(self, id, val);
-                    self.mark_dirty_id(id);
-                    self.table_modified = true;
-                    applied = true;
-                }
-            } else {
-                later = later.min(t);
-                i += 1;
+            }
+            // The committed value carries the TARGET's signedness — a
+            // delayed NBA of a signed 32-bit literal into a plain
+            // `reg [3:0]` must not read back signed (-7 for 4'b1001).
+            val.is_signed = self.signal_signed[id];
+            if self.signal_table[id] != val {
+                write_sig!(self, id, val);
+                self.mark_dirty_id(id);
+                self.table_modified = true;
+                applied = true;
             }
         }
         if self.delayed_updates.is_empty() {
             self.delayed_slice_chains = false;
-        } else {
-            self.delayed_updates.set_min(later);
         }
         applied
     }
@@ -5999,10 +5990,9 @@ impl Simulator {
         } else {
             self.schedule_delayed_with_delay(id, merged, delay);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
-                for k in 0..self.delayed_updates.len() {
-                    if self.delayed_updates[k].1 == id {
-                        *self.delayed_updates.mask_mut(k) = mask.clone();
-                    }
+                // Scheduling left `id` exactly one pending update.
+                if let Some(k) = self.delayed_updates.first_of(id) {
+                    *self.delayed_updates.mask_mut(k) = mask;
                 }
             }
         }
