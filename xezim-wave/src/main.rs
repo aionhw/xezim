@@ -5120,7 +5120,7 @@ const EXPORT_MAX: usize = 500;
 fn export_size_ok(n: usize) -> Result<(), String> {
     if n > EXPORT_MAX {
         return Err(format!(
-            "export: {n} signals is too many (the limit is {EXPORT_MAX}): name a narrower pattern"
+            "export: {n} signals is too many (the limit is {EXPORT_MAX}): name a narrower pattern or select fewer rows"
         ));
     }
     Ok(())
@@ -7153,6 +7153,21 @@ mod ui_tests {
                 .contains("narrower")
         );
         let (ctx, mut app) = two_signal_app();
+        // the command itself refuses, and writes nothing
+        for i in 0..=EXPORT_MAX {
+            app.wave
+                .add_virtual(&format!("v{i}"), 1, vec![(0, b"0".to_vec())]);
+        }
+        let file = std::path::Path::new(&crate::testutil::dump()).with_file_name("big.csv");
+        let _ = std::fs::remove_file(&file);
+        app.exec(&format!("wave export {{{}}} /virtual/*", file.display()));
+        assert!(
+            app.log.last().unwrap().contains("too many"),
+            "{:?}",
+            app.log.last()
+        );
+        assert!(!file.exists());
+        app.log.clear();
         app.exec("wave clear");
         frame(
             &ctx,
