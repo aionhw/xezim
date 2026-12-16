@@ -2607,8 +2607,11 @@ impl Simulator {
         // §6.6.3, §6.6.5: pull and supply nets already hold the implicit
         // driver's value in the initial signal table. Deliver their first
         // drive to listeners in the same slot as other structural updates.
-        let implicit = self.module.resolved_net_kinds.keys().filter(|name| self.has_implicit_time0_driver(name));
-        for name in self.collapsed_port_children.iter().chain(implicit) {
+        let implicit = self.module.resolved_net_kinds.keys()
+            .filter(|name| self.has_implicit_time0_driver(name))
+            .map(|name| (name, true));
+        let collapsed = self.collapsed_port_children.iter().map(|name| (name, false));
+        for (name, implicit_drive) in implicit.chain(collapsed) {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 continue;
             };
@@ -2619,12 +2622,27 @@ impl Simulator {
             if w == 0 {
                 continue;
             }
+            // A signal watched only by a suspendable process may have no
+            // edge-block snapshot. Its implicit driver still has a defined
+            // first transition from high impedance.
             if w <= 64 {
-                if let Some(cur) = narrow_settled(self, id, w) {
+                let value = if implicit_drive {
+                    Some(self.term_raw_bits(id))
+                } else {
+                    narrow_settled(self, id, w)
+                };
+                if let Some(cur) = value {
                     aliases.push((id, cur));
                 }
-            } else if let Some(cur_w) = wide_settled(self, id, w) {
-                wide_aliases.push((id, cur_w));
+            } else {
+                let value = if implicit_drive {
+                    self.term_wide_value(id)
+                } else {
+                    wide_settled(self, id, w)
+                };
+                if let Some(cur) = value {
+                    wide_aliases.push((id, cur));
+                }
             }
         }
         if ports.is_empty()
