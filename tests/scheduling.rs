@@ -699,3 +699,5 @@ mod program_exit_24_7;
 mod sequence_triggered_matched;
 #[path = "scheduling/clocking_block_property.rs"]
 mod clocking_block_property;
+#[path = "scheduling/checker_free_variable.rs"]
+mod checker_free_variable;
