@@ -5146,6 +5146,28 @@ impl Simulator {
                             return Value::from_u64(ew * n, 32);
                         }
                     }
+                    // §20.6.2 / issue #2028 #8: `$bits` is a COMPILE-TIME size
+                    // query — it returns the expression's declared width, which
+                    // for a conditional is the MAX of its two arms, NOT the
+                    // chosen arm's runtime value width. With a constant
+                    // condition xezim folded the ternary and reported only the
+                    // taken arm (`c ? 4'hF : (d + 0)` read 4 for a 1-bit
+                    // constant c); the reference reports 8, the wider arm.
+                    if let ExprKind::Conditional {
+                        then_expr,
+                        else_expr,
+                        ..
+                    } = &arg.kind
+                    {
+                        let w = self
+                            .lrm_self_width(then_expr)
+                            .unwrap_or(0)
+                            .max(self.lrm_self_width(else_expr).unwrap_or(0))
+                            .max(self.lrm_self_width(arg).unwrap_or(0));
+                        if w > 0 {
+                            return Value::from_u64(w as u64, 32);
+                        }
+                    }
                     Value::from_u64(self.eval_expr(arg).width as u64, 32)
                 } else {
                     Value::zero(32)

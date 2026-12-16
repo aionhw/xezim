@@ -268,6 +268,36 @@ endmodule
     );
 }
 
+// §11.4.11 + §20.6.2 / issue #2028 #8: a conditional's CHOSEN arm is computed
+// at the ternary's result width (the max of the two arm widths), and `$bits`
+// of a conditional reports that static max-arm width — NOT the folded taken
+// arm's width. With signed 4-bit `a + b` and 8-bit `d`, the reference computes
+// the ternary at 8 bits (10, not the 4-bit wrap −6) and sizes `$bits(c ?
+// 4'hF : (d + 8'd0))` at 8.
+#[test]
+fn c11_4_11_conditional_max_width_signed_arms() {
+    check(
+        "conditional_max_width_signed_arms",
+        r#"
+module top;
+    logic signed [3:0] a = 4'sd5, b = 4'sd5;
+    logic signed [7:0] d = 8'sd0;
+    logic c = 1'b1;
+    logic [15:0] r;
+    assign r = {8'hAA, (c ? 4'hF : 8'h00)};
+    initial begin
+        #1;
+        $display("T|signed_tern=%0d r=%h w=%0d", c ? (a + b) : d, r, $bits(c ? 4'hF : (d + 8'd0)));
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|signed_tern=10 r=aa0f w=8"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a

@@ -2928,13 +2928,18 @@ impl Simulator {
                 let arms_unsigned = unsigned_context
                     || self.expression_signed_hint(then_expr) == Some(false)
                     || self.expression_signed_hint(else_expr) == Some(false);
-                let arm_ctx = if arms_unsigned {
-                    ctx_width
-                        .max(self.lrm_self_width(then_expr).unwrap_or(0))
-                        .max(self.lrm_self_width(else_expr).unwrap_or(0))
-                } else {
-                    ctx_width
-                };
+                // §11.6.1 Table 11-21: `?:` is context-determined — its result
+                // is the MAX of the two operands' widths and the assignment
+                // context. Both arms are sized to that width BEFORE evaluating
+                // the chosen one, so `c ? (a + b) : d` with signed 4-bit
+                // `a + b` and 8-bit `d` computes `a + b` at 8 bits (10), not
+                // at 4 bits and then widened (−6) — issue #2028 #8. (Signed
+                // ternaries widened only when an arm was unsigned, so a
+                // fully-signed ternary computed its chosen arm at the
+                // self-determined width.)
+                let arm_ctx = ctx_width
+                    .max(self.lrm_self_width(then_expr).unwrap_or(0))
+                    .max(self.lrm_self_width(else_expr).unwrap_or(0));
                 if c.is_nonzero().is_none() {
                     // IEEE 1800 §11.4.11 Table 11-21: per-bit merge — bit is known
                     // only where both branches agree; otherwise X.
