@@ -152,27 +152,39 @@ endmodule
 }
 
 #[test]
-fn continuous_assign_reads_nested_generate_scope() {
+fn combinational_logic_reads_nested_generate_scope() {
     // #2044
     verify(
-        "continuous_assign_reads_nested_generate_scope",
+        "combinational_logic_reads_nested_generate_scope",
         r#"
 module top;
+  logic src = 0;
+  logic top_star, top_comb;
+  always @* top_star = outer[0].inner[0].temp;
+  always_comb top_comb = outer[0].inner[0].temp;
   for (genvar i = 0; i < 1; i++) begin : outer
     for (genvar j = 0; j < 2; j++) begin : inner
-      wire temp = (j == 0);
+      wire temp = src && (j == 0);
       if (j == 1) begin : rd
-        wire via_outer = outer[0].inner[0].temp;   // x in xezim
-        wire via_inner = inner[0].temp;            // 1
-        initial #1 $display("via_outer=%b via_inner=%b procedural=%b (expect 1 1 1)",
-                            via_outer, via_inner, outer[0].inner[0].temp);
+        wire via_outer = outer[0].inner[0].temp;
+        wire via_inner = inner[0].temp;
+        logic via_star, via_comb;
+        always @* via_star = outer[0].inner[0].temp;
+        always_comb via_comb = outer[0].inner[0].temp;
+        initial begin
+          #1 $display("before=%b%b%b%b", via_outer, via_inner, via_star, via_comb);
+          src = 1;
+          #1 $display("after=%b%b%b%b", via_outer, via_inner, via_star, via_comb);
+          $display("top=%b%b", top_star, top_comb);
+          $finish;
+        end
       end
     end
   end
 endmodule
 "#,
         None,
-        &["via_outer=1 via_inner=1 procedural=1"],
+        &["before=0000", "after=1111", "top=11"],
     );
 }
 
