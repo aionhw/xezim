@@ -198,6 +198,43 @@ endmodule
     );
 }
 
+// §9.2.2.2 / issue #2028 #6: an `always_comb` that reads one region of an
+// unpacked array and writes another (disjoint) region must re-fire when the
+// READ region changes. The inferred sensitivity previously collapsed every
+// slice to the whole-array name, so the block treated its own (partial) write
+// as covering the read it performs elsewhere and dropped the dependency — the
+// output froze on whatever the settle sampled.
+#[test]
+fn c11_5_1_always_comb_disjoint_unpacked_slice_sensitivity() {
+    check(
+        "always_comb_disjoint_unpacked_slice_sensitivity",
+        r#"
+module top;
+    logic [7:0] arr [0:3];
+    logic [7:0] src [0:3];
+    logic [7:0] d[0:3];
+    logic [7:0] e[0:5];
+    always_comb arr[0:1] = arr[2:3];      // `:` slice
+    always_comb d[0 +: 2] = src[2 +: 2];   // `+:` slice
+    always_comb e[0 -: 3] = e[3 -: 3];     // `-:` self-fed slice
+    initial begin
+        arr[2]=8'h11; arr[3]=8'h22; #1;
+        arr[2]=8'hAA; arr[3]=8'hBB; #1;
+        src[2]=8'h01; src[3]=8'h02; #1;
+        src[2]=8'hCC; src[3]=8'hDD; #1;
+        e[3]=8'h01; e[4]=8'h02; e[5]=8'h03; #1;
+        e[3]=8'hCC; e[4]=8'hDD; e[5]=8'hEE; #1;
+        $display("T|%h %h %h %h %h", arr[0], arr[1], d[0], d[1], e[0]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|aa bb cc dd cc"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a

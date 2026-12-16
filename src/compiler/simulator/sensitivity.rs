@@ -1507,6 +1507,45 @@ impl Simulator {
         Some(names)
     }
 
+    /// Enumerate the per-element dependency names of an unpacked-array slice
+    /// with constant bounds (`arr[2:3]`, `arr[i +: 2]`, `arr[i -: 2]`) into
+    /// `out`. This stops a comb block reading one region and writing another
+    /// region of the SAME array (issue #2028 #6) from collapsing both to the
+    /// whole-array name, where the reader would be treated as fully
+    /// self-written and dropped from its own sensitivity. Returns false when
+    /// the bounds are not constant or the base is not the target, leaving the
+    /// caller to fall back to whole-array registration.
+    fn collect_const_unpacked_slice_elements(
+        name: &str,
+        kind: &crate::ast::expr::RangeKind,
+        left: &Expression,
+        right: &Expression,
+        module: &ElaboratedModule,
+        out: &mut HashSet<String>,
+    ) -> bool {
+        use crate::ast::expr::RangeKind;
+        let (Some(a), Some(b)) = (
+            Self::constant_array_index(left, module),
+            Self::constant_array_index(right, module),
+        ) else {
+            return false;
+        };
+        // For an unpacked array the `:`, `+:`, `-:` bounds name the actual
+        // conflict: `arr[2:3]` covers indices 2 and 3; `arr[4 +: 2]` covers
+        // 4..5; `arr[7 -: 3]` covers 5..7.
+        let (lo, hi) = match kind {
+            RangeKind::Constant => (a.min(b), a.max(b)),
+            RangeKind::IndexedUp if b > 0 => (a, a + b - 1),
+            RangeKind::IndexedDown if b > 0 => (a - (b - 1), a),
+            _ => return false,
+        };
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        for i in lo..=hi {
+            out.insert(format!("{}[{}]", name, i));
+        }
+        true
+    }
+
     /// Is comb read `r` (an element name as `collect_stmt_reads` spells it,
     /// `mem[5]` / `mem[1][2]`) a cell of a memory stored without element
     /// names — the packed arena's, or an unnamed bulk array's? Tried bare,
@@ -2005,12 +2044,30 @@ impl Simulator {
                     Self::collect_expr_reads(index, module, reads);
                 }
             }
-            ExprKind::RangeSelect {
-                expr: base,
-                left,
-                right,
-                ..
-            } => {
+            ExprKind::RangeSelect { expr: base, left, right, kind, .. } => {
+                // An unpacked-array slice with constant bounds enumerates its
+                // elements (`arr[2]`, `arr[3]`) so a comb block reading one
+                // region and writing another of the same array keeps the read
+                // region as a real dependency (issue #2028 #6). Without this
+                // the slice collapses to the whole-array name and `self_written_read`
+                // drops it, so the block never re-fires when the read region
+                // changes. Packed and non-constant operand slices keep the
+                // whole-base registration below.
+                if let ExprKind::Ident(hier) = &base.kind {
+                    let base_name = Self::resolve_hier_name_static(hier, module);
+                    if module.arrays.contains_key(&base_name)
+                        && Self::collect_const_unpacked_slice_elements(
+                            &base_name,
+                            kind,
+                            left,
+                            right,
+                            module,
+                            reads,
+                        )
+                    {
+                        return;
+                    }
+                }
                 Self::collect_expr_reads(base, module, reads);
                 Self::collect_expr_reads(left, module, reads);
                 Self::collect_expr_reads(right, module, reads);
@@ -2471,7 +2528,27 @@ impl Simulator {
                     }
                 }
             }
-            ExprKind::RangeSelect { expr: base, .. } => {
+            ExprKind::RangeSelect { expr: base, left, right, kind, .. } => {
+                // Unpacked-array slice write with constant bounds enumerates
+                // the elements it covers (`arr[0]`, `arr[1]`) rather than the
+                // whole-array name, so a comb block reading a disjoint region
+                // of the same array keeps that read as a dependency (issue
+                // #2028 #6).
+                if let ExprKind::Ident(hier) = &base.kind {
+                    let base_name = Self::resolve_hier_name_static(hier, module);
+                    if module.arrays.contains_key(&base_name)
+                        && Self::collect_const_unpacked_slice_elements(
+                            &base_name,
+                            kind,
+                            left,
+                            right,
+                            module,
+                            writes,
+                        )
+                    {
+                        return;
+                    }
+                }
                 Self::collect_lhs_writes_ex(base, module, writes, arrays.as_deref_mut())
             }
             ExprKind::Concatenation(exprs) => {
