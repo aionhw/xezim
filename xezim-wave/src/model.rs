@@ -515,6 +515,72 @@ pub fn format_value(bits: &[u8], radix: Radix) -> String {
     }
 }
 
+/// What a signal did between two times (a window `a..=b`).
+#[derive(Default, Debug, PartialEq)]
+pub struct Stats {
+    pub changes: usize,
+    pub rising: usize,
+    pub period: Option<u64>, // mean time between rising edges of a 1-bit signal
+    pub high: Option<f64>,   // share of the window a 1-bit signal was 1
+    pub range: Option<(f64, f64)>, // lowest and highest value of a bus (when never x or z)
+    pub first: Option<Vec<u8>>, // the value at `a`
+    pub last: Option<Vec<u8>>, // the value at `b`
+}
+
+pub fn stats(ch: &Changes, a: u64, b: u64) -> Stats {
+    let (start, end) = (
+        ch.partition_point(|c| c.0 <= a),
+        ch.partition_point(|c| c.0 <= b),
+    );
+    let mut s = Stats {
+        changes: end.saturating_sub(start),
+        first: start.checked_sub(1).map(|k| ch[k].1.clone()),
+        last: end.checked_sub(1).map(|k| ch[k].1.clone()),
+        ..Default::default()
+    };
+    let from = start.saturating_sub(1); // the value in force at `a` comes first
+    let one_bit = ch[from..end].iter().all(|c| c.1.len() == 1);
+    if ch[from..end].is_empty() {
+        return s;
+    }
+    if one_bit {
+        let rises: Vec<u64> = (start.max(1)..end)
+            .filter(|&k| ch[k].1 == b"1" && ch[k - 1].1 == b"0")
+            .map(|k| ch[k].0)
+            .collect();
+        s.rising = rises.len();
+        if let (Some(f), Some(l), true) = (rises.first(), rises.last(), rises.len() > 1) {
+            s.period = Some((l - f) / (rises.len() as u64 - 1));
+        }
+        if b > a {
+            let mut high = 0u64;
+            for k in from..end {
+                let (t0, t1) = (ch[k].0.max(a), ch.get(k + 1).map_or(b, |n| n.0).min(b));
+                if ch[k].1 == b"1" && t1 > t0 {
+                    high += t1 - t0;
+                }
+            }
+            s.high = Some(high as f64 / (b - a) as f64);
+        }
+    } else {
+        let nums: Option<Vec<f64>> = ch[from..end].iter().map(|c| as_number(&c.1)).collect();
+        s.range = nums.map(|n| {
+            n.iter()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+        });
+    }
+    s
+}
+
+/// A CSV field: quoted when it holds a comma, a quote or a line break.
+pub fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
 /// Time of the next (`forward`) or previous change strictly after/before `here`.
 pub fn step_change(ch: &Changes, here: u64, forward: bool) -> Option<u64> {
     if forward {
@@ -912,5 +978,40 @@ mod fst_tests {
             .map(|c| (c.name.as_str(), c.unit.as_str()))
             .collect();
         assert_eq!(units, [("u1", "leaf"), ("u2", "leaf")]);
+    }
+
+    #[test]
+    fn stats_of_a_clock_and_a_bus() {
+        let c = |v: &[(u64, &str)]| -> Changes {
+            v.iter().map(|(t, s)| (*t, s.as_bytes().to_vec())).collect()
+        };
+        // a clock with a 10-tick period, high for half of it
+        let clk = c(&[
+            (0, "0"),
+            (5, "1"),
+            (10, "0"),
+            (15, "1"),
+            (20, "0"),
+            (25, "1"),
+            (30, "0"),
+        ]);
+        let s = stats(&clk, 0, 30);
+        assert_eq!((s.changes, s.rising, s.period), (6, 3, Some(10)));
+        assert_eq!(s.high, Some(0.5));
+        // a window that starts mid-way sees the value in force at its start
+        let s = stats(&clk, 7, 12);
+        assert_eq!((s.changes, s.rising), (1, 0));
+        assert_eq!(s.first, Some(b"1".to_vec()));
+        assert_eq!(s.high, Some(0.6)); // 1 from 7 to 10, of 7..12
+        let bus = c(&[(0, "0011"), (10, "1010"), (20, "0001")]);
+        let s = stats(&bus, 0, 30);
+        assert_eq!((s.changes, s.range), (2, Some((1.0, 10.0))));
+        assert_eq!(s.last, Some(b"0001".to_vec()));
+        // an x makes the range unknown; no changes at all is not a panic
+        assert_eq!(stats(&c(&[(0, "00"), (5, "x1")]), 0, 9).range, None);
+        assert_eq!(stats(&Vec::new(), 0, 9), Stats::default());
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("plain"), "plain");
     }
 }

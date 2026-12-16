@@ -442,6 +442,148 @@ impl App {
         self.clamp_view();
     }
 
+    /// The signals a command works on: those matching `pat`, else the selected rows, else
+    /// every signal row.
+    fn targets(&self, pat: Option<&str>) -> Result<Vec<usize>, String> {
+        if let Some(p) = pat {
+            let m = self.matching(p);
+            return if m.is_empty() {
+                Err(format!("no signal matches '{p}'"))
+            } else {
+                Ok(m)
+            };
+        }
+        let sig = |r: usize| match self.view.rows.get(r) {
+            Some(Row::Sig(s)) => Some(*s),
+            _ => None,
+        };
+        let picked: Vec<usize> = self.sel.iter().filter_map(|&r| sig(r)).collect();
+        Ok(if picked.is_empty() {
+            (0..self.view.rows.len()).filter_map(sig).collect()
+        } else {
+            picked
+        })
+    }
+
+    /// The span the cursors mark (the first to the last), else the whole dump.
+    fn window(&self) -> (u64, u64) {
+        let mut ts: Vec<u64> = self
+            .cursor
+            .into_iter()
+            .chain(self.marker)
+            .chain(self.extra.iter().map(|e| e.1))
+            .collect();
+        ts.sort_unstable();
+        match (ts.first(), ts.last()) {
+            (Some(&a), Some(&b)) if b > a => (a, b),
+            _ => (self.wave.start, self.wave.end),
+        }
+    }
+
+    /// `wave stats`: one line per signal about what it did between the cursors.
+    fn show_stats(&mut self, pat: Option<&str>) -> Result<(), String> {
+        let idxs = self.targets(pat)?;
+        let (a, b) = self.window();
+        self.wave.ensure(&idxs)?;
+        self.log.push(format!(
+            "stats {} .. {}",
+            self.wave.time_label(a),
+            self.wave.time_label(b)
+        ));
+        for i in idxs {
+            let st = model::stats(self.wave.cached(i).ok_or("not loaded")?, a, b);
+            let r = self.radix_of(i);
+            let fmt = |v: &Vec<u8>| self.view.format(r, v);
+            let mut line = format!("{}: {} changes", self.wave.signals[i].path, st.changes);
+            if self.wave.signals[i].width == 1 {
+                line += &format!(", {} rising", st.rising);
+                if let Some(p) = st.period {
+                    line += &format!(", period {}", self.wave.time_label(p));
+                    if let Some(f) = model::freq_label(p, self.wave.timescale_exp) {
+                        line += &format!(" ({f})");
+                    }
+                }
+                if let Some(h) = st.high {
+                    line += &format!(", high {:.0}%", h * 100.0);
+                }
+            } else {
+                if let Some((lo, hi)) = st.range {
+                    line += &format!(", min {lo} max {hi}");
+                }
+                if let (Some(f), Some(l)) = (&st.first, &st.last) {
+                    line += &format!(", {} -> {}", fmt(f), fmt(l));
+                    if let (Some(x), Some(y)) = (model::as_number(f), model::as_number(l)) {
+                        line += &format!(" ({:+})", y - x);
+                    }
+                }
+            }
+            self.log.push(line);
+        }
+        Ok(())
+    }
+
+    /// `wave export`: a CSV file with a row at every time any of the signals changed
+    /// between the cursors, the values in each signal's radix.
+    fn export_csv(&mut self, file: &str, pat: Option<&str>) -> Result<(), String> {
+        use std::io::Write;
+        let idxs = self.targets(pat)?;
+        let (a, b) = self.window();
+        self.wave.ensure(&idxs)?;
+        let mut times = vec![a];
+        for &i in &idxs {
+            let ch = self.wave.cached(i).ok_or("not loaded")?;
+            times.extend(ch.iter().map(|c| c.0).filter(|t| (a..=b).contains(t)));
+        }
+        times.sort_unstable();
+        times.dedup();
+        let unit = model::unit_name(self.wave.display_unit_exp());
+        let mut out = std::io::BufWriter::new(
+            std::fs::File::create(file).map_err(|e| format!("{file}: {e}"))?,
+        );
+        let mut head = vec![format!("time ({unit})")];
+        head.extend(
+            idxs.iter()
+                .map(|&i| model::csv_field(&self.wave.signals[i].path)),
+        );
+        let mut text = head.join(",") + "\n";
+        let mut at = vec![0usize; idxs.len()]; // per signal: changes at or before the time
+        for &t in &times {
+            // the time as a number in the display unit: the label without its unit
+            let label = self.wave.time_label(t);
+            let mut row = vec![
+                label
+                    .trim_end_matches(|c: char| c.is_alphabetic())
+                    .to_string(),
+            ];
+            for (k, &i) in idxs.iter().enumerate() {
+                let ch = self.wave.cached(i).ok_or("not loaded")?;
+                while at[k] < ch.len() && ch[at[k]].0 <= t {
+                    at[k] += 1;
+                }
+                row.push(model::csv_field(
+                    &at[k]
+                        .checked_sub(1)
+                        .map(|j| self.view.format(self.radix_of(i), &ch[j].1))
+                        .unwrap_or_default(),
+                ));
+            }
+            text += &(row.join(",") + "\n");
+            if text.len() > 1 << 20 {
+                out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+                text.clear();
+            }
+        }
+        out.write_all(text.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| format!("{file}: {e}"))?;
+        self.log.push(format!(
+            "exported {} rows of {} signals to {file}",
+            times.len(),
+            idxs.len()
+        ));
+        Ok(())
+    }
+
     fn start_rename(&mut self, row: usize) {
         let text = match self.view.rows.get(row) {
             Some(Row::Sig(s)) => self
@@ -520,7 +662,10 @@ impl App {
             self.sizes.scopes = r.width();
         }
         self.sizes.names = self.name_w;
-        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+        let (rect, maxed) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized));
+        self.sizes.maximized = maxed == Some(true);
+        // the size to come back to is the normal one, not the maximized one
+        if let (Some(r), false) = (rect, self.sizes.maximized) {
             self.sizes.win = Some([r.width(), r.height()]);
         }
     }
@@ -1845,6 +1990,8 @@ impl App {
                     _ => return Err("coverage [show|hide|reload|open <file>]".into()),
                 },
                 Cmd::WaveAxis(rel) => self.rel_axis = rel,
+                Cmd::Stats(p) => self.show_stats(p.as_deref())?,
+                Cmd::Export(f, p) => self.export_csv(&f, p.as_deref())?,
                 Cmd::Zoom(Zoom::Cursors) => self.zoom_cursors(),
                 Cmd::Screenshot(f) => {
                     self.shot_file = Some(f);
@@ -2183,6 +2330,32 @@ impl App {
         if f2 {
             if let Some(r) = self.sel_row {
                 self.start_rename(r);
+            }
+        }
+        // Ctrl+C copies the selected rows' paths; Ctrl+V adds the paths on the clipboard.
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let (copy, paste) = ui.input(|i| {
+                let mut paste = None;
+                for e in &i.events {
+                    if let egui::Event::Paste(t) = e {
+                        paste = Some(t.clone());
+                    }
+                }
+                (
+                    i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                    paste,
+                )
+            });
+            if copy && !self.sel.is_empty() {
+                if let Ok(t) = self.targets(None) {
+                    ui.ctx().copy_text(self.copy_names(&t));
+                }
+            }
+            // only lines that are paths: other text on the clipboard is not a command
+            for l in paste.iter().flat_map(|t| t.lines()).take(1000) {
+                if l.trim().starts_with('/') {
+                    self.queue.push_back(format!("add wave {{{}}}", l.trim()));
+                }
             }
         }
         // Ctrl+1..9 remember the view and cursors; 1..9 go back to one.
@@ -4844,6 +5017,7 @@ fn editor_command(editor: &str, file: &str, line: &str) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq)]
 struct Sizes {
     win: Option<[f32; 2]>,
+    maximized: bool, // the window was maximized when it closed
     console: f32,
     messages: f32,
     scopes: f32,
@@ -4854,6 +5028,7 @@ impl Default for Sizes {
     fn default() -> Self {
         Sizes {
             win: None,
+            maximized: false,
             console: 170.0,
             messages: 140.0,
             scopes: 280.0,
@@ -4879,6 +5054,7 @@ impl Sizes {
                 "messages" => s.messages = a.clamp(60.0, 1500.0),
                 "scopes" => s.scopes = a.clamp(100.0, 1500.0),
                 "names" => s.names = a.clamp(100.0, 1500.0),
+                "maximized" => s.maximized = a != 0.0,
                 "win" => {
                     if let Some(b) = num(w.next()) {
                         s.win = Some([a.clamp(400.0, 8000.0), b.clamp(300.0, 8000.0)]);
@@ -4897,6 +5073,9 @@ impl Sizes {
         );
         if let Some([w, h]) = self.win {
             t += &format!("win {w} {h}\n");
+        }
+        if self.maximized {
+            t += "maximized 1\n";
         }
         t
     }
@@ -5132,6 +5311,7 @@ fn main() -> Result<(), String> {
     if let Some(w) = app.sizes.win {
         options.viewport = options.viewport.with_inner_size(w);
     }
+    options.viewport = options.viewport.with_maximized(app.sizes.maximized);
     eframe::run_native("xezim-wave", options, Box::new(|_| Ok(Box::new(app))))
         .map_err(|e| e.to_string())
 }
@@ -6918,6 +7098,74 @@ mod ui_tests {
     }
 
     #[test]
+    fn stats_and_csv_cover_the_span_between_the_cursors() {
+        let (_ctx, mut app) = two_signal_app();
+        app.snap = false;
+        app.cursor = Some(20);
+        app.exec("wave cursor add 80ns");
+        app.exec("wave stats");
+        let log = app.log.join("\n");
+        assert!(log.contains("stats 20ns .. 80ns"), "{log}");
+        assert!(log.contains("t.clk: ") && log.contains(" rising"), "{log}");
+        assert!(log.contains("t.cnt: ") && log.contains(" -> "), "{log}");
+        app.exec("wave stats nomatch*");
+        assert!(app.log.last().unwrap().starts_with("error: no signal"));
+        let file = std::path::Path::new(&crate::testutil::dump()).with_file_name("export.csv");
+        app.exec(&format!("wave export {{{}}}", file.display()));
+        let csv = std::fs::read_to_string(&file).unwrap();
+        let mut lines = csv.lines();
+        assert_eq!(lines.next(), Some("time (ns),t.clk,t.cnt"));
+        let rows: Vec<&str> = lines.collect();
+        assert!(rows.len() >= 2 && rows[0].starts_with("20,"), "{rows:?}");
+        assert!(rows.iter().all(|r| r.split(',').count() == 3), "{rows:?}");
+        let last: u64 = rows
+            .last()
+            .unwrap()
+            .split(',')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((20..=80).contains(&last), "{rows:?}");
+    }
+
+    #[test]
+    fn ctrl_c_copies_the_selected_paths_and_ctrl_v_adds_pasted_paths() {
+        let (ctx, mut app) = two_signal_app();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        app.select_row(1);
+        let raw = |e: Event| RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            events: vec![e],
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw(Event::Copy), |ui| app.show(ui));
+        let copied: String = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            copied.contains("/t/cnt") && !copied.contains("/t/clk"),
+            "{copied}"
+        );
+        app.exec("wave clear");
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::Paste("/t/cnt\nnot a path\n/t/clk".into())],
+        );
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.view.rows.len(), 2, "{:?}", app.log);
+    }
+
+    #[test]
     fn copied_text_has_the_path_and_the_value_at_the_cursor() {
         let (_ctx, mut app) = cursors_app();
         app.exec("wave clear");
@@ -7615,6 +7863,7 @@ mod ui_tests {
     fn the_sizes_file_round_trips_and_ignores_rubbish() {
         let s = Sizes {
             win: Some([1500.0, 900.0]),
+            maximized: true,
             console: 222.0,
             messages: 99.0,
             scopes: 333.0,

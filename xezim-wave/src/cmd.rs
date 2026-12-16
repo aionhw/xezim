@@ -74,7 +74,9 @@ pub enum Cmd {
     Restart,
     Open(String),
     Coverage(Vec<String>), // show | hide | reload | open <file>
-    WaveAxis(bool),        // true: times relative to Cursor 1
+    Stats(Option<String>),
+    Export(String, Option<String>),
+    WaveAxis(bool), // true: times relative to Cursor 1
     Screenshot(String),
     Bookmark(Vec<String>), // add <name> | goto <name> | delete <name> | list
     Set(String, String),   // ("", "") lists the variables
@@ -430,6 +432,8 @@ pub fn parse(line: &str) -> Result<Cmd, String> {
                 }
             },
         )),
+        ("wave", Some("stats")) => Ok(Cmd::Stats(w.get(2).cloned())),
+        ("wave", Some("export")) => Ok(Cmd::Export(a(2, "file")?, w.get(3).cloned())),
         ("wave", Some("screenshot")) => Ok(Cmd::Screenshot(
             w.get(2).cloned().unwrap_or_else(|| "xezim-wave.png".into()),
         )),
@@ -456,6 +460,8 @@ search [-prev] <signal> <value>           move the cursor to the next/previous t
 restart                                   start the simulation again and keep the window
                                           (only for a design run by xezim-wave)
 wave screenshot [file.png]                save the window as a PNG
+wave stats [pattern]                      edges, period, duty and range between the cursors (selected rows, or the pattern)
+wave export <file.csv> [pattern]          the values between the cursors as CSV, one row per change
 add wave <signal>[7:4]                    a bit slice as its own row (also [3])
 add wave -r <scope>                       the scope's signals and everything below it
 coverage [show|hide|reload|open <file>]      the Coverage window: assertions, covergroups, code coverage
@@ -544,6 +550,7 @@ const WAVE_SUBS: &[&str] = &[
     "delta",
     "divider",
     "expand",
+    "export",
     "format",
     "grid",
     "group",
@@ -555,6 +562,7 @@ const WAVE_SUBS: &[&str] = &[
     "scale",
     "screenshot",
     "snap",
+    "stats",
     "timeunit",
     "treevalues",
     "ungroup",
