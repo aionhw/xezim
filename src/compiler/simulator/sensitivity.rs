@@ -3895,6 +3895,11 @@ impl Simulator {
                 let Some(e) = &s.value_of else {
                     return false;
                 };
+                // A member event is driven by changes to the sample mirror,
+                // but fires only when the selected member changes.
+                if name.starts_with(CB_SAMPLE_PREFIX) {
+                    return true;
+                }
                 if !Self::event_expr_needs_value_wait(e) || self.event_member_of_class_handle(e) {
                     return false;
                 }
