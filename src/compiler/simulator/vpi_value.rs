@@ -27,6 +27,9 @@ impl PutTarget {
 pub(super) struct PendingPut {
     target: PutTarget,
     value: Value,
+    /// `XEZIM_DEPOSIT_STICKY`: this put is a deposit onto an `inout`/net, so
+    /// the applied value stays as a pull-strength contribution.
+    sticky: bool,
 }
 
 impl Simulator {
@@ -54,17 +57,21 @@ impl Simulator {
         let mut rearmed = 0;
         while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
             // A deposit can invoke VPI callbacks that change the pending queue.
-            let (key, PendingPut { target, value }) = self.vpi_puts.pop_first().unwrap();
+            let (
+                key,
+                PendingPut {
+                    target,
+                    value,
+                    sticky,
+                },
+            ) = self.vpi_puts.pop_first().unwrap();
             self.vpi_put_targets.remove(&(target, key));
             // A callback can keep the drain busy without returning to the
             // scheduler's stall guard. Count its re-puts, not the initial batch.
             if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                 break;
             }
-            if let Some(value) = target.splice(self, value) {
-                deposit(self, target.id, value);
-                applied = true;
-            }
+            applied |= deposit_target(self, target, value, sticky);
         }
         applied
     }
@@ -467,6 +474,23 @@ pub extern "C" fn vpi_put_value(
             }
             // Release: remove from forced_signals and trigger settle
             sim.forced_signals.remove(&sig_id);
+            // Drop the deposited contribution on this port or selected bits.
+            if !sim.sticky_net_deposits.is_empty() {
+                let target = PutTarget::new(h);
+                let peers = vpi_api::port_net_peers(sim, sig_id);
+                for &id in peers.as_deref().unwrap_or(std::slice::from_ref(&sig_id)) {
+                    let changed = if let Some((lsb, width)) = target.slice {
+                        sim.sticky_net_deposits.get_mut(&id).is_some_and(|dep| {
+                            dep.copy_bits_from(lsb as usize, &Value::all_z(width), 0, width as usize)
+                        })
+                    } else {
+                        sim.sticky_net_deposits.remove(&id).is_some()
+                    };
+                    if changed && id != sig_id {
+                        sim.redrive_released_signal(id);
+                    }
+                }
+            }
             // Re-evaluate the continuous drivers of the released net.
             sim.redrive_released_signal(sig_id);
             // Release invalidates the event-edge assumption that a flop's
@@ -642,6 +666,17 @@ pub extern "C" fn vpi_put_value(
         // real one put to an integral object rounds to an integer.
         let value = vpi_api::fit_put_value(sim, h, value, w, is_signed);
 
+        // §38.34 lets a net's drivers take a deposit back. A testbench
+        // modelling a board pin deposits onto an `inout` pad and expects the
+        // level to survive while the design drives the other bits of the same
+        // vector; with XEZIM_DEPOSIT_STICKY=1 the deposit stays as a
+        // pull-strength contribution on the net. Only `inout` ports: an
+        // internal net or a one-way port is a value the design owns, and a
+        // deposit there must stay a plain overlapping write.
+        let sticky = vpi_api::sticky_net_deposits()
+            && (h.direction == vpi::INOUT
+                || (h.kind == VpiKind::Slice
+                    && vpi_direction_of(sim, &sim.name_for_id(sig_id)) == vpi::INOUT));
         let target = PutTarget::new(h);
         if delayed {
             let Some(due) = (unsafe { time_p.as_ref() }).and_then(|t| put_due_time(sim, h, t)) else {
@@ -663,7 +698,11 @@ pub extern "C" fn vpi_put_value(
             let key = (due, sim.vpi_put_seq);
             sim.vpi_put_seq += 1;
             sim.vpi_put_targets.insert((target, key));
-            sim.vpi_puts.insert(key, PendingPut { target, value });
+            sim.vpi_puts.insert(key, PendingPut {
+                target,
+                value,
+                sticky,
+            });
             if return_event {
                 let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
                 event.kind = VpiKind::SchedEvent(key);
@@ -672,15 +711,19 @@ pub extern "C" fn vpi_put_value(
             return std::ptr::null_mut();
         }
 
+        if flags != vpi::FORCE_FLAG {
+            if sim.sticky_dbg {
+                eprintln!(
+                    "[deposit] '{}' type={} dir={} sticky={}",
+                    h.full_name, h.type_code, h.direction, sticky
+                );
+            }
+            deposit_target(sim, target, value, sticky);
+            return std::ptr::null_mut();
+        }
         let Some(value) = target.splice(sim, value) else {
             return std::ptr::null_mut();
         };
-
-        // A word of a packed-arena memory has no signal-table slot.
-        if flags != vpi::FORCE_FLAG {
-            deposit(sim, sig_id, value);
-            return std::ptr::null_mut();
-        }
         if is_packed_id(sig_id) {
             vpi_error(
                 vpi::ERROR,
@@ -689,14 +732,16 @@ pub extern "C" fn vpi_put_value(
             return std::ptr::null_mut();
         }
 
-        // For force: write value first, THEN add to forced_signals
         // §6.12 and §38.34: a force uses the destination's shortreal precision.
         let value = if value.is_real && sim.shortreal_signals.contains(&sig_id) {
             sim.fit_value_to_signal(sig_id, &value)
         } else {
             value
         };
-        // Write directly to signal_table (bypass write_sig! which would skip)
+        // Record the force before publishing the write so sticky deposits
+        // cannot fill any high-impedance bits of the forced value.
+        sim.forced_signals.insert(sig_id, value.clone());
+        // Write directly to signal_table (write_sig! skips forced signals).
         if sig_id < sim.signal_table.len() {
             sim.signal_table[sig_id] = value.clone();
             sim.sync_mirror(sig_id);
@@ -710,8 +755,6 @@ pub extern "C" fn vpi_put_value(
             sim.after_signal_write(sig_id);
         }
         sim.ctl_note_external_write(sig_id);
-        // Now mark as forced (after the write succeeded)
-        sim.forced_signals.insert(sig_id, value);
         // §38.36.1 cbForce.
         if sim.vpi_cb_mask != 0 {
             sim.vpi_notify_override(vpi_cb::CB_FORCE, Some(sig_id));
@@ -723,26 +766,58 @@ pub extern "C" fn vpi_put_value(
 }
 
 /// §38.34: a deposit changes the value without adding a driver.
+///
+/// `sticky` (see `vpi_api::sticky_net_deposits`) keeps the deposited level as
+/// a pull-strength contribution on the net: the design's strong drivers still
+/// win on every bit they drive, but a bit they leave tri-stated keeps the
+/// deposited value instead of falling to `z`. That is how a testbench models a
+/// board that holds a pad low; §38.34's weaker "until a driver changes"
+/// reading stays the default.
 pub(super) fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
+    deposit_target(sim, PutTarget { id: sig_id, slice: None }, value, false);
+}
+
+fn deposit_target(sim: &mut Simulator, target: PutTarget, value: Value, sticky: bool) -> bool {
+    let sig_id = target.id;
+    let (value, contribution) = match target.slice {
+        Some(_) => {
+            let Some(spliced) = target.splice(sim, value.clone()) else {
+                return false;
+            };
+            (spliced, sticky.then_some(value))
+        }
+        None => {
+            let contribution = sticky.then(|| value.clone());
+            (value, contribution)
+        }
+    };
     if is_packed_id(sig_id) {
         sim.cell_write(sig_id, &value);
-        return;
+        return true;
     }
     let peers = vpi_api::port_net_peers(sim, sig_id);
     let targets = peers.as_deref().unwrap_or(std::slice::from_ref(&sig_id));
     // A force through any name applies to the port-connected net as a whole.
     if targets.iter().any(|id| sim.forced_signals.contains_key(id)) {
-        return;
+        return true;
     }
 
     // Callbacks on a port-connected net must see the update on every name.
     let callbacks = (targets.len() > 1 && !sim.dpi_value_change_cbs.is_empty())
         .then(|| std::mem::take(&mut sim.dpi_value_change_cbs));
     for &id in targets {
+        if let Some(deposited) = &contribution {
+            let width = sim.signal_widths[id];
+            if let Some((lsb, count)) = target.slice {
+                let dep = sim.sticky_net_deposits.entry(id).or_insert_with(|| Value::all_z(width));
+                dep.copy_bits_from(lsb as usize, deposited, 0, count as usize);
+            } else {
+                sim.sticky_net_deposits.insert(id, deposited.resize_for_assign(width));
+            }
+        }
         write_sig!(sim, id, value.clone());
         sim.ctl_note_external_write(id);
-        // No HDL driver stands behind an external write, so schedule its
-        // readers and edge watchers from here.
+        // No HDL driver stands behind an external write.
         sim.after_signal_write(id);
         if id < sim.dirty_signals.len() && !sim.dirty_signals[id] {
             sim.dirty_signals[id] = true;
@@ -756,4 +831,5 @@ pub(super) fn deposit(sim: &mut Simulator, sig_id: usize, value: Value) {
             vpi_cb::vpi_vc_written(sim.vpi_self_ptr, id);
         }
     }
+    true
 }

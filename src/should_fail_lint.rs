@@ -356,6 +356,7 @@ fn check_unit<'a>(
         check_port_actuals(modules_by_name, u.items, errs);
     }
     check_generate_block_names(u.items, errs);
+    check_proc_block_name_collisions(u.items, errs);
     check_system_task_values(u.items, errs);
     check_wildcard_import_conflicts(u.name, u.ports, u.params, u.items, pkg_decls, errs);
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
@@ -4560,21 +4561,77 @@ fn check_array_pattern_index_keys(
         let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
             return;
         };
+        let mut seen: HashMap<i64, ()> = HashMap::default();
         for p in pat {
-            let AssignmentPatternItem::Keyed(k, _) = p else {
-                continue;
+            // §10.9.2: over an unpacked array every pattern key is an index
+            // key, and it must be a constant expression.
+            let (key_display, is_constant): (String, bool) = match p {
+                AssignmentPatternItem::Keyed(k, _) => {
+                    let display = xezim_core::elaborate::const_eval_i64_with_params(
+                        k,
+                        Some(&elab.parameters),
+                    );
+                    match display {
+                        Some(kv) => {
+                            if kv < 0 || kv >= n {
+                                errs.push(format!(
+                                    "array assignment pattern index key {kv} for '{target}' is \
+                                     out of range [0, {n}) (LRM 1800-2023 §10.9.2)"
+                                ));
+                            }
+                            if seen.insert(kv, ()).is_some() {
+                                errs.push(format!(
+                                    "duplicate index key {kv} in the assignment pattern for \
+                                     '{target}' §10.9.2"
+                                ));
+                            }
+                            (kv.to_string(), false)
+                        }
+                        None => {
+                            let val = xezim_core::elaborate::eval_const_expr_val_env(
+                                k,
+                                &elab.parameters,
+                            );
+                            if val.has_xz() {
+                                errs.push(format!(
+                                    "array assignment pattern index key for '{target}' has \
+                                     unknown (X/Z) value (LRM 1800-2023 §10.9.1)"
+                                ));
+                            }
+                            (String::new(), false)
+                        }
+                    }
+                }
+                // `'{k: v, default: 0}` on an unpacked array parses a bare
+                // identifier as a `Named` member-style key. A name that
+                // resolves to a typedef is a type key (§10.9.1) and is not an
+                // index key.
+                AssignmentPatternItem::Named(k, _)
+                    if k.type_key.is_none()
+                        && !elab.typedef_types.contains_key(k.ident.name.as_str()) =>
+                {
+                    (k.ident.name.clone(), true)
+                }
+                _ => continue,
             };
-            // A constant integral key must sit in [0, n). Wide/X/Z or
-            // non-constant keys are left to the runtime.
-            if let Some(kv) = xezim_core::elaborate::const_eval_i64_with_params(
-                k,
-                Some(&elab.parameters),
-            ) && (kv < 0 || kv >= n)
-            {
-                errs.push(format!(
-                    "array assignment pattern index key {kv} for '{target}' is out of range \
-                     [0, {n}) (LRM 1800-2023 §10.9.2)"
-                ));
+            if is_constant {
+                let name = &key_display;
+                // §10.9.2: over an unpacked array every key is an index key and
+                // must be a constant expression. A bare `Named` key is constant
+                // when the identifier is a declared `parameter`/`localparam`, or
+                // an enum member constant (module/package/class-local enums are
+                // registered bare-name into `elab.parameters`/
+                // `package_enum_members`), or an imported package constant.
+                // Anything else (an ordinary variable) is an invalid index key.
+                let is_param = elab.declared_parameters.contains(name)
+                    || elab.parameters.contains_key(name)
+                    || elab.package_enum_members.contains_key(name);
+                if !is_param {
+                    errs.push(format!(
+                        "array assignment pattern index key '{name}' is not a constant \
+                         expression (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
             }
         }
     };
@@ -4753,12 +4810,7 @@ fn check_struct_pattern_coverage(
                 }
                 return;
             }
-            if !covered.insert(k) {
-                errs.push(format!(
-                    "duplicate struct member '{k}' in assignment pattern for '{target}' \
-                     (LRM 1800-2023 §10.9.2)"
-                ));
-            }
+            covered.insert(k);
         }
         if let Some(missing) = members.iter().find(|m| !covered.contains(m.as_str())) {
             errs.push(format!(
@@ -4812,18 +4864,43 @@ fn check_struct_pattern_coverage(
                       rhs: &Expression,
                       vars: &HashMap<String, (usize, Vec<String>)>,
                       shadowed: &HashSet<String>,
+                      is_continuous: bool,
                       errs: &mut Vec<String>| {
-        // IEEE 1800-2023 §10.9/§10.8: an assignment pattern is not a valid
-        // target for a continuous or procedural assignment unless it carries a
-        // cast (`st'{...}`), which the reference simulators reject otherwise.
+        // IEEE 1800-2023 §10.9: an untyped positional assignment pattern
+        // `'{l1, l2, ...} = rhs` is legal on the LHS of a procedural assignment
+        // (destructuring), except when it is a continuous assignment, carries a
+        // type cast, has non-positional items, or the RHS is also an untyped
+        // assignment pattern.
         if matches!(
             lhs.peel_typed_pattern().kind,
             ExprKind::AssignmentPattern(..)
         ) {
-            errs.push(format!(
-                "assignment pattern is not allowed on the left-hand side of an assignment \
-                 (LRM 1800-2023 §10.9)"
-            ));
+            let mut r = rhs;
+            while let ExprKind::Paren(inner) = &r.kind {
+                r = inner;
+            }
+            let is_legal_destructure = !is_continuous
+                && matches!(
+                    &lhs.kind,
+                    ExprKind::AssignmentPattern(pat)
+                        if !pat.is_empty()
+                            && pat.iter().all(|item| {
+                                matches!(
+                                    item,
+                                    AssignmentPatternItem::Ordered(e)
+                                        if !matches!(e.kind, ExprKind::Replication { .. })
+                                )
+                            })
+                )
+                && !matches!(r.kind, ExprKind::AssignmentPattern(..));
+            if !is_legal_destructure {
+                errs.push(format!(
+                    "assignment pattern is not allowed on the left-hand side of an assignment \
+                     (LRM 1800-2023 §10.9)"
+                ));
+                return;
+            }
+            check_typed_in_expr(rhs, errs);
             return;
         }
         check_typed_in_expr(rhs, errs);
@@ -4860,7 +4937,7 @@ fn check_struct_pattern_coverage(
     for it in items {
         if let ModuleItem::ContinuousAssign(ca) = it {
             for a in &ca.assignments {
-                check_pair(&a.0, &a.1, &vars, &shadowed, errs);
+                check_pair(&a.0, &a.1, &vars, &shadowed, true, errs);
             }
         }
     }
@@ -4916,7 +4993,7 @@ fn check_struct_pattern_coverage(
     }
     for s in &procs {
         for_each_assign_pair(s, &mut |lhs, rhs| {
-            check_pair(lhs, rhs, &vars, &shadowed, errs);
+            check_pair(lhs, rhs, &vars, &shadowed, false, errs);
         });
     }
 }
@@ -5392,6 +5469,171 @@ fn check_generate_block_names(items: &[ModuleItem], errs: &mut Vec<String>) {
                      (LRM 1800-2017 §27.6)"
                 ));
             }
+        }
+    }
+}
+
+/// §9.3.1 / §3.13: a named `begin`/`fork` block declares its label in the
+/// scope that contains it, so two sibling blocks cannot share a label, and a
+/// label cannot also be a variable/net/parameter or other name declared in
+/// the same scope. The reference rejects both ("'dup' already exists; must
+/// not be redefined as a named block"); xezim accepted them, resolving the
+/// label to whichever declaration came first. (#1716 8c/8e)
+fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>) {
+    // Module-scope declared names: variables, nets, ports (as data decls),
+    // instances, parameters, subroutines and the like. A module-level named
+    // block cannot shadow these.
+    let mut module_names: HashSet<String> = HashSet::new();
+    for it in items {
+        match it {
+            ModuleItem::DataDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::NetDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::ModuleInstantiation(mi) => {
+                module_names.extend(mi.instances.iter().map(|i| i.name.name.clone()));
+            }
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                param_decl_names(p, &mut module_names);
+            }
+            ModuleItem::FunctionDeclaration(f) => {
+                module_names.insert(f.name.name.name.clone());
+            }
+            ModuleItem::TaskDeclaration(t) => {
+                module_names.insert(t.name.name.name.clone());
+            }
+            ModuleItem::TypedefDeclaration(td) => {
+                module_names.insert(td.name.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn param_decl_names(p: &ParameterDeclaration, out: &mut HashSet<String>) {
+        match &p.kind {
+            ParameterKind::Data { assignments, .. } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+            ParameterKind::Type { assignments } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+        }
+    }
+
+    /// Walk one statement at the current scope. `visible` is every name
+    /// (variables, parameters, block labels, subroutines — anything a named
+    /// block may not shadow, §9.3.1); `labels` holds the block labels among
+    /// the visible set, checked when a variable declaration would shadow a
+    /// labelled block (also illegal). A variable that merely shadows an outer
+    /// *variable* is legal. Each block / loop body descends into a fresh scope
+    /// that still sees the enclosing names.
+    fn walk_stmt(
+        st: &Statement,
+        visible: &mut HashSet<String>,
+        labels: &mut HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        match &st.kind {
+            StatementKind::SeqBlock { name, stmts }
+            | StatementKind::ParBlock { name, stmts, .. } => {
+                if let Some(n) = name {
+                    if !visible.insert(n.name.clone()) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            n.name
+                        ));
+                    } else {
+                        labels.insert(n.name.clone());
+                    }
+                }
+                // The block body is its own scope, but still sees the
+                // enclosing names (lexical scoping).
+                let mut inner_visible = visible.clone();
+                let mut inner_labels = labels.clone();
+                for s in stmts.iter() {
+                    walk_stmt(s, &mut inner_visible, &mut inner_labels, errs);
+                }
+            }
+            StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } => {
+                for d in declarators {
+                    // Shadowing an outer variable is fine; shadowing a named
+                    // block label is not.
+                    if labels.contains(&d.name.name) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            d.name.name
+                        ));
+                    }
+                    visible.insert(d.name.name.clone());
+                }
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk_stmt(then_stmt, visible, labels, errs);
+                if let Some(e) = else_stmt {
+                    walk_stmt(e, visible, labels, errs);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for it in items {
+                    walk_stmt(&it.stmt, visible, labels, errs);
+                }
+            }
+            StatementKind::For { init, body, .. } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                for ini in init {
+                    if let ForInit::VarDecl { name, .. } = ini {
+                        loop_visible.insert(name.name.clone());
+                    }
+                }
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::ForeverTail { body } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::TimingControl { stmt, .. } | StatementKind::Wait { stmt, .. } => {
+                walk_stmt(stmt, visible, labels, errs);
+            }
+            _ => {}
+        }
+    }
+
+    for it in items {
+        match it {
+            ModuleItem::InitialConstruct(i) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&i.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&a.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::FinalConstruct(f) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&f.stmt, &mut visible, &mut labels, errs);
+            }
+            // A module-level named `fork`/`begin` reached via a top-level
+            // timing/event wrapper.
+            _ => {}
         }
     }
 }

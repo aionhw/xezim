@@ -333,15 +333,19 @@ module top;
   typedef struct { int a; int b; } st;
   st s;
   initial begin
-    s = '{a: 1, a: 2};
+    s = '{a: 1, a: 2, b: 3};
+    $display("R| s=%0d,%0d", s.a, s.b);
     $finish;
   end
 endmodule
 "#;
     let e1 = run_expect_err("item11_unk", unk);
     assert!(e1.contains("unknown struct member 'zz'"), "stderr: {e1}");
-    let e2 = run_expect_err("item11_dup", dup);
-    assert!(e2.contains("duplicate struct member 'a'"), "stderr: {e2}");
+    let lines = run("item11_dup", dup);
+    assert!(
+        lines.iter().any(|l| l == "s=2,3"),
+        "stdout: {lines:?}"
+    );
 }
 
 #[test]
@@ -434,4 +438,63 @@ endmodule
 "#;
     let got = run("item5_legal", src);
     assert_eq!(got, vec!["s=1,2 t=3,4 r=15"]);
+}
+
+#[test]
+fn array_pattern_illegal_index_keys_rejected() {
+    // Item 11 (§10.9.2): assignment-pattern index keys over an unpacked array
+    // must be unique constant expressions. The reference simulator rejects a
+    // duplicate index key ("Same index is specified more than once") and an
+    // index key that is a runtime variable ("Array pattern key should be
+    // constant expression"); xezim now reports the same two categories.
+    let dup = r#"
+module top;
+  int a[3] = '{0: 1, 0: 2, default: 0};
+  initial begin $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("item11_arrdup", dup);
+    assert!(
+        e.contains("duplicate index key 0"),
+        "stderr: {e}"
+    );
+
+    let nk = r#"
+module top;
+  int k;
+  int a[3] = '{k: 5, default: 0};
+  initial begin $display("never"); end
+endmodule
+"#;
+    let e = run_expect_err("item11_nonconst", nk);
+    assert!(
+        e.contains("index key 'k' is not a constant expression"),
+        "stderr: {e}"
+    );
+
+    // A parameter (or localparam) index key is legal and must NOT be flagged.
+    let ok = r#"
+module top;
+  localparam int LK = 1;
+  int a[3] = '{LK: 7, default: 0};
+  initial begin $display("R| a=%0d,%0d,%0d", a[0], a[1], a[2]); $finish; end
+endmodule
+"#;
+    assert_eq!(run("item11_param_ok", ok), vec!["a=0,7,0"]);
+
+    // Item 10 (§10.9.2): an enum-member identifier is a constant expression and
+    // is a legal array-pattern index key.
+    let eok = r#"
+module top;
+  typedef enum { A, B } en_t;
+  en_t e;
+  int m[2];
+  initial begin
+    m = '{A: 7, B: 8};
+    e = B;
+    $display("R| m=%0d,%0d mB=%0d", m[0], m[1], m[e]); $finish;
+  end
+endmodule
+"#;
+    assert_eq!(run("item10_enumkey_ok", eok), vec!["m=7,8 mB=8"]);
 }

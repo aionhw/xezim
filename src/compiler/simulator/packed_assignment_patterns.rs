@@ -559,17 +559,81 @@ impl Simulator {
         Some(self.exec_packed_assignment_pattern_plan(&plan))
     }
 
+    /// Resolve `DataType::TypeReference` produced by `type(expr_or_type)'{...}`.
+    pub(super) fn resolve_type_op_datatype(&mut self, ty: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            name, type_args, ..
+        } = ty
+        else {
+            return None;
+        };
+        if name.name.name != "$__xz_type_op" || type_args.len() != 1 {
+            return None;
+        }
+        let arg = &type_args[0];
+        if let ExprKind::TypeLiteral(dt) = &arg.kind {
+            return Some((**dt).clone());
+        }
+        if let Some(dt) = self.expr_type(arg) {
+            return Some(dt);
+        }
+        if let Some(key) = packed_assignment_pattern_plan::scoped_name_key(arg) {
+            let mut parts: Vec<&str> = key.split("::").collect();
+            if let Some(leaf) = parts.pop() {
+                return Some(DataType::TypeReference {
+                    name: Box::new(TypeName {
+                        scopes: parts
+                            .into_iter()
+                            .map(|s| crate::ast::types::TypeScope {
+                                name: crate::ast::Identifier {
+                                    name: s.to_string(),
+                                    span: arg.span,
+                                },
+                                type_args: Vec::new(),
+                            })
+                            .collect(),
+                        name: crate::ast::Identifier {
+                            name: leaf.to_string(),
+                            span: arg.span,
+                        },
+                        span: arg.span,
+                        bound: Default::default(),
+                    }),
+                    dimensions: Vec::new(),
+                    type_args: Vec::new(),
+                    span: arg.span,
+                });
+            }
+        }
+        None
+    }
+
     /// `T'{...}`: the value a variable of type `T` holds when initialized
     /// with the pattern (§10.9).
     pub(super) fn eval_typed_pattern(&mut self, e: &Expression) -> Value {
         let ExprKind::TypedPattern { ty, pattern } = &e.kind else {
             return self.eval_expr(e);
         };
-        if let Some(v) = self.eval_in_packed_type(pattern, ty) {
+        let resolved_ty = self.resolve_type_op_datatype(ty);
+        let ty_ref = resolved_ty.as_ref().unwrap_or(ty.as_ref());
+        if let Some(v) = self.eval_in_packed_type(pattern, ty_ref) {
             return v;
         }
         // An unpacked struct value travels packed, as a struct return does.
-        match self.typed_struct_pattern_value(e) {
+        let synth;
+        let e_for_struct = if let Some(dt) = resolved_ty {
+            synth = Expression::new(
+                ExprKind::TypedPattern {
+                    ty: Box::new(dt),
+                    pattern: pattern.clone(),
+                },
+                e.span,
+            );
+            &synth
+        } else {
+            e
+        };
+        match self.typed_struct_pattern_value(e_for_struct) {
             Some(v) => v,
             None => self.eval_expr(pattern),
         }

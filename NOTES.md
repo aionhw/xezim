@@ -21,6 +21,68 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Ignore `$exit` outside a program initial procedure and handle scaled
   random constraints with wrapping arithmetic (§24.7, §18.5, #2010, #1984).
 
+- Honor `highz1`/`highz0` (and other explicit) drive strengths on a lone
+  bit/part-select or concatenation continuous-assign LHS, lowering them to
+  `$__sres` strength resolution like the whole-net case; a strength-marked
+  concatenation LHS is split into per-part size-cast strength-marked
+  assignments. `assign (highz1, strong0) w[0] = 1'b1;` now resolves to z
+  where the highz drive loses (§10.3.4).
+
+- Expand unpacked-array elements inside an unpacked-array concatenation (UAC)
+  used to bind a module-instance port: `.p({v3, 40, 50})` with
+  `v3 = '{10,20,30}` connects the port as `10,20,30,40,50`.
+  `.p({v2, v4})` flattens both arrays. Nested concatenations and patterns
+  are self-determined single elements (§10.10.3).
+
+- Initialize unpacked-array parameters from positional initializers,
+  including class parameters backed by an unpacked typedef: `class CP
+  #(parameter ust_t P = '{10, 20})` now binds `P[0]=10, P[1]=20` and a
+  plain `{10, 20}` concatenation form works too. They previously evaluated
+  to a zero-filled array (§6.20.2).
+- Reject an array assignment-pattern index key that folds to an unknown
+  (X/Z) value instead of silently treating it as index 0 — the reference
+  simulator reports an out-of-range index label. Non-constant and
+  out-of-range integer keys were already rejected (§10.9.1).
+
+- Support `type(expr)'{...}` and `type(data_type)'{...}` typed assignment
+  patterns (IEEE 1800-2023 §10.9). The `type(...)` operator prefix was
+  previously dropped, so `type(x)'{4'hA, 4'h5, ...}` failed to parse with an
+  `expected Semicolon, found ApostropheLBrace` error; it now resolves the
+  operand's type and evaluates the packed pattern (`type(x)'{16'hA51C}` →
+  `a51c`, `type(x)'{4'hA,4'h5,4'hC,4'hD}` for a 16-bit x → `a5cd`).
+  `integer'{...}` / `int'{...}` built-in type patterns were already parsed
+  and stay working.
+- Track a duplicate struct-member key in an assignment pattern as a
+  last-wins override, matching the reference simulator, rather than
+  rejecting the pattern. Duplicate *array index* keys remain rejected, and
+  unknown/uncovered struct members still error (§10.9.2).
+- Bind `virtual interface` and `event` array/queue elements when the array
+  is assigned from an unpacked-array concatenation or an ordered assignment
+  pattern (`vq = '{i1, null, i2}`, `eq = {e1, e2}`). Element handles now
+  update the interface/event binding tables so `vq[0] != null` and
+  `@(eq[i])` fire, instead of only the null / unused elements working (§10.10).
+- Enforce §6.5 driver conflicts on ANSI module ports: an `output logic x = 0`
+  port initializer is a procedural write, so a continuous `assign x = a;` to
+  that port variable is now rejected, in top modules and when the module is
+  inlined into a parent. Generate-block initializer+continuous-assign and
+  other already-checked conflict shapes are unchanged (§10.3.2).
+
+- Support untyped positional LHS assignment patterns `'{l1, l2, ...} = rhs`
+  for destructuring arrays, structs and packed values into a list of
+  lvalues (IEEE 1800-2023 §10.9). They were previously blanket-rejected;
+  now the array/struct element values are captured before any target is
+  written and each target gets a normal width/sign-fitting assign. Keyed,
+  typed, replicated, continuous-assign LHS patterns and pattern-to-pattern
+  assignments remain rejected, matching the reference simulator.
+
+- Enforce IEEE 1800-2023 §9.3.2 fork rules in every subroutine kind, not just
+  plain module tasks: a `return` inside any `fork..join*` is now rejected in
+  module functions, package subroutines and class methods; a `ref` formal used
+  inside a `fork..join_any`/`fork..join_none` block is rejected for class and
+  package subroutines too; and `fork..join`/`fork..join_any` inside a package
+  or class-method function is rejected just as it already was in a module
+  function.
+
 - Apply independent SDF interconnect delays to selected receiver-port bits
   (§32.4.4, #1944).
 - Marshal DPI byte and shortint scalars at their declared C widths and
@@ -223,8 +285,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `%t` of a scoped `$time` inside parentheses, arithmetic or `?:` in a package, class or compilation-unit subroutine is displayed from the declaring scope's unit, like a bare `$time` (§3.14.2.3, §20.4.3, #1689, reported by ds54e).
 - A delay inside an immediate assertion's action block or a `randcase` arm is scaled from its scope's time unit, so `#5` there in a `1ns` module of a design with a `1ps` precision waits 5 ns, not 5 ps (§3.14.2.3, §16.3, §18.16).
 - A row of a multidimensional associative array (`m[k]` of `int m[int][int]`) assigned whole now copies every entry, from it or into it: `a = m[k]`, a declaration initialiser, an actual, `return m[k];`, `q.push_back(m[k])`, `m[k] = a`, `m[j] = m[k]`, and the rows of a nested pattern `'{1: '{2: 3}}`, at module, class and subroutine scope and for every index type (§7.8.6, §7.9.9, §10.9.2, #1709, reported by philipaxer).
-- A `string` member of an unpacked struct keeps its whole text wherever the struct lives: the member of an array, queue or dynamic-array element, of a class property, of a local or formal, a non-blocking write, a copy, and a struct passed or returned by value; a text longer than 128 characters used to keep only its last 128 (§6.16, §7.2, #1653, reported by git-hevangel).
-- A child module's continuous assignment that copies another unpacked array onto an output port of a resolved nettype array (`assign o = r;`) now drives each element of the parent's net, which resolves it with its other drivers; the copy was kept whole and every element resolved with no driver (§6.6.7, §7.6, #1655, reported by ds54e).
+- A `string` member of an unpacked struct keeps its whole text wherever the struct lives: the member of an array, queue or dynamic-array element, of a class property, of a local or formal, a non-blocking write, a copy, a struct passed or returned by value, and a struct declared inside a procedural block (its member leaves live in the name-keyed signal copy, which the other stores do not reach); a text longer than 128 characters used to keep only its last 128 (§6.16, §7.2, #1653, reported by git-hevangel).
+- A child module's continuous assignment that copies another unpacked array onto an output port of a resolved nettype array (`assign o = r;`) now drives each element of the parent's net, which resolves it with its other drivers; the copy was kept whole and every element resolved with no driver. A whole-array driver in the top module (`assign d = r;`, a slice `assign d = rr[1:2];`, or a pattern `assign d = '{…};`) now does the same: each element resolves its own driver, cloning the per-element fold the lazy path already performed (§6.6.7, §7.6, #1655, reported by ds54e).
 - A `final` procedure of a generate block or module instance has the block's scope: its locals are the block's own (one per iteration and one per instance) and `%m` names the block; its block label is kept, so `%m` names it and `disable` of it leaves the block (§9.2.3, §9.6.2, §27.6, #1651, reported by Ganesh-TNL).
 - A procedure's local read or written through its block label (`blk.k`) inside a generate block, from the procedure itself or from the block's other procedures, also in module instances, reaches the local; it read `x`. A rooted name into a generate block that holds only procedures (`tb.g[0].blk.k`) is no longer rejected (§9.3.4, §23.6, §27.6, #1651, reported by Ganesh-TNL).
 - A static local of a process block stays static when the statement declaring it runs on the interpreter beside compiled locals: a loop body block's `int acc;` in an `always` block was created afresh at every iteration (§6.21, #1649, reported by Ganesh-TNL).
@@ -566,6 +628,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   declarations, including when the base parameters come from an expression in
   the extends clause (§6.18, §8.13, §8.25, §13.5.1).
 - A class object's queue, dynamic, associative and fixed array properties, and the collections inside its struct properties, are stored with the object and released with it. A shallow copy (`b = new a`) owns its own nested rows, so a `delete` or write through the copy no longer reached the source's rows (`int v[][int][string]`, `st.d[0]`); `$bits` and streaming of an associative member of a struct property (`$bits(o.st.aa)`) use its entries; and a compiled method whose return type is a type parameter bound to `string` returns the whole string, not its last four bytes (§7.2, §7.8, §7.10, §8.12, §8.25, §11.4.14, §20.6.2, #1714, contributed by Thomasb81)
+- An assignment-pattern index key over an unpacked array is rejected when it is duplicated (`'{0: 1, 0: 2, ...}` — "Same index is specified more than once") or is not a constant expression (`'{k: v, ...}` for a runtime variable `k` — "Array pattern key should be constant expression"). Both were silently accepted before; a parameter, localparam or typedef `row_t:` type key stays legal (§10.9.1, §10.9.2, #1874)
+- A `begin`/`fork` block that declares the same variable twice (`int x = 1; int x = 2;`) is now rejected under the default strict checks ("x already declared in this block", §3.13); the second declaration was silently accepted in a block while it was already an error in a subroutine body (§3.13, §9.3.1, #1716)
+- A named block label that collides with a sibling block of the same label, or with any name already visible in its enclosing scope (a module variable, an outer block, a subroutine…), is rejected with "'X' already exists; must not be redefined as a named block". A block-local variable shadowing an enclosing *variable* stays legal; only labelled-block collisions are errors (§3.13, §9.3.1, #1716)
+- A task may not reference one of its `ref` formal arguments inside a `fork..join_any` or `fork..join_none` block, since the spawned process can outlive the call frame and leave the reference dangling; it is rejected ("ref formal … cannot be used within a fork-join_any or fork_join_none block", §9.3.2). A plain `fork..join` and any use outside a fork stay legal. A subroutine that declares a `ref` formal must be explicitly `automatic`; a static one is rejected, as the reference does (#1716)
 
 **Performance**
 

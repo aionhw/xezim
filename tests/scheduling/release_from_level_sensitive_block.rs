@@ -23,7 +23,7 @@ module top;
   always @* if (en_star) force u.q = '0; else release u.q;
   always begin @(en_proc); if (en_proc) force u.q = 8'h0; else release u.q; end
   always @(en_top) if (en_top) force q = 8'h0; else release q;
-  task cycle(string tag, ref logic en);
+  task automatic cycle(string tag, ref logic en);
     en = 1; #1 $display("%s forced q=%h", tag, q);
     en = 0; #1 $display("%s released q=%h", tag, q);
   endtask

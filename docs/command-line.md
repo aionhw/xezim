@@ -102,6 +102,7 @@ unless noted.
 | `XEZIM_METHOD_PROFILE=1` | In-process sampling profiler for class methods. When `1`, prints AST-vs-bytecode execution-time histograms on simulation completion (default off) |
 | `XEZIM_FALLBACK_SITES=1` | Log each construct handed to the AST interpreter: the reason, source byte span and scope of the compile-fail / plan-decline site (default off) |
 | `XEZIM_GROWTH_TRACE=<ticks>` | Every `<ticks>` of simulated time, print to stderr the heap size, live objects, collections, process contexts and waiter-table sizes, to find what grows over a long run (default off) |
+| `XEZIM_DEPOSIT_STICKY=1` | A VPI deposit on an `inout` port outlives later driver updates: the bits the design leaves tri-stated keep the deposited level, and a bit it drives to `0`/`1` wins. Off (default) keeps §38.34, where any driver change ends the deposit. A testbench that models a board pin by depositing on a top-level pad (`dut.pad = 0`) needs this to survive the design driving the other bits of the same vector; `vpiReleaseFlag` still ends it |
 | `XEZIM_JIT=1` | Compile bytecode blocks to machine code in-process (needs a `--features jit` build) |
 | `XEZIM_AOT=1` | Compile eligible blocks to native code via generated Rust + `rustc` instead of cranelift. **Requires `XEZIM_JIT=1` as well** — on its own it is a no-op. Needs `--features jit`. See the [user guide](user-guide.md#native-compilation) |
 | `XEZIM_AOT_OPT=0..3` | `rustc` optimization level for the generated crate (default 2) |

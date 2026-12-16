@@ -7359,7 +7359,9 @@ impl Simulator {
                         }
                         continue;
                     }
-                    let ki = self.eval_expr(k).to_i64().unwrap_or(0);
+                    let Some(ki) = self.eval_expr(k).to_i64() else {
+                        continue;
+                    };
                     if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
@@ -7374,7 +7376,9 @@ impl Simulator {
                         continue;
                     }
                     let key_expr = crate::compiler::packed_assignment_pattern_plan::ident_expr(id);
-                    let ki = self.eval_expr(&key_expr).to_i64().unwrap_or(0);
+                    let Some(ki) = self.eval_expr(&key_expr).to_i64() else {
+                        continue;
+                    };
                     if let Some(p) = idx_span(ki) {
                         out[p] = Some(e);
                     }
@@ -7509,6 +7513,17 @@ impl Simulator {
     ) -> bool {
         if items.is_empty() {
             return false;
+        }
+        if (self.is_event_collection(base) || self.is_vif_collection(base))
+            && items
+                .iter()
+                .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+        {
+            let (lo, hi, _w) = self.array_bounds_opt(base).unwrap_or((0, -1, 32));
+            let descending = self.is_descending_array(base);
+            let exprs: Vec<&Expression> = items.iter().map(|it| it.expr()).collect();
+            self.assign_unpacked_concat_handles(base, &exprs, lo, hi, descending);
+            return true;
         }
         // For an array this is the ELEMENT type; for a scalar, its own type.
         let Some(dt) = self

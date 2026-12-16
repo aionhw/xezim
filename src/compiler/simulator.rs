@@ -276,7 +276,8 @@ thread_local! {}
 // preserve the unpacked rank of fixed class arrays before indexing.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
 // Fall back for expression increments whose lvalue indices have side effects.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31a9;
+// §6.20.2: class parameters can resolve to fixed unpacked arrays.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31aa;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -880,6 +881,12 @@ pub struct Simulator {
     /// `unresolved_force_count` for the assign layer).
     proc_assign_refresh_done_gen: u64,
     unresolved_proc_assign_count: usize,
+    /// `XEZIM_DEPOSIT_STICKY`: nets carrying a VPI deposit that outlives the
+    /// design's own driver updates, kept as a pull-strength contribution.
+    sticky_net_deposits: HashMap<usize, Value>,
+    /// `XEZIM_DEPOSIT_STICKY_DEBUG`: report each sticky deposit and merge.
+    #[serde(skip)]
+    sticky_dbg: bool,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]

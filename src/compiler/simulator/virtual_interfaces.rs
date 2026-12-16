@@ -5330,6 +5330,18 @@ impl Simulator {
         }
     }
 
+    /// True when a resolved concrete type NAME denotes a class handle. Mirrors
+    /// `dt_is_class_handle` for the case where the concrete type of a CLASS
+    /// TYPE PARAMETER has already been resolved to a name string (e.g. `T`
+    /// bound to `item` in a specialization), so a `function T f()` return
+    /// variable is seeded null rather than x.
+    pub(super) fn dt_name_is_class_handle(name: &str, module: &ElaboratedModule) -> bool {
+        let base = name.trim();
+        (module.classes.contains_key(base) && !module.interfaces.contains(base))
+            || (matches!(base, "mailbox" | "semaphore" | "process")
+                && !module.typedef_types.contains_key(base))
+    }
+
     /// §6.18, §8.23, A.2.2.1 `[ class_scope ] type_identifier`: the target of
     /// a virtual-interface typedef reached through a class scope —
     /// `C::vif_t`, `C#(8)::vif_t`, `cfg_t::vif_t` (a typedef of a

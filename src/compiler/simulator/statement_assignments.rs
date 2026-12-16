@@ -1068,11 +1068,11 @@ impl Simulator {
         }
     }
 
-    fn is_event_collection(&self, name: &str) -> bool {
+    pub(super) fn is_event_collection(&self, name: &str) -> bool {
         let root = name.split('[').next().unwrap_or(name);
         self.module.events.contains(root)
     }
-    fn is_vif_collection(&self, name: &str) -> bool {
+    pub(super) fn is_vif_collection(&self, name: &str) -> bool {
         let root = name.split('[').next().unwrap_or(name);
         self.vif_collection(root)
     }
@@ -1084,7 +1084,7 @@ impl Simulator {
     /// <elem>]` to the operand's canonical key so `@(elem)` / `->` cross-
     /// wake; virtual-interface elements store the instance's handle token
     /// (0 = null).
-    fn assign_unpacked_concat_handles(
+    pub(super) fn assign_unpacked_concat_handles(
         &mut self,
         lname: &str,
         items: &[&Expression],
@@ -1138,6 +1138,9 @@ impl Simulator {
                     }
                 });
                 let token = bound.as_deref().map_or(0, Self::iface_handle_token);
+                if token != 0 {
+                    self.vif_tokens_stored = true;
+                }
                 self.set_signal_value_by_name(&cell, Value::from_u64(token, 32));
                 continue;
             }
@@ -2146,6 +2149,14 @@ impl Simulator {
         }
         if let Some(pattern) = self.unpacked_typed_pattern(rvalue) {
             self.exec_stmt_blocking_assign_body(stmt, lvalue, pattern);
+            return;
+        }
+        // IEEE 1800-2023 §10.9: untyped positional LHS assignment pattern
+        // destructuring `'{l1, l2, ...} = rhs`.
+        if matches!(lvalue.kind, ExprKind::AssignmentPattern(_)) {
+            if self.exec_lhs_assignment_pattern_assign(lvalue, rvalue) {
+                self.settle_after_proc_write();
+            }
             return;
         }
         // §10.4.1, §10.9.1, §10.9.2: the right-hand side is evaluated before
@@ -5403,6 +5414,16 @@ impl Simulator {
                     let (lo, hi, _w) = self.array_bounds_opt(&*lname)
                         .unwrap_or((0, -1, 32));
                     let descending = self.is_descending_array(&*lname);
+                    if (self.is_event_collection(&lname) || self.is_vif_collection(&lname))
+                        && items
+                            .iter()
+                            .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+                    {
+                        let exprs: Vec<&Expression> = items.iter().map(|it| it.expr()).collect();
+                        self.assign_unpacked_concat_handles(&lname, &exprs, lo, hi, descending);
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     for (i, item) in items.iter().enumerate() {
                         let idx = if descending {
                             hi - i as i64
@@ -5467,5 +5488,167 @@ impl Simulator {
         }
         self.assign_value(lvalue, &val);
         self.settle_after_proc_write();
+    }
+
+    /// IEEE 1800-2023 §10.9: destructure `rvalue` into an untyped positional
+    /// LHS assignment pattern `'{l1, l2, ...} = rvalue`. Captures all RHS
+    /// element/member values before writing any LHS target.
+    fn exec_lhs_assignment_pattern_assign(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        use crate::ast::expr::AssignmentPatternItem;
+
+        let ExprKind::AssignmentPattern(lhs_items) = &lvalue.kind else {
+            return false;
+        };
+        if lhs_items.is_empty()
+            || !lhs_items
+                .iter()
+                .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+        {
+            return false;
+        }
+        let values = self.resolve_lhs_pattern_rhs_values(rvalue, lhs_items.len());
+        let mut any_assigned = false;
+        for (item, val) in lhs_items.iter().zip(values.iter()) {
+            if let AssignmentPatternItem::Ordered(target) = item {
+                self.assign_value(target, val);
+                any_assigned = true;
+            }
+        }
+        any_assigned
+    }
+
+    /// Resolve `rvalue` into a sequence of `Value`s in order for LHS
+    /// assignment pattern destructuring:
+    /// 1. Unpacked fixed-size array (leftmost index to rightmost).
+    /// 2. Dynamic array or queue (0..size).
+    /// 3. Unpacked struct (member declaration order).
+    /// 4. Packed struct (member declaration order).
+    /// 5. Typed RHS assignment pattern (positional items in order).
+    /// 6. Packed scalar/vector (sliced MSB-to-LSB into `n` chunks).
+    fn resolve_lhs_pattern_rhs_values(
+        &mut self,
+        rvalue: &Expression,
+        n: usize,
+    ) -> Vec<Value> {
+        use crate::ast::expr::AssignmentPatternItem;
+
+        let rvalue = Self::unparen(rvalue);
+
+        // 1. Unpacked fixed-size array
+        if let Some((src, lo, hi)) = self.fixed_array_operand(rvalue) {
+            let desc = self.is_descending_array(&src);
+            let count = (hi - lo + 1).max(0) as usize;
+            let mut vals = Vec::with_capacity(count);
+            for i in 0..count {
+                let ridx = if desc { hi - i as i64 } else { lo + i as i64 };
+                let elem_name = format!("{}[{}]", src, ridx);
+                let v = self
+                    .get_local_or_signal(&elem_name)
+                    .unwrap_or_else(|| Value::zero(32));
+                vals.push(v);
+            }
+            return vals;
+        }
+
+        // 2. Dynamic array or queue
+        if let Some(src) = self.expr_assoc_name(rvalue)
+            && (self.has_dynamic_array(&src) || self.class_queue_prop(&src))
+        {
+            let sz = self.get_queue_size(&src) as usize;
+            let mut vals = Vec::with_capacity(sz);
+            for i in 0..sz {
+                let elem_name = format!("{}[{}]", src, i);
+                let v = self
+                    .get_local_or_signal(&elem_name)
+                    .unwrap_or_else(|| Value::zero(32));
+                vals.push(v);
+            }
+            return vals;
+        }
+
+        // 3 & 4. Unpacked struct or packed struct
+        if Self::cond_expr_is_effect_free(rvalue, false)
+            && let Some(src) = self.flat_member_name(rvalue)
+        {
+            if let Some(dt) = self.module.var_decl_types.get(&src).cloned()
+                && let DataType::Struct(su) = self.resolve_dt(&dt)
+                && Self::spreads_member_wise(&su)
+            {
+                let mut vals = Vec::new();
+                for m in &su.members {
+                    for md in &m.declarators {
+                        let sname = format!("{}.{}", src, md.name.name);
+                        let v = self
+                            .struct_leaf_value(&sname)
+                            .unwrap_or_else(|| Value::zero(32));
+                        vals.push(v);
+                    }
+                }
+                return vals;
+            }
+            if let Some(fields) = self.module.packed_struct_fields.get(&src).cloned() {
+                let whole = self.eval_expr(rvalue);
+                if let Some(member_order) = self.module.struct_members.get(&src).cloned() {
+                    let mut vals = Vec::with_capacity(member_order.len());
+                    for mname in member_order.iter() {
+                        if let Some((_, off, w)) = fields.iter().find(|(f, _, _)| f == mname) {
+                            vals.push(whole.range_select((*off + *w - 1) as usize, *off as usize));
+                        }
+                    }
+                    return vals;
+                }
+                let mut sorted: Vec<_> = fields.iter().collect();
+                sorted.sort_by(|a, b| b.1.cmp(&a.1));
+                return sorted
+                    .into_iter()
+                    .map(|(_, off, w)| whole.range_select((*off + *w - 1) as usize, *off as usize))
+                    .collect();
+            }
+            if let Some(member_order) = self.module.struct_members.get(&src).cloned() {
+                let mut vals = Vec::with_capacity(member_order.len());
+                for mname in member_order.iter() {
+                    let sname = format!("{}.{}", src, mname);
+                    let v = self
+                        .struct_leaf_value(&sname)
+                        .unwrap_or_else(|| Value::zero(32));
+                    vals.push(v);
+                }
+                return vals;
+            }
+        }
+
+        // 5. Typed RHS assignment pattern unwrapped by `unpacked_typed_pattern`
+        if let ExprKind::AssignmentPattern(items) = &rvalue.kind {
+            return items
+                .iter()
+                .filter_map(|it| match it {
+                    AssignmentPatternItem::Ordered(e) => Some(self.eval_expr(e)),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        // 6. Packed scalar / vector: slice MSB-to-LSB into `n` chunks
+        let whole = self.eval_expr(rvalue);
+        if n == 0 {
+            return Vec::new();
+        }
+        let w = whole.width as usize;
+        if w >= n {
+            let elem_w = w / n;
+            let mut vals = Vec::with_capacity(n);
+            for i in 0..n {
+                let hi = w - i * elem_w - 1;
+                let lo = w - (i + 1) * elem_w;
+                vals.push(whole.range_select(hi, lo));
+            }
+            vals
+        } else {
+            vec![whole; n]
+        }
     }
 }

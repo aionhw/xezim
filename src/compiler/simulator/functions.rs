@@ -685,10 +685,28 @@ impl Simulator {
             // without assigning it (UVM's `find_wrapper_by_name` does this for
             // an unknown name) must yield null, not x: `h == null` is then 1.
             Value::zero(ret_w)
-        } else if match &ret_tp {
-            Some((_, c)) => self.concrete_type_two_state(c),
-            None => super::elaborate::is_type_two_state(&fd.return_type),
-        } {
+        } else if let Some((_, c)) = &ret_tp {
+            // §6.18 / §8.25: a method whose return type is a CLASS TYPE
+            // PARAMETER (`function T get();` with `T` bound to a class in the
+            // specialization) returns a handle of the concrete class, which
+            // also starts null. `dt_is_class_handle` above saw only a
+            // class-scoped `T` (a `TypeReference`, so not itself a class);
+            // resolve the bound class here and seed null the same way (the
+            // UVM `find_wrapper_by_name` path — a `function T find()` that
+            // falls off the end — must yield a null handle, not x).
+            let base = c
+                .strip_suffix(" unsigned")
+                .or_else(|| c.strip_suffix(" signed"))
+                .unwrap_or(c)
+                .trim_end();
+            if Self::dt_name_is_class_handle(base, &self.module) {
+                Value::zero(ret_w)
+            } else if self.concrete_type_two_state(c) {
+                Value::zero(ret_w)
+            } else {
+                Value::new(ret_w)
+            }
+        } else if super::elaborate::is_type_two_state(&fd.return_type) {
             Value::zero(ret_w)
         } else {
             Value::new(ret_w)

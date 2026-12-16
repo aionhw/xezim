@@ -518,3 +518,32 @@ endmodule
         &["queued xx xx", "landed 4a 4a", "driver changed 11 11"],
     );
 }
+
+const INPUT_PORT: &str = r#"
+`timescale 1ns/1ps
+module child(input logic [7:0] i, output logic [7:0] o);
+  assign o = i + 1;
+endmodule
+module top;
+  import "DPI-C" context function void deposit_bits(input string path);
+  wire [7:0] n;
+  wire [7:0] out;
+  child u(.i(n), .o(out));
+  initial begin
+    #1 $display("T|initial %h", out);
+    deposit_bits("top.n");
+    #1 $display("T|deposited %h %h", out, u.i);
+    $finish;
+  end
+endmodule
+"#;
+
+/// IEEE 1800-2023 §38.36.1 in the input direction: a deposit on the net that
+/// feeds a port (`top.n`) is the value the design reads through the port's
+/// `input` (`u.i`), so the output follows (`4b` = `0x4a + 1`). The output-port
+/// tests above cover an internal driver reaching out; this is the mirror where
+/// the deposited value flows in.
+#[test]
+fn deposit_on_a_port_input_reaches_the_design() {
+    check_deposit(INPUT_PORT, &["initial xx", "deposited 4b 4a"]);
+}

@@ -902,6 +902,18 @@ impl PlanBuilder<'_> {
                         return Some(());
                     }
                 }
+                // A 1-D packed vector with only positional items whose count
+                // differs from its bit width (`type(x)'{16'hA51C}` or
+                // `type(x)'{4'hA, 4'h5, 4'hC, 4'hD}`) is not a bit-per-item
+                // pattern; let the caller concatenate/evaluate the pattern.
+                if ew == 1
+                    && keys.keyed.is_empty()
+                    && keys.default.is_none()
+                    && keys.types.is_empty()
+                    && keys.ordered.len() != n
+                {
+                    return None;
+                }
                 let mut explicit: Vec<Option<&'a Expression>> = vec![None; n];
                 for (pos, e) in keys.ordered.iter().enumerate().take(n) {
                     explicit[pos] = Some(e);
