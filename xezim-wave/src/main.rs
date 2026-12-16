@@ -1047,6 +1047,9 @@ impl App {
         if let Some(l) = out.open {
             self.open_source(&l);
         }
+        if let Some(fwd) = out.jump {
+            self.jump_assertion(fwd);
+        }
         if let Some(n) = out.messages_for {
             self.msg_filter = n;
             self.show_msgs = true;
@@ -8401,6 +8404,51 @@ mod ui_tests {
         let out = frame_out(&ctx, &mut app);
         let d = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
         assert!(d <= std::time::Duration::from_millis(100), "{d:?}");
+    }
+
+    #[test]
+    fn the_code_tab_lists_the_emptiest_scope_first_and_the_tabs_carry_counts() {
+        let mut app = with_dump();
+        let scope = |name: &str, covered| cov::Scope {
+            name: name.into(),
+            unit: "u".into(),
+            kind: "instance".into(),
+            statement: cov::Ratio(covered, 10),
+            branch: cov::Ratio::default(),
+            toggle: cov::Ratio::default(),
+            holes: vec![],
+        };
+        app.cov = Some(cov::Cov {
+            assertions: vec![cov::Assertion {
+                name: "p".into(),
+                kind: "assert".into(),
+                file: "f.sv".into(),
+                line: 1,
+                pass: 1,
+                fail: 3,
+            }],
+            code: Some(cov::Code {
+                kinds: vec!["statement".into()],
+                statement: cov::Ratio(9, 20),
+                scopes: vec![scope("s_full", 9), scope("s_empty", 0), scope("s_none", 10)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        app.show_cov = true;
+        app.cov_ui.tab = covui::Tab::Code;
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let text = shape_text(&frame_out(&ctx, &mut app));
+        let at = |n: &str| text.find(n).unwrap_or(usize::MAX);
+        assert!(
+            at("s_empty") < at("s_full") && at("s_full") < at("s_none"),
+            "{text}"
+        );
+        assert!(text.contains("Assertions (1, 1 failing)"), "{text}");
+        assert!(text.contains("Code (45%)"), "{text}");
     }
 
     #[test]

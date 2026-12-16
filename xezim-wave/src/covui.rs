@@ -28,6 +28,7 @@ pub struct CovUi {
 pub struct Out {
     pub open: Option<String>,         // `file:line` to show in the editor
     pub messages_for: Option<String>, // an assertion label to look up in the messages pane
+    pub jump: Option<bool>,           // the cursor to the next (true) or previous failure
 }
 
 const MAX_ROWS: usize = 2000; // a Grid is not virtualised; a filter narrows a bigger list
@@ -114,19 +115,48 @@ pub fn show(ui: &mut egui::Ui, cov: &Cov, st: &mut CovUi, out: &mut Out) {
         ui.selectable_value(
             &mut st.tab,
             Tab::Assertions,
-            format!("Assertions ({})", cov.assertions.len()),
+            if fails > 0 {
+                format!("Assertions ({}, {fails} failing)", cov.assertions.len())
+            } else {
+                format!("Assertions ({})", cov.assertions.len())
+            },
         );
         ui.selectable_value(
             &mut st.tab,
             Tab::Groups,
             format!("Covergroups ({})", cov.groups.len()),
         );
-        ui.selectable_value(&mut st.tab, Tab::Code, "Code");
+        ui.selectable_value(
+            &mut st.tab,
+            Tab::Code,
+            match cov.code.as_ref().and_then(|c| c.statement.percent()) {
+                Some(p) => format!("Code ({p:.0}%)"),
+                None => "Code".into(),
+            },
+        );
         ui.add(
             egui::TextEdit::singleline(&mut st.filter)
                 .hint_text("filter")
                 .desired_width(140.0),
         );
+        if ui
+            .button("Copy report")
+            .on_hover_text("the failures, the covers never hit and the emptiest scopes, as text")
+            .clicked()
+        {
+            ui.ctx().copy_text(cov.report());
+        }
+        if fails > 0 {
+            for (label, fwd) in [("◀ failure", false), ("failure ▶", true)] {
+                if ui
+                    .button(label)
+                    .on_hover_text("move the cursor to an assertion failure (key v)")
+                    .clicked()
+                {
+                    out.jump = Some(fwd);
+                }
+            }
+        }
     });
     ui.separator();
     egui::ScrollArea::both()
@@ -215,33 +245,38 @@ fn groups(ui: &mut egui::Ui, cov: &Cov, filter: &str) {
         .collect();
     more(ui, all.len()); // above the list, where it is seen
     for &(i, g) in all.iter().take(MAX_ROWS) {
-        egui::CollapsingHeader::new(format!("{}  -  {} samples", g.name, g.samples))
-            .id_salt(("cov-group", i))
-            .default_open(cov.groups.len() <= 3)
-            .show(ui, |ui| {
-                egui::Grid::new(("cov-bins", i))
-                    .striped(true)
-                    .spacing([14.0, 3.0])
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Coverpoint (distinct values)").strong());
-                        ui.label(RichText::new("").strong());
+        egui::CollapsingHeader::new(format!(
+            "{}  -  {} samples, {} bins",
+            g.name,
+            g.samples,
+            g.bins.len()
+        ))
+        .id_salt(("cov-group", i))
+        .default_open(cov.groups.len() <= 3)
+        .show(ui, |ui| {
+            egui::Grid::new(("cov-bins", i))
+                .striped(true)
+                .spacing([14.0, 3.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Coverpoint (distinct values)").strong());
+                    ui.label(RichText::new("").strong());
+                    ui.end_row();
+                    for (n, v) in &g.coverpoints {
+                        ui.label(n);
+                        ui.label(v.to_string());
                         ui.end_row();
-                        for (n, v) in &g.coverpoints {
-                            ui.label(n);
-                            ui.label(v.to_string());
-                            ui.end_row();
-                        }
-                        ui.label(RichText::new("Bin").strong());
-                        ui.label(RichText::new("Hits").strong());
+                    }
+                    ui.label(RichText::new("Bin").strong());
+                    ui.label(RichText::new("Hits").strong());
+                    ui.end_row();
+                    for (n, v) in &g.bins {
+                        ui.label(n);
+                        ui.label(v.to_string());
                         ui.end_row();
-                        for (n, v) in &g.bins {
-                            ui.label(n);
-                            ui.label(v.to_string());
-                            ui.end_row();
-                        }
-                    });
-                ui.weak("bins that were never hit are not in the file");
-            });
+                    }
+                });
+            ui.weak("bins that were never hit are not in the file");
+        });
     }
 }
 
@@ -266,23 +301,20 @@ fn code(ui: &mut egui::Ui, cov: &Cov, filter: &str, out: &mut Out) {
         }
     });
     let f = filter.trim();
-    let all: Vec<_> = code
+    let mut all: Vec<_> = code
         .scopes
         .iter()
         .enumerate()
         .filter(|(_, s)| f.is_empty() || wild(f, &s.name) || wild(f, &s.unit))
         .collect();
+    // the emptiest first (a scope with nothing to cover last); equal ones keep the file's order
+    all.sort_by(|a, b| {
+        let key = |s: &crate::cov::Scope| s.worst().percent().unwrap_or(f64::MAX);
+        key(a.1).partial_cmp(&key(b.1)).unwrap()
+    });
     more(ui, all.len());
     for &(i, s) in all.iter().take(MAX_ROWS) {
-        let worst = [s.statement, s.branch, s.toggle]
-            .into_iter()
-            .filter(|r| r.1 > 0)
-            .min_by(|a, b| {
-                a.percent()
-                    .partial_cmp(&b.percent())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .unwrap_or_default();
+        let worst = s.worst();
         let kind = if s.kind.is_empty() || s.kind == "instance" {
             String::new()
         } else {

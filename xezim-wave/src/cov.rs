@@ -82,6 +82,17 @@ pub struct Scope {
     pub holes: Vec<Hole>, // statements and branch arms that never ran
 }
 
+impl Scope {
+    /// The lowest coverage of the kinds that have anything to cover.
+    pub fn worst(&self) -> Ratio {
+        [self.statement, self.branch, self.toggle]
+            .into_iter()
+            .filter(|r| r.1 > 0)
+            .min_by(|a, b| a.percent().partial_cmp(&b.percent()).unwrap())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Code {
     pub kinds: Vec<String>,
@@ -224,6 +235,53 @@ impl Cov {
         (pass, fails, never)
     }
 
+    /// A plain-text summary for a chat or a ticket: the failures, the covers never hit, the
+    /// code coverage and the scopes that are furthest from full.
+    pub fn report(&self) -> String {
+        let (pass, fails, never) = self.counts();
+        let mut t = format!(
+            "coverage report (sim time {})\n{} assertion sites, {pass} passes, {fails} failing, {never} covers never hit\n",
+            self.sim_time,
+            self.assertions.len()
+        );
+        for a in &self.assertions {
+            let what = match a.status() {
+                Status::Fail => "FAIL ",
+                Status::NeverHit if a.kind == "cover" => "NEVER ",
+                _ => continue,
+            };
+            let name = if a.name.is_empty() {
+                "(unnamed)"
+            } else {
+                &a.name
+            };
+            t += &format!("  {what}{name} {} {}\n", a.kind, a.place());
+        }
+        if let Some(code) = &self.code {
+            t += &format!(
+                "code: statement {}, branch {}, toggle {}\n",
+                code.statement.text(),
+                code.branch.text(),
+                code.toggle.text()
+            );
+            let mut worst: Vec<&Scope> = code.scopes.iter().filter(|s| s.worst().1 > 0).collect();
+            worst.sort_by(|a, b| {
+                a.worst()
+                    .percent()
+                    .partial_cmp(&b.worst().percent())
+                    .unwrap()
+            });
+            for s in worst
+                .iter()
+                .take(10)
+                .filter(|s| s.worst().percent() < Some(100.0))
+            {
+                t += &format!("  {} [{}] worst {}\n", s.name, s.unit, s.worst().text());
+            }
+        }
+        t
+    }
+
     /// Labels of the assertions that failed: their failures are in the log under that scope.
     pub fn failing_names(&self) -> std::collections::HashSet<String> {
         self.assertions
@@ -341,5 +399,52 @@ mod real_file {
             code.scopes.iter().any(|s| !s.holes.is_empty()),
             "something never ran (op never changes)"
         );
+    }
+
+    #[test]
+    fn the_report_names_failures_never_hit_covers_and_the_worst_scopes() {
+        let a = |name: &str, kind: &str, pass, fail| Assertion {
+            name: name.into(),
+            kind: kind.into(),
+            file: "/x/a.sv".into(),
+            line: 4,
+            pass,
+            fail,
+        };
+        let sc = |name: &str, covered| Scope {
+            name: name.into(),
+            unit: "u".into(),
+            kind: "instance".into(),
+            statement: Ratio(covered, 10),
+            branch: Ratio::default(),
+            toggle: Ratio::default(),
+            holes: vec![],
+        };
+        let c = Cov {
+            assertions: vec![
+                a("bad", "assert", 5, 2),
+                a("", "assert", 1, 1),
+                a("c_never", "cover", 0, 7),
+                a("ok", "assert", 3, 0),
+            ],
+            code: Some(Code {
+                statement: Ratio(15, 20),
+                scopes: vec![sc("t.full", 10), sc("t.half", 5)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let r = c.report();
+        assert!(r.contains("2 failing, 1 covers never hit"), "{r}");
+        assert!(
+            r.contains("FAIL bad assert a.sv:4") && r.contains("FAIL (unnamed)"),
+            "{r}"
+        );
+        assert!(r.contains("NEVER c_never") && !r.contains("ok "), "{r}");
+        assert!(
+            r.contains("t.half [u] worst 50.0%") && !r.contains("t.full"),
+            "{r}"
+        );
+        assert_eq!(c.code.unwrap().scopes[1].worst(), Ratio(5, 10));
     }
 }
