@@ -1538,3 +1538,70 @@ fn vpi_put_delays_reject_pulses_narrower_than_the_delay() {
     );
     expect(&text, &["F y=0 v=10 w=0000 c=0"]);
 }
+
+// ---------------------------------------------------------------------------
+// vpi_get_vlog_info: the seed options are not plusargs.
+// ---------------------------------------------------------------------------
+
+const ARGV_C: &str = r#"
+#include <string.h>
+#include "vpi_user.h"
+
+static PLI_INT32 start(p_cb_data cb) {
+    s_vpi_vlog_info info;
+    (void)cb;
+    if (!vpi_get_vlog_info(&info)) {
+        vpi_printf("FAIL: vpi_get_vlog_info\n");
+        return 0;
+    }
+    for (int i = 0; i < info.argc; i++)
+        if (info.argv[i][0] == '+')
+            vpi_printf("ARG|%s\n", info.argv[i]);
+    vpi_printf("ARGC|%d\n", info.argc);
+    return 0;
+}
+
+static void reg(void) {
+    s_cb_data cb;
+    memset(&cb, 0, sizeof cb);
+    cb.reason = cbStartOfSimulation;
+    cb.cb_rtn = start;
+    vpi_register_cb(&cb);
+}
+
+void (*vlog_startup_routines[])(void) = {reg, 0};
+"#;
+
+/// §21.6, §38.17: `-sv_seed`, `-svseed` and `-seed` seed the RNG but are
+/// options, not plusargs, so the argv `vpi_get_vlog_info` returns carries no
+/// `+seed=` for them. A `+seed=` given is in it as given.
+#[test]
+fn vpi_vlog_info_argv_omits_seed_options() {
+    let d = scratch("vpi_argv_seed");
+    let lib = shared_lib(&d, "argv", ARGV_C);
+    std::fs::write(d.join("top.sv"), "module top; initial $finish; endmodule\n").unwrap();
+    let plusargs = |args: &[&str]| -> Vec<String> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_xezim"));
+        cmd.arg("--vpi-lib")
+            .arg(&lib)
+            .args(["--no-cache", "-s", "top", "top.sv"])
+            .args(args);
+        let text = run_command(&d, cmd, true);
+        expect(&text, &["ARGC|"]);
+        text.lines()
+            .filter_map(|l| l.strip_prefix("ARG|"))
+            .map(str::to_string)
+            .collect()
+    };
+    for args in [
+        &["-sv_seed", "5"][..],
+        &["-sv_seed", "random"],
+        &["-svseed", "5"],
+        &["-seed=5"],
+    ] {
+        assert_eq!(plusargs(args), Vec::<String>::new(), "{args:?}");
+    }
+    assert_eq!(plusargs(&["+seed=5"]), ["+seed=5"]);
+    assert_eq!(plusargs(&["-sv_seed", "7", "+seed=5"]), ["+seed=5"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
