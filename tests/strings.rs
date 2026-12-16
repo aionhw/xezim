@@ -223,3 +223,6 @@ mod batch21_dpi_typedef_arrays;
 
 #[path = "strings/batch22_dpi_fixes.rs"]
 mod batch22_dpi_fixes;
+
+#[path = "strings/vpi_handle_safety.rs"]
+mod vpi_handle_safety;

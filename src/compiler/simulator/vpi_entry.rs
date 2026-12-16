@@ -377,27 +377,66 @@ pub(super) fn vpi_radix_string(v: &Value, bits_per_digit: usize) -> String {
     s
 }
 
-// Thread-local pointer to the current simulator instance.
-// Set during DPI import calls so VPI C callbacks can access it.
+// Thread-local pointer and reentrancy tracking for the current simulator
+// instance. Installed around foreign calls via `ActiveSimGuard` /
+// `CallbackContext`, so VPI C callbacks and DPI imports can access it.
 thread_local! {
     pub(super) static ACTIVE_SIMULATOR: std::cell::Cell<*mut Simulator> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    /// True while a VPI/DPI entrypoint (`try_active_sim`) holds an active
+    /// `&mut Simulator` derived from `ACTIVE_SIMULATOR`. Guards against
+    /// overlapping sibling `&mut Simulator` borrows.
+    pub(super) static ACTIVE_SIM_BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Current DPI scope set by `svSetScope` and read by `svGetScope`.
     /// An opaque ID in the active simulator, or null if no scope is active.
     pub(super) static ACTIVE_SCOPE: std::cell::Cell<*mut libc::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
-/// Restore the calling simulation after a nested foreign routine.
-pub(super) struct ActiveSimGuard(*mut Simulator);
+/// Live heap-allocated `VpiHandle` pointers created via `VpiHandle::into_raw`,
+/// preventing double-frees and stale/forged handle dereferences (including across
+/// threads when `GLOBAL_ACTIVE_SIMULATOR` is used).
+fn live_vpi_handles() -> &'static Mutex<HashSet<usize>> {
+    static LIVE_VPI_HANDLES: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
+    LIVE_VPI_HANDLES.get_or_init(|| Mutex::new(HashSet::default()))
+}
+
+/// Restore the calling simulation and borrow state after a nested foreign routine.
+pub(super) struct ActiveSimGuard {
+    prev_sim: *mut Simulator,
+    prev_borrowed: bool,
+}
 
 impl ActiveSimGuard {
     pub(super) fn enter(simulator: *mut Simulator) -> Self {
-        Self(ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator)))
+        let prev_sim = ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator));
+        let prev_borrowed = ACTIVE_SIM_BORROWED.with(|b| b.replace(false));
+        Self {
+            prev_sim,
+            prev_borrowed,
+        }
     }
 }
 
 impl Drop for ActiveSimGuard {
     fn drop(&mut self) {
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self.0));
+        ACTIVE_SIMULATOR.with(|cell| cell.set(self.prev_sim));
+        ACTIVE_SIM_BORROWED.with(|b| b.set(self.prev_borrowed));
+    }
+}
+
+/// RAII guard marking `ACTIVE_SIM_BORROWED` while `try_active_sim` holds a
+/// live `&mut Simulator`.
+struct SimBorrowGuard;
+
+impl SimBorrowGuard {
+    fn enter() -> Self {
+        ACTIVE_SIM_BORROWED.with(|b| b.set(true));
+        Self
+    }
+}
+
+impl Drop for SimBorrowGuard {
+    fn drop(&mut self) {
+        ACTIVE_SIM_BORROWED.with(|b| b.set(false));
     }
 }
 
@@ -531,7 +570,39 @@ impl VpiHandle {
     }
 
     pub(super) fn into_raw(self) -> *mut libc::c_void {
-        Box::into_raw(Box::new(self)) as *mut libc::c_void
+        let ptr = Box::into_raw(Box::new(self)) as *mut libc::c_void;
+        if let Ok(mut set) = live_vpi_handles().lock() {
+            set.insert(ptr as usize);
+        }
+        ptr
+    }
+
+    /// Reclaim a live `VpiHandle` previously returned by `into_raw`.
+    /// Returns `None` for NULL, stale, or already-freed pointers.
+    ///
+    /// # Safety
+    /// If `handle` is present in `LIVE_VPI_HANDLES`, it must still be uniquely
+    /// owned by the registry and not concurrently borrowed.
+    pub(super) unsafe fn take_raw(handle: *mut libc::c_void) -> Option<Box<VpiHandle>> {
+        if handle.is_null() {
+            return None;
+        }
+        let removed = live_vpi_handles()
+            .lock()
+            .ok()
+            .is_some_and(|mut set| set.remove(&(handle as usize)));
+        if !removed {
+            return None;
+        }
+        Some(unsafe { Box::from_raw(handle as *mut VpiHandle) })
+    }
+
+    pub(super) fn is_live(handle: *mut libc::c_void) -> bool {
+        !handle.is_null()
+            && live_vpi_handles()
+                .lock()
+                .ok()
+                .is_some_and(|set| set.contains(&(handle as usize)))
     }
 
     /// A read-only `$systf` argument that is not signal-backed.
@@ -581,19 +652,24 @@ impl VpiHandle {
     }
 }
 
-/// Borrow a handle, returning None for NULL.
+/// Borrow a live handle, returning `None` for NULL or stale/freed pointers.
 ///
 /// # Safety
-/// `handle` must be NULL or a pointer returned by one of the VPI handle
-/// constructors and not yet freed.
+/// `handle` must be NULL or a live pointer returned by `VpiHandle::into_raw`
+/// that is not freed during the returned borrow's lifetime.
 pub(super) unsafe fn vpi_deref<'a>(handle: *mut libc::c_void) -> Option<&'a VpiHandle> {
-    unsafe {
-        if handle.is_null() {
-            None
-        } else {
-            Some(&*(handle as *const VpiHandle))
-        }
+    if !VpiHandle::is_live(handle) {
+        return None;
     }
+    unsafe { Some(&*(handle as *const VpiHandle)) }
+}
+
+/// Clone a live handle without retaining a borrow across `&mut Simulator` calls.
+///
+/// # Safety
+/// Same as [`vpi_deref`].
+pub(super) unsafe fn vpi_clone(handle: *mut libc::c_void) -> Option<VpiHandle> {
+    unsafe { vpi_deref(handle) }.cloned()
 }
 
 /// The `$systf` invocation currently on the stack. `vpi_handle(vpiSysTfCall,
@@ -771,6 +847,14 @@ where
         );
         return None;
     }
+    if ACTIVE_SIM_BORROWED.with(|b| b.get()) {
+        eprintln!(
+            "[VPI] {}: reentrant access while simulator is already mutably borrowed",
+            who
+        );
+        return None;
+    }
+    let _borrow = SimBorrowGuard::enter();
     Some(f(unsafe { &mut *sim_ptr }))
 }
 
@@ -882,8 +966,8 @@ pub(super) fn vpi_strip_top<'a>(sim: &Simulator, name: &'a str) -> &'a str {
     name
 }
 
-/// A module handle for `inst_idx` (-1 = the top module).
-fn vpi_module_handle(sim: &Simulator, inst_idx: isize) -> *mut libc::c_void {
+/// Construct a module handle value for `inst_idx` (-1 = the top module).
+fn vpi_module_handle_val(sim: &Simulator, inst_idx: isize) -> VpiHandle {
     let (name, full, def) = if inst_idx < 0 {
         (
             sim.module.name.clone(),
@@ -921,7 +1005,11 @@ fn vpi_module_handle(sim: &Simulator, inst_idx: isize) -> *mut libc::c_void {
         value: None,
         frame: 0,
     }
-    .into_raw()
+}
+
+/// A module handle for `inst_idx` (-1 = the top module).
+fn vpi_module_handle(sim: &Simulator, inst_idx: isize) -> *mut libc::c_void {
+    vpi_module_handle_val(sim, inst_idx).into_raw()
 }
 
 /// The design-relative path of a module handle ("" for the top module).
@@ -1345,9 +1433,7 @@ pub extern "C" fn vpi_iterate(type_: libc::c_int, refh: *mut libc::c_void) -> *m
                     };
                     let items = tops
                         .into_iter()
-                        .map(|i| unsafe {
-                            *Box::from_raw(vpi_module_handle(sim, i) as *mut VpiHandle)
-                        })
+                        .map(|i| vpi_module_handle_val(sim, i))
                         .collect();
                     return vpi_make_iterator(items);
                 }
@@ -1365,9 +1451,7 @@ pub extern "C" fn vpi_iterate(type_: libc::c_int, refh: *mut libc::c_void) -> *m
                 .iter()
                 .enumerate()
                 .filter(|(_, i)| i.parent == scope_path)
-                .map(|(idx, _)| unsafe {
-                    *Box::from_raw(vpi_module_handle(sim, idx as isize) as *mut VpiHandle)
-                })
+                .map(|(idx, _)| vpi_module_handle_val(sim, idx as isize))
                 .collect();
             return vpi_make_iterator(items);
         }
@@ -1456,9 +1540,12 @@ pub(super) fn vpi_make_iterator(items: Vec<VpiHandle>) -> *mut libc::c_void {
 /// Hand out the next object of an iterator. When the iterator is exhausted
 /// it is FREED and NULL returned — the caller must not free it itself, per
 /// IEEE 1800-2017 §38.32.
+///
+/// # Safety
+/// `iter` must be NULL or a live iterator handle returned by `vpi_iterate`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_scan(iter: *mut libc::c_void) -> *mut libc::c_void {
-    if iter.is_null() {
+pub unsafe extern "C" fn vpi_scan(iter: *mut libc::c_void) -> *mut libc::c_void {
+    if !VpiHandle::is_live(iter) {
         return std::ptr::null_mut();
     }
     let h = unsafe { &mut *(iter as *mut VpiHandle) };
@@ -1466,7 +1553,7 @@ pub extern "C" fn vpi_scan(iter: *mut libc::c_void) -> *mut libc::c_void {
         return std::ptr::null_mut();
     }
     if h.pos >= h.items.len() {
-        drop(unsafe { Box::from_raw(iter as *mut VpiHandle) });
+        drop(unsafe { VpiHandle::take_raw(iter) });
         return std::ptr::null_mut();
     }
     let next = h.items[h.pos].clone();
@@ -1852,17 +1939,20 @@ pub fn vpi_run_startup_routines(libs: &mut Vec<Library>, paths: &[String]) {
 }
 
 /// Free a VPI handle.
+///
+/// # Safety
+/// `handle` must be NULL or a live handle previously returned by the VPI API.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_free_object(handle: *mut libc::c_void) -> libc::c_int {
+pub unsafe extern "C" fn vpi_free_object(handle: *mut libc::c_void) -> libc::c_int {
     // §38.24: 1 on SUCCESS, 0 on failure. This returned 0 unconditionally, so
     // every free reported failure even though the handle was released — which
     // is what made cocotb log "Attempting to free root iterator failed!" after
     // a perfectly good root scan.
-    if handle.is_null() {
-        return 0;
+    if unsafe { VpiHandle::take_raw(handle) }.is_some() {
+        1
+    } else {
+        0
     }
-    drop(unsafe { Box::from_raw(handle as *mut VpiHandle) });
-    1
 }
 
 /// Get a VPI property value. Returns `vpiUndefined` (-1) for a property
@@ -2092,9 +2182,13 @@ pub extern "C" fn vpi_get_vlog_info(info_p: *mut s_vpi_vlog_info) -> libc::c_int
 //
 // Used by VPI code paths; semantically equivalent to `vpi_free_object`.
 // We just delegate to the existing free function.
+/// Release a VPI handle; semantically equivalent to [`vpi_free_object`].
+///
+/// # Safety
+/// Same as [`vpi_free_object`].
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_release_handle(handle: *mut libc::c_void) -> libc::c_int {
-    vpi_free_object(handle)
+pub unsafe extern "C" fn vpi_release_handle(handle: *mut libc::c_void) -> libc::c_int {
+    unsafe { vpi_free_object(handle) }
 }
 
 // --- svDpiVersion -----------------------------------------------------------
@@ -2399,4 +2493,39 @@ pub extern "C" fn vpi_compare_objects(a: *mut libc::c_void, b: *mut libc::c_void
 #[unsafe(no_mangle)]
 pub extern "C" fn vpi_get64(property: libc::c_int, handle: *mut libc::c_void) -> i64 {
     i64::from(vpi_get(property, handle))
+}
+
+#[cfg(test)]
+mod vpi_safety_tests {
+    use super::*;
+
+    #[test]
+    fn vpi_handle_rejects_double_free_and_stale_deref() {
+        let raw = VpiHandle::constant(Value::from_u64(42, 32)).into_raw();
+        assert!(VpiHandle::is_live(raw));
+        assert!(unsafe { vpi_deref(raw) }.is_some());
+        assert_eq!(unsafe { vpi_free_object(raw) }, 1);
+        assert!(!VpiHandle::is_live(raw));
+        assert!(unsafe { vpi_deref(raw) }.is_none());
+        assert_eq!(unsafe { vpi_free_object(raw) }, 0);
+        assert!(unsafe { vpi_scan(raw) }.is_null());
+    }
+
+    #[test]
+    fn try_active_sim_rejects_reentrant_borrow_and_guard_restores_state() {
+        let mut sim = crate::simulate("module tb; endmodule", 0).expect("elaborate");
+        let sim_ptr = &mut sim as *mut Simulator;
+        let _active = ActiveSimGuard::enter(sim_ptr);
+        let outer = try_active_sim("outer", |_| {
+            let nested = try_active_sim("nested", |_| 123);
+            assert!(nested.is_none());
+            // A nested foreign call installing ActiveSimGuard resets borrow tracking.
+            let _nested_guard = ActiveSimGuard::enter(sim_ptr);
+            assert_eq!(try_active_sim("foreign_reentry", |_| 456), Some(456));
+            789
+        });
+        assert_eq!(outer, Some(789));
+        // After outer finishes, SimBorrowGuard has cleared ACTIVE_SIM_BORROWED.
+        assert_eq!(try_active_sim("after", |_| 1), Some(1));
+    }
 }

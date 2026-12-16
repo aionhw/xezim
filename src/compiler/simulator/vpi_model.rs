@@ -5052,7 +5052,9 @@ fn select_by_name(
     if bh.is_null() {
         return None;
     }
-    let b = unsafe { Box::from_raw(bh as *mut VpiHandle) };
+    let Some(b) = (unsafe { VpiHandle::take_raw(bh) }) else {
+        return None;
+    };
     let r = select(sim, &b, idx);
     r.map(|h| h.into_raw())
 }

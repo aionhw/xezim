@@ -3849,7 +3849,8 @@ suppressed but the explicit SDF annotation still applies."
                         xezim::compiler::simulator::set_sim_debug(sim_debug);
                         xezim::compiler::simulator::set_dump_timescales(dump_timescales);
                         xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
-                        xezim::compiler::simulator::set_vpi_libs(&vpi_libs);
+                        // SAFETY: `--vpi-lib` paths are explicitly supplied by the user/CLI.
+                        unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
                         // The exclusion list applies to a compiled artifact's
                         // dumps as well.
                         xezim::compiler::simulator::set_wave_suppress(&wave_suppress);
@@ -4321,7 +4322,8 @@ suppressed but the explicit SDF annotation still applies."
     xezim::compiler::simulator::set_sim_debug(sim_debug);
     xezim::compiler::simulator::set_dump_timescales(dump_timescales);
     xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
-    xezim::compiler::simulator::set_vpi_libs(&vpi_libs);
+    // SAFETY: `--vpi-lib` paths are explicitly supplied by the user/CLI.
+    unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
 
     // The front-end pass's preprocessed texts are needed after the run only
     // for `--dump-merged-sv`; the simulator preprocesses on its own. Don't

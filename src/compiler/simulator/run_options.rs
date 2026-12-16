@@ -249,7 +249,12 @@ fn vpi_lib_paths() -> &'static Mutex<Vec<String>> {
 /// `--vpi-lib`: shared objects loaded as VPI modules. Each one's
 /// `vlog_startup_routines` runs once, before simulation, so it can
 /// register system tasks with `vpi_register_systf`.
-pub fn set_vpi_libs(paths: &[String]) {
+///
+/// # Safety
+/// Each path must point to a trusted VPI shared library whose
+/// `vlog_startup_routines` and registered callbacks are safe to execute
+/// in-process.
+pub unsafe fn set_vpi_libs(paths: &[String]) {
     if let Ok(mut guard) = vpi_lib_paths().lock() {
         *guard = paths.to_vec();
     }
