@@ -189,6 +189,39 @@ endmodule
     );
 }
 
+// §11.13 / #2029 #6: a zero-arity package `let` used bare (`C = ZERO`),
+// scoped bare (`r2 = p::ZERO`) and as a call (`r3 = p::ADD(2)`) resolves to
+// the same value every way; the bare form in a `localparam` const-evaluates.
+#[test]
+fn c11_13_let_zero_arg_pkg_value() {
+    check(
+        "let_zero_arg_pkg",
+        r#"
+package p;
+  localparam int K = 7;
+  let ZERO = K + 1;
+  let ADD(a, b = 3) = a + b + K;
+endpackage
+module top;
+  import p::*;
+  localparam int C2 = ZERO;
+  int r1, r2, r3;
+  initial begin
+    r1 = ZERO;
+    r2 = p::ZERO;
+    r3 = p::ADD(2);
+    $display("T|C2=%0d r1=%0d r2=%0d r3=%0d", C2, r1, r2, r3);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|C2=8 r1=8 r2=8 r3=12"],
+        &[],
+    );
+}
+
+
 // §11.4.12.1: string replication
 #[test]
 fn c11_4_12_1_string_replication() {
