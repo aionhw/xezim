@@ -16,6 +16,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   validate opaque scope handles against the active simulation (§35.5.6, #1933).
 - Keep registered VPI routines and their callsite user data within the
   simulation that loaded them (§38.33, #1932).
+- Annotate SDF `PORT`, `NETDELAY` and `DEVICE` delays, and name the SDF
+  constructs that are read and not annotated in a warning (§32.4.4, §32.4.1,
+  aionhw/xezim-core#437).
 
 - Keep relational operand signedness when folding select indices and widths
   (§11.6.1, §11.8.1, #1921).
