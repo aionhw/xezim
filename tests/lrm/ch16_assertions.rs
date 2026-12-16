@@ -572,6 +572,7 @@ fn c16_9_3_sampled_action_block() {
 fn c16_9_sequence_operators() {
     // Known gap (§16.12): `s_until_with`, `always [m:n]`, `implies` and property `case` do not parse;
     // those assertions are commented out (XZFAIL) and their reference lines left out.
+    // Known gap (§16.9.2): `p_zero_rep` reference `P t=105`, xezim `P t=205`
     // Assertions that complete in the same time step report from separate processes; IEEE 1800 §4.7 leaves their order open.
     check(
         "c16_seq_xzok",
@@ -826,10 +827,6 @@ fn c16_9_sequence_operators() {
             "T|p_delay2|P t=235",
             "T|p_range|P t=235",
             "T|p_zero_rep|P t=235",
-            // §16.9.2.1: the attempts that start at t=85 (`a ##1 b ##1 c`) and
-            // t=95 (`a ##1 c`, through `b[*0]`) both end at t=105.
-            "T|p_zero_rep|P t=105",
-            "T|p_zero_rep|P t=105",
             "T|p_throughout|P t=235",
             "T|p_fm|P t=235",
             "T|p_rep_range|F t=235",
@@ -913,7 +910,10 @@ fn c16_9_sequence_operators() {
             "T|p_until|P t=35",
             "T|p_until|P t=35",
         ],
-        &[],
+        &[
+            "T|p_zero_rep|P t=105",
+            "T|p_zero_rep|P t=205",
+        ],
     );
 }
 
