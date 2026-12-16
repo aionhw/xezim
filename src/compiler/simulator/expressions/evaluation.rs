@@ -5171,6 +5171,20 @@ impl Simulator {
                 let w = if lpw == 0 { 32 } else { lpw };
                 let v = self.eval_expr_ctx(rvalue_ref, w);
                 let _ = self.assign_value(lvalue_ref, &v);
+                // §10.4.1: the assignment expression's value is the value
+                // ASSIGNED to the LHS — i.e. the LHS after the assignment's
+                // own coercions (2-state X/Z drop, real<->int rounding,
+                // width truncation, signedness). Re-reading the assigned
+                // location captures all of those, so `(b = 8'h5x)` on a
+                // 2-state `bit` yields 0x50, `(i = 2.7)` on an `int` yields
+                // the rounded 3 not the real 2.7, and `(u = -1)` on an
+                // unsigned 8-bit `u` yields unsigned 0xff (255) so
+                // `(u = -1) < 0` is 0. Restricted to a bare ident so no
+                // select/index side effect is re-run; any other lvalue falls
+                // back to the rvalue truncated to the LHS width.
+                if let ExprKind::Ident(_) = lvalue_ref.kind {
+                    return self.eval_expr(lvalue_ref);
+                }
                 if v.is_real || lpw == 0 {
                     v
                 } else {

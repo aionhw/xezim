@@ -331,6 +331,40 @@ endmodule
     );
 }
 
+// §10.4.1 / issue #2026 #4: an assignment expression's value is the value
+// ASSIGNED to the LHS — after the assignment's own coercions. `(u = -1)` on
+// an unsigned 8-bit `u` is unsigned 0xff (so `(u = -1) < 0` is 0), `(b =
+// 8'h5x)` on a 2-state `bit` is 0x50 (X dropped), and `(i = 2.7)` on an
+// `int` is the rounded 3, not the real 2.7.
+#[test]
+fn c10_4_1_assign_expr_value_is_assigned_lhs() {
+    check(
+        "assign_expr_value_is_assigned_lhs",
+        r#"
+module top;
+  logic [7:0] u;
+  bit [7:0] b;
+  int i;
+  real r;
+  logic s1;
+  logic [7:0] s2;
+  real s3, s4;
+  initial begin
+    s1 = ((u = -1) < 0);
+    s2 = (b = 8'h5x);
+    s3 = (i = 2.7);
+    s4 = ((r = 5) / 2);
+    $display("T|s1=%b s2=%h s3=%0.1f s4=%0.1f", s1, s2, s3, s4);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|s1=0 s2=50 s3=3.0 s4=2.5"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a
