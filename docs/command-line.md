@@ -80,6 +80,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--keywords <ver>` | Keyword set outside `` `begin_keywords `` regions (§22.14): `1364-1995`, `1364-2001`, `1364-2005`, `1800-2005` … `1800-2023`, each also with `-noconfig`; an explicit region still wins |
 | `--no-config-keywords` | Read the ten configuration keywords (`instance`, `cell`, `use`, `library`, …) as names outside `` `begin_keywords `` regions |
 | `--error-exit` | Exit nonzero if any `$error` was reported (`$fatal` always does) |
+| `--compat` | Other simulators' defaults in one flag, for flows written for them: no time cap (an explicit `--max-time` or a `-do` run time still sets the length), `--relax-implicit-static`, `--relax-driver-conflicts` and `--error-exit`. Works in `-f`/`-F` files too. Same as `XEZIM_COMPAT=1`. See [below](#other-simulators-defaults---compat) |
 | `--code-coverage[=<kinds>]` | Collect code coverage: `stmt`, `branch`, `toggle` (comma-separated) or `all` (the default). Results go to `xezim_cov.json` next to the functional coverage; `--verbose` adds a per-instance summary. See the [coverage guide](coverage-guide.md#code-coverage) |
 | `--code-coverage-scope=<path>[,<path>...]` | Only cover these instance subtrees (`tb.dut`) and packages (repeatable) |
 | `--profile` | Print the `[PROF]` end-of-run profile report (edge-block, settle and timing counters) together with the `--verbose` engine lines. Same as `XEZIM_PROFILE_REPORT=1`. Adds overhead |
@@ -118,6 +119,7 @@ unless noted.
 | `XEZIM_COMPILE_PHASES=1` | Report detailed simulator compilation phase timings |
 | `XEZIM_ALLOW_IMPLICIT_STATIC=1` | Same as `--relax-implicit-static` |
 | `XEZIM_RELAX_DRIVER_CONFLICTS=1` | Same as `--relax-driver-conflicts` |
+| `XEZIM_COMPAT=1` | Same as `--compat` |
 | `XEZIM_RELAX_DUPLICATE_DECLS=1` | Same as `--relax-duplicate-decls` |
 | `XEZIM_RELAX_ENUM_NO_BASE=1` | Same as `--relax-enum-no-base` |
 | `XEZIM_RELAX_STATIC_CONST=1` | Same as `--relax-static-const` |
@@ -186,3 +188,19 @@ file. The glued forms `-s<top>`, `-l<file>` and `-f<file>` lose to the
 spellings above (`-sv`, `-sv_seed`, `-svseed`, `-seed`, `-suppress`,
 `-lib`, `-logfile`, `-file`); use `-s <top>` / `-l <file>` / `-f <file>` with a space for such
 names.
+
+### Other simulators' defaults: `--compat`
+
+The spellings above change how a command line is read, not how the design
+runs. A few of xezim's defaults are stricter than flows written for other
+simulators expect: those simulators run until `$finish`, accept the two
+checks below or let the flow suppress them, and such a flow fails a run that
+reported an error. `--compat` (or `XEZIM_COMPAT=1`) switches all four, so a
+wrapper that stands in for another simulator's command needs one flag:
+
+| xezim default | With `--compat` | Alone |
+|---|---|---|
+| The run stops at 100 ms of simulated time | No cap: the run goes until `$finish` or no events remain. An explicit `--max-time`, or a `-do` script's `run <time>`, still sets the length | `-do "run -all"` |
+| An initializer on an implicitly static variable of a static task or function is an error (§6.21) | A warning | `--relax-implicit-static` |
+| A variable with conflicting drivers is an error (§6.5, §9.2.2) | A warning | `--relax-driver-conflicts` |
+| The exit status is 0 after `$error` | 1, so a flow that judges a run by its exit status sees the error (the run still carries on, §20.10) | `--error-exit` |

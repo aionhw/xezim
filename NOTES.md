@@ -670,6 +670,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- `--compat` (or `XEZIM_COMPAT=1`) runs a flow written for other simulators
+  with one flag: no time cap (the run goes until `$finish` or no events
+  remain), `--relax-implicit-static`, `--relax-driver-conflicts` and
+  `--error-exit`. An explicit `--max-time` or a `-do` run time still sets
+  the run length (§6.5, §6.21, §9.2.2, §20.10).
+
 - `--tee` keeps the transcript of a run that terminates its own process
   group (`kill(0, SIGTERM)` from a VPI routine): the drain helper is forked
   with the terminal signals blocked and never unblocks them, where a group
