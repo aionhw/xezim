@@ -697,3 +697,5 @@ mod program_exit_24_7;
 
 #[path = "scheduling/sequence_triggered_matched.rs"]
 mod sequence_triggered_matched;
+#[path = "scheduling/clocking_block_property.rs"]
+mod clocking_block_property;
