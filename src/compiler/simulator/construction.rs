@@ -1865,9 +1865,6 @@ impl Simulator {
                             .filter(|a| Self::spec_projection(a).is_none())
                         {
                             let arg = arg.trim();
-                            if arg == "this_type" || arg == "this" {
-                                return Some(format!("{}#({})", base, sig));
-                            }
                             // Check if arg is a type param of the ORIGINAL
                             // spec base class
                             if let Some(bidx) = cd.type_param_names.iter().position(|p| p == arg) {
@@ -5072,13 +5069,8 @@ impl Simulator {
                     );
                 }
             } else if active_targets_leaf {
-                // No explicit type_args carried this param, but the active
-                // specialization (`current_spec`) targets THIS class —
-                // resolve the type param from it. This covers
-                // `C#(int)::type_id::create()` where the factory intercept
-                // constructs `C` without forwarding the `#(int)` args: the
-                // outer `eval_call` already set `current_spec = (C, "int")`,
-                // so `resolve_type_param_binding("T")` yields `int`.
+                // A bare constructor in this specialization inherits its
+                // type arguments from the active class (§8.25).
                 bound = self.resolve_type_param_binding(tp_name);
             }
             // Only when the specialization SUPPLIED nothing for this parameter.

@@ -5556,7 +5556,6 @@ impl Simulator {
             static_cell_width_cache: std::cell::RefCell::new(HashMap::default()),
             initialized_spec_statics: std::collections::HashSet::default(),
             referenced_class_typedefs,
-            factory_reg_in_progress: std::collections::HashSet::default(),
             ctor_class_stack: Vec::new(),
             reported_null_derefs: std::collections::HashSet::default(),
             pending_spec_inits: Vec::new(),
