@@ -265,6 +265,20 @@ impl Simulator {
         } else {
             format!("{base}.")
         };
+        // §32.4.1: constructs read and not annotated (`PATHPULSE`, a `DEVICE`
+        // without a port, ...) leave the design's own values in place.
+        let mut skipped: Vec<&str> = Vec::new();
+        for kw in sdf.cells.iter().flat_map(|c| &c.skipped) {
+            if !skipped.contains(&kw.as_str()) {
+                skipped.push(kw);
+            }
+        }
+        if !skipped.is_empty() {
+            eprintln!(
+                "Warning: SDF constructs not annotated: {}",
+                skipped.join(", ")
+            );
+        }
         let mut unmatched = 0;
         let mut missed: Vec<String> = Vec::new();
         sdf.cells = sdf
@@ -356,12 +370,17 @@ impl Simulator {
                 && let Some(table) = mp.table_of(id)
             {
                 for arc in arcs {
+                    // §32.4.1: a DEVICE delay names no input, and delays every
+                    // path into the output.
+                    let any_src = arc.input.port.is_empty();
                     let src = self.signal_name_to_id.get(arc.input.port.as_str()).copied();
                     let mut hit = false;
                     for path in &mut mp.tables[table] {
-                        if src.is_none_or(|src| {
-                            !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == src)
-                        }) || arc
+                        if !any_src
+                            && src.is_none_or(|src| {
+                                !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == src)
+                            })
+                            || arc
                             .input
                             .edge
                             .as_deref()
@@ -408,7 +427,13 @@ impl Simulator {
             };
             let mut hit = false;
             for arc in arcs {
-                let src = self.sdf_interconnect_terminal(&arc.input.port);
+                // §32.4.4: PORT and NETDELAY name no source; the delay is from
+                // every source on the net.
+                let src = if arc.input.port.is_empty() {
+                    Some((usize::MAX, None))
+                } else {
+                    self.sdf_interconnect_terminal(&arc.input.port)
+                };
                 if src.is_none() || src.is_some_and(|(src, _)| src == id) {
                     unmatched += 1;
                     keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
