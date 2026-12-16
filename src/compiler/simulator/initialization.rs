@@ -6716,30 +6716,43 @@ impl Simulator {
         // bit-for-bit. `+seed=<n>` selects another stream; `+seed=random` draws
         // one from system entropy. The last seed given is the run's, and it is
         // printed on stdout, so the output and the `-l` log name it: a seed
-        // you cannot see is a run you cannot replay.
-        let mut chosen: Option<(u64, bool)> = None;
-        for a in &self.plusargs {
-            if let Some(v) = a.strip_prefix("seed=").or_else(|| a.strip_prefix("+seed=")) {
-                let v = v.trim();
-                if v.eq_ignore_ascii_case("random") {
-                    use rand::Rng;
-                    let seed = rand::rngs::StdRng::from_entropy().r#gen::<u64>();
-                    chosen = Some((seed, true));
-                } else if let Ok(seed) = v.parse::<u64>() {
-                    chosen = Some((seed, false));
-                } else {
-                    eprintln!(
-                        "[xezim][warning] ignoring malformed +seed={} (want an integer or 'random')",
-                        v
-                    );
-                }
+        // you cannot see is a run you cannot replay. `-sv_seed` seeds the same
+        // way from its place among the plusargs without being one (§21.6).
+        let option = configured_seed_option();
+        let len = self.plusargs.len();
+        let at = option.as_ref().map_or(len, |(at, _)| *at).min(len);
+        let (before, after) = self.plusargs.split_at(at);
+        let plusarg = |a: &String| a.strip_prefix("seed=").or_else(|| a.strip_prefix("+seed="));
+        let given = before
+            .iter()
+            .filter_map(plusarg)
+            .map(|v| ("+seed=", v))
+            .chain(option.as_ref().map(|(_, v)| ("-sv_seed ", v.as_str())))
+            .chain(after.iter().filter_map(plusarg).map(|v| ("+seed=", v)));
+        let mut chosen: Option<(u64, bool, &str)> = None;
+        for (flag, v) in given {
+            let v = v.trim();
+            if v.eq_ignore_ascii_case("random") {
+                use rand::Rng;
+                let seed = rand::rngs::StdRng::from_entropy().r#gen::<u64>();
+                chosen = Some((seed, true, flag));
+            } else if let Ok(seed) = v.parse::<u64>() {
+                chosen = Some((seed, false, flag));
+            } else {
+                eprintln!(
+                    "[xezim][warning] ignoring malformed {}{} (want an integer or 'random')",
+                    flag, v
+                );
             }
         }
-        if let Some((seed, random)) = chosen {
+        if let Some((seed, random, flag)) = chosen {
             self.rng = SvRng::from_seed(seed);
             self.run_seed = Some(seed);
             if random {
-                println!("[xezim] random seed: {} (replay with +seed={})", seed, seed);
+                println!(
+                    "[xezim] random seed: {} (replay with {}{})",
+                    seed, flag, seed
+                );
             } else {
                 println!("[xezim] seed: {}", seed);
             }

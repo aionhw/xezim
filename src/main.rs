@@ -453,8 +453,9 @@ fn print_usage() {
     );
     eprintln!("                   (instance values still win); -g/<top>/NAME=VAL: one module only");
     eprintln!("  -GNAME=VAL       Same, and it also replaces instance and defparam values");
-    eprintln!("  -sv_seed <n|random>  Same as +seed=<n|random>; also -svseed, -seed and the");
-    eprintln!("                   =<n> forms (-sv_seed=5), on the command line or in -f files");
+    eprintln!("  -sv_seed <n|random>  Seed the RNG as +seed=<n|random> does, but add no");
+    eprintln!("                   plusarg; also -svseed, -seed and the =<n> forms (-sv_seed=5),");
+    eprintln!("                   on the command line or in -f files");
     eprintln!("  -sv_lib <name>, -sv_root <dir>  DPI library <dir>/<name>.so (see --dpi-lib)");
     eprintln!("  -CFLAGS \"<args>\", -LDFLAGS \"<args>\"  Extra compiler / linker arguments");
     eprintln!("                   for the DPI C/C++ sources (-ccflags, -ldflags are the same)");
@@ -3389,6 +3390,7 @@ fn run_main() -> i32 {
     // `--sv2017`/`--sv2023`, or a `-sv*compat` flag here or in an args file.
     let sv2023_mode = sv_parser::is_sv2023();
     dpi_libs.extend(cli_compat::resolve_sv_libs(&compat));
+    xezim::compiler::simulator::set_seed_option(compat.seed.take());
     if !compat.param_overrides.is_empty() {
         xezim_core::set_param_overrides(
             compat

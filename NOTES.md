@@ -685,6 +685,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   run, stage as before (§38.34, #721, #1382).
 - `--verilog-2005-initializers` schedules module variable declaration
   assignments in `.v` inputs as time-zero procedures (#1545).
+- `-sv_seed`, `-svseed` and `-seed` seed the RNG without adding a `+seed=`
+  plusarg, so `$test$plusargs("seed")`, `$value$plusargs` and the argv from
+  `vpi_get_vlog_info` no longer see them; a `+seed=` given on the command line
+  is still a plusarg. A `random` seed prints `replay with -sv_seed <n>` (§21.6).
 
 * A `-v`/`-y` library file is preprocessed with the command-line defines
   (`+define+`, `-D`) only, as in the reference simulator, so library files no

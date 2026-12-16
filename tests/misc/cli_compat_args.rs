@@ -716,6 +716,78 @@ fn seed_is_printed_to_the_log() {
     assert_eq!(values(&log).len(), 4, "{}", log);
 }
 
+const SEED_PLUSARG: &str = "\
+module tb;
+  string s;
+  initial begin
+    $display(\"test=%0d\", $test$plusargs(\"seed\"));
+    if ($value$plusargs(\"seed=%s\", s)) $display(\"value=%s\", s);
+    else $display(\"value=none\");
+    repeat (4) $display(\"r=%0d\", $urandom);
+  end
+endmodule
+";
+
+/// §21.6: a plusarg is an argument that starts with `+`. The seed options
+/// seed the RNG as `+seed=<n>` does, but `$test$plusargs` and
+/// `$value$plusargs` don't see them; a `+seed=` given is still a plusarg.
+#[test]
+fn seed_options_are_not_plusargs() {
+    let d = scratch("seed_not_plusarg");
+    std::fs::write(d.join("tb.sv"), SEED_PLUSARG).unwrap();
+    let values = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.starts_with("r="))
+            .map(str::to_string)
+            .collect()
+    };
+    let native = ok_stdout(&d, &["tb.sv", "+seed=42"]);
+    assert!(native.contains("test=1\nvalue=42\n"), "{}", native);
+    for spelling in [
+        &["-sv_seed", "42"][..],
+        &["-svseed", "42"],
+        &["-seed", "42"],
+        &["-sv_seed=42"],
+        &["-svseed=42"],
+        &["-seed=42"],
+    ] {
+        let mut args = vec!["tb.sv"];
+        args.extend_from_slice(spelling);
+        std::fs::write(d.join("seed.f"), spelling.join(" ")).unwrap();
+        for args in [args, vec!["tb.sv", "-f", "seed.f"]] {
+            let out = ok_stdout(&d, &args);
+            assert!(out.contains("test=0\nvalue=none\n"), "{:?}: {}", args, out);
+            assert!(out.contains("[xezim] seed: 42\n"), "{:?}: {}", args, out);
+            assert_eq!(values(&out), values(&native), "{:?}", args);
+        }
+    }
+    let out = ok_stdout(&d, &["tb.sv", "-sv_seed", "random"]);
+    assert!(out.contains("test=0\nvalue=none\n"), "{}", out);
+    let seed = out
+        .split("[xezim] random seed: ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_else(|| panic!("no random seed line:\n{}", out));
+    assert!(
+        out.contains(&format!("(replay with -sv_seed {})", seed)),
+        "{}",
+        out
+    );
+    let replay = ok_stdout(&d, &["tb.sv", "-sv_seed", seed]);
+    assert_eq!(values(&replay), values(&out), "{}", out);
+    // The last seed given, option or plusarg, is the run's; the plusarg
+    // stays visible either way.
+    let seven = ok_stdout(&d, &["tb.sv", "-sv_seed", "7"]);
+    for (args, run) in [
+        (&["tb.sv", "-sv_seed", "7", "+seed=42"][..], &native),
+        (&["tb.sv", "+seed=42", "-sv_seed", "7"], &seven),
+    ] {
+        let out = ok_stdout(&d, args);
+        assert!(out.contains("test=1\nvalue=42\n"), "{:?}: {}", args, out);
+        assert_eq!(values(&out), values(run), "{:?}", args);
+    }
+}
+
 /// `-top <name>` is `-s <name>`, on the command line and in an args file.
 #[test]
 fn top_flag_is_s() {

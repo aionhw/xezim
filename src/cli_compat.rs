@@ -41,6 +41,9 @@ pub(crate) struct CompatArgs {
     /// among the design files (src/dpi_sources.rs), split on whitespace.
     pub dpi_cflags: Vec<String>,
     pub dpi_ldflags: Vec<String>,
+    /// `-sv_seed`/`-svseed`/`-seed`, the last one given: the number of
+    /// plusargs before it and its value (see `set_seed_option`).
+    pub seed: Option<(usize, String)>,
 }
 
 /// The code coverage `+cover[=<letters>]` and `-coverage` ask for, as
@@ -123,7 +126,8 @@ pub(crate) fn handle_flag(
             .ok_or_else(|| format!("{} requires an argument", t))
     };
     // The seed spellings, `<flag> <n>` or `<flag>=<n>`. Here, ahead of the
-    // glued `-s<top>`, in both parsers.
+    // glued `-s<top>`, in both parsers. An option, not a plusarg (§21.6):
+    // `$test$plusargs` and VPI's argv don't see it.
     if let Some((flag, glued)) = seed_flag(t) {
         let (seed, used) = match glued {
             Some(v) => (v.to_string(), 1),
@@ -135,7 +139,7 @@ pub(crate) fn handle_flag(
                 flag, seed
             ));
         }
-        plusargs.push(format!("+seed={}", seed));
+        cx.seed = Some((plusargs.len(), seed));
         return Ok(used);
     }
     match t {

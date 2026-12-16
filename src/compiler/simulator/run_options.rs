@@ -243,6 +243,26 @@ pub(super) fn configured_vpi_libs() -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn seed_option_cell() -> &'static Mutex<Option<(usize, String)>> {
+    static SEED_OPTION: OnceLock<Mutex<Option<(usize, String)>>> = OnceLock::new();
+    SEED_OPTION.get_or_init(|| Mutex::new(None))
+}
+
+/// `-sv_seed <n|random>` (also `-svseed`, `-seed`): seeds the RNG as
+/// `+seed=` does, but it is an option, not a plusarg (§21.6), so
+/// `$test$plusargs`, `$value$plusargs` and `vpi_get_vlog_info`'s argv don't
+/// see it. The `usize` is the number of plusargs given ahead of it, so the
+/// last seed given, option or plusarg, is still the run's.
+pub fn set_seed_option(seed: Option<(usize, String)>) {
+    if let Ok(mut guard) = seed_option_cell().lock() {
+        *guard = seed;
+    }
+}
+
+pub(super) fn configured_seed_option() -> Option<(usize, String)> {
+    seed_option_cell().lock().ok().and_then(|g| g.clone())
+}
+
 /// Open a `--dpi-lib` library with `RTLD_NOW | RTLD_GLOBAL` (see
 /// `load_dpi_libraries`).
 ///
