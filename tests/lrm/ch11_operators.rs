@@ -1,6 +1,6 @@
 //! IEEE 1800-2023 clause 11: operators and expressions.
 
-use crate::harness::{Order, check, check_error};
+use crate::harness::{Order, check, check_error, t_lines};
 
 // §11.4.8 / §11.8.1: signed bitwise results keep `is_signed` (both operands
 // signed) and sign-extend a narrower signed operand. Exercises the 4-state
@@ -931,6 +931,75 @@ fn c11_9_tagged_union_inactive_member() {
         "tu_inactive",
         "inactive tagged union member 'a.Valid'",
     );
+}
+
+// §6.20.1 / §11.9 (issue #2029 #1): a data localparam/parameter/class-const
+// may not be initialized with a tagged-union value — the value is only
+// materialized when its type is known from a runtime context, so it has no
+// constant folding. The reference rejects the declaration with
+// "Parameter value must be constant." instead of folding the `tagged`
+// constructor to 0. This is an elaboration rejection, so it surfaces as a
+// failed compile/elaborate (`t_lines` returns `Err`), not a run-time error.
+#[test]
+fn c6_20_1_tagged_union_not_a_constant() {
+    // module-body localparam (the issue's reproducer).
+    let e1 = t_lines(
+        r#"
+typedef union tagged packed {
+  void Invalid;
+  bit [7:0] Valid;
+} maybe_b;
+module top;
+  localparam maybe_b P1 = tagged Valid 8'hA5;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("module tagged localparam: expected elaboration error"));
+    assert!(
+        e1.contains("Parameter value must be constant"),
+        "module tagged localparam: missing expected message in {e1:?}"
+    );
+
+    // package-level localparam.
+    let e2 = t_lines(
+        r#"
+package p;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  localparam maybe_b P = tagged Valid 8'hA5;
+endpackage
+module top;
+  import p::*;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("package tagged localparam: expected elaboration error"));
+    assert!(
+        e2.contains("Parameter value must be constant"),
+        "package tagged localparam: missing expected message in {e2:?}"
+    );
+
+    // a plain (non-tagged) class-handle localparam is still legal.
+    t_lines(
+        r#"
+class C;
+endclass
+module top;
+  localparam C P = null;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .expect("a `null` class localparam must stay legal");
 }
 
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
