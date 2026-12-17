@@ -4231,6 +4231,15 @@ impl Simulator {
             let ordered = if !*left_to_right {
                 rhs_val
             } else {
+                if let Some(e) = slice_size.as_ref()
+                    && let Some(sl) = self.eval_expr(e).to_u64()
+                {
+                    // §11.4.14.4: zero or negative slice size is an error.
+                    if sl == 0 {
+                        self.emit_severity_text("Error", "Zero or negative slice size is not allowed.");
+                        self.saw_fatal = true;
+                    }
+                }
                 let slice = slice_size
                     .as_ref()
                     .map(|e| self.eval_expr(e).to_u64().unwrap_or(1) as usize)
@@ -4241,6 +4250,42 @@ impl Simulator {
             };
             // Distribute `ordered` MSB-first to each target in source order.
             let total = ordered.width as usize;
+            // §11.4.14.3: when every target is FIXED (no queue, no dynamic
+            // array, no associative / col-of-col to absorb a remainder), the
+            // fixed widths MUST sum to the stream length — a shorter or
+            // longer stream is a fatal error (`{>>{a, b}} = 16'h0` with a
+            // 24-bit target). `dyn_last`/`dyn_stream_operand`/queue targets
+            // below make the sum moot, so only run the check when none of
+            // those appear.
+            let has_flexible = exprs.iter().enumerate().any(|(i, e)| {
+                let is_last = i == exprs.len() - 1;
+                self.dyn_stream_operand(e).is_some()
+                    || self.is_plain_stream_queue(e)
+                    || (is_last
+                        && matches!(&e.kind, ExprKind::Ident(h)
+                            if {
+                                let n = self.resolve_hier_name(h);
+                                self.has_dynamic_array(&*n)
+                                    || self.has_array_entry(&*n)
+                                    || self.has_array_2d_or_nd(&*n)
+                            }))
+            });
+            if !has_flexible {
+                let fixed: usize = exprs
+                    .iter()
+                    .map(|x| self.infer_lhs_width(x) as usize)
+                    .sum();
+                if fixed != total {
+                    self.emit_severity_text(
+                        "Error",
+                        &format!(
+                            "Width do not match between LHS and RHS: streaming concat target ({} bits) does not equal the source ({})",
+                            fixed, total
+                        ),
+                    );
+                    self.saw_fatal = true;
+                }
+            }
             // The last target may be a whole dynamic collection, which takes
             // the remainder of the stream.
             let mut dyn_last: Option<String> = None;

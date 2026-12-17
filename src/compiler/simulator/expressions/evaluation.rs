@@ -3083,6 +3083,15 @@ impl Simulator {
                 let streamed = if !*left_to_right {
                     concat
                 } else {
+                    if let Some(e) = slice_size.as_ref()
+                        && let Some(sl) = self.eval_expr(e).to_u64()
+                    {
+                        // §11.4.14.4: zero or negative slice size is an error.
+                        if sl == 0 {
+                            self.emit_severity_text("Error", "Zero or negative slice size is not allowed.");
+                            self.saw_fatal = true;
+                        }
+                    }
                     let slice = slice_size
                         .as_ref()
                         .map(|e| self.eval_expr(e).to_u64().unwrap_or(1) as usize)
@@ -3103,9 +3112,16 @@ impl Simulator {
                 // `ctx_width` is the assignment/cast target width; it is 0
                 // wherever no target width applies, so the self-determined
                 // value is returned unchanged there. A NARROWER target is an
-                // LRM error — left to the caller's ordinary fit rather than
-                // made fatal here.
-                if ctx_width > streamed.width {
+                // LRM error (a stream may not be truncated — `int j =
+                // {>>{a, b, c}}`), reported fatal like the reference.
+                if ctx_width > 0 && ctx_width < streamed.width {
+                    self.emit_severity_text(
+                        "Error",
+                        "Width do not match between LHS and RHS: streaming concat may not be truncated",
+                    );
+                    self.saw_fatal = true;
+                    streamed
+                } else if ctx_width > streamed.width {
                     let pad = Value::zero(ctx_width - streamed.width);
                     Value::concat_refs([&streamed, &pad].into_iter())
                 } else {

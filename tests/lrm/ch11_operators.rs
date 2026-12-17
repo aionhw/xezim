@@ -499,6 +499,58 @@ endmodule
     );
 }
 
+// §11.4.14 legality (issue #2027): a streaming concat has three run-time
+// errors the reference reports and halts on. xezim emits the same
+// diagnostics (it keeps running, but the error is counted). 1) a stream may
+// not be truncated — `pack_narrow = {>>{src}}` with a 16-bit target from a
+// 32-bit source; 2) fixed targets whose widths do not sum to the stream —
+// `{>>{a, b, c}} = src` for three 8-bit targets and a 16-bit source; and
+// 3) a zero slice size — `{<< 0 {a}}`.
+#[test]
+fn c11_4_14_stream_concat_illegal_forms_error() {
+    check_error(
+        "stream_truncate_illegal",
+        r#"
+module top;
+  logic [31:0] src = 32'h1234_5678;
+  logic [15:0] pack_narrow;
+  initial begin
+    pack_narrow = {>> {src}};
+  end
+endmodule
+"#,
+        "top",
+        "streaming concat may not be truncated",
+    );
+    check_error(
+        "stream_fixed_target_width_mismatch",
+        r#"
+module top;
+  logic [7:0] a, b, c;
+  logic [15:0] src = 16'h1234;
+  initial begin
+    {>> {a, b, c}} = src;
+  end
+endmodule
+"#,
+        "top",
+        "does not equal the source",
+    );
+    check_error(
+        "stream_zero_slice_size",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  initial begin
+    b = {<< 0 {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
