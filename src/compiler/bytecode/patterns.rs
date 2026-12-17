@@ -306,7 +306,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let t = self.compile_pattern_plan(then)?;
                     let e = self.compile_pattern_plan(els)?;
                     let r = self.alloc_reg();
-                    self.emit(Insn::Select(r, c, t, e));
+                    self.emit(Insn::Select(SelectData::boxed(r, c, t, e)));
                     r
                 }
             };

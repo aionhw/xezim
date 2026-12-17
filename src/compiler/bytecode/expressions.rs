@@ -111,7 +111,7 @@ impl<'a> BytecodeCompiler<'a> {
             let cmp = self.alloc_reg();
             if is_str {
                 let ord = self.alloc_reg();
-                self.emit(Insn::StrOp(ord, StrOpKind::Order, Box::new(vec![lr, rr])));
+                self.emit(Insn::StrOp(StrOpData::boxed(ord, StrOpKind::Order, Box::new(vec![lr, rr]))));
                 let zero = self.alloc_reg();
                 let mut zv = Value::from_u64(0, 32);
                 zv.is_signed = true;
@@ -402,11 +402,11 @@ impl<'a> BytecodeCompiler<'a> {
                             // Resolve `return parent;` to `this.parent`.
                             let dest = self.alloc_reg();
                             let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
-                            self.emit(Insn::LoadClassMember(
+                            self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
                                 dest,
                                 self.method_this_reg.expect("this in method_mode"),
-                                Box::new(ClassMemberRef::new(bare, hint)),
-                            ));
+                                ClassMemberRef::new(bare, hint),
+                            )));
                             return Some(dest);
                         }
                         if let Some(value) = self.method_enum_constant(hier) {
@@ -458,11 +458,11 @@ impl<'a> BytecodeCompiler<'a> {
                                         .clone()
                                         .expect("method_class in method_mode"),
                                 );
-                                self.emit(Insn::LoadClassMember(
+                                self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
                                     dest,
                                     self.method_this_reg.expect("this in method_mode"),
-                                    Box::new(mref),
-                                ));
+                                    mref,
+                                )));
                                 return Some(dest);
                             }
                             // A class-scope name the compiled path cannot
@@ -1056,22 +1056,22 @@ impl<'a> BytecodeCompiler<'a> {
                             l
                         } else {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![l])));
+                            self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![l]))));
                             tr
                         };
                         let r_str = if self.expr_has_string_type_static(right) {
                             r
                         } else {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![r])));
+                            self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![r]))));
                             tr
                         };
                         let cmp = self.alloc_reg();
-                        self.emit(Insn::StrOp(
+                        self.emit(Insn::StrOp(StrOpData::boxed(
                             cmp,
                             StrOpKind::Order,
                             Box::new(vec![l_str, r_str]),
-                        ));
+                        )));
                         let z = self.alloc_reg();
                         let mut zero = Value::from_u64(0, 32);
                         zero.is_signed = true;
@@ -1103,22 +1103,22 @@ impl<'a> BytecodeCompiler<'a> {
                             l
                         } else {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![l])));
+                            self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![l]))));
                             tr
                         };
                         let r_str = if self.expr_has_string_type_static(right) {
                             r
                         } else {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![r])));
+                            self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![r]))));
                             tr
                         };
                         let cmp = self.alloc_reg();
-                        self.emit(Insn::StrOp(
+                        self.emit(Insn::StrOp(StrOpData::boxed(
                             cmp,
                             StrOpKind::Order,
                             Box::new(vec![l_str, r_str]),
-                        ));
+                        )));
                         let z = self.alloc_reg();
                         let mut zero = Value::from_u64(0, 32);
                         zero.is_signed = true;
@@ -1215,7 +1215,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let then_reg = self.compile_real_arm(then_expr)?;
                     let else_reg = self.compile_real_arm(else_expr)?;
                     let dest = self.alloc_reg();
-                    self.emit(Insn::Select(dest, cond, then_reg, else_reg));
+                    self.emit(Insn::Select(SelectData::boxed(dest, cond, then_reg, else_reg)));
                     return Some(dest);
                 }
                 // Evaluate both branches unconditionally so Select can do a
@@ -1268,12 +1268,12 @@ impl<'a> BytecodeCompiler<'a> {
                 if str_cond {
                     if !self.expr_has_string_type_static(then_expr) {
                         let tr = self.alloc_reg();
-                        self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![then_reg])));
+                        self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![then_reg]))));
                         then_reg = tr;
                     }
                     if !self.expr_has_string_type_static(else_expr) {
                         let tr = self.alloc_reg();
-                        self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![else_reg])));
+                        self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![else_reg]))));
                         else_reg = tr;
                     }
                 }
@@ -1299,12 +1299,12 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let Some((to_then, to_else, dest)) = pick else {
                     let dest = self.alloc_reg();
-                    self.emit(Insn::Select(dest, cond, then_reg, else_reg));
+                    self.emit(Insn::Select(SelectData::boxed(dest, cond, then_reg, else_reg)));
                     return Some(dest);
                 };
                 // X condition: both arms above, merged. A known one jumps to
                 // its own arm below, given the same fit as the merged one.
-                self.emit(Insn::Select(dest, cond, then_reg, else_reg));
+                self.emit(Insn::Select(SelectData::boxed(dest, cond, then_reg, else_reg)));
                 let mut ends = vec![self.insns.len()];
                 self.emit(Insn::Jump(0));
                 let ts = self.expr_signedness(then_expr);
@@ -1318,7 +1318,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let mut r = self.compile_expr_typed(arm, arm_ctx, arms_unsigned)?;
                     if str_cond && !self.expr_has_string_type_static(arm) {
                         let tr = self.alloc_reg();
-                        self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![r])));
+                        self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![r]))));
                         r = tr;
                     }
                     if result_width > 0 {
@@ -1411,7 +1411,7 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     let i = self.compile_expr(index, 32)?;
                     let dst = self.alloc_reg();
-                    self.emit(Insn::StrOp(dst, StrOpKind::GetC, Box::new(vec![src, i])));
+                    self.emit(Insn::StrOp(StrOpData::boxed(dst, StrOpKind::GetC, Box::new(vec![src, i]))));
                     return Some(dst);
                 }
                 if !relaxed_formal_index
@@ -1426,7 +1426,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some(src) = self.string_local_reg(expr) {
                     let i = self.compile_expr(index, 32)?;
                     let dst = self.alloc_reg();
-                    self.emit(Insn::StrOp(dst, StrOpKind::GetC, Box::new(vec![src, i])));
+                    self.emit(Insn::StrOp(StrOpData::boxed(dst, StrOpKind::GetC, Box::new(vec![src, i]))));
                     return Some(dst);
                 }
                 // §7.4.5: an unpacked row occupies multiple storage cells.
@@ -1576,7 +1576,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some((lo, w)) = self.chained_packed_slice(expr, index) {
                     let base = self.compile_expr_root_of(expr)?;
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectConst(dest, base, lo + w - 1, lo));
+                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, base, lo + w - 1, lo)));
                     return Some(dest);
                 }
                 // Same chain with a DYNAMIC index somewhere — `a[i][j][3]`.
@@ -1648,7 +1648,7 @@ impl<'a> BytecodeCompiler<'a> {
                             let hi_reg = self.alloc_reg();
                             self.emit(Insn::Add(hi_reg, lo_reg, ewm1));
                             self.emit(Insn::Resize(hi_reg, 32));
-                            self.emit(Insn::RangeSelect(dest, src, hi_reg, lo_reg));
+                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, src, hi_reg, lo_reg)));
                             self.insns[skip] = Insn::BranchIfFalse(valid, self.insns.len() as u32);
                             return Some(dest);
                         }
@@ -1713,7 +1713,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 .array_first_id
                                 .and_then(|m| m.get(name.as_str()).copied());
                             let size_key = format!("{name}.size").into_boxed_str();
-                            self.emit(Insn::LoadDynElem(
+                            self.emit(Insn::LoadDynElem(LoadDynElemData::boxed(
                                 dest,
                                 Box::new(DynElemOp {
                                     name: name.into_boxed_str(),
@@ -1722,11 +1722,11 @@ impl<'a> BytecodeCompiler<'a> {
                                     ctx_width,
                                 }),
                                 idx_reg,
-                            ));
+                            )));
                             return Some(dest);
                         }
                         let (array, idx_reg) = self.array_operand_index(name, idx_reg)?;
-                        self.emit(Insn::LoadArrayElem(dest, array, idx_reg));
+                        self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(dest, array, idx_reg)));
                         return Some(dest);
                     }
                     // Packed multi-D READ: `mem_q[i]` for `logic [N-1:0][W-1:0]`
@@ -1770,7 +1770,7 @@ impl<'a> BytecodeCompiler<'a> {
                             let lo = Self::packed_elem_lsb(dim, idx, elem_w).max(0) as u32;
                             let hi = lo + elem_w - 1;
                             let dest = self.alloc_reg();
-                            self.emit(Insn::RangeSelectConst(dest, base, hi, lo));
+                            self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, base, hi, lo)));
                             return Some(dest);
                         }
                         // The element sits at a runtime offset inside the
@@ -1797,18 +1797,18 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::Mul(lo_reg, idx_reg, elem_w_reg));
                         if let Some(id) = sig {
                             let dest = self.alloc_reg();
-                            self.emit(Insn::LoadSignalRangeDyn(
+                            self.emit(Insn::LoadSignalRangeDyn(LoadSignalRangeDynData::boxed(
                                 dest,
                                 as_sig_id(id),
                                 lo_reg,
                                 elem_w,
-                            ));
+                            )));
                             return Some(dest);
                         }
                         let base = self.compile_expr(expr, 0)?;
                         // §11.5.1: an x/z index reads x at the element's width.
                         let dest = self.alloc_reg();
-                        self.emit(Insn::RangeSelectW(dest, base, lo_reg, elem_w, true));
+                        self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, base, lo_reg, elem_w, true)));
                         return Some(dest);
                     }
                     // §6.16, §6.16.3 (#1792): a character select `ms[i]` on a
@@ -1820,11 +1820,11 @@ impl<'a> BytecodeCompiler<'a> {
                             let src = self.compile_expr(expr, 0)?;
                             let idx = self.compile_expr(index, 32)?;
                             let dest = self.alloc_reg();
-                            self.emit(Insn::StrOp(
+                            self.emit(Insn::StrOp(StrOpData::boxed(
                                 dest,
                                 StrOpKind::GetC,
                                 Box::new(vec![src, idx]),
-                            ));
+                            )));
                             return Some(dest);
                         }
                         if let Some(dest) =
@@ -1844,11 +1844,11 @@ impl<'a> BytecodeCompiler<'a> {
                         let src = self.compile_expr(expr, 0)?;
                         let idx = self.compile_expr(index, 32)?;
                         let dest = self.alloc_reg();
-                        self.emit(Insn::StrOp(
+                        self.emit(Insn::StrOp(StrOpData::boxed(
                             dest,
                             StrOpKind::GetC,
                             Box::new(vec![src, idx]),
-                        ));
+                        )));
                         return Some(dest);
                     }
                     if let Some(dest) =
@@ -1868,11 +1868,11 @@ impl<'a> BytecodeCompiler<'a> {
                     let src = self.compile_expr(expr, 0)?;
                     let idx = self.compile_expr(index, 32)?;
                     let dest = self.alloc_reg();
-                    self.emit(Insn::StrOp(
+                    self.emit(Insn::StrOp(StrOpData::boxed(
                         dest,
                         StrOpKind::GetC,
                         Box::new(vec![src, idx]),
-                    ));
+                    )));
                     return Some(dest);
                 }
                 if self.member_string_coll_elem_base(expr) {
@@ -2044,7 +2044,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 let lo = lsb_l.min(lsb_r).max(0) as u32;
                                 let hi = (lsb_l.max(lsb_r) + ew as i64 - 1).max(0) as u32;
                                 let dest = self.alloc_reg();
-                                self.emit(Insn::RangeSelectConst(dest, base, hi, lo));
+                                self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, base, hi, lo)));
                                 return Some(dest);
                             }
                         }
@@ -2087,15 +2087,15 @@ impl<'a> BytecodeCompiler<'a> {
                                 rr,
                                 Box::new(Value::from_u64(phys_r as u32 as u64, 32)),
                             ));
-                            self.emit(Insn::RangeSelect(dest, base, lr, rr));
+                            self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, lr, rr)));
                             return Some(dest);
                         }
-                        self.emit(Insn::RangeSelectConst(
+                        self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
                             dest,
                             base,
                             phys_l as u32,
                             phys_r as u32,
-                        ));
+                        )));
                         return Some(dest);
                     }
                     // §7.4.1, §11.5.1: bounds the compiler cannot fold are
@@ -2143,7 +2143,7 @@ impl<'a> BytecodeCompiler<'a> {
                         (l, r) = (pl, pr);
                     }
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(dest, base, l, r));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(dest, base, l, r)));
                     Some(dest)
                 }
                 RangeKind::IndexedUp | RangeKind::IndexedDown => {
@@ -2220,12 +2220,12 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                             if phys_r >= 0 {
                                 let dest = self.alloc_reg();
-                                self.emit(Insn::RangeSelectConst(
+                                self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
                                     dest,
                                     base,
                                     phys_l as u32,
                                     phys_r as u32,
-                                ));
+                                )));
                                 return Some(dest);
                             }
                         }
@@ -2257,7 +2257,7 @@ impl<'a> BytecodeCompiler<'a> {
                         None => (idx, width),
                     };
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectW(dest, base, idx, width, up));
+                    self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, base, idx, width, up)));
                     Some(dest)
                 }
             },
@@ -2327,11 +2327,11 @@ impl<'a> BytecodeCompiler<'a> {
                                         regs.push(r);
                                     } else {
                                         let tr = self.alloc_reg();
-                                        self.emit(Insn::StrOp(
+                                        self.emit(Insn::StrOp(StrOpData::boxed(
                                             tr,
                                             StrOpKind::ToStr,
                                             Box::new(vec![r]),
-                                        ));
+                                        )));
                                         regs.push(tr);
                                     }
                                 }
@@ -2343,7 +2343,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                         if ok {
                             let dst = self.alloc_reg();
-                            self.emit(Insn::StrOp(dst, StrOpKind::Concat, Box::new(regs)));
+                            self.emit(Insn::StrOp(StrOpData::boxed(dst, StrOpKind::Concat, Box::new(regs))));
                             return Some(dst);
                         }
                         self.truncate_insns(start);
@@ -2492,7 +2492,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(lo as u64, 32)),
                     ));
                     let d = me.alloc_reg();
-                    me.emit(Insn::RangeSelect(d, src, hr, lr));
+                    me.emit(Insn::RangeSelect(RangeSelectData::boxed(d, src, hr, lr)));
                     d
                 };
                 for k in 0..full {
@@ -2797,7 +2797,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // bytes into the concat (#391).
                     if self.decl_is_string(&dt, None) {
                         let r = self.alloc_reg();
-                        self.emit(Insn::StrOp(r, StrOpKind::ToStr, Box::new(vec![src])));
+                        self.emit(Insn::StrOp(StrOpData::boxed(r, StrOpKind::ToStr, Box::new(vec![src]))));
                         return Some(r);
                     }
                     let r = self.alloc_reg();
@@ -2826,7 +2826,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if self.cast_arg_targets_string(args) {
                         let src = self.compile_expr(args.get(1)?, 0)?;
                         let result = self.alloc_reg();
-                        self.emit(Insn::StrOp(result, StrOpKind::ToStr, Box::new(vec![src])));
+                        self.emit(Insn::StrOp(StrOpData::boxed(result, StrOpKind::ToStr, Box::new(vec![src]))));
                         return Some(result);
                     }
                     // `pkg::T'(x)` prefers the qualified `pkg::T` entry.
@@ -3104,11 +3104,11 @@ impl<'a> BytecodeCompiler<'a> {
                         let dest = self.alloc_reg();
                         let recv_cls = self.method_handle_chain_class(base);
                         let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
-                        self.emit(Insn::LoadClassMember(
+                        self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
                             dest,
                             handle_reg,
-                            Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
-                        ));
+                            ClassMemberRef::new(member.name.as_str(), hint),
+                        )));
                         return Some(dest);
                     }
                 }
@@ -3152,7 +3152,7 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     let (off, width) = (f.offset, f.width);
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectConst(dest, root, off + width - 1, off));
+                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + width - 1, off)));
                     // §7.2.1: the member keeps its declared type's sign.
                     let var = Self::hier_raw_name(&hier);
                     if self
@@ -3208,7 +3208,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let root = self.alloc_reg();
                     self.emit(Insn::LoadSignal(root, as_sig_id(base_id)));
                     let dest = self.alloc_reg();
-                    self.emit(Insn::RangeSelectConst(dest, root, off + w - 1, off));
+                    self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + w - 1, off)));
                     if signed {
                         self.emit(Insn::SetSigned(dest));
                     }
@@ -3562,7 +3562,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.emit(Insn::Move(slot, v));
                             }
                         }
-                        self.emit(Insn::CallScopedMethod(
+                        self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
                             dest,
                             this_reg,
                             Box::new(NamePair(
@@ -3571,7 +3571,7 @@ impl<'a> BytecodeCompiler<'a> {
                             )),
                             arg_start,
                             n,
-                        ));
+                        )));
                         self.emit_arg_slot_writeback(
                             args,
                             arg_start,
@@ -3674,7 +3674,7 @@ impl<'a> BytecodeCompiler<'a> {
                             // handle still dispatches through the object (its
                             // runtime class carries the specialization); a
                             // NULL one falls back to the baked declared class.
-                            self.emit(Insn::CallScopedMethod(
+                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
                                 dest,
                                 handle_reg,
                                 Box::new(NamePair(
@@ -3683,7 +3683,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 )),
                                 arg_start,
                                 n,
-                            ));
+                            )));
                             let wb_target = rc_decl.as_deref().unwrap_or(target.as_str());
                             self.emit_arg_slot_writeback(
                                 args,
@@ -3691,7 +3691,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 Some((wb_target, member.name.as_str())),
                             )?;
                         } else if let Some(target) = static_target {
-                            self.emit(Insn::CallScopedMethod(
+                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
                                 dest,
                                 handle_reg,
                                 Box::new(NamePair(
@@ -3700,7 +3700,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 )),
                                 arg_start,
                                 n,
-                            ));
+                            )));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -3710,7 +3710,7 @@ impl<'a> BytecodeCompiler<'a> {
                             let static_class = rc_decl.as_deref().map(|rc| {
                                 rc.split('#').next().unwrap_or(rc).to_owned().into_boxed_str()
                             });
-                            self.emit(Insn::CallMethod(
+                            self.emit(Insn::CallMethod(CallMethodData::boxed(
                                 dest,
                                 handle_reg,
                                 Box::new(super::instructions::MethodCallTarget {
@@ -3721,7 +3721,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 }),
                                 arg_start,
                                 n,
-                            ));
+                            )));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -3794,7 +3794,7 @@ impl<'a> BytecodeCompiler<'a> {
                                     self.emit(Insn::Move(slot, v));
                                 }
                             }
-                            self.emit(Insn::CallStaticScoped(
+                            self.emit(Insn::CallStaticScoped(CallStaticScopedData::boxed(
                                 dest,
                                 Box::new(NamePair(
                                     target.into_boxed_str(),
@@ -3802,7 +3802,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 )),
                                 arg_start,
                                 n,
-                            ));
+                            )));
                             let wb_target = self.method_class.clone();
                             self.emit_arg_slot_writeback(
                                 args,
@@ -3875,7 +3875,7 @@ impl<'a> BytecodeCompiler<'a> {
                             .get(h.path[0].name.name.as_str())
                             .cloned()
                         {
-                            self.emit(Insn::CallScopedMethod(
+                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
                                 dest,
                                 this_reg,
                                 Box::new(NamePair(
@@ -3884,7 +3884,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 )),
                                 arg_start,
                                 n,
-                            ));
+                            )));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -3893,7 +3893,7 @@ impl<'a> BytecodeCompiler<'a> {
                             return Some(dest);
                         }
                         let this_cls = self.method_class.clone();
-                        self.emit(Insn::CallMethod(
+                        self.emit(Insn::CallMethod(CallMethodData::boxed(
                             dest,
                             this_reg,
                             Box::new(super::instructions::MethodCallTarget {
@@ -3906,7 +3906,7 @@ impl<'a> BytecodeCompiler<'a> {
                             }),
                             arg_start,
                             n,
-                        ));
+                        )));
                         self.emit_arg_slot_writeback(
                             args,
                             arg_start,
@@ -3967,11 +3967,11 @@ impl<'a> BytecodeCompiler<'a> {
                             Some(r) => {
                                 if port_is_str && !self.expr_has_string_type_static(a) {
                                     let tr = self.alloc_reg();
-                                    self.emit(Insn::StrOp(
+                                    self.emit(Insn::StrOp(StrOpData::boxed(
                                         tr,
                                         StrOpKind::ToStr,
                                         Box::new(vec![r]),
-                                    ));
+                                    )));
                                     arg_values.push(tr);
                                 } else {
                                     arg_values.push(r);
@@ -3998,12 +3998,12 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.emit(Insn::Move(slot, v));
                             }
                         }
-                        self.emit(Insn::CallFreeFunction(
+                        self.emit(Insn::CallFreeFunction(CallFreeFunctionData::boxed(
                             dest,
                             Box::new(Name(name.into_boxed_str())),
                             arg_start,
                             n,
-                        ));
+                        )));
                         return Some(dest);
                     }
                     self.truncate_insns(call_start);
@@ -4115,7 +4115,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.emit(Insn::Move(slot, v));
                             }
                         }
-                        self.emit(Insn::CallStaticScoped(
+                        self.emit(Insn::CallStaticScoped(CallStaticScopedData::boxed(
                             dest,
                             Box::new(NamePair(
                                 h.path[0].name.name.clone().into_boxed_str(),
@@ -4123,7 +4123,7 @@ impl<'a> BytecodeCompiler<'a> {
                             )),
                             arg_start,
                             n,
-                        ));
+                        )));
                         self.emit_arg_slot_writeback(
                             args,
                             arg_start,

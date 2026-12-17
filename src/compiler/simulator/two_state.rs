@@ -7153,13 +7153,8 @@ impl Simulator {
                     let mut out: Vec<u64> = Vec::new();
                     for ins in cb.instructions.iter() {
                         match ins {
-                            EI::NbaAssign(sig, ..)
-                            | EI::NbaAssignConst(sig, ..)
-                            | EI::NbaAssignRange(sig, ..)
-                            | EI::NbaAssignRangeDyn(sig, ..)
-                            | EI::NbaAssignBitDyn(sig, ..)
-                            | EI::NbaAssignArrayRead(sig, ..) => out.push(*sig as u64),
-                            EI::NbaAssignArray(arr, ..) | EI::NbaAssignArrayRange(arr, ..) => {
+                            EI::NbaAssign(sig, ..) => out.push(*sig as u64), EI::NbaAssignConst(__bx0) => { let (sig, _, _) = (&__bx0.signal_id, &__bx0.val, &__bx0.width); out.push(*sig as u64) }, EI::NbaAssignRange(__bx1) => { let (sig, _, _, _) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); out.push(*sig as u64) }, EI::NbaAssignRangeDyn(__bx2) => { let (sig, _, _, _) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); out.push(*sig as u64) }, EI::NbaAssignBitDyn(sig, ..) => out.push(*sig as u64), EI::NbaAssignArrayRead(__bx3) => { let (sig, _, _, _) = (&__bx3.dst_sig, &__bx3.array, &__bx3.idx_sig, &__bx3.width); out.push(*sig as u64) },
+                            EI::NbaAssignArray(__bx4) => { let (arr, _, _, _) = (&__bx4.array, &__bx4.index_reg, &__bx4.value_reg, &__bx4.width); {
                                 // Array targets: key on the dense base id (or
                                 // a name hash for Named arrays), tagged above
                                 // the signal-id space.
@@ -7176,7 +7171,24 @@ impl Simulator {
                                     }
                                 };
                                 out.push(key | (1u64 << 63));
-                            }
+                            } }, EI::NbaAssignArrayRange(__bx5) => { let (arr, _, _, _, _) = (&__bx5.array, &__bx5.index_reg, &__bx5.hi_reg, &__bx5.lo_reg, &__bx5.value_reg); {
+                                // Array targets: key on the dense base id (or
+                                // a name hash for Named arrays), tagged above
+                                // the signal-id space.
+                                let key = match arr.as_ref() {
+                                    super::bytecode::ArrayOperand::Dense { first_id, .. } => {
+                                        *first_id as u64
+                                    }
+                                    super::bytecode::ArrayOperand::Named(n) => {
+                                        let mut h: u64 = 1469598103934665603;
+                                        for b in n.as_bytes() {
+                                            h = (h ^ *b as u64).wrapping_mul(1099511628211);
+                                        }
+                                        h
+                                    }
+                                };
+                                out.push(key | (1u64 << 63));
+                            } }
                             _ => {}
                         }
                     }
@@ -7931,12 +7943,7 @@ impl Simulator {
                 let mut seen: Vec<usize> = Vec::new();
                 for insn in &cb.instructions {
                     let id = match insn {
-                        super::bytecode::Insn::NbaAssign(id, _, _)
-                        | super::bytecode::Insn::NbaAssignConst(id, _, _)
-                        | super::bytecode::Insn::NbaAssignRange(id, _, _, _)
-                        | super::bytecode::Insn::NbaAssignBitDyn(id, _, _)
-                        | super::bytecode::Insn::NbaAssignArrayRead(id, _, _, _)
-                        | super::bytecode::Insn::NbaAssignRangeDyn(id, _, _, _) => *id,
+                        super::bytecode::Insn::NbaAssign(id, _, _) => *id, super::bytecode::Insn::NbaAssignConst(__bx6) => { let (id, _, _) = (&__bx6.signal_id, &__bx6.val, &__bx6.width); *id }, super::bytecode::Insn::NbaAssignRange(__bx7) => { let (id, _, _, _) = (&__bx7.signal_id, &__bx7.hi, &__bx7.lo, &__bx7.value_reg); *id }, super::bytecode::Insn::NbaAssignBitDyn(id, _, _) => *id, super::bytecode::Insn::NbaAssignArrayRead(__bx8) => { let (id, _, _, _) = (&__bx8.dst_sig, &__bx8.array, &__bx8.idx_sig, &__bx8.width); *id }, super::bytecode::Insn::NbaAssignRangeDyn(__bx9) => { let (id, _, _, _) = (&__bx9.signal_id, &__bx9.hi_reg, &__bx9.lo_reg, &__bx9.value_reg); *id },
                         _ => continue,
                     };
                     let id = id as usize;
@@ -8026,11 +8033,13 @@ impl Simulator {
                         | BcInsn::NbaAssignArray(..)
                         | BcInsn::NbaAssignArrayRange(..)
                         | BcInsn::BlockingAssignArrayRange(..) => return false,
-                        BcInsn::NbaAssignRange(id, _, _, _) | BcInsn::NbaAssignBitDyn(id, _, _)
-                            if (!unlock_range
+                        BcInsn::NbaAssignRange(__bx10) if (!unlock_range
+                                || nba_writer_count.get(&(__bx10.signal_id as usize)).copied().unwrap_or(0)
+                                    > 1) => { let (_, _, _, _) = (&__bx10.signal_id, &__bx10.hi, &__bx10.lo, &__bx10.value_reg); {
+                            return false;
+                        } }, BcInsn::NbaAssignBitDyn(id, _, _) if (!unlock_range
                                 || nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0)
-                                    > 1) =>
-                        {
+                                    > 1) => {
                             return false;
                         }
                         // WHOLE-SIGNAL NBA to a multi-writer target. The
@@ -8050,13 +8059,13 @@ impl Simulator {
                         // never collide at run time, but are demoted anyway.
                         // Measured cost of that conservatism is in the
                         // `[PURITY]` line below.
-                        BcInsn::NbaAssign(id, _, _)
-                        | BcInsn::NbaAssignConst(id, _, _)
-                        | BcInsn::NbaAssignArrayRead(id, _, _, _)
-                            if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 =>
-                        {
+                        BcInsn::NbaAssign(id, _, _) if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 => {
                             return false;
-                        }
+                        }, BcInsn::NbaAssignConst(__bx11) if nba_writer_count.get(&(__bx11.signal_id as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _) = (&__bx11.signal_id, &__bx11.val, &__bx11.width); {
+                            return false;
+                        } }, BcInsn::NbaAssignArrayRead(__bx12) if nba_writer_count.get(&(__bx12.dst_sig as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _, _) = (&__bx12.dst_sig, &__bx12.array, &__bx12.idx_sig, &__bx12.width); {
+                            return false;
+                        } }
                         _ => {}
                     }
                 }
@@ -8137,13 +8146,13 @@ impl Simulator {
                         | Insn::NbaAssignRange(..)
                         | Insn::NbaAssignRangeDyn(..) => 4,
                         Insn::NbaAssignArray(..) | Insn::NbaAssignArrayRange(..) => 5,
-                        Insn::NbaAssign(id, _, _)
-                        | Insn::NbaAssignConst(id, _, _)
-                        | Insn::NbaAssignArrayRead(id, _, _, _)
-                            if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 =>
-                        {
+                        Insn::NbaAssign(id, _, _) if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 => {
                             6
-                        }
+                        }, Insn::NbaAssignConst(__bx13) if nba_writer_count.get(&(__bx13.signal_id as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _) = (&__bx13.signal_id, &__bx13.val, &__bx13.width); {
+                            6
+                        } }, Insn::NbaAssignArrayRead(__bx14) if nba_writer_count.get(&(__bx14.dst_sig as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _, _) = (&__bx14.dst_sig, &__bx14.array, &__bx14.idx_sig, &__bx14.width); {
+                            6
+                        } }
                         _ => continue,
                     };
                     seen[c] = true;
@@ -8178,12 +8187,7 @@ impl Simulator {
                 let mut v = Vec::new();
                 for insn in &cb.instructions {
                     let id = match insn {
-                        Insn::NbaAssign(id, _, _)
-                        | Insn::NbaAssignConst(id, _, _)
-                        | Insn::NbaAssignRange(id, _, _, _)
-                        | Insn::NbaAssignBitDyn(id, _, _)
-                        | Insn::NbaAssignArrayRead(id, _, _, _)
-                        | Insn::NbaAssignRangeDyn(id, _, _, _) => *id,
+                        Insn::NbaAssign(id, _, _) => *id, Insn::NbaAssignConst(__bx15) => { let (id, _, _) = (&__bx15.signal_id, &__bx15.val, &__bx15.width); *id }, Insn::NbaAssignRange(__bx16) => { let (id, _, _, _) = (&__bx16.signal_id, &__bx16.hi, &__bx16.lo, &__bx16.value_reg); *id }, Insn::NbaAssignBitDyn(id, _, _) => *id, Insn::NbaAssignArrayRead(__bx17) => { let (id, _, _, _) = (&__bx17.dst_sig, &__bx17.array, &__bx17.idx_sig, &__bx17.width); *id }, Insn::NbaAssignRangeDyn(__bx18) => { let (id, _, _, _) = (&__bx18.signal_id, &__bx18.hi_reg, &__bx18.lo_reg, &__bx18.value_reg); *id },
                         _ => continue,
                     };
                     let id = id as usize;

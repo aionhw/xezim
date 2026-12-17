@@ -185,10 +185,8 @@ impl<'a> BytecodeCompiler<'a> {
                     Insn::LoadConst(d, v) if *d == r => Some(!v.has_xz() && !v.is_real),
                     i if Self::dest_reg(i) == Some(r)
                         || Self::in_place_reg(i) == Some(r)
-                        || matches!(
-                            i,
-                            Insn::EvalExprFallback(_, d, _) | Insn::QueuePop(d, ..) if *d == r
-                        )
+                        || matches!(i, Insn::EvalExprFallback(fb) if fb.dest == r)
+                        || matches!(i, Insn::QueuePop(d, ..) if *d == r)
                         || matches!(i, Insn::StmtFallback(..))
                         || matches!(i, Insn::InitLocalColl(..)) =>
                     {
@@ -201,22 +199,33 @@ impl<'a> BytecodeCompiler<'a> {
         let def_known = |at: usize, d: RegId| -> bool {
             match &insns[at] {
                 Insn::LoadConst(x, v) if *x == d => !v.has_xz() && !v.is_real,
-                Insn::Add(x, a, b)
-                | Insn::Sub(x, a, b)
-                | Insn::Mul(x, a, b)
-                | Insn::BitAnd(x, a, b)
-                | Insn::BitOr(x, a, b)
-                | Insn::BitXor(x, a, b)
-                | Insn::Shl(x, a, b)
-                | Insn::Shr(x, a, b)
-                | Insn::Eq(x, a, b)
-                | Insn::Neq(x, a, b)
-                | Insn::Lt(x, a, b)
-                | Insn::Leq(x, a, b)
-                | Insn::Gt(x, a, b)
-                | Insn::Geq(x, a, b)
-                    if *x == d =>
-                {
+                Insn::Add(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Sub(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Mul(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitAnd(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitOr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitXor(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shl(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Eq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Neq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Lt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Leq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Gt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Geq(x, a, b) if *x == d => {
                     operand(*a, at) && operand(*b, at)
                 }
                 Insn::BitNot(x, a) if *x == d => operand(*a, at),

@@ -10,22 +10,16 @@ use xezim_core::value::Value;
 fn insn_size_fits_cache_line() {
     let sz = std::mem::size_of::<Insn>();
     eprintln!("size_of Insn = {}", sz);
-    // After boxing Concat's Vec and StmtFallback's payload (in
-    // addition to the prior LoadConst/LoadArrayElem/NbaAssignArray
-    // boxes), the enum sits at 24 B. Going back to 32 B is a 33%
-    // bytecode-footprint regression on dense designs — investigate
-    // which variant got fat.
-    //
-    // Narrowing the 14 signal-id fields from usize to u32 (SigId) took
-    // the count of variants that need the full 24 B from 9 down to 5,
-    // but did not move this number: the survivors are
-    //   NbaAssignConst(SigId, Box<Value>, u32)   -> 4+8+4 + tag
-    //   {Nba,Blocking}AssignArray(Box<ArrayOperand>, RegId, RegId, u32)
-    //   {Nba,Blocking}AssignArrayRange(Box<ArrayOperand>, RegId x4)
-    // Every one is pinned by an 8-byte `Box` payload, so 16 B needs the
-    // boxes replaced by u32 side-table indices — not another id squeeze.
+    // After condensing every >15-byte variant payload into a single boxed
+    // `*Data` struct (on top of `RegId = u16` and `SigId = u32`), the enum
+    // sits at 16 B — 4 instructions per 64-byte cache line and power-of-two
+    // indexing (`shl 4` instead of `lea/add/lea`). Any variant whose inline
+    // fields exceed 15 B (e.g., an unboxed `Box<str>` fat pointer or a
+    // `Box<T>` paired with >7 B of inline scalars) will push `Insn` back to
+    // 24 B and trip both the compile-time guard in `instructions.rs` and
+    // this test.
     assert!(
-        sz <= 24,
+        sz <= 16,
         "Insn enum grew to {} B (max-variant needs a Box?)",
         sz
     );

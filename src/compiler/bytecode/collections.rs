@@ -236,7 +236,11 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_local = self.local_var_regs.insert(var.clone(), (var_reg, 0));
         self.reg_var_loop_depth += 1;
 
-        self.emit(Insn::ForeachKeys(slot, handle_reg, coll.into_boxed_str()));
+        self.emit(Insn::ForeachKeys(ForeachKeysData::boxed(
+            slot,
+            handle_reg,
+            coll.into_boxed_str(),
+        )));
         let top = self.insns.len() as u32;
         self.emit(Insn::ForeachNext(ok, slot, var_reg));
         let br = self.insns.len();
@@ -615,11 +619,11 @@ impl<'a> BytecodeCompiler<'a> {
         let handle_reg = self.compile_member_coll_elem_read(coll_base, index, 0)?;
         let dest = self.alloc_reg();
         let hint = self.member_slot_hint(Some(elem_class.as_str()), member);
-        self.emit(Insn::LoadClassMember(
+        self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
             dest,
             handle_reg,
-            Box::new(ClassMemberRef::new(member, hint)),
-        ));
+            ClassMemberRef::new(member, hint),
+        )));
         Some(dest)
     }
 
@@ -684,11 +688,11 @@ impl<'a> BytecodeCompiler<'a> {
                     let this = self.method_this_reg?;
                     let r = self.alloc_reg();
                     let hint = self.member_slot_hint(self.method_class.as_deref(), name);
-                    self.emit(Insn::LoadClassMember(
+                    self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
                         r,
                         this,
-                        Box::new(ClassMemberRef::new(name, hint)),
-                    ));
+                        ClassMemberRef::new(name, hint),
+                    )));
                     return Some(r);
                 }
                 None
@@ -1122,14 +1126,14 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::Move(slot, v));
             }
         }
-        self.emit(Insn::CallCollMethod(
+        self.emit(Insn::CallCollMethod(CallCollMethodData::boxed(
             dest,
             handle_reg,
             Box::new(NamePair(coll.as_ref().into(), meth.into())),
             arg_start,
             n,
             bare as u8,
-        ));
+        )));
         self.emit_arg_slot_writeback(args, arg_start, None)?;
         Some(dest)
     }
@@ -1166,11 +1170,11 @@ impl<'a> BytecodeCompiler<'a> {
     /// record a returned collection in `vm_ret_coll`).
     pub(super) fn call_insn_dest(insn: &Insn) -> Option<RegId> {
         match insn {
-            Insn::CallMethod(d, ..)
-            | Insn::CallScopedMethod(d, ..)
-            | Insn::CallFreeFunction(d, ..)
-            | Insn::CallStaticScoped(d, ..)
-            | Insn::CallCollMethod(d, ..) => Some(*d),
+            Insn::CallMethod(d) => Some(d.dest),
+            Insn::CallScopedMethod(d) => Some(d.dest),
+            Insn::CallFreeFunction(d) => Some(d.dest),
+            Insn::CallStaticScoped(d) => Some(d.dest),
+            Insn::CallCollMethod(d) => Some(d.dest),
             _ => None,
         }
     }
@@ -1522,14 +1526,14 @@ impl<'a> BytecodeCompiler<'a> {
         };
         let sz_reg = self.alloc_reg();
         let arg_start = self.next_reg as RegId;
-        self.emit(Insn::CallCollMethod(
+        self.emit(Insn::CallCollMethod(CallCollMethodData::boxed(
             sz_reg,
             call_h,
             Box::new(NamePair(coll.into(), "size".into())),
             arg_start,
             0,
             bare as u8,
-        ));
+        )));
         let one = self.alloc_reg();
         let mut one_v = Value::from_u64(1, 32);
         one_v.is_signed = true;
@@ -1588,12 +1592,12 @@ impl<'a> BytecodeCompiler<'a> {
         let elem_is_string =
             Self::split_local_coll_key(&coll).is_some_and(|n| self.local_coll_strings.contains(n));
         let dest = self.alloc_reg();
-        self.emit(Insn::LoadCollElem(
+        self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
             dest,
             handle_reg,
             coll.into_boxed_str(),
             idx_reg,
-        ));
+        )));
         // §11.8.1: honor the enclosing context width like every other read
         // (the exec arm stores the raw store width; the caller resizes).
         // EXCEPTION (Step 9e): a HANDLE-typed element must pass through
@@ -1674,12 +1678,12 @@ impl<'a> BytecodeCompiler<'a> {
             let slot = if l >= r { d - lo_b } else { hi_b - d };
             let off = u32::try_from(slot.checked_mul(ew)?).ok()?;
             let dest = self.alloc_reg();
-            self.emit(Insn::RangeSelectConst(
+            self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
                 dest,
                 elem_reg,
                 off + ew as u32 - 1,
                 off,
-            ));
+            )));
             if ctx_width > 0 {
                 self.emit(Insn::Resize(dest, ctx_width));
             }
@@ -1713,7 +1717,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.emit(Insn::Mul(off_reg, slot_reg, ew_reg));
         self.emit(Insn::Resize(off_reg, 32));
         let dest = self.alloc_reg();
-        self.emit(Insn::RangeSelectW(dest, elem_reg, off_reg, ew as u32, true));
+        self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, elem_reg, off_reg, ew as u32, true)));
         if ctx_width > 0 {
             self.emit(Insn::Resize(dest, ctx_width));
         }
@@ -1781,12 +1785,12 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(idx_reg) = idx_opt else {
             return false;
         };
-        self.emit(Insn::StoreCollElem(
+        self.emit(Insn::StoreCollElem(StoreCollElemData::boxed(
             handle_reg,
             coll.into_boxed_str(),
             idx_reg,
             val_reg,
-        ));
+        )));
         true
     }
 }

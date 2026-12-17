@@ -928,12 +928,12 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::Move(slot, v));
                     }
                 }
-                self.emit(Insn::CallFreeFunction(
+                self.emit(Insn::CallFreeFunction(CallFreeFunctionData::boxed(
                     dest,
                     Box::new(Name(name.into_boxed_str())),
                     arg_start,
                     n,
-                ));
+                )));
                 // `output` formals of the import: the callee writes the
                 // synthesized actuals in place; copy them back to the
                 // caller's lvalues.
@@ -1100,12 +1100,12 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::Move(slot, v));
                         }
                     }
-                    self.emit(Insn::CallFreeFunction(
+                    self.emit(Insn::CallFreeFunction(CallFreeFunctionData::boxed(
                         dest,
                         Box::new(Name(name.clone().into_boxed_str())),
                         arg_start,
                         n,
-                    ));
+                    )));
                     // The defaulted tail is bound by exec_function_call's
                     // own §13.5.3 normalization; outputs are excluded by
                     // input_only_scalar.
@@ -2022,7 +2022,7 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 self.emit(Insn::Move(slot, value));
                 if is_string && !self.expr_has_string_type_static(expr) {
-                    self.emit(Insn::StrOp(slot, StrOpKind::ToStr, Box::new(vec![slot])));
+                    self.emit(Insn::StrOp(StrOpData::boxed(slot, StrOpKind::ToStr, Box::new(vec![slot]))));
                 }
                 // §6.8, §6.12.1: `longint t = r;` rounds a real initializer.
                 if matches!(kind, Some(LocalKind::Int { .. })) {
@@ -2129,7 +2129,7 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 self.emit(Insn::Move(slot, v));
                 if is_string && !self.expr_has_string_type_static(e) {
-                    self.emit(Insn::StrOp(slot, StrOpKind::ToStr, Box::new(vec![slot])));
+                    self.emit(Insn::StrOp(StrOpData::boxed(slot, StrOpKind::ToStr, Box::new(vec![slot]))));
                 }
                 // §6.8, §6.12.1: `longint t = r;` rounds a real initializer.
                 if matches!(kind, Some(LocalKind::Int { .. })) {

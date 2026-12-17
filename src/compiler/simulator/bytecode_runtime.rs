@@ -140,7 +140,8 @@ Insn::Neq(d, l, r) => {
 Insn::CaseEq(d, l, r) => {
     $r[*d as usize] = $r[*l as usize].case_eq(&$r[*r as usize]);
 }
-Insn::CaseLut(d, src, lut) => {
+Insn::CaseLut(__bCaseLut) => {
+    let (d, src, lut) = (&__bCaseLut.dest, &__bCaseLut.base, __bCaseLut);
     let s = &$r[*src as usize];
     let hit = if s.has_xz() {
         None
@@ -154,7 +155,8 @@ Insn::BinOpConstAdd2(a) => {
     $r[a.d1 as usize] = $r[a.s1 as usize].add(&a.k1);
     $r[a.d2 as usize] = $r[a.s2 as usize].add(&a.k2);
 }
-Insn::BinOpConst(d, s, k, kind) => {
+Insn::BinOpConst(__bBinOpConst1) => {
+    let (d, s, k, kind) = (&__bBinOpConst1.dest, &__bBinOpConst1.src, &__bBinOpConst1.val, &__bBinOpConst1.kind);
     use super::bytecode::BinOpConstKind as K;
     let (d, s) = (*d as usize, *s as usize);
     match kind {
@@ -225,7 +227,8 @@ Insn::BitSelect(d, base, idx) => {
 Insn::BitSelectConst(d, base, idx) => {
     $r[*d as usize] = $r[*base as usize].bit_select(*idx as usize);
 }
-Insn::RangeSelectW(d, base, idx, w, up) => {
+Insn::RangeSelectW(__bRangeSelectW2) => {
+    let (d, base, idx, w, up) = (&__bRangeSelectW2.dest, &__bRangeSelectW2.base, &__bRangeSelectW2.idx, &__bRangeSelectW2.width, &__bRangeSelectW2.up);
     // §11.5.1: an x/z index reads a whole-x select of the
     // declared width; otherwise the bounds are formed here.
     let dv = match $r[*idx as usize].to_index() {
@@ -242,7 +245,8 @@ Insn::RangeSelectW(d, base, idx, w, up) => {
     };
     $r[*d as usize] = dv;
 }
-Insn::RangeSelect(d, base, l, r) => {
+Insn::RangeSelect(__bRangeSelect3) => {
+    let (d, base, l, r) = (&__bRangeSelect3.dest, &__bRangeSelect3.base, &__bRangeSelect3.left, &__bRangeSelect3.right);
     // §11.5.1: bounds are 32-bit index arithmetic; a `[l -: W]`
     // whose low bound went negative wraps to a large u32. Recover
     // the signed value and, only when the low bound is <0, take
@@ -264,7 +268,8 @@ Insn::RangeSelect(d, base, l, r) => {
     let (lo, hi) = (a.min(b), a.max(b));
     $r[*d as usize] = oob_range_select(&$r[*base as usize], hi, lo);
 }
-Insn::RangeSelectConst(d, base, l, r) => {
+Insn::RangeSelectConst(__bRangeSelectConst4) => {
+    let (d, base, l, r) = (&__bRangeSelectConst4.dest, &__bRangeSelectConst4.base, &__bRangeSelectConst4.left, &__bRangeSelectConst4.right);
     $r[*d as usize] = oob_range_select(
         &$r[*base as usize],
         (*l).max(*r) as i64,
@@ -310,7 +315,8 @@ Insn::BranchUnlessZero(reg, target) => {
         continue;
     }
 }
-Insn::Select(dest, cond, then_r, else_r) => {
+Insn::Select(__bSelect5) => {
+    let (dest, cond, then_r, else_r) = (&__bSelect5.dest, &__bSelect5.cond, &__bSelect5.r#then, &__bSelect5.r#else);
     // §11.4.11 + §5.7.1: a fill branch ('z/'1/...) takes the
     // width of the other branch (tristate lowering builds
     // `cond ? then : 'z`; a 1-bit z leaking through would
@@ -384,7 +390,8 @@ Insn::CaseMaskJump(src, mj) => {
 Insn::Format(dst, f) => {
     $r[*dst as usize] = Self::exec_format(f, $r);
 }
-Insn::StrOp(dst, kind, args) => {
+Insn::StrOp(__bStrOp6) => {
+    let (dst, kind, args) = (&__bStrOp6.dest, &__bStrOp6.kind, &__bStrOp6.args);
     $r[*dst as usize] = Self::exec_str_op(*kind, args, $r);
 }
 Insn::Move(d, s) => {
@@ -401,7 +408,8 @@ Insn::MoveResize(d, s, w) => {
         sv.clone()
     };
 }
-Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
+Insn::CmpBranchConst(__bCmpBranchConst7) => {
+    let (kind, src, k, _tmp, target) = (&__bCmpBranchConst7.kind, &__bCmpBranchConst7.src, &__bCmpBranchConst7.val, &__bCmpBranchConst7.tmp, &__bCmpBranchConst7.target);
     use super::bytecode::BinOpConstKind as K;
     let a = &$r[*src as usize];
     let res = match kind {
@@ -414,7 +422,8 @@ Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
         continue;
     }
 }
-Insn::CmpBranch(kind, l, r, _tmp, target) => {
+Insn::CmpBranch(__bCmpBranch8) => {
+    let (kind, l, r, _tmp, target) = (&__bCmpBranch8.kind, &__bCmpBranch8.l, &__bCmpBranch8.r, &__bCmpBranch8.tmp, &__bCmpBranch8.target);
     use super::bytecode::CmpKind as CK;
     let a = &$r[*l as usize];
     let b = &$r[*r as usize];
@@ -561,7 +570,11 @@ impl Simulator {
                     vm_regs[d].copy_from(&signal_table[s]);
                     vm_regs[d].is_signed = true;
                 }
-                Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
+                Insn::LoadProcessLocal(__bLPL) => {
+                    let (dest, _) = (&__bLPL.dest, &__bLPL.name);
+                    vm_regs[*dest as usize] = Value::new(1);
+                }
+                Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                 }
                 Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
@@ -574,7 +587,8 @@ impl Simulator {
                 // have cloned into `vm_regs[r]` verbatim — so the 4-state,
                 // signedness and §5.7.1 `is_fill` rules cannot drift.
                 // Fused load+select (finish() peephole).
-                Insn::LoadSignalRangeDyn(d, sig_id, lo_reg, w) => {
+                Insn::LoadSignalRangeDyn(__bLoadSignalRangeDyn9) => {
+    let (d, sig_id, lo_reg, w) = (&__bLoadSignalRangeDyn9.dest, &__bLoadSignalRangeDyn9.signal_id, &__bLoadSignalRangeDyn9.lo_reg, &__bLoadSignalRangeDyn9.width);
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
                     // slice's width. Otherwise read the slice in place; the
                     // signal is never copied.
@@ -591,7 +605,8 @@ impl Simulator {
                         None => Value::new(*w),
                     };
                 }
-                Insn::LoadSignalRange(d, sig_id, l, r) => {
+                Insn::LoadSignalRange(__bLoadSignalRange10) => {
+    let (d, sig_id, l, r) = (&__bLoadSignalRange10.dest, &__bLoadSignalRange10.signal_id, &__bLoadSignalRange10.left, &__bLoadSignalRange10.right);
                     let sig_id = &(*sig_id as usize);
                     // §11.5.1: a select past the signal's MSB is partially
                     // out of range (see `oob_range_select`).
@@ -605,7 +620,8 @@ impl Simulator {
                     let sig_id = &(*sig_id as usize);
                     vm_regs[*d as usize] = signal_table[*sig_id].bit_select(*idx as usize);
                 }
-                Insn::NbaAssignConst(sig_id, k, _width) => {
+                Insn::NbaAssignConst(__bNbaAssignConst11) => {
+    let (sig_id, k, _width) = (&__bNbaAssignConst11.signal_id, &__bNbaAssignConst11.val, &__bNbaAssignConst11.width);
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
                     // §10.4.2 last-write-wins: an entry already queued for this
@@ -689,7 +705,8 @@ impl Simulator {
 });
                     }
                 }
-                Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
+                Insn::NbaAssignRange(__bNbaAssignRange12) => {
+    let (sig_id, hi, lo, val_reg) = (&__bNbaAssignRange12.signal_id, &__bNbaAssignRange12.hi, &__bNbaAssignRange12.lo, &__bNbaAssignRange12.value_reg);
                     let sig_id = &(*sig_id as usize);
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
                     if oob_write_discard(high as i64, low as i64, signal_table[*sig_id].width) {
@@ -804,7 +821,8 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::LoadArrayElem(dest, array_name, idx_reg) => {
+                Insn::LoadArrayElem(__bLoadArrayElem13) => {
+    let (dest, array_name, idx_reg) = (&__bLoadArrayElem13.dest, &__bLoadArrayElem13.array, &__bLoadArrayElem13.index_reg);
                     // Direct compute via array_first_id — no format!() / no
                     // HashMap miss on cell access. Parallel-path equivalent
                     // of the sequential array_elem_ids cache.
@@ -856,7 +874,8 @@ impl Simulator {
                         };
                     }
                 }
-                Insn::NbaAssignArray(array_name, idx_reg, val_reg, width) => {
+                Insn::NbaAssignArray(__bNbaAssignArray14) => {
+    let (array_name, idx_reg, val_reg, width) = (&__bNbaAssignArray14.array, &__bNbaAssignArray14.index_reg, &__bNbaAssignArray14.value_reg, &__bNbaAssignArray14.width);
                     // §11.5.1: an x/z index selects no element: the write
                     // is discarded (an out-of-range index is dropped by the
                     // element resolver below).
@@ -897,7 +916,8 @@ impl Simulator {
                 // register) and the element value feeds `resize_for_assign`
                 // directly. The unresolved-element fallback reproduces
                 // `LoadArrayElem`'s 1-bit X exactly.
-                Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
+                Insn::NbaAssignArrayRead(__bNbaAssignArrayRead15) => {
+    let (sig_id, array_name, idx_sig, width) = (&__bNbaAssignArrayRead15.dst_sig, &__bNbaAssignArrayRead15.array, &__bNbaAssignArrayRead15.idx_sig, &__bNbaAssignArrayRead15.width);
                     // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
                     // elements and all-x for 4-state elements.
                     let miss_val = || {
@@ -1047,7 +1067,12 @@ impl Simulator {
                     vm_regs[d].copy_from(&view[s]);
                     vm_regs[d].is_signed = true;
                 }
-                Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
+                Insn::LoadProcessLocal(__bLPL2) => {
+                    let (dest, _) = (&__bLPL2.dest, &__bLPL2.name);
+                    vm_regs[*dest as usize] = Value::new(1);
+                    unsupported = true;
+                }
+                Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                     unsupported = true;
                 }
@@ -1061,7 +1086,8 @@ impl Simulator {
                 // have cloned into `vm_regs[r]` verbatim — so the 4-state,
                 // signedness and §5.7.1 `is_fill` rules cannot drift.
                 // Fused load+select (finish() peephole).
-                Insn::LoadSignalRangeDyn(d, sig_id, lo_reg, w) => {
+                Insn::LoadSignalRangeDyn(__bLoadSignalRangeDyn16) => {
+    let (d, sig_id, lo_reg, w) = (&__bLoadSignalRangeDyn16.dest, &__bLoadSignalRangeDyn16.signal_id, &__bLoadSignalRangeDyn16.lo_reg, &__bLoadSignalRangeDyn16.width);
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
                     // slice's width. Otherwise read the slice in place; the
                     // signal is never copied.
@@ -1074,7 +1100,8 @@ impl Simulator {
                         None => Value::new(*w),
                     };
                 }
-                Insn::LoadSignalRange(d, sig_id, l, r) => {
+                Insn::LoadSignalRange(__bLoadSignalRange17) => {
+    let (d, sig_id, l, r) = (&__bLoadSignalRange17.dest, &__bLoadSignalRange17.signal_id, &__bLoadSignalRange17.left, &__bLoadSignalRange17.right);
                     let sig_id = &(*sig_id as usize);
                     // §11.5.1: a select past the MSB is partially out of range.
                     vm_regs[*d as usize] =
@@ -1084,7 +1111,8 @@ impl Simulator {
                     let sig_id = &(*sig_id as usize);
                     vm_regs[*d as usize] = view[*sig_id].bit_select(*idx as usize);
                 }
-                Insn::NbaAssignConst(sig_id, k, _width) => {
+                Insn::NbaAssignConst(__bNbaAssignConst18) => {
+    let (sig_id, k, _width) = (&__bNbaAssignConst18.signal_id, &__bNbaAssignConst18.val, &__bNbaAssignConst18.width);
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
                     // §10.4.2 last-write-wins: an entry already queued for this
@@ -1118,7 +1146,8 @@ impl Simulator {
                     }
                 }
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
-                Insn::LoadArrayElem(dest, array_name, idx_reg) => {
+                Insn::LoadArrayElem(__bLoadArrayElem19) => {
+    let (dest, array_name, idx_reg) = (&__bLoadArrayElem19.dest, &__bLoadArrayElem19.array, &__bLoadArrayElem19.index_reg);
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
                     // `unwrap_or(0)` silently read arr[0] — an AES S-box
@@ -1213,7 +1242,8 @@ impl Simulator {
                     let val = vm_regs[*val_reg as usize].clone();
                     comb_write_full!(id, val);
                 }
-                Insn::BlockingAssignRange(sig_id, hi, lo, val_reg) => {
+                Insn::BlockingAssignRange(__bBlockingAssignRange20) => {
+    let (sig_id, hi, lo, val_reg) = (&__bBlockingAssignRange20.signal_id, &__bBlockingAssignRange20.hi, &__bBlockingAssignRange20.lo, &__bBlockingAssignRange20.value_reg);
                     let sig_id = &(*sig_id as usize);
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
                     let w = high - low + 1;
@@ -1260,7 +1290,8 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
+                Insn::BlockingAssignRangeDyn(__bBlockingAssignRangeDyn21) => {
+    let (sig_id, hi_reg, lo_reg, val_reg) = (&__bBlockingAssignRangeDyn21.signal_id, &__bBlockingAssignRangeDyn21.hi_reg, &__bBlockingAssignRangeDyn21.lo_reg, &__bBlockingAssignRangeDyn21.value_reg);
                     let sig_id = &(*sig_id as usize);
                     // §11.5.1: an x/z bound discards the write.
                     let (Some(hi), Some(lo)) = (
@@ -1308,7 +1339,8 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignArray(array_name, idx_reg, val_reg, width) => {
+                Insn::BlockingAssignArray(__bBlockingAssignArray22) => {
+    let (array_name, idx_reg, val_reg, width) = (&__bBlockingAssignArray22.array, &__bBlockingAssignArray22.index_reg, &__bBlockingAssignArray22.value_reg, &__bBlockingAssignArray22.width);
                     // §11.5.1: an x/z index selects no element: the write
                     // is discarded (an out-of-range index is dropped by the
                     // element resolver below).
@@ -1360,7 +1392,8 @@ impl Simulator {
                 }
                 // Fused LoadSignal + LoadArrayElem + NbaAssign — see the
                 // `exec_insns_isolated` sibling; reads come from `view`.
-                Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
+                Insn::NbaAssignArrayRead(__bNbaAssignArrayRead23) => {
+    let (sig_id, array_name, idx_sig, width) = (&__bNbaAssignArrayRead23.dst_sig, &__bNbaAssignArrayRead23.array, &__bNbaAssignArrayRead23.idx_sig, &__bNbaAssignArrayRead23.width);
                     // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
                     // elements and all-x for 4-state elements.
                     let miss_val = || {
@@ -1403,7 +1436,8 @@ impl Simulator {
 });
                     }
                 }
-                Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
+                Insn::NbaAssignRange(__bNbaAssignRange24) => {
+    let (sig_id, hi, lo, val_reg) = (&__bNbaAssignRange24.signal_id, &__bNbaAssignRange24.hi, &__bNbaAssignRange24.lo, &__bNbaAssignRange24.value_reg);
                     let sig_id = &(*sig_id as usize);
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
                     if oob_write_discard(high as i64, low as i64, signal_widths[*sig_id]) {
@@ -1494,7 +1528,8 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::NbaAssignArray(array_name, idx_reg, val_reg, width) => {
+                Insn::NbaAssignArray(__bNbaAssignArray25) => {
+    let (array_name, idx_reg, val_reg, width) = (&__bNbaAssignArray25.array, &__bNbaAssignArray25.index_reg, &__bNbaAssignArray25.value_reg, &__bNbaAssignArray25.width);
                     // §11.5.1: an x/z index selects no element: the write
                     // is discarded (an out-of-range index is dropped by the
                     // element resolver below).
@@ -1970,7 +2005,7 @@ impl Simulator {
         use super::bytecode::{CastDest, Insn};
         let mut local_count = 0;
         match insn {
-            Insn::CallMethod(dest, handle_reg, mref, arg_start, n_args) => {
+            Insn::CallMethod(__bx0) => {let (dest, handle_reg, mref, arg_start, n_args) = (&__bx0.dest, &__bx0.handle_reg, &__bx0.target, &__bx0.arg_start, &__bx0.n_args); 
                 let method: &str = &mref.method;
                 let static_class = mref.static_class.as_deref();
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
@@ -2048,7 +2083,7 @@ impl Simulator {
                     }
                 }
             }
-            Insn::CallScopedMethod(dest, this_reg, names, arg_start, n_args) => {
+            Insn::CallScopedMethod(__bx1) => {let (dest, this_reg, names, arg_start, n_args) = (&__bx1.dest, &__bx1.this_reg, &__bx1.target, &__bx1.arg_start, &__bx1.n_args); 
                 let (start_class, method) = (names.0.as_ref(), names.1.as_ref());
                 let handle = self.vm_regs[*this_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
@@ -2113,7 +2148,8 @@ impl Simulator {
                     self.exit_light_ast_fallback(saved_light);
                 }
             }
-            Insn::CallFreeFunction(dest, fname, arg_start, n_args) => 'call: {
+            Insn::CallFreeFunction(__bx2) => 'call: {
+                let (dest, fname, arg_start, n_args) = (&__bx2.dest, &__bx2.func, &__bx2.arg_start, &__bx2.n_args);
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
                 // The callee resolves from the SAME table the compiler
@@ -2235,7 +2271,7 @@ impl Simulator {
                 self.vm_ret_coll = self.pending_ret_collection.clone();
                 local_count += 1;
             }
-            Insn::CallStaticScoped(dest, names, arg_start, n_args) => {
+            Insn::CallStaticScoped(__bx3) => {let (dest, names, arg_start, n_args) = (&__bx3.dest, &__bx3.target, &__bx3.arg_start, &__bx3.n_args); 
                 let (recv, method) = (names.0.as_ref(), names.1.as_ref());
                 // Step 9h: class-scope static call — marshal register
                 // args and re-enter the interpreter's SHARED resolution
@@ -2295,7 +2331,7 @@ impl Simulator {
                 let v = self.vm_regs[*src as usize].clone();
                 self.class_static_set(class, prop, v);
             }
-            Insn::ConstructObject(dest, class, arg_start, n_args) => {
+            Insn::ConstructObject(__bx4) => {let (dest, class, arg_start, n_args) = (&__bx4.dest, &__bx4.class, &__bx4.arg_start, &__bx4.n_args); 
                 // `class\0mask`: positions of empty actuals (defaults).
                 let (class, empty_mask): (&str, u64) = match class.0.split_once('\u{0}') {
                     Some((c, m)) => (c, m.parse().unwrap_or(0)),
@@ -2343,7 +2379,7 @@ impl Simulator {
                 self.vm_regs[*dest as usize] = v;
                 local_count += 1;
             }
-            Insn::CallCollMethod(dest, handle_reg, names, arg_start, n_args, bare) => {
+            Insn::CallCollMethod(__bx5) => {let (dest, handle_reg, names, arg_start, n_args, bare) = (&__bx5.dest, &__bx5.handle_reg, &__bx5.target, &__bx5.arg_start, &__bx5.n_args, &__bx5.bare); 
                 let (member, method) = (names.0.as_ref(), names.1.as_ref());
                 let handle = self.vm_regs[*handle_reg as usize].to_u64().unwrap_or(0) as usize;
                 let base = *arg_start as usize;
@@ -2447,7 +2483,7 @@ impl Simulator {
             // zero(32) missing-key default, NO width fit (the compiler
             // emitted Resize for the context width; `q[$]` is excluded
             // so dollar_bound is irrelevant).
-            Insn::LoadCollElem(dest, handle_reg, member, idx_reg) => {
+            Insn::LoadCollElem(__bx6) => {let (dest, handle_reg, member, idx_reg) = (&__bx6.dest, &__bx6.handle_reg, &__bx6.member, &__bx6.index_reg); 
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
                 let store: Option<String> = if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
@@ -2520,7 +2556,7 @@ impl Simulator {
             // reaches that check through the `assign_value` wrapper;
             // a synthetic name-only lvalue walks exactly like the real
             // one because the name collectors never inspect indexes).
-            Insn::StoreCollElem(handle_reg, member, idx_reg, val_reg) => {
+            Insn::StoreCollElem(__bx7) => {let (handle_reg, member, idx_reg, val_reg) = (&__bx7.handle_reg, &__bx7.member, &__bx7.index_reg, &__bx7.value_reg); 
                 let idx_val = self.vm_regs[*idx_reg as usize].clone();
                 let val = self.vm_regs[*val_reg as usize].clone();
                 let store: Option<String> = if let Some(bare_name) =
@@ -2705,7 +2741,7 @@ impl Simulator {
             // carried AST. The §8.16 task form (stmt_form) prints the
             // same runtime error on failure that the statement
             // interpreter does; the function form is silent.
-            Insn::Cast(ci, src_reg, out) => {
+            Insn::Cast(__bx8) => {let (ci, src_reg, out) = (&__bx8.insn, &__bx8.dest, &__bx8.src); 
                 let (dest, dest_expr, stmt_form) = (&ci.dest, &ci.expr, ci.stmt_form);
                 let src_ref = &self.vm_regs[*src_reg as usize];
                 let h = if !src_ref.is_real {
@@ -2863,7 +2899,7 @@ impl Simulator {
             // `assoc_index_width_for` (§7.8.2 key width/signedness). Each
             // key's loop-var Value is precomputed with the sync foreach
             // arm's exact conversion so ForeachNext can only move it.
-            Insn::ForeachKeys(slot, handle_reg, member) => {
+            Insn::ForeachKeys(__bx9) => {let (slot, handle_reg, member) = (&__bx9.slot, &__bx9.handle_reg, &__bx9.member); 
                 let store: Option<String> = if let Some(bare_name) =
                     Self::split_local_coll_marker(member)
                 {
@@ -2949,7 +2985,7 @@ impl Simulator {
             // interpreter's blocking assign after a call RHS. The collection
             // the call handed back is copied whole into `q`; with none (a
             // plain value return) the call's result is assigned instead.
-            Insn::AssignPendingColl(key, val) => {
+            Insn::AssignPendingColl(__bx10) => {let (key, val) = (&__bx10.key, &__bx10.src); 
                 let bare = Self::split_local_coll_marker(key).unwrap_or(key);
                 let span = crate::ast::Span::dummy();
                 let lv = Self::hier_ident_expr(Self::iface_path_segs(bare, span), span);
@@ -3062,7 +3098,7 @@ impl Simulator {
                     self.fsm_suspend = Some((pc as u32 + 1, FsmWait::Edge(*ix)));
                     break;
                 }
-                Insn::CaseLut(d, src, lut) => {
+                Insn::CaseLut(__bx11) => {let (d, src, lut) = (&__bx11.dest, &__bx11.base, __bx11); 
                     let sv = &self.vm_regs[*src as usize];
                     let hit = if sv.has_xz() {
                         None
@@ -3087,7 +3123,16 @@ impl Simulator {
                     #[cfg(target_arch = "x86_64")]
                     if pc + 1 < len {
                         match &insns[pc + 1] {
-                            Insn::LoadSignal(_, s2) | Insn::LoadSignalSigned(_, s2) => {
+                            Insn::LoadSignal(_, s2) => {
+                                let s2 = &(*s2 as usize);
+                                let p = self.signal_table.as_ptr().wrapping_add(*s2);
+                                unsafe {
+                                    core::arch::x86_64::_mm_prefetch(
+                                        p as *const i8,
+                                        core::arch::x86_64::_MM_HINT_T0,
+                                    );
+                                }
+                            }, Insn::LoadSignalSigned(_, s2) => {
                                 let s2 = &(*s2 as usize);
                                 let p = self.signal_table.as_ptr().wrapping_add(*s2);
                                 unsafe {
@@ -3128,7 +3173,16 @@ impl Simulator {
                     #[cfg(target_arch = "x86_64")]
                     if pc + 1 < len {
                         match &insns[pc + 1] {
-                            Insn::LoadSignal(_, s2) | Insn::LoadSignalSigned(_, s2) => {
+                            Insn::LoadSignal(_, s2) => {
+                                let s2 = &(*s2 as usize);
+                                let p = self.signal_table.as_ptr().wrapping_add(*s2);
+                                unsafe {
+                                    core::arch::x86_64::_mm_prefetch(
+                                        p as *const i8,
+                                        core::arch::x86_64::_MM_HINT_T0,
+                                    );
+                                }
+                            }, Insn::LoadSignalSigned(_, s2) => {
                                 let s2 = &(*s2 as usize);
                                 let p = self.signal_table.as_ptr().wrapping_add(*s2);
                                 unsafe {
@@ -3159,7 +3213,7 @@ impl Simulator {
                     }
                     self.vm_regs[d].is_signed = true;
                 }
-                Insn::LoadProcessLocal(dest, name) => {
+                Insn::LoadProcessLocal(__bx12) => {let (dest, name) = (&__bx12.dest, &__bx12.name); 
                     let value = self
                         .local_stack
                         .last()
@@ -3177,7 +3231,7 @@ impl Simulator {
                         .unwrap_or_else(|| cell.1.clone());
                     self.vm_regs[*dest as usize] = value;
                 }
-                Insn::StoreStaticLocal(name, src) => {
+                Insn::StoreStaticLocal(__bx13) => {let (name, src) = (&__bx13.name, &__bx13.src); 
                     let value = self.vm_regs[*src as usize].clone();
                     match self.sig_get_mut(name.as_ref()) {
                         Some(slot) => *slot = value,
@@ -3201,7 +3255,7 @@ impl Simulator {
                 // held in the `this_handle` VM register slot that the method-
                 // body prologue seeds. Missing object / missing member yield
                 // a zero value and a no-op drop write respectively.
-                Insn::LoadClassMember(dest, handle, mref) => {
+                Insn::LoadClassMember(__bx14) => {let (dest, handle, mref) = (&__bx14.reg0, &__bx14.reg1, &__bx14.r#ref); 
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
                     if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
@@ -3250,7 +3304,7 @@ impl Simulator {
                     };
                     self.vm_regs[*dest as usize] = value;
                 }
-                Insn::StoreClassMember(handle, value, mref) => {
+                Insn::StoreClassMember(__bx15) => {let (handle, value, mref) = (&__bx15.reg0, &__bx15.reg1, &__bx15.r#ref); 
                     let hreg = *handle as usize;
                     let h = self.vm_regs[hreg].to_u64().unwrap_or(0) as usize;
                     if h == 0 && self.null_this_property_fault(0, mref.field.as_ref()) {
@@ -3514,7 +3568,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BinOpConst(d, s, k, kind) => {
+                Insn::BinOpConst(__bx16) => {let (d, s, k, kind) = (&__bx16.dest, &__bx16.src, &__bx16.val, &__bx16.kind); 
                     use super::bytecode::BinOpConstKind as K;
                     let (d, s) = (*d as usize, *s as usize);
                     match kind {
@@ -3634,7 +3688,7 @@ impl Simulator {
                         None => self.vm_regs[d] = self.vm_regs[base].bit_select(i),
                     }
                 }
-                Insn::RangeSelectW(d, base, idx, w, up) => {
+                Insn::RangeSelectW(__bx17) => {let (d, base, idx, w, up) = (&__bx17.dest, &__bx17.base, &__bx17.idx, &__bx17.width, &__bx17.up); 
                     // §11.5.1: an x/z index reads a whole-x select of the
                     // declared width; otherwise the bounds are formed here.
                     let dv = match self.vm_regs[*idx as usize].to_index() {
@@ -3651,7 +3705,7 @@ impl Simulator {
                     };
                     self.vm_regs[*d as usize] = dv;
                 }
-                Insn::RangeSelect(d, base, l, r) => {
+                Insn::RangeSelect(__bx18) => {let (d, base, l, r) = (&__bx18.dest, &__bx18.base, &__bx18.left, &__bx18.right); 
                     // §11.5.1 signed low-bound recovery — see the twin site.
                     // §11.5.1: an x/z bound selects nothing (see the twin site).
                     let (av, bv) = (&self.vm_regs[*l as usize], &self.vm_regs[*r as usize]);
@@ -3667,7 +3721,7 @@ impl Simulator {
                     self.vm_regs[*d as usize] =
                         oob_range_select(&self.vm_regs[*base as usize], hi, lo);
                 }
-                Insn::RangeSelectConst(d, base, l, r) => {
+                Insn::RangeSelectConst(__bx19) => {let (d, base, l, r) = (&__bx19.dest, &__bx19.base, &__bx19.left, &__bx19.right); 
                     let (d, base, l, r) = (*d as usize, *base as usize, *l as usize, *r as usize);
                     if l.max(r) >= self.vm_regs[base].width as usize {
                         // Partially out of range: §11.5.1 whole-x (see the helper).
@@ -3682,7 +3736,7 @@ impl Simulator {
                 }
                 // Fused load+select (finish() peephole): slice straight out of
                 // the signal — no whole-Value copy into a register first.
-                Insn::LoadSignalRangeDyn(d, sig_id, lo_reg, w) => {
+                Insn::LoadSignalRangeDyn(__bx20) => {let (d, sig_id, lo_reg, w) = (&__bx20.dest, &__bx20.signal_id, &__bx20.lo_reg, &__bx20.width); 
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
                     // slice's width. Otherwise read the slice in place.
                     let lo_v = &self.vm_regs[*lo_reg as usize];
@@ -3699,7 +3753,7 @@ impl Simulator {
                     };
                     self.vm_regs[*d as usize] = out;
                 }
-                Insn::LoadSignalRange(d, sig_id, l, r) => {
+                Insn::LoadSignalRange(__bx21) => {let (d, sig_id, l, r) = (&__bx21.dest, &__bx21.signal_id, &__bx21.left, &__bx21.right); 
                     let sig_id = &(*sig_id as usize);
                     let (d, l, r) = (*d as usize, *l as usize, *r as usize);
                     if l.max(r) >= self.signal_table[*sig_id].width as usize {
@@ -3833,7 +3887,7 @@ impl Simulator {
                     };
                     self.vm_regs[*d as usize] = nv;
                 }
-                Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
+                Insn::CmpBranchConst(__bx22) => {let (kind, src, k, _tmp, target) = (&__bx22.kind, &__bx22.src, &__bx22.val, &__bx22.tmp, &__bx22.target); 
                     use super::bytecode::BinOpConstKind as K;
                     let a = &self.vm_regs[*src as usize];
                     let res = match kind {
@@ -3846,7 +3900,7 @@ impl Simulator {
                         continue;
                     }
                 }
-                Insn::CmpBranch(kind, l, r, _tmp, target) => {
+                Insn::CmpBranch(__bx23) => {let (kind, l, r, _tmp, target) = (&__bx23.kind, &__bx23.l, &__bx23.r, &__bx23.r#tmp, &__bx23.target); 
                     use super::bytecode::CmpKind as CK;
                     let a = &self.vm_regs[*l as usize];
                     let b = &self.vm_regs[*r as usize];
@@ -3864,7 +3918,7 @@ impl Simulator {
                         continue;
                     }
                 }
-                Insn::NbaAssignConst(sig_id, k, _width) => {
+                Insn::NbaAssignConst(__bx24) => {let (sig_id, k, _width) = (&__bx24.signal_id, &__bx24.val, &__bx24.width); 
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
                     if let Some(i) = self.nba_fast_index.get(*sig_id) {
@@ -3924,7 +3978,7 @@ impl Simulator {
                         continue;
                     }
                 }
-                Insn::Select(dest, cond, then_r, else_r) => {
+                Insn::Select(__bx25) => {let (dest, cond, then_r, else_r) = (&__bx25.dest, &__bx25.cond, &__bx25.r#then, &__bx25.r#else); 
                     // §11.4.11 + §5.7.1: a fill branch ('z/'1/...) takes the
                     // width of the other branch (tristate lowering builds
                     // `cond ? then : 'z`; a 1-bit z leaking through would
@@ -4007,7 +4061,7 @@ impl Simulator {
                 Insn::Format(dst, f) => {
                     self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
                 }
-                Insn::StrOp(dst, kind, args) => {
+                Insn::StrOp(__bx26) => {let (dst, kind, args) = (&__bx26.dest, &__bx26.kind, &__bx26.args); 
                     self.vm_regs[*dst as usize] =
                         Self::exec_str_op(*kind, args, self.vm_regs.as_slice());
                 }
@@ -4057,7 +4111,7 @@ impl Simulator {
                 // deliberately not replicated — `soa_read_ok` only ever holds
                 // for signals whose inline bits are asserted equal to the
                 // canonical table cell, so reading the table is the same value.
-                Insn::NbaAssignArrayRead(sig_id, array_name, idx_sig, width) => {
+                Insn::NbaAssignArrayRead(__bx27) => {let (sig_id, array_name, idx_sig, width) = (&__bx27.dst_sig, &__bx27.array, &__bx27.idx_sig, &__bx27.width); 
                     // §7.4.5 / §11.5.1: an x/z or OOB index reads 0 for 2-state
                     // elements and all-x for 4-state elements.
                     let two_state_elem = bytecode_array_is_two_state(
@@ -4124,7 +4178,7 @@ impl Simulator {
                         });
                     }
                 }
-                Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
+                Insn::NbaAssignRange(__bx28) => {let (sig_id, hi, lo, val_reg) = (&__bx28.signal_id, &__bx28.hi, &__bx28.lo, &__bx28.value_reg); 
                     let sig_id = &(*sig_id as usize);
                     // O(1) lookup via nba_fast_index instead of the prior
                     // O(N) `iter().rposition` scan. Mutate the existing
@@ -4218,7 +4272,7 @@ impl Simulator {
                         });
                     }
                 }
-                Insn::NbaAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
+                Insn::NbaAssignRangeDyn(__bx29) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&__bx29.signal_id, &__bx29.hi_reg, &__bx29.lo_reg, &__bx29.value_reg); 
                     let sig_id = &(*sig_id as usize);
                     // §11.5.1: an x/z bound discards the write.
                     let (Some(hi), Some(lo)) = (
@@ -4354,7 +4408,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::LoadDynElem(dest, op, idx_reg) => {
+                Insn::LoadDynElem(__bx30) => {let (dest, op, idx_reg) = (&__bx30.dest, &__bx30.op, &__bx30.index_reg); 
                     let v = self.load_dyn_elem(op, *idx_reg);
                     self.vm_regs[*dest as usize] = v;
                 }
@@ -4364,14 +4418,14 @@ impl Simulator {
                         .eval_builtin_method(&queue.0, method, &[])
                         .unwrap_or_else(|| Value::zero(32));
                 }
-                Insn::StoreDynElem(op, idx_reg, val_reg) => {
+                Insn::StoreDynElem(__bx31) => {let (op, idx_reg, val_reg) = (&__bx31.op, &__bx31.index_reg, &__bx31.value_reg); 
                     self.store_dyn_elem(op, *idx_reg, *val_reg);
                     // §20.2: as after a statement fallback.
                     if self.finished {
                         break;
                     }
                 }
-                Insn::EvalExprFallback(payload, r, ctxw) => {
+                Insn::EvalExprFallback(__bx32) => {let (payload, r, ctxw) = (&__bx32.fallback, &__bx32.dest, &__bx32.width); 
                     // Expression-level AST escape hatch: interpret one
                     // sub-expression; the rest of the statement stays
                     // compiled. Counted in the fallback_reason table so the
@@ -4556,7 +4610,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignDelayed(sig_id, val_reg, delay) => {
+                Insn::BlockingAssignDelayed(__bx33) => {let (sig_id, val_reg, delay) = (&__bx33.signal_id, &__bx33.value_reg, &__bx33.delay); 
                     // §10.3.3 pure explicit-`#N` whole-net continuous
                     // assignment, compiled to bytecode. Mirror the AST
                     // delayed branch exactly: normalize real<->integral, then
@@ -4624,7 +4678,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignRange(sig_id, hi, lo, val_reg) => {
+                Insn::BlockingAssignRange(__bx34) => {let (sig_id, hi, lo, val_reg) = (&__bx34.signal_id, &__bx34.hi, &__bx34.lo, &__bx34.value_reg); 
                     let sig_id = &(*sig_id as usize);
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
                     let w = high - low + 1;
@@ -4710,7 +4764,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
+                Insn::BlockingAssignRangeDyn(__bx35) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&__bx35.signal_id, &__bx35.hi_reg, &__bx35.lo_reg, &__bx35.value_reg); 
                     let sig_id = &(*sig_id as usize);
                     // §11.5.1: an x/z bound discards the write.
                     let (Some(hi), Some(lo)) = (
@@ -4814,7 +4868,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::LoadArrayElem(dest, array_name, idx_reg) => {
+                Insn::LoadArrayElem(__bx36) => {let (dest, array_name, idx_reg) = (&__bx36.dest, &__bx36.array, &__bx36.index_reg); 
                     // Use the dense array_elem_ids Vec cache — eliminates
                     // the per-call `format!("{}[{}]", name, idx)` allocation
                     // and HashMap lookup, which alone cost ~500ns/call and
@@ -4919,7 +4973,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::NbaAssignArray(array_name, idx_reg, val_reg, width) => {
+                Insn::NbaAssignArray(__bx37) => {let (array_name, idx_reg, val_reg, width) = (&__bx37.array, &__bx37.index_reg, &__bx37.value_reg, &__bx37.width); 
                     // §11.5.1: an x/z index selects no element: discarded.
                     let Some(idx) = self.vm_regs[*idx_reg as usize].to_index() else {
                         pc += 1;
@@ -4971,7 +5025,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignArray(array_name, idx_reg, val_reg, width) => {
+                Insn::BlockingAssignArray(__bx38) => {let (array_name, idx_reg, val_reg, width) = (&__bx38.array, &__bx38.index_reg, &__bx38.value_reg, &__bx38.width); 
                     // §11.5.1: an x/z index selects no element: discarded.
                     let Some(idx) = self.vm_regs[*idx_reg as usize].to_index() else {
                         pc += 1;
@@ -5011,7 +5065,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::NbaAssignArrayRange(array_name, idx_reg, hi_reg, lo_reg, val_reg) => {
+                Insn::NbaAssignArrayRange(__bx39) => {let (array_name, idx_reg, hi_reg, lo_reg, val_reg) = (&__bx39.array, &__bx39.index_reg, &__bx39.hi_reg, &__bx39.lo_reg, &__bx39.value_reg); 
                     // §11.5.1: an x/z index selects no element: discarded.
                     let Some(idx) = self.vm_regs[*idx_reg as usize].to_index() else {
                         pc += 1;
@@ -5186,7 +5240,7 @@ impl Simulator {
                         }
                     }
                 }
-                Insn::BlockingAssignArrayRange(array_name, idx_reg, hi_reg, lo_reg, val_reg) => {
+                Insn::BlockingAssignArrayRange(__bx40) => {let (array_name, idx_reg, hi_reg, lo_reg, val_reg) = (&__bx40.array, &__bx40.index_reg, &__bx40.hi_reg, &__bx40.lo_reg, &__bx40.value_reg); 
                     // §11.5.1: an x/z index selects no element: discarded.
                     let Some(idx) = self.vm_regs[*idx_reg as usize].to_index() else {
                         pc += 1;

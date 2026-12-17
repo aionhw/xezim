@@ -4826,13 +4826,19 @@ impl Simulator {
             let Some(cb) = cb else { continue };
             use super::bytecode::Insn;
             let writes = cb.instructions.iter().any(|i| {
-                matches!(i,
-                    Insn::NbaAssign(id, ..) | Insn::NbaAssignConst(id, ..)
-                    | Insn::NbaAssignRange(id, ..) | Insn::NbaAssignRangeDyn(id, ..)
-                    | Insn::NbaAssignBitDyn(id, ..) | Insn::NbaAssignArrayRead(id, ..)
-                    | Insn::BlockingAssign(id, ..) | Insn::BlockingAssignRange(id, ..)
-                    | Insn::BlockingAssignRangeDyn(id, ..) | Insn::BlockingAssignBitDyn(id, ..)
-                        if *id as usize == sig_id)
+                match i {
+                    Insn::NbaAssign(id, ..)
+                    | Insn::NbaAssignBitDyn(id, ..)
+                    | Insn::BlockingAssign(id, ..)
+                    | Insn::BlockingAssignBitDyn(id, ..) if *id as usize == sig_id => true,
+                    Insn::NbaAssignConst(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignRange(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
+                    Insn::BlockingAssignRange(d) if d.signal_id as usize == sig_id => true,
+                    Insn::BlockingAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignArrayRead(d) if d.dst_sig as usize == sig_id => true,
+                    _ => false,
+                }
             });
             if !writes {
                 continue;
@@ -4954,13 +4960,19 @@ impl Simulator {
             let Some(cb) = cb else { continue };
             use super::bytecode::Insn;
             let writes = cb.instructions.iter().any(|i| {
-                matches!(i,
-                    Insn::NbaAssign(id, ..) | Insn::NbaAssignConst(id, ..)
-                    | Insn::NbaAssignRange(id, ..) | Insn::NbaAssignRangeDyn(id, ..)
-                    | Insn::NbaAssignBitDyn(id, ..) | Insn::NbaAssignArrayRead(id, ..)
-                    | Insn::BlockingAssign(id, ..) | Insn::BlockingAssignRange(id, ..)
-                    | Insn::BlockingAssignRangeDyn(id, ..) | Insn::BlockingAssignBitDyn(id, ..)
-                        if *id as usize == sig_id)
+                match i {
+                    Insn::NbaAssign(id, ..)
+                    | Insn::NbaAssignBitDyn(id, ..)
+                    | Insn::BlockingAssign(id, ..)
+                    | Insn::BlockingAssignBitDyn(id, ..) if *id as usize == sig_id => true,
+                    Insn::NbaAssignConst(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignRange(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
+                    Insn::BlockingAssignRange(d) if d.signal_id as usize == sig_id => true,
+                    Insn::BlockingAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
+                    Insn::NbaAssignArrayRead(d) if d.dst_sig as usize == sig_id => true,
+                    _ => false,
+                }
             });
             if !writes {
                 continue;

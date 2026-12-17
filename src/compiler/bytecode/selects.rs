@@ -145,12 +145,12 @@ impl<'a> BytecodeCompiler<'a> {
         // the copy, not the select, was the cost.
         if let Some(sig) = root_sig {
             let dest = self.alloc_reg();
-            self.emit(Insn::LoadSignalRangeDyn(
+            self.emit(Insn::LoadSignalRangeDyn(LoadSignalRangeDynData::boxed(
                 dest,
                 as_sig_id(sig),
                 lo_reg,
                 width as u32,
-            ));
+            )));
             return Some(dest);
         }
         let root = self.compile_expr_root_of(base)?;
@@ -162,7 +162,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// lost it (`00x` for `s.f0[i][j]` of 3-bit elements).
     pub(super) fn emit_dyn_slice(&mut self, src: RegId, lo_reg: RegId, width: u32) -> RegId {
         let dest = self.alloc_reg();
-        self.emit(Insn::RangeSelectW(dest, src, lo_reg, width, true));
+        self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, src, lo_reg, width, true)));
         dest
     }
 
@@ -438,7 +438,7 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(consts) = consts {
             let dest = self.alloc_reg();
             match Self::packed_chain_offset(dims, &consts) {
-                Some((lo, w)) => self.emit(Insn::RangeSelectConst(dest, elem, lo + w - 1, lo)),
+                Some((lo, w)) => self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, elem, lo + w - 1, lo))),
                 // §11.5.1: an index outside the declared range reads x.
                 None => self.emit(Insn::LoadConst(dest, Box::new(Value::new(width)))),
             }

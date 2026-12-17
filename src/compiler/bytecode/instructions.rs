@@ -216,8 +216,16 @@ pub struct CaseMaskJumpData {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CaseLutData {
+    pub dest: RegId,
+    pub base: RegId,
     pub table: Vec<Value>,
     pub default: Value,
+}
+impl CaseLutData {
+    #[inline]
+    pub fn boxed(dest: RegId, base: RegId, table: Vec<Value>, default: Value) -> Box<Self> {
+        Box::new(Self { dest, base, table, default })
+    }
 }
 
 /// How a register-backed local is typed, for handing it to the AST
@@ -316,13 +324,13 @@ pub enum Insn {
     /// Load a signal and mark it as signed.
     LoadSignalSigned(RegId, SigId),
     /// Load a value from the active process's innermost local frame.
-    LoadProcessLocal(RegId, Box<str>),
+    LoadProcessLocal(Box<LoadProcessLocalData>),
     /// §6.21: load a process block's static variable from its cell, the
     /// storage the interpreter keeps under the same name; the declared
     /// default when there is no cell yet.
     LoadStaticLocal(RegId, Box<(Box<str>, Value)>),
     /// §6.21: write a register back to a process block's static variable.
-    StoreStaticLocal(Box<str>, RegId),
+    StoreStaticLocal(Box<StoreStaticLocalData>),
     /// §9.7: Query the status of a process from its handle.
     LoadProcessStatus(RegId, RegId),
     /// Resize register to given width.
@@ -349,7 +357,7 @@ pub enum Insn {
     /// to one variable — an S-box style decode ROM. Replaces a compare-and-
     /// branch chain of two insns per PATTERN per execution (~500 for AES's
     /// 256-entry S-box) with one.
-    CaseLut(RegId, RegId, Box<CaseLutData>),
+    CaseLut(Box<CaseLutData>),
     /// Computed-goto `case`: constant, fully-defined patterns dispatch in one
     /// step instead of a compare-and-branch pair per arm. Bodies are ordinary
     /// statements (unlike `CaseLut`, which needs constant results), so this
@@ -367,7 +375,7 @@ pub enum Insn {
     /// unfused pair). `tmp` is the dead register the eliminated compare
     /// wrote — kept so the two-state lowering and the native backends can
     /// decompose to the already-validated unfused forms.
-    CmpBranch(CmpKind, RegId, RegId, RegId, u32), // (kind, l, r, tmp, target)
+    CmpBranch(Box<CmpBranchData>), // (kind, l, r, tmp, target)
     /// Fused `Move` + `Resize` (either order, dead intermediate):
     /// `dst = resize(src, w)`.
     MoveResize(RegId, RegId, u32), // (dst, src, width)
@@ -377,7 +385,7 @@ pub enum Insn {
     /// ~24µs per retired instruction.
     Format(RegId, Box<FormatData>),
     /// dst = op(args) over string Values — see `StrOpKind`.
-    StrOp(RegId, StrOpKind, Box<Vec<RegId>>),
+    StrOp(Box<StrOpData>),
     /// Store to a `string` signal (§6.16): the value keeps its own width —
     /// the table width is a placeholder, and `BlockingAssign`'s resize
     /// would truncate the FRONT of the text.
@@ -405,19 +413,19 @@ pub enum Insn {
     /// Bit select with compile-time constant index.
     BitSelectConst(RegId, RegId, u32), // (dest, base, index)
     /// Range select: dest = src[left:right]
-    RangeSelect(RegId, RegId, RegId, RegId), // (dest, base, left, right)
+    RangeSelect(Box<RangeSelectData>), // (dest, base, left, right)
     /// Indexed part-select `base[idx +: w]` (up) / `base[idx -: w]` (down)
     /// with a constant width: the width survives an x/z index, which the
     /// two-register form loses (§11.5.1: unknown index → whole-x result of
     /// the select's width). (dest, base, idx, width, up)
-    RangeSelectW(RegId, RegId, RegId, u32, bool),
+    RangeSelectW(Box<RangeSelectWData>),
     /// Range select with compile-time constant bounds.
-    RangeSelectConst(RegId, RegId, u32, u32), // (dest, base, left, right)
+    RangeSelectConst(Box<RangeSelectConstData>), // (dest, base, left, right)
     /// Concatenation: dest = {parts...}, part register IDs stored in
     /// the boxed Vec. The `Box` keeps the variant at 16 B (Box ptr only)
     /// instead of inlining a 24 B Vec header — Concat is rare on the
     /// hot path so the extra indirection is cheap, and shrinking this
-    /// variant lets the whole `Insn` enum drop from 32 B to 24 B.
+    /// variant helps keep the whole `Insn` enum within 16 B.
     Concat(RegId, Box<Vec<RegId>>),
     /// Replicate: dest = {count{src}}
     Replicate(RegId, RegId, u32),
@@ -428,7 +436,7 @@ pub enum Insn {
     /// (IEEE 1800 §11.4.11 Table 11-21) when cond has unknown bits. Both
     /// branches are always evaluated (no short-circuit) — used for `?:` so
     /// X conditions don't silently fall through to the false branch.
-    Select(RegId, RegId, RegId, RegId), // (dest, cond, then, else)
+    Select(Box<SelectData>), // (dest, cond, then, else)
     /// Unconditional jump.
     Jump(u32),
 
@@ -436,35 +444,35 @@ pub enum Insn {
     NbaAssign(SigId, RegId, u32), // (signal_id, value_reg, width)
     /// Non-blocking partial assign: signal_table[id][hi:lo] <= reg.
     /// Read-modify-write at exec time using current signal value as base.
-    NbaAssignRange(SigId, u32, u32, RegId), // (signal_id, hi, lo, value_reg)
+    NbaAssignRange(Box<NbaAssignRangeData>), // (signal_id, hi, lo, value_reg)
     /// NBA partial assign with dynamic hi/lo (mirrors `BlockingAssignRangeDyn`):
     /// signal_table[id][hi_reg:lo_reg] <= reg. Lets us compile NBAs with
     /// run-time bit ranges (e.g. `q[idx +: W]`, `q[j:j-W+1]`) instead of
     /// falling back to the AST interpreter — critical on CPUs like c910
     /// where these patterns fire millions of times per simulation.
-    NbaAssignRangeDyn(SigId, RegId, RegId, RegId), // (signal_id, hi_reg, lo_reg, value_reg)
+    NbaAssignRangeDyn(Box<NbaAssignRangeDynData>), // (signal_id, hi_reg, lo_reg, value_reg)
     /// Non-blocking bit assign: signal_table[id][bit_idx_reg] <= reg.
     NbaAssignBitDyn(SigId, RegId, RegId), // (signal_id, idx_reg, value_reg)
     /// Blocking assign: signal_table[id] = reg.
     BlockingAssign(SigId, RegId, u32), // (signal_id, value_reg, width)
     /// Blocking range assign: signal_table[id][hi:lo] = reg (read-modify-write).
-    BlockingAssignRange(SigId, u32, u32, RegId), // (signal_id, hi, lo, value_reg)
+    BlockingAssignRange(Box<BlockingAssignRangeData>), // (signal_id, hi, lo, value_reg)
     /// Blocking range assign with dynamic hi/lo (for `[idx +: W]` / `[idx -: W]`).
-    BlockingAssignRangeDyn(SigId, RegId, RegId, RegId), // (signal_id, hi_reg, lo_reg, value_reg)
+    BlockingAssignRangeDyn(Box<BlockingAssignRangeDynData>), // (signal_id, hi_reg, lo_reg, value_reg)
     /// Blocking bit assign: signal_table[id][idx_reg] = reg[0] (read-modify-write).
     BlockingAssignBitDyn(SigId, RegId, RegId), // (signal_id, idx_reg, value_reg)
 
     /// Load array element: dest = signal_table[array_base + eval(index_reg)]
     /// Boxing the operand keeps the instruction compact.
-    LoadArrayElem(RegId, Box<ArrayOperand>, RegId), // (dest, array, index_reg)
+    LoadArrayElem(Box<LoadArrayElemData>), // (dest, array, index_reg)
     /// NBA assign to array element.
-    NbaAssignArray(Box<ArrayOperand>, RegId, RegId, u32), // (array, index_reg, value_reg, width)
+    NbaAssignArray(Box<NbaAssignArrayData>), // (array, index_reg, value_reg, width)
     /// Blocking assign to array element.
-    BlockingAssignArray(Box<ArrayOperand>, RegId, RegId, u32), // (array, index_reg, value_reg, width)
+    BlockingAssignArray(Box<BlockingAssignArrayData>), // (array, index_reg, value_reg, width)
     /// NBA range assign to array element.
-    NbaAssignArrayRange(Box<ArrayOperand>, RegId, RegId, RegId, RegId), // (array, index_reg, hi_reg, lo_reg, value_reg)
+    NbaAssignArrayRange(Box<NbaAssignArrayRangeData>), // (array, index_reg, hi_reg, lo_reg, value_reg)
     /// Blocking range assign to array element.
-    BlockingAssignArrayRange(Box<ArrayOperand>, RegId, RegId, RegId, RegId), // (array, index_reg, hi_reg, lo_reg, value_reg)
+    BlockingAssignArrayRange(Box<BlockingAssignArrayRangeData>), // (array, index_reg, hi_reg, lo_reg, value_reg)
 
     /// Marks end of a compiled block (no-op, helps debugging).
     /// Copy src register to dest register.
@@ -507,7 +515,7 @@ pub enum Insn {
     /// compiled. (RegId dest, ctx width for §11.8.1 sizing.) The
     /// interpreter cannot see VM registers, so the register-backed locals
     /// the expression names travel in the payload (see `FbLocal`).
-    EvalExprFallback(Box<(Arc<Expression>, Arc<str>, FbLocals)>, RegId, u32),
+    EvalExprFallback(Box<EvalExprFallbackData>),
 
     SetSigned(RegId),
     /// §11.8.1: the enclosing expression is UNSIGNED (some operand is
@@ -532,9 +540,9 @@ pub enum Insn {
     /// signal namespace) resolve `this.<field>` to this. `class-perf` tier-1
     /// opcode; always rendered as a bytecode op but only reachable from the
     /// (gated) method-body compile path.
-    LoadClassMember(RegId, RegId, Box<ClassMemberRef>), // (dest, this_handle_reg, field+slot_hint)
+    LoadClassMember(Box<ClassMemberData>), // (dest, this_handle_reg, ref)
     /// Write a field of the object whose handle is in a register: `heap[handle].fields[slot] = value`.
-    StoreClassMember(RegId, RegId, Box<ClassMemberRef>), // (this_handle_reg, value_reg, field+slot_hint)
+    StoreClassMember(Box<ClassMemberData>), // (this_handle_reg, value, ref)
     /// class-perf tier-2: call a method on the object whose handle is in
     /// `handle_reg`, passing the `n_args` actuals already computed into the
     /// contiguous registers `arg_start..arg_start+n_args`. Writes the scalar
@@ -543,7 +551,7 @@ pub enum Insn {
     /// full AST semantics (virtual dispatch, defaults, output/ref/string);
     /// `class-perf` bridges a compiled caller's method call back to the
     /// battle-tested interpreter — correctness pilot, not the end-state.
-    CallMethod(RegId, RegId, Box<MethodCallTarget>, RegId, u32), // (dest, handle_reg, target, arg_start, n_args)
+    CallMethod(Box<CallMethodData>), // (dest, handle_reg, target, arg_start, n_args)
 
     /// class-perf Step 9f: STATIC class-method dispatch with the
     /// resolution-chain START CLASS baked at compile time. Two surfaces:
@@ -557,12 +565,12 @@ pub enum Insn {
     /// ctor chaining, defaults, and everything callee-side stay
     /// interpreter-owned. (dest, this_reg, start_class, method, arg_start,
     /// n_args)
-    CallScopedMethod(RegId, RegId, Box<NamePair>, RegId, u32),
+    CallScopedMethod(Box<CallScopedMethodData>),
     /// class-perf P2: call a FREE FUNCTION (module/package scope) from a
     /// compiled class method — dest = f(regs[a..a+n]). The body executes
     /// via the interpreter's `exec_function_call` (identical semantics to
     /// the AST path); only positional `input`-only formals are admitted.
-    CallFreeFunction(RegId, Box<Name>, RegId, u32),
+    CallFreeFunction(Box<CallFreeFunctionData>),
 
     /// class-perf Step 9g: read a STATIC class property (§8.19) by its
     /// bare name — the resolution walk (and per-specialization keying)
@@ -580,7 +588,7 @@ pub enum Insn {
     /// class of the compiled method and writes the fresh handle to `dest`.
     /// Allocation + the whole ctor chain stay interpreter-owned
     /// (`instantiate_class`). (dest, class, arg_start, n_args)
-    ConstructObject(RegId, Box<Name>, RegId, u32),
+    ConstructObject(Box<ConstructObjectData>),
     /// Shallow copy of a class instance (`new src`, §8.12): clones scalar
     /// properties, collections, `rand_mode`/`constraint_mode`, and virtual
     /// interface bindings via `copy_construct` and nulls embedded covergroup
@@ -593,7 +601,7 @@ pub enum Insn {
     /// `exec_class_scope_static_call`, so specialization derivation and
     /// per-spec static seeding are runtime-owned and byte-identical to the
     /// AST path. (dest, recv_name, method, arg_start, n_args)
-    CallStaticScoped(RegId, Box<NamePair>, RegId, u32),
+    CallStaticScoped(Box<CallStaticScopedData>),
 
     /// Compiled class-method builtin-collection call. The receiver is a
     /// class handle in `handle_reg`; `member` names a member collection
@@ -616,7 +624,7 @@ pub enum Insn {
     /// marks a dotted receiver (`obj.member.exists(k)`): resolution goes
     /// through `handle_collection_name(handle, member)` and re-enters
     /// `eval_builtin_method` on the scoped `<handle>#member` store.
-    CallCollMethod(RegId, RegId, Box<NamePair>, RegId, u32, u8), // (dest, handle_reg, (member, method), arg_start, n_args, bare)
+    CallCollMethod(Box<CallCollMethodData>), // (dest, handle_reg, (member, method), arg_start, n_args, bare)
 
     /// class-perf Step 9b-ii: ELEMENT read of a class member collection,
     /// `q[i]` / `aa[k]` / `obj.aa[k]` inside a compiled method body.
@@ -629,14 +637,14 @@ pub enum Insn {
     /// otherwise the register carries the base handle and the store is
     /// `handle_collection_name(handle, member)` — a zero handle reads
     /// `Value::zero(32)`, matching the funnel's unresolved-store path.
-    LoadCollElem(RegId, RegId, Box<str>, RegId),
+    LoadCollElem(Box<LoadCollElemData>),
     /// Element WRITE `q[i] = v` / `aa[k] = v` on the same receivers.
     /// (handle_reg, member, index_reg, value_reg). The exec arm mirrors the
     /// `expr_assoc_name` arm of `assign_value_index` directly — §7.10.1
     /// queue append, §10.7 width fit off the live store, exact changed-
     /// detect insert, touch_queue, waiter notify, settle — so storage and
     /// side effects match the AST path. No-op on a null receiver.
-    StoreCollElem(RegId, Box<str>, RegId, RegId),
+    StoreCollElem(Box<StoreCollElemData>),
 
     /// class-perf Step 9c: `$cast(dest, src)` inside a compiled method body.
     /// (dest_route, src_reg, out_reg, dest_expr, stmt_form).
@@ -653,7 +661,7 @@ pub enum Insn {
     /// `Scope` = `assign_value` on the carried AST (its name resolution
     /// reads live state). `stmt_form` selects the §8.16 task form, which —
     /// unlike the silent function form — prints a runtime error on failure.
-    Cast(Box<CastInsn>, RegId, RegId),
+    Cast(Box<CastData>),
 
     /// class-perf Step 9d: materialize the ITERATION KEYS of a class member
     /// collection for a compiled `foreach` — `foreach (this.m[k])` /
@@ -673,7 +681,7 @@ pub enum Insn {
     /// fall-through. The keys are SNAPSHOT at loop entry (the sync foreach
     /// materializes once too); the body cannot suspend in method mode
     /// (`allow_waits = false`), so no resume re-entry can reach them.
-    ForeachKeys(u32, RegId, Box<str>),
+    ForeachKeys(Box<ForeachKeysData>),
     /// Advance a compiled foreach: pop the next key Value from slot `slot`
     /// into `var`; `ok` = 0 when the slot is exhausted (loop exit).
     /// (ok_dest, slot, var_dest). Pairs with ForeachKeys; the loop-var
@@ -696,7 +704,7 @@ pub enum Insn {
     /// back (`vm_ret_coll`), and this insn copies it whole into the local.
     /// With nothing handed back it assigns the scalar result, as the
     /// interpreter's blocking assign does.
-    AssignPendingColl(Box<str>, RegId),
+    AssignPendingColl(Box<AssignPendingCollData>),
 
     Nop,
 
@@ -706,20 +714,20 @@ pub enum Insn {
     /// for wide (>64-bit) signals, where `LoadSignal` would copy the whole
     /// `Wide` storage (1 byte/bit) into a VM register only to slice a few
     /// bits out. Also removes one dispatch + one 32-byte register write.
-    LoadSignalRange(RegId, SigId, u32, u32), // (dest, signal_id, left, right)
+    LoadSignalRange(Box<LoadSignalRangeData>), // (dest, signal_id, left, right)
     /// `dest = signal[lo +: width]` with a RUNTIME low bound, read straight
     /// out of the signal. The packed-element read this replaces loaded the
     /// WHOLE signal into a register and sliced that, so one read of a packed
     /// memory copied the entire memory and its cost grew with the memory's
     /// size (3x per read on a 16x deeper array).
-    LoadSignalRangeDyn(RegId, SigId, RegId, u32), // (dest, signal_id, lo_reg, width)
+    LoadSignalRangeDyn(Box<LoadSignalRangeDynData>), // (dest, signal_id, lo_reg, width)
     /// Fused `LoadSignal` + `BitSelectConst`: dest = signal_table[sig][index].
     LoadSignalBit(RegId, SigId, u32), // (dest, signal_id, index)
 
     /// Fused `LoadConst` + `NbaAssign`: signal_table[id] <= K. The dominant
     /// reset-value NBA shape (33M dynamic pairs on the c910 memcpy census) —
     /// skips one dispatch and one 32-byte register write per execution.
-    NbaAssignConst(SigId, Box<Value>, u32), // (signal_id, const, width)
+    NbaAssignConst(Box<NbaAssignConstData>), // (signal_id, const, width)
     /// Fused `LogNot` + `BranchIfFalse`: jump unless the register is
     /// DEFINITE zero (`is_nonzero() == Some(false)`) — the exact composition
     /// of `logic_not` (Some(true)→0, Some(false)→1, None→X) with
@@ -759,7 +767,7 @@ pub enum Insn {
     /// third. The array element read is dynamically addressed, so like
     /// `LoadArrayElem` this variant makes an edge block non-gateable in
     /// `build_event_measure_state`.
-    NbaAssignArrayRead(SigId, Box<ArrayOperand>, SigId, u32), // (dst_sig, array, idx_sig, width)
+    NbaAssignArrayRead(Box<NbaAssignArrayReadData>), // (dst_sig, array, idx_sig, width)
 
     /// Fused `LoadConst` + a binary ALU op that consumes it as its RIGHT
     /// operand:
@@ -783,7 +791,7 @@ pub enum Insn {
     /// for what would have been `&vm_regs[c]` and are otherwise character-for-
     /// character the unfused arms, so the 4-state, signedness and §5.7.1
     /// `is_fill` rules cannot drift.
-    BinOpConst(RegId, RegId, Box<Value>, BinOpConstKind), // (dest, src, const, kind)
+    BinOpConst(Box<BinOpConstData>),
     /// Superinstruction: TWO independent (or chained — executed in order)
     /// constant adds in ONE dispatch. The c906 opcode census measured
     /// `AddC -> AddC` as the hottest adjacent pair (415 M, 6.5% of the
@@ -810,7 +818,7 @@ pub enum Insn {
     /// eliminated result register, retained as scratch for two-state lowering;
     /// the four-state VM does not write it because it is dead on both paths.
     /// Appended so existing serialized instruction discriminants stay stable.
-    CmpBranchConst(BinOpConstKind, RegId, Box<Value>, RegId, u32),
+    CmpBranchConst(Box<CmpBranchConstData>),
     /// §7.5 / §7.10 / §7.4.6: element read of a design-scope dynamic array or
     /// queue (dest, operand, index register). The exec arm reads the LIVE
     /// collection exactly as the interpreter's element read does: the element
@@ -820,7 +828,7 @@ pub enum Insn {
     /// dense `LoadArrayElem` over the placeholder cells read x from index 64
     /// on and a stale element past `size()`. Main executor only: every other
     /// executor and lowering treats it like `EvalExprFallback`.
-    LoadDynElem(RegId, Box<DynElemOp>, RegId),
+    LoadDynElem(Box<LoadDynElemData>),
     /// Pop one value from a declared module queue (§7.10.2).
     QueuePop(RegId, Box<Name>, bool), // (dest, queue, from_front)
     /// §7.5, §7.10: blocking store of a whole element of a design-scope
@@ -830,7 +838,7 @@ pub enum Insn {
     /// ignored writes, §10.7 element fit, change notification), so only the
     /// index and the value are computed in compiled code. Main executor
     /// only: every other executor and lowering treats it like `StmtFallback`.
-    StoreDynElem(Box<DynStoreOp>, RegId, RegId),
+    StoreDynElem(Box<StoreDynElemData>),
     /// Delayed whole-signal write for a pure explicit-`#N` continuous
     /// assignment (`assign #N sig = expr;`, §10.3.3): the compiled RHS is
     /// scheduled through the runtime's delayed-update scheduler (inertial
@@ -838,10 +846,10 @@ pub enum Insn {
     /// committing immediately. Kept last so the persisted method-cache
     /// discriminants of every earlier variant stay stable. The RHS value's
     /// width is read from `signal_widths[id]` by `fit_value_to_signal`, so
-    /// no explicit width operand is needed (keeps the enum ≤ 24 bytes).
+    /// no explicit width operand is needed (keeps the enum ≤ 16 bytes).
     /// Rust store target only — every other executor/optimizer treats it
     /// as unsupported (falls back to the AST `ContAssign` path).
-    BlockingAssignDelayed(SigId, RegId, u64), // (signal_id, value_reg, delay)
+    BlockingAssignDelayed(Box<BlockingAssignDelayedData>), // (signal_id, value_reg, delay)
 }
 
 /// The element a `StoreDynElem` writes.
@@ -882,12 +890,726 @@ pub struct DynElemOp {
     pub ctx_width: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<Insn>() <= 24, "Insn grew past 24 bytes");
+const _: () = assert!(std::mem::size_of::<Insn>() <= 16, "Insn grew past 16 bytes");
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoadProcessLocalData {
+    pub dest: RegId,
+    pub name: Box<str>,
+}
+impl LoadProcessLocalData {
+    #[inline]
+    pub fn boxed(dest: RegId, name: Box<str>) -> Box<Self> {
+        Box::new(Self { dest, name })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoreStaticLocalData {
+    pub name: Box<str>,
+    pub src: RegId,
+}
+impl StoreStaticLocalData {
+    #[inline]
+    pub fn boxed(name: Box<str>, src: RegId) -> Box<Self> {
+        Box::new(Self { name, src })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignArrayData {
+    pub array: Box<ArrayOperand>,
+    pub index_reg: RegId,
+    pub value_reg: RegId,
+    pub width: u32,
+}
+impl NbaAssignArrayData {
+    #[inline]
+    pub fn boxed(
+        array: Box<ArrayOperand>,
+        index_reg: RegId,
+        value_reg: RegId,
+        width: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            array,
+            index_reg,
+            value_reg,
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignArrayData {
+    pub array: Box<ArrayOperand>,
+    pub index_reg: RegId,
+    pub value_reg: RegId,
+    pub width: u32,
+}
+impl BlockingAssignArrayData {
+    #[inline]
+    pub fn boxed(
+        array: Box<ArrayOperand>,
+        index_reg: RegId,
+        value_reg: RegId,
+        width: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            array,
+            index_reg,
+            value_reg,
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignArrayRangeData {
+    pub array: Box<ArrayOperand>,
+    pub index_reg: RegId,
+    pub hi_reg: RegId,
+    pub lo_reg: RegId,
+    pub value_reg: RegId,
+}
+impl NbaAssignArrayRangeData {
+    #[inline]
+    pub fn boxed(
+        array: Box<ArrayOperand>,
+        index_reg: RegId,
+        hi_reg: RegId,
+        lo_reg: RegId,
+        value_reg: RegId,
+    ) -> Box<Self> {
+        Box::new(Self {
+            array,
+            index_reg,
+            hi_reg,
+            lo_reg,
+            value_reg,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignArrayRangeData {
+    pub array: Box<ArrayOperand>,
+    pub index_reg: RegId,
+    pub hi_reg: RegId,
+    pub lo_reg: RegId,
+    pub value_reg: RegId,
+}
+impl BlockingAssignArrayRangeData {
+    #[inline]
+    pub fn boxed(
+        array: Box<ArrayOperand>,
+        index_reg: RegId,
+        hi_reg: RegId,
+        lo_reg: RegId,
+        value_reg: RegId,
+    ) -> Box<Self> {
+        Box::new(Self {
+            array,
+            index_reg,
+            hi_reg,
+            lo_reg,
+            value_reg,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallMethodData {
+    pub dest: RegId,
+    pub handle_reg: RegId,
+    pub target: Box<MethodCallTarget>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+}
+impl CallMethodData {
+    #[inline]
+    pub fn boxed(
+        dest: RegId,
+        handle_reg: RegId,
+        target: Box<MethodCallTarget>,
+        arg_start: RegId,
+        n_args: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            handle_reg,
+            target,
+            arg_start,
+            n_args,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallScopedMethodData {
+    pub dest: RegId,
+    pub this_reg: RegId,
+    pub target: Box<NamePair>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+}
+impl CallScopedMethodData {
+    #[inline]
+    pub fn boxed(
+        dest: RegId,
+        this_reg: RegId,
+        target: Box<NamePair>,
+        arg_start: RegId,
+        n_args: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            this_reg,
+            target,
+            arg_start,
+            n_args,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallFreeFunctionData {
+    pub dest: RegId,
+    pub func: Box<Name>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+}
+impl CallFreeFunctionData {
+    #[inline]
+    pub fn boxed(dest: RegId, func: Box<Name>, arg_start: RegId, n_args: u32) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            func,
+            arg_start,
+            n_args,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ConstructObjectData {
+    pub dest: RegId,
+    pub class: Box<Name>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+}
+impl ConstructObjectData {
+    #[inline]
+    pub fn boxed(dest: RegId, class: Box<Name>, arg_start: RegId, n_args: u32) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            class,
+            arg_start,
+            n_args,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallStaticScopedData {
+    pub dest: RegId,
+    pub target: Box<NamePair>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+}
+impl CallStaticScopedData {
+    #[inline]
+    pub fn boxed(dest: RegId, target: Box<NamePair>, arg_start: RegId, n_args: u32) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            target,
+            arg_start,
+            n_args,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CallCollMethodData {
+    pub dest: RegId,
+    pub handle_reg: RegId,
+    pub target: Box<NamePair>,
+    pub arg_start: RegId,
+    pub n_args: u32,
+    pub bare: u8,
+}
+impl CallCollMethodData {
+    #[inline]
+    pub fn boxed(
+        dest: RegId,
+        handle_reg: RegId,
+        target: Box<NamePair>,
+        arg_start: RegId,
+        n_args: u32,
+        bare: u8,
+    ) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            handle_reg,
+            target,
+            arg_start,
+            n_args,
+            bare,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoadCollElemData {
+    pub dest: RegId,
+    pub handle_reg: RegId,
+    pub member: Box<str>,
+    pub index_reg: RegId,
+}
+impl LoadCollElemData {
+    #[inline]
+    pub fn boxed(
+        dest: RegId,
+        handle_reg: RegId,
+        member: Box<str>,
+        index_reg: RegId,
+    ) -> Box<Self> {
+        Box::new(Self {
+            dest,
+            handle_reg,
+            member,
+            index_reg,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoreCollElemData {
+    pub handle_reg: RegId,
+    pub member: Box<str>,
+    pub index_reg: RegId,
+    pub value_reg: RegId,
+}
+impl StoreCollElemData {
+    #[inline]
+    pub fn boxed(
+        handle_reg: RegId,
+        member: Box<str>,
+        index_reg: RegId,
+        value_reg: RegId,
+    ) -> Box<Self> {
+        Box::new(Self {
+            handle_reg,
+            member,
+            index_reg,
+            value_reg,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ForeachKeysData {
+    pub slot: u32,
+    pub handle_reg: RegId,
+    pub member: Box<str>,
+}
+impl ForeachKeysData {
+    #[inline]
+    pub fn boxed(slot: u32, handle_reg: RegId, member: Box<str>) -> Box<Self> {
+        Box::new(Self {
+            slot,
+            handle_reg,
+            member,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssignPendingCollData {
+    pub key: Box<str>,
+    pub src: RegId,
+}
+impl AssignPendingCollData {
+    #[inline]
+    pub fn boxed(key: Box<str>, src: RegId) -> Box<Self> {
+        Box::new(Self { key, src })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignConstData {
+    pub signal_id: SigId,
+    pub val: Box<Value>,
+    pub width: u32,
+}
+impl NbaAssignConstData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, val: Box<Value>, width: u32) -> Box<Self> {
+        Box::new(Self {
+            signal_id,
+            val,
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignArrayReadData {
+    pub dst_sig: SigId,
+    pub array: Box<ArrayOperand>,
+    pub idx_sig: SigId,
+    pub width: u32,
+}
+impl NbaAssignArrayReadData {
+    #[inline]
+    pub fn boxed(
+        dst_sig: SigId,
+        array: Box<ArrayOperand>,
+        idx_sig: SigId,
+        width: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            dst_sig,
+            array,
+            idx_sig,
+            width,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CmpBranchConstData {
+    pub kind: BinOpConstKind,
+    pub src: RegId,
+    pub val: Box<Value>,
+    pub tmp: RegId,
+    pub target: u32,
+}
+impl CmpBranchConstData {
+    #[inline]
+    pub fn boxed(
+        kind: BinOpConstKind,
+        src: RegId,
+        val: Box<Value>,
+        tmp: RegId,
+        target: u32,
+    ) -> Box<Self> {
+        Box::new(Self {
+            kind,
+            src,
+            val,
+            tmp,
+            target,
+        })
+    }
+}
+
+/// Payload of `Insn::CmpBranch`: fused compare + branch.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CmpBranchData {
+    pub kind: CmpKind,
+    pub l: RegId,
+    pub r: RegId,
+    pub r#tmp: RegId,
+    pub target: u32,
+}
+impl CmpBranchData {
+    #[inline]
+    pub fn boxed(kind: CmpKind, l: RegId, r: RegId, r#tmp: RegId, target: u32) -> Box<Self> {
+        Box::new(Self { kind, l, r, r#tmp, target })
+    }
+}
+
+/// Payload of `Insn::StrOp`: native string op over register operands.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StrOpData {
+    pub dest: RegId,
+    pub kind: StrOpKind,
+    pub args: Box<Vec<RegId>>,
+}
+impl StrOpData {
+    #[inline]
+    pub fn boxed(dest: RegId, kind: StrOpKind, args: Box<Vec<RegId>>) -> Box<Self> {
+        Box::new(Self { dest, kind, args })
+    }
+}
+
+/// Payload of `Insn::RangeSelect`: dest = base[left:right].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RangeSelectData {
+    pub dest: RegId,
+    pub base: RegId,
+    pub left: RegId,
+    pub right: RegId,
+}
+impl RangeSelectData {
+    #[inline]
+    pub fn boxed(dest: RegId, base: RegId, left: RegId, right: RegId) -> Box<Self> {
+        Box::new(Self { dest, base, left, right })
+    }
+}
+
+/// Payload of `Insn::RangeSelectW`: indexed part-select with constant width.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RangeSelectWData {
+    pub dest: RegId,
+    pub base: RegId,
+    pub idx: RegId,
+    pub width: u32,
+    pub up: bool,
+}
+impl RangeSelectWData {
+    #[inline]
+    pub fn boxed(dest: RegId, base: RegId, idx: RegId, width: u32, up: bool) -> Box<Self> {
+        Box::new(Self { dest, base, idx, width, up })
+    }
+}
+
+/// Payload of `Insn::RangeSelectConst`: dest = base[left:right] const bounds.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RangeSelectConstData {
+    pub dest: RegId,
+    pub base: RegId,
+    pub left: u32,
+    pub right: u32,
+}
+impl RangeSelectConstData {
+    #[inline]
+    pub fn boxed(dest: RegId, base: RegId, left: u32, right: u32) -> Box<Self> {
+        Box::new(Self { dest, base, left, right })
+    }
+}
+
+/// Payload of `Insn::Select`: dest = cond ? then : else (4-state).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SelectData {
+    pub dest: RegId,
+    pub cond: RegId,
+    pub r#then: RegId,
+    pub r#else: RegId,
+}
+impl SelectData {
+    #[inline]
+    pub fn boxed(dest: RegId, cond: RegId, r#then: RegId, r#else: RegId) -> Box<Self> {
+        Box::new(Self { dest, cond, r#then, r#else })
+    }
+}
+
+/// Payload of `Insn::NbaAssignRange`: signal_table[id][hi:lo] <= reg.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignRangeData {
+    pub signal_id: SigId,
+    pub hi: u32,
+    pub lo: u32,
+    pub value_reg: RegId,
+}
+impl NbaAssignRangeData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, hi: u32, lo: u32, value_reg: RegId) -> Box<Self> {
+        Box::new(Self { signal_id, hi, lo, value_reg })
+    }
+}
+
+/// Payload of `Insn::NbaAssignRangeDyn`: signal_table[id][hi_reg:lo_reg] <= reg.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignRangeDynData {
+    pub signal_id: SigId,
+    pub hi_reg: RegId,
+    pub lo_reg: RegId,
+    pub value_reg: RegId,
+}
+impl NbaAssignRangeDynData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, hi_reg: RegId, lo_reg: RegId, value_reg: RegId) -> Box<Self> {
+        Box::new(Self { signal_id, hi_reg, lo_reg, value_reg })
+    }
+}
+
+/// Payload of `Insn::BlockingAssignRange`: signal_table[id][hi:lo] = reg.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignRangeData {
+    pub signal_id: SigId,
+    pub hi: u32,
+    pub lo: u32,
+    pub value_reg: RegId,
+}
+impl BlockingAssignRangeData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, hi: u32, lo: u32, value_reg: RegId) -> Box<Self> {
+        Box::new(Self { signal_id, hi, lo, value_reg })
+    }
+}
+
+/// Payload of `Insn::BlockingAssignRangeDyn`: signal_table[id][hi_reg:lo_reg] = reg.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignRangeDynData {
+    pub signal_id: SigId,
+    pub hi_reg: RegId,
+    pub lo_reg: RegId,
+    pub value_reg: RegId,
+}
+impl BlockingAssignRangeDynData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, hi_reg: RegId, lo_reg: RegId, value_reg: RegId) -> Box<Self> {
+        Box::new(Self { signal_id, hi_reg, lo_reg, value_reg })
+    }
+}
+
+/// Payload of `Insn::LoadArrayElem`: dest = array[index_reg].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoadArrayElemData {
+    pub dest: RegId,
+    pub array: Box<ArrayOperand>,
+    pub index_reg: RegId,
+}
+impl LoadArrayElemData {
+    #[inline]
+    pub fn boxed(dest: RegId, array: Box<ArrayOperand>, index_reg: RegId) -> Box<Self> {
+        Box::new(Self { dest, array, index_reg })
+    }
+}
+
+/// Payload of `Insn::EvalExprFallback`: interpret one AST expression.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct EvalExprFallbackData {
+    pub fallback: Box<(Arc<Expression>, Arc<str>, FbLocals)>,
+    pub dest: RegId,
+    pub width: u32,
+}
+impl EvalExprFallbackData {
+    #[inline]
+    pub fn boxed(
+        fallback: Box<(Arc<Expression>, Arc<str>, FbLocals)>,
+        dest: RegId,
+        width: u32,
+    ) -> Box<Self> {
+        Box::new(Self { fallback, dest, width })
+    }
+}
+
+/// Class-member field/slot operand for `LoadClassMember`/`StoreClassMember`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ClassMemberData {
+    /// Positional `reg0`: destination for `LoadClassMember`, handle for
+    /// `StoreClassMember`. Positional `reg1`: handle for `LoadClassMember`,
+    /// value for `StoreClassMember`. Names are shared between the two
+    /// variants, so read per-variant at the match site.
+    pub reg0: RegId,
+    pub reg1: RegId,
+    pub r#ref: ClassMemberRef,
+}
+impl ClassMemberData {
+    #[inline]
+    pub fn boxed(reg0: RegId, reg1: RegId, r#ref: ClassMemberRef) -> Box<Self> {
+        Box::new(Self { reg0, reg1, r#ref })
+    }
+}
+
+/// Payload of `Insn::Cast`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CastData {
+    pub insn: Box<CastInsn>,
+    pub dest: RegId,
+    pub src: RegId,
+}
+impl CastData {
+    #[inline]
+    pub fn boxed(insn: Box<CastInsn>, dest: RegId, src: RegId) -> Box<Self> {
+        Box::new(Self { insn, dest, src })
+    }
+}
+
+/// Payload of `Insn::LoadSignalRange`: dest = signal_table[sig][left:right].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoadSignalRangeData {
+    pub dest: RegId,
+    pub signal_id: SigId,
+    pub left: u32,
+    pub right: u32,
+}
+impl LoadSignalRangeData {
+    #[inline]
+    pub fn boxed(dest: RegId, signal_id: SigId, left: u32, right: u32) -> Box<Self> {
+        Box::new(Self { dest, signal_id, left, right })
+    }
+}
+
+/// Payload of `Insn::LoadSignalRangeDyn`: dest = signal_table[sig][lo_reg +: width].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LoadSignalRangeDynData {
+    pub dest: RegId,
+    pub signal_id: SigId,
+    pub lo_reg: RegId,
+    pub width: u32,
+}
+impl LoadSignalRangeDynData {
+    #[inline]
+    pub fn boxed(dest: RegId, signal_id: SigId, lo_reg: RegId, width: u32) -> Box<Self> {
+        Box::new(Self { dest, signal_id, lo_reg, width })
+    }
+}
+
+/// Payload of `Insn::BinOpConst`: dst = src OP const.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BinOpConstData {
+    pub dest: RegId,
+    pub src: RegId,
+    pub val: Box<Value>,
+    pub kind: BinOpConstKind,
+}
+impl BinOpConstData {
+    #[inline]
+    pub fn boxed(dest: RegId, src: RegId, val: Box<Value>, kind: BinOpConstKind) -> Box<Self> {
+        Box::new(Self { dest, src, val, kind })
+    }
+}
+
+/// Payload of `Insn::LoadDynElem`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LoadDynElemData {
+    pub dest: RegId,
+    pub op: Box<DynElemOp>,
+    pub index_reg: RegId,
+}
+impl LoadDynElemData {
+    #[inline]
+    pub fn boxed(dest: RegId, op: Box<DynElemOp>, index_reg: RegId) -> Box<Self> {
+        Box::new(Self { dest, op, index_reg })
+    }
+}
+
+/// Payload of `Insn::StoreDynElem`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StoreDynElemData {
+    pub op: Box<DynStoreOp>,
+    pub index_reg: RegId,
+    pub value_reg: RegId,
+}
+impl StoreDynElemData {
+    #[inline]
+    pub fn boxed(op: Box<DynStoreOp>, index_reg: RegId, value_reg: RegId) -> Box<Self> {
+        Box::new(Self { op, index_reg, value_reg })
+    }
+}
+
+/// Payload of `Insn::BlockingAssignDelayed`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignDelayedData {
+    pub signal_id: SigId,
+    pub value_reg: RegId,
+    pub delay: u64,
+}
+impl BlockingAssignDelayedData {
+    #[inline]
+    pub fn boxed(signal_id: SigId, value_reg: RegId, delay: u64) -> Box<Self> {
+        Box::new(Self { signal_id, value_reg, delay })
+    }
+}
 
 /// Pre-resolved unpacked-array addressing embedded in bytecode. The name is
 /// retained for diagnostics and the rare unresolved fallback, while normal
 /// execution uses only the dense base/range fields.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ArrayOperand {
     Dense {
         name: String,
@@ -926,13 +1648,13 @@ impl ArrayOperand {
 /// One boxed name — a thin (8 B) handle to a heap string, for variants
 /// whose payload would otherwise blow the 24 B `Insn` footprint (a bare
 /// `Box<str>` is a 16 B fat pointer).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Name(pub Box<str>);
 
 /// Target metadata for `Insn::CallMethod` — carries the method name plus the
 /// optional compile-time declared receiver class so virtual calls with omitted
 /// default arguments resolve defaults from the static handle type (§8.20).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MethodCallTarget {
     pub method: Box<str>,
     pub static_class: Option<Box<str>>,
@@ -946,9 +1668,9 @@ pub struct MethodCallTarget {
 }
 
 /// One boxed `(name, name)` pair — the 2-string payloads of the class
-/// call/static insns. Grouping them keeps `Insn` at 24 B: two separate
+/// call/static insns. Grouping them keeps `Insn` within 16 B: two separate
 /// `Box<str>` fat pointers cost 32 B of inline payload.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NamePair(pub Box<str>, pub Box<str>);
 
 /// Boxed payload of `Insn::Cast` — keeps the `Insn` enum inside its
@@ -1064,9 +1786,9 @@ impl Insn {
             Jump(t)
             | BranchIfFalse(_, t)
             | BranchUnlessZero(_, t)
-            | BranchIfSignalFalse(_, t, _)
-            | CmpBranch(_, _, _, _, t)
-            | CmpBranchConst(_, _, _, _, t) => *t += ib,
+            | BranchIfSignalFalse(_, t, _) => *t += ib,
+            CmpBranch(d) => d.target += ib,
+            CmpBranchConst(d) => d.target += ib,
             CaseJump(_, jump) => {
                 for t in &mut jump.table {
                     *t += ib;
@@ -1109,16 +1831,16 @@ impl Insn {
                 *a += rb;
                 *t += ib;
             }
-            CmpBranch(_, a, b, c, t) => {
-                *a += rb;
-                *b += rb;
-                *c += rb;
-                *t += ib;
+            CmpBranch(d) => {
+                d.l += rb;
+                d.r += rb;
+                d.r#tmp += rb;
+                d.target += ib;
             }
-            CmpBranchConst(_, s, _, tmp, t) => {
-                *s += rb;
-                *tmp += rb;
-                *t += ib;
+            CmpBranchConst(d) => {
+                d.src += rb;
+                d.tmp += rb;
+                d.target += ib;
             }
             // §12.5: arm entries, holes and the no-match/unknown path all
             // refer to this block's local instruction coordinates. Relocate
@@ -1139,15 +1861,15 @@ impl Insn {
             | RealToInt(a)
             | LoadSignal(a, _)
             | LoadSignalSigned(a, _)
-            | LoadSignalRange(a, _, _, _)
             | LoadSignalBit(a, _, _)
             | BlockingAssign(_, a, _)
-            | BlockingAssignDelayed(_, a, _)
-            | BlockingAssignRange(_, _, _, a)
             | BlockingAssignString(_, a) => *a += rb,
-            LoadSignalRangeDyn(a, _, b, _) => {
-                *a += rb;
-                *b += rb;
+            LoadSignalRange(d) => {
+                d.dest += rb;
+            }
+            LoadSignalRangeDyn(d) => {
+                d.dest += rb;
+                d.lo_reg += rb;
             }
             Move(a, b)
             | MoveResize(a, b, _)
@@ -1159,17 +1881,47 @@ impl Insn {
             | ReduceXor(a, b)
             | Replicate(a, b, _)
             | BitSelectConst(a, b, _)
-            | RangeSelectConst(a, b, _, _)
-            | CaseLut(a, b, _)
-            | BinOpConst(a, b, _, _)
-            | BlockingAssignBitDyn(_, a, b)
-            | LoadArrayElem(a, _, b)
-            | LoadDynElem(a, _, b)
-            | BlockingAssignArray(_, a, b, _)
-            | LoadClassMember(a, b, _)
-            | StoreClassMember(a, b, _) => {
+            | BlockingAssignBitDyn(_, a, b) => {
                 *a += rb;
                 *b += rb;
+            }
+            RangeSelectConst(d) => {
+                d.dest += rb;
+                d.base += rb;
+            }
+            CaseLut(d) => {
+                d.dest += rb;
+                d.base += rb;
+            }
+            BinOpConst(d) => {
+                d.dest += rb;
+                d.src += rb;
+            }
+            LoadArrayElem(d) => {
+                d.dest += rb;
+                d.index_reg += rb;
+            }
+            LoadDynElem(d) => {
+                d.dest += rb;
+                d.index_reg += rb;
+            }
+            LoadClassMember(d) => {
+                d.reg0 += rb;
+                d.reg1 += rb;
+            }
+            StoreClassMember(d) => {
+                d.reg0 += rb;
+                d.reg1 += rb;
+            }
+            BlockingAssignRange(d) => {
+                d.value_reg += rb;
+            }
+            BlockingAssignDelayed(d) => {
+                d.value_reg += rb;
+            }
+            BlockingAssignArray(d) => {
+                d.index_reg += rb;
+                d.value_reg += rb;
             }
             Add(a, b, c)
             | Sub(a, b, c)
@@ -1195,34 +1947,48 @@ impl Insn {
             | Shl(a, b, c)
             | Shr(a, b, c)
             | AShr(a, b, c)
-            | BitSelect(a, b, c)
-            | BlockingAssignRangeDyn(_, a, b, c) => {
+            | BitSelect(a, b, c) => {
                 *a += rb;
                 *b += rb;
                 *c += rb;
+            }
+            BlockingAssignRangeDyn(d) => {
+                d.hi_reg += rb;
+                d.lo_reg += rb;
+                d.value_reg += rb;
             }
             // `$cast`: rebase the result register, the source register and
             // whichever register the route targets (dest slot or handle).
-            Cast(ci, s, o) => {
-                match &mut ci.dest {
-                    CastDest::Reg(d) => *d += rb,
+            Cast(d) => {
+                match &mut d.insn.dest {
+                    CastDest::Reg(dr) => *dr += rb,
                     CastDest::Member(h, _) => *h += rb,
                     CastDest::Scope => {}
                 }
-                *s += rb;
-                *o += rb;
+                d.dest += rb;
+                d.src += rb;
             }
-            Select(a, b, c, d)
-            | RangeSelect(a, b, c, d)
-            | BlockingAssignArrayRange(_, a, b, c, d) => {
-                *a += rb;
-                *b += rb;
-                *c += rb;
-                *d += rb;
+            Select(d) => {
+                d.dest += rb;
+                d.cond += rb;
+                d.r#then += rb;
+                d.r#else += rb;
+            }
+            RangeSelect(d) => {
+                d.dest += rb;
+                d.base += rb;
+                d.left += rb;
+                d.right += rb;
+            }
+            BlockingAssignArrayRange(d) => {
+                d.index_reg += rb;
+                d.hi_reg += rb;
+                d.lo_reg += rb;
+                d.value_reg += rb;
             }
             // Compiled foreach: the key slot is an ARENA index, not a
             // register — only the var register rebases. No branch targets.
-            ForeachKeys(_, h, _) => *h += rb,
+            ForeachKeys(d) => d.handle_reg += rb,
             ForeachNext(o, _, v) => {
                 *o += rb;
                 *v += rb;
@@ -1231,10 +1997,10 @@ impl Insn {
             // (no rebasing needed beyond the range itself — the base is an
             // absolute slot like CallFreeFunction's).
             RetCollection(_, _) => {}
-            RangeSelectW(a, b, c, _, _) => {
-                *a += rb;
-                *b += rb;
-                *c += rb;
+            RangeSelectW(d) => {
+                d.dest += rb;
+                d.base += rb;
+                d.idx += rb;
             }
             Concat(a, v) => {
                 *a += rb;
@@ -1242,9 +2008,9 @@ impl Insn {
                     *r += rb;
                 }
             }
-            StrOp(a, _, v) => {
-                *a += rb;
-                for r in v.iter_mut() {
+            StrOp(d) => {
+                d.dest += rb;
+                for r in d.args.iter_mut() {
                     *r += rb;
                 }
             }
@@ -1255,25 +2021,25 @@ impl Insn {
             // a flop body is NBAs and nothing else.)
             NbaAssign(_, a, _) => *a += rb,
             NbaAssignConst(..) => {}
-            NbaAssignRange(_, _, _, a) => *a += rb,
-            NbaAssignRangeDyn(_, a, b, c) => {
-                *a += rb;
-                *b += rb;
-                *c += rb;
+            NbaAssignRange(d) => d.value_reg += rb,
+            NbaAssignRangeDyn(d) => {
+                d.hi_reg += rb;
+                d.lo_reg += rb;
+                d.value_reg += rb;
             }
             NbaAssignBitDyn(_, a, b) => {
                 *a += rb;
                 *b += rb;
             }
-            NbaAssignArray(_, a, b, _) => {
-                *a += rb;
-                *b += rb;
+            NbaAssignArray(d) => {
+                d.index_reg += rb;
+                d.value_reg += rb;
             }
-            NbaAssignArrayRange(_, a, b, c, d) => {
-                *a += rb;
-                *b += rb;
-                *c += rb;
-                *d += rb;
+            NbaAssignArrayRange(d) => {
+                d.index_reg += rb;
+                d.hi_reg += rb;
+                d.lo_reg += rb;
+                d.value_reg += rb;
             }
             // Signal-to-signal fused array read: no registers at all.
             NbaAssignArrayRead(..) => {}
@@ -1289,7 +2055,6 @@ impl Insn {
             | CaseMaskJump(..)
             | StmtFallback(..)
             | InitLocalColl(..)
-            | EvalExprFallback(..)
             | WaitDelayReg(..)
             | WaitEdge(..)
             | CallMethod(..)
@@ -1305,7 +2070,8 @@ impl Insn {
             | QueuePop(..)
             | StoreDynElem(..)
             | AssignPendingColl(..)
-            | AssertImm(..) => return false,
+            | AssertImm(..)
+            | EvalExprFallback(..) => return false,
         }
         true
     }
@@ -1422,18 +2188,19 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::NbaAssignArray(..) => "NbaArr",
         Insn::NbaAssignArrayRange(..) => "NbaArrRng",
         Insn::NbaAssignArrayRead(..) => "NbaArrRd",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Add) => "AddC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Add => "AddC",
         Insn::BinOpConstAdd2(..) => "AddC2",
         Insn::WaitDelayReg(..) => "WaitDly",
         Insn::WaitEdge(..) => "WaitEdge",
         Insn::CovHit(..) => "CovHit",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Eq) => "EqC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::CaseEq) => "CaseEqC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Xor) => "XorC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::And) => "AndC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Or) => "OrC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Mul) => "MulC",
-        Insn::BinOpConst(_, _, _, BinOpConstKind::Sub) => "SubC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Eq => "EqC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::CaseEq => "CaseEqC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Xor => "XorC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::And => "AndC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Or => "OrC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Mul => "MulC",
+        Insn::BinOpConst(d) if d.kind == BinOpConstKind::Sub => "SubC",
+        Insn::BinOpConst(_) => "BinOpConst",
         Insn::StmtFallback(..) => "Fallback",
         Insn::InitLocalColl(..) => "InitColl",
         Insn::EvalExprFallback(..) => "EvalExpr",

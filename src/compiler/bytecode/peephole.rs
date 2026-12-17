@@ -26,26 +26,41 @@ fn measure_ws(
     let max2 = |a: RegId, b: RegId| Some((w(a).max(w(b))?, sgn(a)? && sgn(b)?));
     match insn {
         LoadConst(_, k) => Some((k.width, k.is_signed)),
-        LoadSignal(_, sig) | LoadSignalSigned(_, sig) => {
+        LoadSignal(_, sig) => {
+            let width = signal_widths.get(*sig as usize).copied()?;
+            Some((width, matches!(insn, LoadSignalSigned(..))))
+        }, LoadSignalSigned(_, sig) => {
             let width = signal_widths.get(*sig as usize).copied()?;
             Some((width, matches!(insn, LoadSignalSigned(..))))
         }
         // LoadProcessLocal / LoadStaticLocal / LoadProcessStatus / Resize /
         // Range/bit selects / LoadArrayElem / LoadDynElem / Format / StrOp /
         // CaseLut / LoadSignalRange: width or sign not determinable here.
-        Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Div(_, a, b) | Mod(_, a, b)
-        | BitAnd(_, a, b) | BitOr(_, a, b) | BitXor(_, a, b) | BitXnor(_, a, b) => {
+        Add(_, a, b) => {
+            max2(*a, *b)
+        }, Sub(_, a, b) => {
+            max2(*a, *b)
+        }, Mul(_, a, b) => {
+            max2(*a, *b)
+        }, Div(_, a, b) => {
+            max2(*a, *b)
+        }, Mod(_, a, b) => {
+            max2(*a, *b)
+        }, BitAnd(_, a, b) => {
+            max2(*a, *b)
+        }, BitOr(_, a, b) => {
+            max2(*a, *b)
+        }, BitXor(_, a, b) => {
+            max2(*a, *b)
+        }, BitXnor(_, a, b) => {
             max2(*a, *b)
         }
-        Pow(_, a, _) | Shl(_, a, _) | Shr(_, a, _) | AShr(_, a, _) | BitNot(_, a)
-        | Negate(_, a) | DropXz(a) => Some((w(*a)?, sgn(*a)?)),
+        Pow(_, a, _) => Some((w(*a)?, sgn(*a)?)), Shl(_, a, _) => Some((w(*a)?, sgn(*a)?)), Shr(_, a, _) => Some((w(*a)?, sgn(*a)?)), AShr(_, a, _) => Some((w(*a)?, sgn(*a)?)), BitNot(_, a) => Some((w(*a)?, sgn(*a)?)), Negate(_, a) => Some((w(*a)?, sgn(*a)?)), DropXz(a) => Some((w(*a)?, sgn(*a)?)),
         Move(_, src) => Some((w(*src)?, sgn(*src)?)),
         MoveResize(_, src, wd) => Some((*wd, sgn(*src)?)),
-        SetSigned(_) | ClearSigned(_) | RealToInt(_) => None,
-        Eq(..) | Neq(..) | CaseEq(..) | CasezEq(..) | CasexEq(..) | Lt(..) | Leq(..)
-        | Gt(..) | Geq(..) | LogAnd(..) | LogOr(..) | LogNot(..) | ReduceAnd(..)
-        | ReduceOr(..) | ReduceXor(..) => Some((1, false)),
-        Select(_, _, a, b) => {
+        SetSigned(_) => None, ClearSigned(_) => None, RealToInt(_) => None,
+        Eq(..) => Some((1, false)), Neq(..) => Some((1, false)), CaseEq(..) => Some((1, false)), CasezEq(..) => Some((1, false)), CasexEq(..) => Some((1, false)), Lt(..) => Some((1, false)), Leq(..) => Some((1, false)), Gt(..) => Some((1, false)), Geq(..) => Some((1, false)), LogAnd(..) => Some((1, false)), LogOr(..) => Some((1, false)), LogNot(..) => Some((1, false)), ReduceAnd(..) => Some((1, false)), ReduceOr(..) => Some((1, false)), ReduceXor(..) => Some((1, false)),
+        Insn::Select(__bx0) => {let (_, _, a, b) = (&__bx0.dest, &__bx0.cond, &__bx0.r#then, &__bx0.r#else); 
             let wa = w(*a)?;
             let wb = w(*b)?;
             let sa = sgn(*a)?;
@@ -62,7 +77,7 @@ fn measure_ws(
             Some((tw, false))
         }
         Replicate(_, src, n) => Some((w(*src)?.saturating_mul(*n as u32), false)),
-        BinOpConst(_, _sr, k, _) => {
+        Insn::BinOpConst(__bx1) => {let (_, _sr, k, _) = (&__bx1.dest, &__bx1.src, &__bx1.val, &__bx1.kind); 
             Some((w(*_sr).map(|x| x.max(k.width))?, sgn(*_sr)? && k.is_signed))
         }
         // Everything else this loop treats as a 1-reg define is opaque.
@@ -89,24 +104,25 @@ impl<'a> BytecodeCompiler<'a> {
     pub(crate) fn insn_read_regs(insn: &Insn, f: &mut impl FnMut(RegId)) -> bool {
         match insn {
             Insn::WaitDelayReg(d) => f(*d),
-            Insn::WaitEdge(..) | Insn::CovHit(..) => {}
+            Insn::WaitEdge(..) => {}, Insn::CovHit(..) => {}
             // #1920: reads exactly the predicate register.
             Insn::AssertImm(p, ..) => f(*p),
-            Insn::CmpBranch(_, l, rr, _, _) => {
+            Insn::CmpBranch(__bx2) => {let (_, l, rr, _, _) = (&__bx2.kind, &__bx2.l, &__bx2.r, &__bx2.r#tmp, &__bx2.target); 
                 f(*l);
                 f(*rr);
             }
-            Insn::MoveResize(_, s, _) | Insn::CmpBranchConst(_, s, _, _, _) => f(*s),
-            Insn::CaseLut(_, src, _) => f(*src),
+            Insn::MoveResize(_, s, _) => f(*s),
+            Insn::CmpBranchConst(d) => f(d.src),
+            Insn::CaseLut(__bx3) => { let (_, src, _, _) = (&__bx3.dest, &__bx3.base, &__bx3.table, &__bx3.default); f(*src)},
             Insn::CaseJump(src, _) => f(*src),
             Insn::CaseMaskJump(src, _) => f(*src),
             Insn::Format(_, fs) => fs.args.iter().for_each(|&a| f(a)),
-            Insn::StrOp(_, _, args) => args.iter().for_each(|&a| f(a)),
+            Insn::StrOp(__bx4) => { let (_, _, args) = (&__bx4.dest, &__bx4.kind, &__bx4.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
             Insn::LoadProcessStatus(_d, h) => {
                 f(*h);
             }
-            Insn::LoadSignalRangeDyn(_, _, lo, _) => f(*lo),
+            Insn::LoadSignalRangeDyn(__bx5) => { let (_, _, lo, _) = (&__bx5.dest, &__bx5.signal_id, &__bx5.lo_reg, &__bx5.width); f(*lo)},
             Insn::LoadConst(..)
             | Insn::LoadSignal(..)
             | Insn::LoadSignalSigned(..)
@@ -122,45 +138,41 @@ impl<'a> BytecodeCompiler<'a> {
             | Insn::Nop => {}
             Insn::BranchUnlessZero(c, _) => f(*c),
             // In-place mutators read their register.
-            Insn::Resize(a, _)
-            | Insn::SetSigned(a)
-            | Insn::ClearSigned(a)
-            | Insn::DropXz(a)
-            | Insn::RealToInt(a) => f(*a),
+            Insn::Resize(a, _) => f(*a), Insn::SetSigned(a) => f(*a), Insn::ClearSigned(a) => f(*a), Insn::DropXz(a) => f(*a), Insn::RealToInt(a) => f(*a),
             // Class-member access: Load reads the handle; Store reads the
             // handle AND the stored value register.
-            Insn::LoadClassMember(_, h, _) => f(*h),
-            Insn::StoreClassMember(h, v, _) => {
+            Insn::LoadClassMember(__bx6) => { let (_, h, _) = (&__bx6.reg0, &__bx6.reg1, &__bx6.r#ref); f(*h)},
+            Insn::StoreClassMember(__bx7) => {let (h, v, _) = (&__bx7.reg0, &__bx7.reg1, &__bx7.r#ref); 
                 f(*h);
                 f(*v);
             }
-            Insn::CallMethod(_, h, _, a, n) => {
-                f(*h);
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::CallMethod(d) => {
+                f(d.handle_reg);
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
-            Insn::CallScopedMethod(_, t, _, a, n) => {
-                f(*t);
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::CallScopedMethod(d) => {
+                f(d.this_reg);
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
-            Insn::ConstructObject(_, _, a, n) => {
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::ConstructObject(d) => {
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
             Insn::ShallowCopy(_, s) => f(*s),
             // Step 9h: a class-scope static call reads its arg range only.
-            Insn::CallStaticScoped(_, _, a, n) => {
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::CallStaticScoped(d) => {
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
             // class-perf P2: a free-function call reads its arg range only.
-            Insn::CallFreeFunction(_, _, a, n) => {
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::CallFreeFunction(d) => {
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
@@ -171,37 +183,37 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             // class-perf collection-return store: reads the call's result.
-            Insn::AssignPendingColl(_, v) => f(*v),
+            Insn::AssignPendingColl(d) => f(d.src),
             // Step 9g: a static-property READ has no register inputs.
             Insn::LoadClassStatic(..) => {}
             Insn::StoreClassStatic(_, src) => f(*src),
-            Insn::StoreStaticLocal(_, src) => f(*src),
-            Insn::CallCollMethod(_, h, _, a, n, _) => {
-                f(*h);
-                for x in *a as usize..*a as usize + *n as usize {
+            Insn::StoreStaticLocal(d) => f(d.src),
+            Insn::CallCollMethod(d) => {
+                f(d.handle_reg);
+                for x in d.arg_start as usize..d.arg_start as usize + d.n_args as usize {
                     f(x as RegId);
                 }
             }
             // Collection element access: Load reads handle + index; Store
             // reads handle + index + value.
-            Insn::LoadCollElem(_, h, _, i) => {
-                f(*h);
-                f(*i);
+            Insn::LoadCollElem(d) => {
+                f(d.handle_reg);
+                f(d.index_reg);
             }
-            Insn::StoreCollElem(h, _, i, v) => {
-                f(*h);
-                f(*i);
-                f(*v);
+            Insn::StoreCollElem(d) => {
+                f(d.handle_reg);
+                f(d.index_reg);
+                f(d.value_reg);
             }
             // Compiled foreach: ForeachKeys reads only the handle;
             // ForeachNext WRITES its var register (and the ok flag) — the
             // liveness check must not fuse away its load.
-            Insn::ForeachKeys(_, h, _) => f(*h),
+            Insn::ForeachKeys(d) => f(d.handle_reg),
             Insn::ForeachNext(..) => {}
             // `$cast`: reads the source (and, for the register route, the
             // dest slot's current value for the width fit); the Member route
             // also reads the base handle.
-            Insn::Cast(c, s, ..) => {
+            Insn::Cast(__bx8) => {let (c, s, _) = (&__bx8.insn, &__bx8.dest, &__bx8.src); 
                 let (dest, s) = (&c.dest, s);
                 f(*s);
                 match dest {
@@ -210,43 +222,82 @@ impl<'a> BytecodeCompiler<'a> {
                     CastDest::Scope => {}
                 }
             }
-            Insn::Pow(_, l, rr)
-            | Insn::Add(_, l, rr)
-            | Insn::Sub(_, l, rr)
-            | Insn::Mul(_, l, rr)
-            | Insn::Div(_, l, rr)
-            | Insn::Mod(_, l, rr)
-            | Insn::BitAnd(_, l, rr)
-            | Insn::BitOr(_, l, rr)
-            | Insn::BitXor(_, l, rr)
-            | Insn::BitXnor(_, l, rr)
-            | Insn::LogAnd(_, l, rr)
-            | Insn::LogOr(_, l, rr)
-            | Insn::Eq(_, l, rr)
-            | Insn::Neq(_, l, rr)
-            | Insn::CaseEq(_, l, rr)
-            | Insn::CasezEq(_, l, rr)
-            | Insn::CasexEq(_, l, rr)
-            | Insn::Lt(_, l, rr)
-            | Insn::Leq(_, l, rr)
-            | Insn::Gt(_, l, rr)
-            | Insn::Geq(_, l, rr)
-            | Insn::Shl(_, l, rr)
-            | Insn::Shr(_, l, rr)
-            | Insn::AShr(_, l, rr) => {
+            Insn::Pow(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Add(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Sub(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Mul(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Div(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Mod(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::BitAnd(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::BitOr(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::BitXor(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::BitXnor(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::LogAnd(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::LogOr(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Eq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Neq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::CaseEq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::CasezEq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::CasexEq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Lt(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Leq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Gt(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Geq(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Shl(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::Shr(_, l, rr) => {
+                f(*l);
+                f(*rr);
+            }, Insn::AShr(_, l, rr) => {
                 f(*l);
                 f(*rr);
             }
-            Insn::BitNot(_, s)
-            | Insn::LogNot(_, s)
-            | Insn::Negate(_, s)
-            | Insn::ReduceAnd(_, s)
-            | Insn::ReduceOr(_, s)
-            | Insn::ReduceXor(_, s)
-            | Insn::Move(_, s)
-            | Insn::Replicate(_, s, _) => f(*s),
+            Insn::BitNot(_, s) => f(*s), Insn::LogNot(_, s) => f(*s), Insn::Negate(_, s) => f(*s), Insn::ReduceAnd(_, s) => f(*s), Insn::ReduceOr(_, s) => f(*s), Insn::ReduceXor(_, s) => f(*s), Insn::Move(_, s) => f(*s), Insn::Replicate(_, s, _) => f(*s),
             // Its other operand is the embedded constant, not a register.
-            Insn::BinOpConst(_, s, _, _) => f(*s),
+            Insn::BinOpConst(__bx9) => { let (_, s, _, _) = (&__bx9.dest, &__bx9.src, &__bx9.val, &__bx9.kind); f(*s)},
             Insn::BinOpConstAdd2(a) => {
                 f(a.s1);
                 f(a.s2);
@@ -256,52 +307,67 @@ impl<'a> BytecodeCompiler<'a> {
                 f(*i);
             }
             Insn::BitSelectConst(_, b, _) => f(*b),
-            Insn::RangeSelect(_, b, l, rr) => {
+            Insn::RangeSelect(__bx10) => {let (_, b, l, rr) = (&__bx10.dest, &__bx10.base, &__bx10.left, &__bx10.right); 
                 f(*b);
                 f(*l);
                 f(*rr);
             }
-            Insn::RangeSelectW(_, b, i, _, _) => {
+            Insn::RangeSelectW(__bx11) => {let (_, b, i, _, _) = (&__bx11.dest, &__bx11.base, &__bx11.idx, &__bx11.width, &__bx11.up); 
                 f(*b);
                 f(*i);
             }
-            Insn::RangeSelectConst(_, b, _, _) => f(*b),
+            Insn::RangeSelectConst(__bx12) => { let (_, b, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.left, &__bx12.right); f(*b)},
             Insn::Concat(_, parts) => parts.iter().for_each(|&a| f(a)),
             Insn::BranchIfFalse(c, _) => f(*c),
-            Insn::Select(_, c, t, e) => {
+            Insn::Select(__bx13) => {let (_, c, t, e) = (&__bx13.dest, &__bx13.cond, &__bx13.r#then, &__bx13.r#else); 
                 f(*c);
                 f(*t);
                 f(*e);
             }
-            Insn::NbaAssign(_, v, _) | Insn::BlockingAssign(_, v, _)
-            | Insn::BlockingAssignDelayed(_, v, _) => f(*v),
-            Insn::NbaAssignRange(_, _, _, v) | Insn::BlockingAssignRange(_, _, _, v) => f(*v),
-            Insn::NbaAssignRangeDyn(_, h, l, v) | Insn::BlockingAssignRangeDyn(_, h, l, v) => {
+            Insn::NbaAssign(_, v, _) => f(*v), Insn::BlockingAssign(_, v, _) => f(*v), Insn::BlockingAssignDelayed(__bx0) => { let (_, v, _) = (&__bx0.signal_id, &__bx0.value_reg, &__bx0.delay); f(*v) },
+            Insn::NbaAssignRange(__bx0) => { let (_, _, _, v) = (&__bx0.signal_id, &__bx0.hi, &__bx0.lo, &__bx0.value_reg); f(*v) }, Insn::BlockingAssignRange(__bx1) => { let (_, _, _, v) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); f(*v) },
+            Insn::NbaAssignRangeDyn(__bx2) => { let (_, h, l, v) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
                 f(*h);
                 f(*l);
                 f(*v);
-            }
-            Insn::NbaAssignBitDyn(_, i, v) | Insn::BlockingAssignBitDyn(_, i, v) => {
-                f(*i);
-                f(*v);
-            }
-            Insn::LoadArrayElem(_, _, i) | Insn::LoadDynElem(_, _, i) => f(*i),
-            Insn::NbaAssignArray(_, i, v, _) | Insn::BlockingAssignArray(_, i, v, _) => {
-                f(*i);
-                f(*v);
-            }
-            Insn::NbaAssignArrayRange(_, i, h, l, v)
-            | Insn::BlockingAssignArrayRange(_, i, h, l, v) => {
-                f(*i);
+            } }, Insn::BlockingAssignRangeDyn(__bx3) => { let (_, h, l, v) = (&__bx3.signal_id, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
                 f(*h);
                 f(*l);
                 f(*v);
+            } }
+            Insn::NbaAssignBitDyn(_, i, v) => {
+                f(*i);
+                f(*v);
+            }, Insn::BlockingAssignBitDyn(_, i, v) => {
+                f(*i);
+                f(*v);
+            }
+            Insn::LoadArrayElem(__bx4) => { let (_, _, i) = (&__bx4.dest, &__bx4.array, &__bx4.index_reg); f(*i) }, Insn::LoadDynElem(__bx5) => { let (_, _, i) = (&__bx5.dest, &__bx5.op, &__bx5.index_reg); f(*i) },
+            Insn::NbaAssignArray(d) => {
+                f(d.index_reg);
+                f(d.value_reg);
+            }
+            Insn::BlockingAssignArray(d) => {
+                f(d.index_reg);
+                f(d.value_reg);
+            }
+            Insn::NbaAssignArrayRange(d) => {
+                f(d.index_reg);
+                f(d.hi_reg);
+                f(d.lo_reg);
+                f(d.value_reg);
+            }
+            Insn::BlockingAssignArrayRange(d) => {
+                f(d.index_reg);
+                f(d.hi_reg);
+                f(d.lo_reg);
+                f(d.value_reg);
             }
             // AST fallback can read anything through the interpreter.
             Insn::StmtFallback(..) => return false,
             // A local-collection declaration has storage side effects.
             Insn::InitLocalColl(..) => return false,
-            Insn::EvalExprFallback(..) | Insn::QueuePop(..) | Insn::StoreDynElem(..) => return false,
+            Insn::EvalExprFallback(__bx4) => { let (_, _, _) = (&__bx4.fallback, &__bx4.dest, &__bx4.width); return false }, Insn::QueuePop(..) => return false, Insn::StoreDynElem(__bx5) => { let (_, _, _) = (&__bx5.op, &__bx5.index_reg, &__bx5.value_reg); return false },
         }
         true
     }
@@ -349,15 +415,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx6) if (__bx6.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx6.kind, &__bx6.l, &__bx6.r, &__bx6.r#tmp, &__bx6.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -380,7 +450,11 @@ impl<'a> BytecodeCompiler<'a> {
                     // compares + clones-on-change, never resizes.
                     (
                         *c,
-                        Insn::NbaAssignConst(sig, Box::new(k.resize_for_assign(w)), w),
+                        Insn::NbaAssignConst(NbaAssignConstData::boxed(
+                            sig,
+                            Box::new(k.resize_for_assign(w)),
+                            w,
+                        )),
                     )
                 }
                 (&Insn::LogNot(d, s), &Insn::BranchIfFalse(c, t)) if c == d && (mode & 8) != 0 => {
@@ -462,8 +536,8 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let fused = match insns[i + 1] {
-                Insn::RangeSelectConst(d, b, l, r) if b == t && (mode & 1) != 0 => {
-                    Some((d, Insn::LoadSignalRange(d, sig, l, r)))
+                Insn::RangeSelectConst(ref __bx14) if __bx14.base == t && (mode & 1) != 0 => {let (d, _b, l, r) = (__bx14.dest, __bx14.base, __bx14.left, __bx14.right); 
+                    Some((d, Insn::LoadSignalRange(LoadSignalRangeData::boxed(d, sig, l, r))))
                 }
                 Insn::BitSelectConst(d, b, idx) if b == t && (mode & 2) != 0 => {
                     Some((d, Insn::LoadSignalBit(d, sig, idx)))
@@ -581,12 +655,8 @@ impl<'a> BytecodeCompiler<'a> {
     /// whole-block read checks.
     pub(super) fn has_backward_branch(insns: &[Insn]) -> bool {
         insns.iter().enumerate().any(|(i, insn)| match insn {
-            Insn::BranchIfFalse(_, t)
-            | Insn::BranchUnlessZero(_, t)
-            | Insn::BranchIfSignalFalse(_, t, _)
-            | Insn::CmpBranch(_, _, _, _, t)
-            | Insn::CmpBranchConst(_, _, _, _, t)
-            | Insn::Jump(t) => (*t as usize) <= i,
+            Insn::BranchIfFalse(_, t) => (*t as usize) <= i, Insn::BranchUnlessZero(_, t) => (*t as usize) <= i, Insn::BranchIfSignalFalse(_, t, _) => (*t as usize) <= i, Insn::CmpBranch(__bx7) => { let (_, _, _, _, t) = (&__bx7.kind, &__bx7.l, &__bx7.r, &__bx7.r#tmp, &__bx7.target); (*t as usize) <= i }, Insn::Jump(t) => (*t as usize) <= i,
+            Insn::CmpBranchConst(d) => (d.target as usize) <= i,
             Insn::CaseJump(_, cj) => cj
                 .table
                 .iter()
@@ -612,60 +682,8 @@ impl<'a> BytecodeCompiler<'a> {
     /// `in_place_reg` / `is_opaque_insn` classify instead.
     pub(crate) fn dest_reg(insn: &Insn) -> Option<RegId> {
         match insn {
-            Insn::LoadConst(d, _)
-            | Insn::LoadSignal(d, _)
-            | Insn::LoadSignalSigned(d, _)
-            | Insn::LoadProcessLocal(d, _)
-            | Insn::LoadStaticLocal(d, _)
-            | Insn::LoadProcessStatus(d, _)
-            | Insn::LoadSignalRange(d, _, _, _)
-            | Insn::LoadSignalBit(d, _, _)
-            | Insn::LoadSignalRangeDyn(d, _, _, _)
-            | Insn::LoadArrayElem(d, _, _)
-            | Insn::LoadDynElem(d, _, _)
-            | Insn::Pow(d, _, _)
-            | Insn::Add(d, _, _)
-            | Insn::Sub(d, _, _)
-            | Insn::Mul(d, _, _)
-            | Insn::Div(d, _, _)
-            | Insn::Mod(d, _, _)
-            | Insn::BitAnd(d, _, _)
-            | Insn::BitOr(d, _, _)
-            | Insn::BitXor(d, _, _)
-            | Insn::BitXnor(d, _, _)
-            | Insn::LogAnd(d, _, _)
-            | Insn::LogOr(d, _, _)
-            | Insn::Eq(d, _, _)
-            | Insn::Neq(d, _, _)
-            | Insn::CaseEq(d, _, _)
-            | Insn::CasezEq(d, _, _)
-            | Insn::CasexEq(d, _, _)
-            | Insn::Lt(d, _, _)
-            | Insn::Leq(d, _, _)
-            | Insn::Gt(d, _, _)
-            | Insn::Geq(d, _, _)
-            | Insn::Shl(d, _, _)
-            | Insn::Shr(d, _, _)
-            | Insn::AShr(d, _, _)
-            | Insn::BitNot(d, _)
-            | Insn::LogNot(d, _)
-            | Insn::Negate(d, _)
-            | Insn::ReduceAnd(d, _)
-            | Insn::ReduceOr(d, _)
-            | Insn::ReduceXor(d, _)
-            | Insn::Move(d, _)
-            | Insn::MoveResize(d, _, _)
-            | Insn::Replicate(d, _, _)
-            | Insn::BinOpConst(d, _, _, _)
-            | Insn::BitSelect(d, _, _)
-            | Insn::BitSelectConst(d, _, _)
-            | Insn::RangeSelect(d, _, _, _)
-            | Insn::RangeSelectW(d, _, _, _, _)
-            | Insn::RangeSelectConst(d, _, _, _)
-            | Insn::Concat(d, _)
-            | Insn::Select(d, _, _, _)
-            | Insn::CaseLut(d, _, _)
-            | Insn::CmpBranch(_, _, _, d, _) => Some(*d),
+            Insn::LoadProcessLocal(d) => Some(d.dest),
+            Insn::LoadConst(d, _) => Some(*d), Insn::LoadSignal(d, _) => Some(*d), Insn::LoadSignalSigned(d, _) => Some(*d), Insn::LoadStaticLocal(d, _) => Some(*d), Insn::LoadProcessStatus(d, _) => Some(*d), Insn::LoadSignalRange(__bx3) => { let (d, _, _, _) = (&__bx3.dest, &__bx3.signal_id, &__bx3.left, &__bx3.right); Some(*d) }, Insn::LoadSignalBit(d, _, _) => Some(*d), Insn::LoadSignalRangeDyn(__bx4) => { let (d, _, _, _) = (&__bx4.dest, &__bx4.signal_id, &__bx4.lo_reg, &__bx4.width); Some(*d) }, Insn::LoadArrayElem(__bx5) => { let (d, _, _) = (&__bx5.dest, &__bx5.array, &__bx5.index_reg); Some(*d) }, Insn::LoadDynElem(__bx6) => { let (d, _, _) = (&__bx6.dest, &__bx6.op, &__bx6.index_reg); Some(*d) }, Insn::Pow(d, _, _) => Some(*d), Insn::Add(d, _, _) => Some(*d), Insn::Sub(d, _, _) => Some(*d), Insn::Mul(d, _, _) => Some(*d), Insn::Div(d, _, _) => Some(*d), Insn::Mod(d, _, _) => Some(*d), Insn::BitAnd(d, _, _) => Some(*d), Insn::BitOr(d, _, _) => Some(*d), Insn::BitXor(d, _, _) => Some(*d), Insn::BitXnor(d, _, _) => Some(*d), Insn::LogAnd(d, _, _) => Some(*d), Insn::LogOr(d, _, _) => Some(*d), Insn::Eq(d, _, _) => Some(*d), Insn::Neq(d, _, _) => Some(*d), Insn::CaseEq(d, _, _) => Some(*d), Insn::CasezEq(d, _, _) => Some(*d), Insn::CasexEq(d, _, _) => Some(*d), Insn::Lt(d, _, _) => Some(*d), Insn::Leq(d, _, _) => Some(*d), Insn::Gt(d, _, _) => Some(*d), Insn::Geq(d, _, _) => Some(*d), Insn::Shl(d, _, _) => Some(*d), Insn::Shr(d, _, _) => Some(*d), Insn::AShr(d, _, _) => Some(*d), Insn::BitNot(d, _) => Some(*d), Insn::LogNot(d, _) => Some(*d), Insn::Negate(d, _) => Some(*d), Insn::ReduceAnd(d, _) => Some(*d), Insn::ReduceOr(d, _) => Some(*d), Insn::ReduceXor(d, _) => Some(*d), Insn::Move(d, _) => Some(*d), Insn::MoveResize(d, _, _) => Some(*d), Insn::Replicate(d, _, _) => Some(*d), Insn::BinOpConst(__bx7) => { let (d, _, _, _) = (&__bx7.dest, &__bx7.src, &__bx7.val, &__bx7.kind); Some(*d) }, Insn::BitSelect(d, _, _) => Some(*d), Insn::BitSelectConst(d, _, _) => Some(*d), Insn::RangeSelect(__bx8) => { let (d, _, _, _) = (&__bx8.dest, &__bx8.base, &__bx8.left, &__bx8.right); Some(*d) }, Insn::RangeSelectW(__bx9) => { let (d, _, _, _, _) = (&__bx9.dest, &__bx9.base, &__bx9.idx, &__bx9.width, &__bx9.up); Some(*d) }, Insn::RangeSelectConst(__bx10) => { let (d, _, _, _) = (&__bx10.dest, &__bx10.base, &__bx10.left, &__bx10.right); Some(*d) }, Insn::Concat(d, _) => Some(*d), Insn::Select(__bx11) => { let (d, _, _, _) = (&__bx11.dest, &__bx11.cond, &__bx11.r#then, &__bx11.r#else); Some(*d) }, Insn::CaseLut(__bx12) => { let (d, _, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.table, &__bx12.default); Some(*d) }, Insn::CmpBranch(__bx13) => { let (_, _, _, d, _) = (&__bx13.kind, &__bx13.l, &__bx13.r, &__bx13.r#tmp, &__bx13.target); Some(*d) },
             // Four-state execution leaves the dead lowering scratch untouched.
             Insn::CmpBranchConst(..) => None,
             _ => None,
@@ -675,11 +693,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// The register an instruction modifies IN PLACE (read and written).
     pub(crate) fn in_place_reg(insn: &Insn) -> Option<RegId> {
         match insn {
-            Insn::Resize(a, _)
-            | Insn::SetSigned(a)
-            | Insn::ClearSigned(a)
-            | Insn::DropXz(a)
-            | Insn::RealToInt(a) => Some(*a),
+            Insn::Resize(a, _) => Some(*a), Insn::SetSigned(a) => Some(*a), Insn::ClearSigned(a) => Some(*a), Insn::DropXz(a) => Some(*a), Insn::RealToInt(a) => Some(*a),
             _ => None,
         }
     }
@@ -720,96 +734,137 @@ impl<'a> BytecodeCompiler<'a> {
             }
         };
         match insn {
-            Insn::Pow(_, l, r)
-            | Insn::Add(_, l, r)
-            | Insn::Sub(_, l, r)
-            | Insn::Mul(_, l, r)
-            | Insn::Div(_, l, r)
-            | Insn::Mod(_, l, r)
-            | Insn::BitAnd(_, l, r)
-            | Insn::BitOr(_, l, r)
-            | Insn::BitXor(_, l, r)
-            | Insn::BitXnor(_, l, r)
-            | Insn::LogAnd(_, l, r)
-            | Insn::LogOr(_, l, r)
-            | Insn::Eq(_, l, r)
-            | Insn::Neq(_, l, r)
-            | Insn::CaseEq(_, l, r)
-            | Insn::CasezEq(_, l, r)
-            | Insn::CasexEq(_, l, r)
-            | Insn::Lt(_, l, r)
-            | Insn::Leq(_, l, r)
-            | Insn::Gt(_, l, r)
-            | Insn::Geq(_, l, r)
-            | Insn::Shl(_, l, r)
-            | Insn::Shr(_, l, r)
-            | Insn::AShr(_, l, r)
-            | Insn::CmpBranch(_, l, r, _, _)
-            | Insn::BitSelect(_, l, r) => {
+            Insn::Pow(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Add(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Sub(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Mul(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Div(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Mod(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::BitAnd(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::BitOr(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::BitXor(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::BitXnor(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::LogAnd(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::LogOr(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Eq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Neq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::CaseEq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::CasezEq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::CasexEq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Lt(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Leq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Gt(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Geq(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Shl(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::Shr(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::AShr(_, l, r) => {
+                sub(l);
+                sub(r);
+            }, Insn::CmpBranch(__bx14) => { let (_, l, r, _, _) = (&mut __bx14.kind, &mut __bx14.l, &mut __bx14.r, &mut __bx14.r#tmp, &mut __bx14.target); {
+                sub(l);
+                sub(r);
+            } }, Insn::BitSelect(_, l, r) => {
                 sub(l);
                 sub(r);
             }
-            Insn::BitNot(_, a)
-            | Insn::LogNot(_, a)
-            | Insn::Negate(_, a)
-            | Insn::ReduceAnd(_, a)
-            | Insn::ReduceOr(_, a)
-            | Insn::ReduceXor(_, a)
-            | Insn::Move(_, a)
-            | Insn::MoveResize(_, a, _)
-            | Insn::Replicate(_, a, _)
-            | Insn::BinOpConst(_, a, _, _)
-            | Insn::CmpBranchConst(_, a, _, _, _)
-            | Insn::BitSelectConst(_, a, _)
-            | Insn::RangeSelectConst(_, a, _, _)
-            | Insn::CaseLut(_, a, _)
-            | Insn::CaseJump(a, _)
-            | Insn::CaseMaskJump(a, _)
-            | Insn::BranchIfFalse(a, _)
-            | Insn::BranchUnlessZero(a, _)
-            | Insn::LoadSignalRangeDyn(_, _, a, _)
-            | Insn::LoadArrayElem(_, _, a)
-            | Insn::LoadDynElem(_, _, a)
-            | Insn::NbaAssign(_, a, _)
-            | Insn::BlockingAssign(_, a, _)
-            | Insn::NbaAssignRange(_, _, _, a)
-            | Insn::BlockingAssignRange(_, _, _, a)
-            | Insn::BlockingAssignString(_, a)
-            | Insn::WaitDelayReg(a)
-            | Insn::ShallowCopy(_, a) => sub(a),
-            Insn::RangeSelect(_, b, l, r) => {
+            Insn::CmpBranchConst(d) => sub(&mut d.src),
+            Insn::BitNot(_, a) => sub(a), Insn::LogNot(_, a) => sub(a), Insn::Negate(_, a) => sub(a), Insn::ReduceAnd(_, a) => sub(a), Insn::ReduceOr(_, a) => sub(a), Insn::ReduceXor(_, a) => sub(a), Insn::Move(_, a) => sub(a), Insn::MoveResize(_, a, _) => sub(a), Insn::Replicate(_, a, _) => sub(a), Insn::BinOpConst(__bx8) => { let (_, a, _, _) = (&mut __bx8.dest, &mut __bx8.src, &mut __bx8.val, &mut __bx8.kind); sub(a) }, Insn::BitSelectConst(_, a, _) => sub(a), Insn::RangeSelectConst(__bx9) => { let (_, a, _, _) = (&mut __bx9.dest, &mut __bx9.base, &mut __bx9.left, &mut __bx9.right); sub(a) }, Insn::CaseLut(__bx10) => { let (_, a, _, _) = (&mut __bx10.dest, &mut __bx10.base, &mut __bx10.table, &mut __bx10.default); sub(a) }, Insn::CaseJump(a, _) => sub(a), Insn::CaseMaskJump(a, _) => sub(a), Insn::BranchIfFalse(a, _) => sub(a), Insn::BranchUnlessZero(a, _) => sub(a), Insn::LoadSignalRangeDyn(__bx11) => { let (_, _, a, _) = (&mut __bx11.dest, &mut __bx11.signal_id, &mut __bx11.lo_reg, &mut __bx11.width); sub(a) }, Insn::LoadArrayElem(__bx12) => { let (_, _, a) = (&mut __bx12.dest, &mut __bx12.array, &mut __bx12.index_reg); sub(a) }, Insn::LoadDynElem(__bx13) => { let (_, _, a) = (&mut __bx13.dest, &mut __bx13.op, &mut __bx13.index_reg); sub(a) }, Insn::NbaAssign(_, a, _) => sub(a), Insn::BlockingAssign(_, a, _) => sub(a), Insn::NbaAssignRange(__bx14) => { let (_, _, _, a) = (&mut __bx14.signal_id, &mut __bx14.hi, &mut __bx14.lo, &mut __bx14.value_reg); sub(a) }, Insn::BlockingAssignRange(__bx15) => { let (_, _, _, a) = (&mut __bx15.signal_id, &mut __bx15.hi, &mut __bx15.lo, &mut __bx15.value_reg); sub(a) }, Insn::BlockingAssignString(_, a) => sub(a), Insn::WaitDelayReg(a) => sub(a), Insn::ShallowCopy(_, a) => sub(a),
+            Insn::RangeSelect(__bx15) => {let (_, b, l, r) = (&mut __bx15.dest, &mut __bx15.base, &mut __bx15.left, &mut __bx15.right); 
                 sub(b);
                 sub(l);
                 sub(r);
             }
-            Insn::RangeSelectW(_, b, i, _, _) => {
+            Insn::RangeSelectW(__bx16) => {let (_, b, i, _, _) = (&mut __bx16.dest, &mut __bx16.base, &mut __bx16.idx, &mut __bx16.width, &mut __bx16.up); 
                 sub(b);
                 sub(i);
             }
-            Insn::Select(_, c, t, e) => {
+            Insn::Select(__bx17) => {let (_, c, t, e) = (&mut __bx17.dest, &mut __bx17.cond, &mut __bx17.r#then, &mut __bx17.r#else); 
                 sub(c);
                 sub(t);
                 sub(e);
             }
             Insn::Concat(_, parts) => parts.iter_mut().for_each(sub),
-            Insn::NbaAssignRangeDyn(_, h, l, v) | Insn::BlockingAssignRangeDyn(_, h, l, v) => {
+            Insn::NbaAssignRangeDyn(__bx6) => { let (_, h, l, v) = (&mut __bx6.signal_id, &mut __bx6.hi_reg, &mut __bx6.lo_reg, &mut __bx6.value_reg); {
                 sub(h);
                 sub(l);
                 sub(v);
-            }
-            Insn::NbaAssignBitDyn(_, i, v)
-            | Insn::BlockingAssignBitDyn(_, i, v)
-            | Insn::NbaAssignArray(_, i, v, _)
-            | Insn::BlockingAssignArray(_, i, v, _) => {
-                sub(i);
-                sub(v);
-            }
-            Insn::NbaAssignArrayRange(_, i, h, l, v)
-            | Insn::BlockingAssignArrayRange(_, i, h, l, v) => {
-                sub(i);
+            } }, Insn::BlockingAssignRangeDyn(__bx7) => { let (_, h, l, v) = (&mut __bx7.signal_id, &mut __bx7.hi_reg, &mut __bx7.lo_reg, &mut __bx7.value_reg); {
                 sub(h);
                 sub(l);
                 sub(v);
+            } }
+            Insn::NbaAssignBitDyn(_, i, v) => {
+                sub(i);
+                sub(v);
+            }, Insn::BlockingAssignBitDyn(_, i, v) => {
+                sub(i);
+                sub(v);
+            }
+            Insn::NbaAssignArray(d) => {
+                sub(&mut d.index_reg);
+                sub(&mut d.value_reg);
+            }
+            Insn::BlockingAssignArray(d) => {
+                sub(&mut d.index_reg);
+                sub(&mut d.value_reg);
+            }
+            Insn::NbaAssignArrayRange(d) => {
+                sub(&mut d.index_reg);
+                sub(&mut d.hi_reg);
+                sub(&mut d.lo_reg);
+                sub(&mut d.value_reg);
+            }
+            Insn::BlockingAssignArrayRange(d) => {
+                sub(&mut d.index_reg);
+                sub(&mut d.hi_reg);
+                sub(&mut d.lo_reg);
+                sub(&mut d.value_reg);
             }
             _ => return !Self::insn_reads_reg(insn, from),
         }
@@ -933,15 +988,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx16) if (__bx16.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx16.kind, &__bx16.l, &__bx16.r, &__bx16.r#tmp, &__bx16.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -953,50 +1012,7 @@ impl<'a> BytecodeCompiler<'a> {
         // listed and never rewritten.
         fn producer_dest(insn: &mut Insn) -> Option<&mut u16> {
             match insn {
-                Insn::LoadConst(d, _)
-                | Insn::LoadSignal(d, _)
-                | Insn::LoadSignalSigned(d, _)
-                | Insn::LoadSignalBit(d, _, _)
-                | Insn::LoadSignalRange(d, _, _, _)
-                | Insn::LoadArrayElem(d, _, _)
-                | Insn::LoadDynElem(d, _, _)
-                | Insn::Add(d, _, _)
-                | Insn::Sub(d, _, _)
-                | Insn::Mul(d, _, _)
-                | Insn::BitAnd(d, _, _)
-                | Insn::BitOr(d, _, _)
-                | Insn::BitXor(d, _, _)
-                | Insn::BitXnor(d, _, _)
-                | Insn::BitNot(d, _)
-                | Insn::Negate(d, _)
-                | Insn::LogAnd(d, _, _)
-                | Insn::LogOr(d, _, _)
-                | Insn::LogNot(d, _)
-                | Insn::Eq(d, _, _)
-                | Insn::Neq(d, _, _)
-                | Insn::CaseEq(d, _, _)
-                | Insn::CasezEq(d, _, _)
-                | Insn::CasexEq(d, _, _)
-                | Insn::Lt(d, _, _)
-                | Insn::Leq(d, _, _)
-                | Insn::Gt(d, _, _)
-                | Insn::Geq(d, _, _)
-                | Insn::Shl(d, _, _)
-                | Insn::Shr(d, _, _)
-                | Insn::AShr(d, _, _)
-                | Insn::ReduceAnd(d, _)
-                | Insn::ReduceOr(d, _)
-                | Insn::ReduceXor(d, _)
-                | Insn::Select(d, _, _, _)
-                | Insn::Concat(d, _)
-                | Insn::Replicate(d, _, _)
-                | Insn::BinOpConst(d, _, _, _)
-                | Insn::BitSelect(d, _, _)
-                | Insn::BitSelectConst(d, _, _)
-                | Insn::RangeSelect(d, _, _, _)
-                | Insn::RangeSelectW(d, _, _, _, _)
-                | Insn::RangeSelectConst(d, _, _, _)
-                | Insn::CaseLut(d, _, _) => Some(d),
+                Insn::LoadConst(d, _) => Some(d), Insn::LoadSignal(d, _) => Some(d), Insn::LoadSignalSigned(d, _) => Some(d), Insn::LoadSignalBit(d, _, _) => Some(d), Insn::LoadSignalRange(__bx24) => { let (d, _, _, _) = (&mut __bx24.dest, &mut __bx24.signal_id, &mut __bx24.left, &mut __bx24.right); Some(d) }, Insn::LoadArrayElem(__bx25) => { let (d, _, _) = (&mut __bx25.dest, &mut __bx25.array, &mut __bx25.index_reg); Some(d) }, Insn::LoadDynElem(__bx26) => { let (d, _, _) = (&mut __bx26.dest, &mut __bx26.op, &mut __bx26.index_reg); Some(d) }, Insn::Add(d, _, _) => Some(d), Insn::Sub(d, _, _) => Some(d), Insn::Mul(d, _, _) => Some(d), Insn::BitAnd(d, _, _) => Some(d), Insn::BitOr(d, _, _) => Some(d), Insn::BitXor(d, _, _) => Some(d), Insn::BitXnor(d, _, _) => Some(d), Insn::BitNot(d, _) => Some(d), Insn::Negate(d, _) => Some(d), Insn::LogAnd(d, _, _) => Some(d), Insn::LogOr(d, _, _) => Some(d), Insn::LogNot(d, _) => Some(d), Insn::Eq(d, _, _) => Some(d), Insn::Neq(d, _, _) => Some(d), Insn::CaseEq(d, _, _) => Some(d), Insn::CasezEq(d, _, _) => Some(d), Insn::CasexEq(d, _, _) => Some(d), Insn::Lt(d, _, _) => Some(d), Insn::Leq(d, _, _) => Some(d), Insn::Gt(d, _, _) => Some(d), Insn::Geq(d, _, _) => Some(d), Insn::Shl(d, _, _) => Some(d), Insn::Shr(d, _, _) => Some(d), Insn::AShr(d, _, _) => Some(d), Insn::ReduceAnd(d, _) => Some(d), Insn::ReduceOr(d, _) => Some(d), Insn::ReduceXor(d, _) => Some(d), Insn::Select(__bx27) => { let (d, _, _, _) = (&mut __bx27.dest, &mut __bx27.cond, &mut __bx27.r#then, &mut __bx27.r#else); Some(d) }, Insn::Concat(d, _) => Some(d), Insn::Replicate(d, _, _) => Some(d), Insn::BinOpConst(__bx28) => { let (d, _, _, _) = (&mut __bx28.dest, &mut __bx28.src, &mut __bx28.val, &mut __bx28.kind); Some(d) }, Insn::BitSelect(d, _, _) => Some(d), Insn::BitSelectConst(d, _, _) => Some(d), Insn::RangeSelect(__bx29) => { let (d, _, _, _) = (&mut __bx29.dest, &mut __bx29.base, &mut __bx29.left, &mut __bx29.right); Some(d) }, Insn::RangeSelectW(__bx30) => { let (d, _, _, _, _) = (&mut __bx30.dest, &mut __bx30.base, &mut __bx30.idx, &mut __bx30.width, &mut __bx30.up); Some(d) }, Insn::RangeSelectConst(__bx31) => { let (d, _, _, _) = (&mut __bx31.dest, &mut __bx31.base, &mut __bx31.left, &mut __bx31.right); Some(d) }, Insn::CaseLut(__bx32) => { let (d, _, _, _) = (&mut __bx32.dest, &mut __bx32.base, &mut __bx32.table, &mut __bx32.default); Some(d) },
                 _ => None,
             }
         }
@@ -1059,15 +1075,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx17) if (__bx17.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx17.kind, &__bx17.l, &__bx17.r, &__bx17.r#tmp, &__bx17.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -1096,17 +1116,22 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // Fill flowing straight into a store: the store's width IS
                 // the §5.7.1 consuming context.
-                Insn::BlockingAssign(_, r, w) | Insn::NbaAssign(_, r, w)
-                    if *r == d && *w <= 64 && single_use =>
-                {
+                Insn::BlockingAssign(_, r, w) if *r == d && *w <= 64 && single_use => {
+                    let folded = v.resize(*w);
+                    insns[i] = Insn::LoadConst(d, Box::new(folded));
+                }, Insn::NbaAssign(_, r, w) if *r == d && *w <= 64 && single_use => {
                     let folded = v.resize(*w);
                     insns[i] = Insn::LoadConst(d, Box::new(folded));
                 }
                 // Reductions read the fill at its own (1-bit) width; the
                 // fold just clears is_fill.
-                Insn::ReduceXor(_, r) | Insn::ReduceOr(_, r) | Insn::ReduceAnd(_, r)
-                    if *r == d && single_use =>
-                {
+                Insn::ReduceXor(_, r) if *r == d && single_use => {
+                    let folded = v.resize(v.width.max(1));
+                    insns[i] = Insn::LoadConst(d, Box::new(folded));
+                }, Insn::ReduceOr(_, r) if *r == d && single_use => {
+                    let folded = v.resize(v.width.max(1));
+                    insns[i] = Insn::LoadConst(d, Box::new(folded));
+                }, Insn::ReduceAnd(_, r) if *r == d && single_use => {
                     let folded = v.resize(v.width.max(1));
                     insns[i] = Insn::LoadConst(d, Box::new(folded));
                 }
@@ -1151,15 +1176,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx18) if (__bx18.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx18.kind, &__bx18.l, &__bx18.r, &__bx18.r#tmp, &__bx18.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -1184,17 +1213,19 @@ impl<'a> BytecodeCompiler<'a> {
                 if const_on
                     && matches!(
                         insns[i],
-                        Insn::BinOpConst(d, _, _, BinOpConstKind::Eq | BinOpConstKind::CaseEq)
-                            if d == c
+                        Insn::BinOpConst(ref bx)
+                            if bx.dest == c
+                                && matches!(bx.kind, BinOpConstKind::Eq | BinOpConstKind::CaseEq)
                     )
                     && !liveness.read_before_write(insns, &[j + 1, t as usize], c)
                 {
-                    let Insn::BinOpConst(_, src, k, kind) =
+                    let Insn::BinOpConst(bx) =
                         std::mem::replace(&mut insns[i], Insn::Nop)
                     else {
                         unreachable!("matched constant comparison")
                     };
-                    insns[i] = Insn::CmpBranchConst(kind, src, k, c, t);
+                    let (_, src, k, kind) = (bx.dest, bx.src, bx.val, bx.kind);
+                    insns[i] = Insn::CmpBranchConst(CmpBranchConstData::boxed(kind, src, k, c, t));
                     insns[j] = Insn::Nop;
                     continue;
                 }
@@ -1212,16 +1243,10 @@ impl<'a> BytecodeCompiler<'a> {
                     let only_reader = !liveness.read_before_write(insns, &[j + 1, t as usize], c);
                     if only_reader {
                         let (l, r) = match &insns[i] {
-                            Insn::Eq(_, l, r)
-                            | Insn::Neq(_, l, r)
-                            | Insn::CaseEq(_, l, r)
-                            | Insn::Lt(_, l, r)
-                            | Insn::Leq(_, l, r)
-                            | Insn::Gt(_, l, r)
-                            | Insn::Geq(_, l, r) => (*l, *r),
+                            Insn::Eq(_, l, r) => (*l, *r), Insn::Neq(_, l, r) => (*l, *r), Insn::CaseEq(_, l, r) => (*l, *r), Insn::Lt(_, l, r) => (*l, *r), Insn::Leq(_, l, r) => (*l, *r), Insn::Gt(_, l, r) => (*l, *r), Insn::Geq(_, l, r) => (*l, *r),
                             _ => unreachable!(),
                         };
-                        insns[i] = Insn::CmpBranch(kind, l, r, c, t);
+                        insns[i] = Insn::CmpBranch(CmpBranchData::boxed(kind, l, r, c, t));
                         insns[j] = Insn::Nop;
                         continue;
                     }
@@ -1281,15 +1306,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx19) if (__bx19.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx19.kind, &__bx19.l, &__bx19.r, &__bx19.r#tmp, &__bx19.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -1309,10 +1338,10 @@ impl<'a> BytecodeCompiler<'a> {
             let Some(k) = next_real(insns, i + 1) else {
                 continue;
             };
-            let Insn::LoadArrayElem(r2, _, elem_idx_reg) = &insns[k] else {
+            let Insn::LoadArrayElem(bx) = &insns[k] else {
                 continue;
             };
-            let (r2, elem_idx_reg) = (*r2, *elem_idx_reg);
+            let (r2, elem_idx_reg) = (bx.dest, bx.index_reg);
             if elem_idx_reg != r1 {
                 continue;
             }
@@ -1342,11 +1371,14 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // Take the boxed operand out of the `LoadArrayElem` rather than
             // cloning its name `String`.
-            let Insn::LoadArrayElem(_, array, _) = std::mem::replace(&mut insns[k], Insn::Nop)
+            let Insn::LoadArrayElem(bx) = std::mem::replace(&mut insns[k], Insn::Nop)
             else {
                 unreachable!("just matched LoadArrayElem")
             };
-            insns[i] = Insn::NbaAssignArrayRead(dst, array, idx_sig, width);
+            let (_, array, _) = (bx.dest, bx.array, bx.index_reg);
+            insns[i] = Insn::NbaAssignArrayRead(NbaAssignArrayReadData::boxed(
+                dst, array, idx_sig, width,
+            ));
             insns[j] = Insn::Nop;
             FUSED_ARRAY_READ_NBA.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -1441,15 +1473,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx20) if (__bx20.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx20.kind, &__bx20.l, &__bx20.r, &__bx20.r#tmp, &__bx20.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -1489,67 +1525,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // A fallback carrying locals writes them back: every register
                 // it names is redefined.
                 Insn::StmtFallback(p) if !p.2.is_empty() => None,
-                Insn::EvalExprFallback(p, _, _) if !p.2.is_empty() => None,
-                Insn::LoadConst(d, _)
-                | Insn::LoadSignal(d, _)
-                | Insn::LoadSignalSigned(d, _)
-                | Insn::LoadProcessLocal(d, _)
-                | Insn::LoadStaticLocal(d, _)
-                | Insn::LoadProcessStatus(d, _)
-                | Insn::Resize(d, _)
-                | Insn::Add(d, _, _)
-                | Insn::Sub(d, _, _)
-                | Insn::Mul(d, _, _)
-                | Insn::Div(d, _, _)
-                | Insn::Mod(d, _, _)
-                | Insn::Pow(d, _, _)
-                | Insn::BitAnd(d, _, _)
-                | Insn::BitOr(d, _, _)
-                | Insn::BitXor(d, _, _)
-                | Insn::BitXnor(d, _, _)
-                | Insn::LogAnd(d, _, _)
-                | Insn::LogOr(d, _, _)
-                | Insn::Eq(d, _, _)
-                | Insn::Neq(d, _, _)
-                | Insn::CaseEq(d, _, _)
-                | Insn::CasezEq(d, _, _)
-                | Insn::CasexEq(d, _, _)
-                | Insn::Lt(d, _, _)
-                | Insn::Leq(d, _, _)
-                | Insn::Gt(d, _, _)
-                | Insn::Geq(d, _, _)
-                | Insn::Shl(d, _, _)
-                | Insn::Shr(d, _, _)
-                | Insn::AShr(d, _, _)
-                | Insn::CaseLut(d, _, _)
-                | Insn::MoveResize(d, _, _)
-                | Insn::Format(d, _)
-                | Insn::StrOp(d, _, _)
-                | Insn::BitNot(d, _)
-                | Insn::LogNot(d, _)
-                | Insn::Negate(d, _)
-                | Insn::ReduceAnd(d, _)
-                | Insn::ReduceOr(d, _)
-                | Insn::ReduceXor(d, _)
-                | Insn::BitSelect(d, _, _)
-                | Insn::BitSelectConst(d, _, _)
-                | Insn::RangeSelect(d, _, _, _)
-                | Insn::RangeSelectW(d, _, _, _, _)
-                | Insn::RangeSelectConst(d, _, _, _)
-                | Insn::Concat(d, _)
-                | Insn::Replicate(d, _, _)
-                | Insn::Select(d, _, _, _)
-                | Insn::LoadArrayElem(d, _, _)
-                | Insn::LoadDynElem(d, _, _)
-                | Insn::Move(d, _)
-                | Insn::EvalExprFallback(_, d, _)
-                | Insn::SetSigned(d)
-                | Insn::ClearSigned(d)
-                | Insn::DropXz(d)
-                | Insn::RealToInt(d)
-                | Insn::LoadSignalRange(d, _, _, _)
-                | Insn::LoadSignalBit(d, _, _)
-                | Insn::BinOpConst(d, _, _, _) => Some(Some(*d)),
+                Insn::EvalExprFallback(__bx18) if !__bx18.fallback.2.is_empty() => { let (_p, _, _) = (&__bx18.fallback, &__bx18.dest, &__bx18.width); None},
+                Insn::LoadProcessLocal(d) => Some(Some(d.dest)),
+                Insn::LoadConst(d, _) => Some(Some(*d)), Insn::LoadSignal(d, _) => Some(Some(*d)), Insn::LoadSignalSigned(d, _) => Some(Some(*d)), Insn::LoadStaticLocal(d, _) => Some(Some(*d)), Insn::LoadProcessStatus(d, _) => Some(Some(*d)), Insn::Resize(d, _) => Some(Some(*d)), Insn::Add(d, _, _) => Some(Some(*d)), Insn::Sub(d, _, _) => Some(Some(*d)), Insn::Mul(d, _, _) => Some(Some(*d)), Insn::Div(d, _, _) => Some(Some(*d)), Insn::Mod(d, _, _) => Some(Some(*d)), Insn::Pow(d, _, _) => Some(Some(*d)), Insn::BitAnd(d, _, _) => Some(Some(*d)), Insn::BitOr(d, _, _) => Some(Some(*d)), Insn::BitXor(d, _, _) => Some(Some(*d)), Insn::BitXnor(d, _, _) => Some(Some(*d)), Insn::LogAnd(d, _, _) => Some(Some(*d)), Insn::LogOr(d, _, _) => Some(Some(*d)), Insn::Eq(d, _, _) => Some(Some(*d)), Insn::Neq(d, _, _) => Some(Some(*d)), Insn::CaseEq(d, _, _) => Some(Some(*d)), Insn::CasezEq(d, _, _) => Some(Some(*d)), Insn::CasexEq(d, _, _) => Some(Some(*d)), Insn::Lt(d, _, _) => Some(Some(*d)), Insn::Leq(d, _, _) => Some(Some(*d)), Insn::Gt(d, _, _) => Some(Some(*d)), Insn::Geq(d, _, _) => Some(Some(*d)), Insn::Shl(d, _, _) => Some(Some(*d)), Insn::Shr(d, _, _) => Some(Some(*d)), Insn::AShr(d, _, _) => Some(Some(*d)), Insn::CaseLut(__bx21) => { let (d, _, _, _) = (&__bx21.dest, &__bx21.base, &__bx21.table, &__bx21.default); Some(Some(*d)) }, Insn::MoveResize(d, _, _) => Some(Some(*d)), Insn::Format(d, _) => Some(Some(*d)), Insn::StrOp(__bx22) => { let (d, _, _) = (&__bx22.dest, &__bx22.kind, &__bx22.args); Some(Some(*d)) }, Insn::BitNot(d, _) => Some(Some(*d)), Insn::LogNot(d, _) => Some(Some(*d)), Insn::Negate(d, _) => Some(Some(*d)), Insn::ReduceAnd(d, _) => Some(Some(*d)), Insn::ReduceOr(d, _) => Some(Some(*d)), Insn::ReduceXor(d, _) => Some(Some(*d)), Insn::BitSelect(d, _, _) => Some(Some(*d)), Insn::BitSelectConst(d, _, _) => Some(Some(*d)), Insn::RangeSelect(__bx23) => { let (d, _, _, _) = (&__bx23.dest, &__bx23.base, &__bx23.left, &__bx23.right); Some(Some(*d)) }, Insn::RangeSelectW(__bx24) => { let (d, _, _, _, _) = (&__bx24.dest, &__bx24.base, &__bx24.idx, &__bx24.width, &__bx24.up); Some(Some(*d)) }, Insn::RangeSelectConst(__bx25) => { let (d, _, _, _) = (&__bx25.dest, &__bx25.base, &__bx25.left, &__bx25.right); Some(Some(*d)) }, Insn::Concat(d, _) => Some(Some(*d)), Insn::Replicate(d, _, _) => Some(Some(*d)), Insn::Select(__bx26) => { let (d, _, _, _) = (&__bx26.dest, &__bx26.cond, &__bx26.r#then, &__bx26.r#else); Some(Some(*d)) }, Insn::LoadArrayElem(__bx27) => { let (d, _, _) = (&__bx27.dest, &__bx27.array, &__bx27.index_reg); Some(Some(*d)) }, Insn::LoadDynElem(__bx28) => { let (d, _, _) = (&__bx28.dest, &__bx28.op, &__bx28.index_reg); Some(Some(*d)) }, Insn::Move(d, _) => Some(Some(*d)), Insn::EvalExprFallback(__bx29) => { let (_, d, _) = (&__bx29.fallback, &__bx29.dest, &__bx29.width); Some(Some(*d)) }, Insn::SetSigned(d) => Some(Some(*d)), Insn::ClearSigned(d) => Some(Some(*d)), Insn::DropXz(d) => Some(Some(*d)), Insn::RealToInt(d) => Some(Some(*d)), Insn::LoadSignalRange(__bx30) => { let (d, _, _, _) = (&__bx30.dest, &__bx30.signal_id, &__bx30.left, &__bx30.right); Some(Some(*d)) }, Insn::LoadSignalBit(d, _, _) => Some(Some(*d)), Insn::BinOpConst(__bx31) => { let (d, _, _, _) = (&__bx31.dest, &__bx31.src, &__bx31.val, &__bx31.kind); Some(Some(*d)) },
                 Insn::NbaAssign(..)
                 | Insn::NbaAssignRange(..)
                 | Insn::NbaAssignRangeDyn(..)
@@ -1577,7 +1555,7 @@ impl<'a> BytecodeCompiler<'a> {
             };
             // Fold / rewrite before the definition is applied.
             match &insns[i] {
-                Insn::BinOpConst(d, src, k, kind) => {
+                Insn::BinOpConst(__bx19) => {let (d, src, k, kind) = (&__bx19.dest, &__bx19.src, &__bx19.val, &__bx19.kind); 
                     if let Some(v) = known.get(src) {
                         let r = match kind {
                             BinOpConstKind::Add => v.add(k),
@@ -1643,32 +1621,858 @@ impl<'a> BytecodeCompiler<'a> {
                 // exactly as the four-state VM does and fold to a LoadConst.
                 // Width and signedness are those of the folded `Value`, which
                 // equals what the register would hold at run time.
-                Insn::Add(d, a, b)
-                | Insn::Sub(d, a, b)
-                | Insn::Mul(d, a, b)
-                | Insn::Div(d, a, b)
-                | Insn::Mod(d, a, b)
-                | Insn::Pow(d, a, b)
-                | Insn::BitAnd(d, a, b)
-                | Insn::BitOr(d, a, b)
-                | Insn::BitXor(d, a, b)
-                | Insn::BitXnor(d, a, b)
-                | Insn::LogAnd(d, a, b)
-                | Insn::LogOr(d, a, b)
-                | Insn::Eq(d, a, b)
-                | Insn::Neq(d, a, b)
-                | Insn::CaseEq(d, a, b)
-                | Insn::CasezEq(d, a, b)
-                | Insn::CasexEq(d, a, b)
-                | Insn::Lt(d, a, b)
-                | Insn::Leq(d, a, b)
-                | Insn::Gt(d, a, b)
-                | Insn::Geq(d, a, b)
-                | Insn::Shl(d, a, b)
-                | Insn::Shr(d, a, b)
-                | Insn::AShr(d, a, b)
-                    if known.contains_key(a) && known.contains_key(b) =>
-                {
+                Insn::Add(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Sub(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Mul(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Div(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Mod(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Pow(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::BitAnd(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::BitOr(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::BitXor(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::BitXnor(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::LogAnd(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::LogOr(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Eq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Neq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::CaseEq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::CasezEq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::CasexEq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Lt(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Leq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Gt(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Geq(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Shl(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::Shr(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
+                            _ => unreachable!(),
+                        };
+                        r
+                    };
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
+                }, Insn::AShr(d, a, b) if known.contains_key(a) && known.contains_key(b) => {
                     let (av, bv) = (known[a].clone(), known[b].clone());
                     let r = {
                         let r = match insns[i] {
@@ -1707,12 +2511,137 @@ impl<'a> BytecodeCompiler<'a> {
                     continue;
                 }
                 // Unary folding.
-                Insn::BitNot(d, s)
-                | Insn::LogNot(d, s)
-                | Insn::Negate(d, s)
-                | Insn::ReduceAnd(d, s)
-                | Insn::ReduceOr(d, s)
-                | Insn::ReduceXor(d, s) => {
+                Insn::BitNot(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }, Insn::LogNot(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }, Insn::Negate(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }, Insn::ReduceAnd(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }, Insn::ReduceOr(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }, Insn::ReduceXor(d, s) => {
                     let sv = known.get(s).map(|v| v.clone());
                     if let Some(sv) = sv {
                         let r = match insns[i] {
@@ -1753,7 +2682,95 @@ impl<'a> BytecodeCompiler<'a> {
                 // EXPONENT/mask, which never exists in the stream (only the
                 // shifted value 2^k is materialized), so they are not folded
                 // here.
-                Insn::Add(d, a, b) | Insn::Sub(d, a, b) | Insn::Mul(d, a, b) => {
+                Insn::Add(d, a, b) => {
+                    // One operand known-constant, the other a variable (not
+                    // known): the both-known case is handled by the ALU arm
+                    // above and folded to a LoadConst.
+                    let a_known = known.contains_key(a);
+                    let b_known = known.contains_key(b);
+                    if a_known ^ b_known {
+                        let (kr, vr) = if a_known { (*a, *b) } else { (*b, *a) };
+                        let k = &known[&kr];
+                        let vw = known_width.get(&vr).copied();
+                        let addsub = matches!(insns[i], Insn::Add(..) | Insn::Sub(..));
+                        let k_int = !k.is_real && !k.is_signed && !k.has_xz();
+                        let k_zero = k_int && k.is_nonzero() == Some(false);
+                        let k_one = k_int && k.to_u64() == Some(1);
+                        if let Some(vw) = vw {
+                            // Result (width = x.w, value = x, sign = x.s).
+                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                                let (d, vr) = (*d, vr);
+                                if let Some(v) = known.get(&vr) {
+                                    let r = v.clone();
+                                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                    known.insert(d, r);
+                                } else {
+                                    insns[i] = Insn::Move(d, vr);
+                                }
+                                folded += 1;
+                                continue;
+                            }
+                            // x * 0 == 0 at width = max(x.w, k.w); sign is the
+                            // product of source signs (known when x tracked).
+                            if !addsub && k_zero {
+                                let sign = known_signed
+                                    .get(&vr)
+                                    .is_some_and(|&s| s && k.is_signed);
+                                let mut r = Value::zero(vw.max(k.width));
+                                r.is_signed = sign;
+                                let d = *d;
+                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                known.insert(d, r);
+                                folded += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }, Insn::Sub(d, a, b) => {
+                    // One operand known-constant, the other a variable (not
+                    // known): the both-known case is handled by the ALU arm
+                    // above and folded to a LoadConst.
+                    let a_known = known.contains_key(a);
+                    let b_known = known.contains_key(b);
+                    if a_known ^ b_known {
+                        let (kr, vr) = if a_known { (*a, *b) } else { (*b, *a) };
+                        let k = &known[&kr];
+                        let vw = known_width.get(&vr).copied();
+                        let addsub = matches!(insns[i], Insn::Add(..) | Insn::Sub(..));
+                        let k_int = !k.is_real && !k.is_signed && !k.has_xz();
+                        let k_zero = k_int && k.is_nonzero() == Some(false);
+                        let k_one = k_int && k.to_u64() == Some(1);
+                        if let Some(vw) = vw {
+                            // Result (width = x.w, value = x, sign = x.s).
+                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                                let (d, vr) = (*d, vr);
+                                if let Some(v) = known.get(&vr) {
+                                    let r = v.clone();
+                                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                    known.insert(d, r);
+                                } else {
+                                    insns[i] = Insn::Move(d, vr);
+                                }
+                                folded += 1;
+                                continue;
+                            }
+                            // x * 0 == 0 at width = max(x.w, k.w); sign is the
+                            // product of source signs (known when x tracked).
+                            if !addsub && k_zero {
+                                let sign = known_signed
+                                    .get(&vr)
+                                    .is_some_and(|&s| s && k.is_signed);
+                                let mut r = Value::zero(vw.max(k.width));
+                                r.is_signed = sign;
+                                let d = *d;
+                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                known.insert(d, r);
+                                folded += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }, Insn::Mul(d, a, b) => {
                     // One operand known-constant, the other a variable (not
                     // known): the both-known case is handled by the ALU arm
                     // above and folded to a LoadConst.
@@ -1829,7 +2846,14 @@ impl<'a> BytecodeCompiler<'a> {
                         continue;
                     }
                 }
-                Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
+                Insn::CmpBranchConst(d) => {
+                    let CmpBranchConstData {
+                        kind,
+                        src,
+                        val: k,
+                        tmp: _tmp,
+                        target,
+                    } = &**d;
                     if let Some(sv) = known.get(src) {
                         use BinOpConstKind as K;
                         let res = match kind {
@@ -1846,7 +2870,7 @@ impl<'a> BytecodeCompiler<'a> {
                         continue;
                     }
                 }
-                Insn::CmpBranch(kind, l, r, _tmp, target) => {
+                Insn::CmpBranch(__bx20) => {let (kind, l, r, _tmp, target) = (&__bx20.kind, &__bx20.l, &__bx20.r, &__bx20.r#tmp, &__bx20.target); 
                     if known.contains_key(l) && known.contains_key(r) {
                         use CmpKind as CK;
                         let lv = &known[l];
@@ -1872,7 +2896,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // Constant selector: `c ? a : b` with a known non-zero/zero
                 // selector folds to the chosen arm (the x-selector bit-merge
                 // cannot arise on a known constant).
-                Insn::Select(d, c, a, b) => {
+                Insn::Select(__bx21) => {let (d, c, a, b) = (&__bx21.dest, &__bx21.cond, &__bx21.r#then, &__bx21.r#else); 
                     if let Some(cv) = known.get(c) {
                         if !cv.has_xz() {
                             let take_a = cv.to_u64().is_some_and(|u| u != 0);
@@ -1932,13 +2956,35 @@ impl<'a> BytecodeCompiler<'a> {
                 //   x << 0 == x << 0 == x >> 0 == x        (width = x's width)
                 //   x ** 1 == x                             (Pow width = base)
                 //   x ** 2 == x * x                         (Mul of base at base width)
-                Insn::Shl(d, a, amt)
-                | Insn::Shr(d, a, amt)
-                | Insn::AShr(d, a, amt)
-                    if known
+                Insn::Shl(d, a, amt) if known
                         .get(amt)
-                        .is_some_and(|v| !v.is_real && v.is_nonzero() == Some(false)) =>
-                {
+                        .is_some_and(|v| !v.is_real && v.is_nonzero() == Some(false)) => {
+                    let (d, a) = (*d, *a);
+                    if let Some(av) = known.get(&a) {
+                        let r = av.clone();
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                    } else {
+                        insns[i] = Insn::Move(d, a);
+                    }
+                    folded += 1;
+                    continue;
+                }, Insn::Shr(d, a, amt) if known
+                        .get(amt)
+                        .is_some_and(|v| !v.is_real && v.is_nonzero() == Some(false)) => {
+                    let (d, a) = (*d, *a);
+                    if let Some(av) = known.get(&a) {
+                        let r = av.clone();
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                    } else {
+                        insns[i] = Insn::Move(d, a);
+                    }
+                    folded += 1;
+                    continue;
+                }, Insn::AShr(d, a, amt) if known
+                        .get(amt)
+                        .is_some_and(|v| !v.is_real && v.is_nonzero() == Some(false)) => {
                     let (d, a) = (*d, *a);
                     if let Some(av) = known.get(&a) {
                         let r = av.clone();
@@ -2018,7 +3064,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if let Some(u) = known.get(idx).and_then(|v| const_index(v)) {
                         let w = signal_widths.get(*sig as usize).copied().unwrap_or(0);
                         if u < w {
-                            insns[i] = Insn::BlockingAssignRange(*sig, u, u, *val);
+                            insns[i] = Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(*sig, u, u, *val));
                             folded += 1;
                         }
                     }
@@ -2027,7 +3073,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if let Some(u) = known.get(idx).and_then(|v| const_index(v)) {
                         let w = signal_widths.get(*sig as usize).copied().unwrap_or(0);
                         if u < w {
-                            insns[i] = Insn::NbaAssignRange(*sig, u, u, *val);
+                            insns[i] = Insn::NbaAssignRange(NbaAssignRangeData::boxed(*sig, u, u, *val));
                             folded += 1;
                         }
                     }
@@ -2042,10 +3088,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // and only became constants here: the constant form lowers
                 // to two-state, the dynamic one bailed every such flop on
                 // two SoCs (16 on c906, 25 on c910).
-                Insn::BlockingAssignRangeDyn(sig, h, l, val)
-                | Insn::NbaAssignRangeDyn(sig, h, l, val)
-                    if fold_stores & 1 != 0 =>
-                {
+                Insn::BlockingAssignRangeDyn(__bx8) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&__bx8.signal_id, &__bx8.hi_reg, &__bx8.lo_reg, &__bx8.value_reg); {
                     let kh = known.get(h).and_then(|v| const_index(v));
                     let kl = known.get(l).and_then(|v| const_index(v));
                     if let (Some(uh), Some(ul)) = (kh, kl) {
@@ -2053,92 +3096,208 @@ impl<'a> BytecodeCompiler<'a> {
                         let (hi, lo) = (uh.max(ul), uh.min(ul));
                         if hi < w {
                             insns[i] = if matches!(insns[i], Insn::NbaAssignRangeDyn(..)) {
-                                Insn::NbaAssignRange(*sig, hi, lo, *val)
+                                Insn::NbaAssignRange(NbaAssignRangeData::boxed(*sig, hi, lo, *val))
                             } else {
-                                Insn::BlockingAssignRange(*sig, hi, lo, *val)
+                                Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(*sig, hi, lo, *val))
                             };
                             folded += 1;
                         }
                     }
-                }
+                } }, Insn::NbaAssignRangeDyn(__bx9) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&__bx9.signal_id, &__bx9.hi_reg, &__bx9.lo_reg, &__bx9.value_reg); {
+                    let kh = known.get(h).and_then(|v| const_index(v));
+                    let kl = known.get(l).and_then(|v| const_index(v));
+                    if let (Some(uh), Some(ul)) = (kh, kl) {
+                        let w = signal_widths.get(*sig as usize).copied().unwrap_or(0);
+                        let (hi, lo) = (uh.max(ul), uh.min(ul));
+                        if hi < w {
+                            insns[i] = if matches!(insns[i], Insn::NbaAssignRangeDyn(..)) {
+                                Insn::NbaAssignRange(NbaAssignRangeData::boxed(*sig, hi, lo, *val))
+                            } else {
+                                Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(*sig, hi, lo, *val))
+                            };
+                            folded += 1;
+                        }
+                    }
+                } }
                 // A constant element of a dense array is a signal of its own:
                 // `mem[K][hi:lo] <= v` is a range store on that signal (376
                 // c910 flops bailed on the array form), and `mem[K] <= v` a
                 // whole store when the widths agree.
-                Insn::BlockingAssignArrayRange(arr, idx, h, l, val)
-                | Insn::NbaAssignArrayRange(arr, idx, h, l, val)
-                    if fold_stores & 2 != 0 =>
-                {
-                    let ArrayOperand::Dense {
+                Insn::BlockingAssignArrayRange(__bx45) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&__bx45.array, &__bx45.index_reg, &__bx45.hi_reg, &__bx45.lo_reg, &__bx45.value_reg); {
+                    let (arr, idx, h, l, val, nba) = match &insns[i] {
+                        Insn::BlockingAssignArrayRange(d) => (
+                            d.array.as_ref(),
+                            d.index_reg,
+                            d.hi_reg,
+                            d.lo_reg,
+                            d.value_reg,
+                            false,
+                        ),
+                        Insn::NbaAssignArrayRange(d) => (
+                            d.array.as_ref(),
+                            d.index_reg,
+                            d.hi_reg,
+                            d.lo_reg,
+                            d.value_reg,
+                            true,
+                        ),
+                        _ => unreachable!(),
+                    };
+                    let &ArrayOperand::Dense {
                         first_id,
                         lo: alo,
                         hi: ahi,
                         ..
-                    } = arr.as_ref()
+                    } = arr
                     else {
                         continue;
                     };
-                    let ki = known.get(idx).and_then(|v| const_index(v));
-                    let kh = known.get(h).and_then(|v| const_index(v));
-                    let kl = known.get(l).and_then(|v| const_index(v));
+                    let ki = known.get(&idx).and_then(|v| const_index(v));
+                    let kh = known.get(&h).and_then(|v| const_index(v));
+                    let kl = known.get(&l).and_then(|v| const_index(v));
                     if let (Some(ui), Some(uh), Some(ul)) = (ki, kh, kl) {
                         let ui = ui as i64;
-                        if ui >= *alo && ui <= *ahi {
+                        if ui >= alo && ui <= ahi {
                             let elem = first_id + (ui - alo) as usize;
                             let w = signal_widths.get(elem).copied().unwrap_or(0);
                             let (hi, lo) = (uh.max(ul), uh.min(ul));
                             if hi < w {
-                                let nba = matches!(insns[i], Insn::NbaAssignArrayRange(..));
                                 insns[i] = if nba {
-                                    Insn::NbaAssignRange(elem as SigId, hi, lo, *val)
+                                    Insn::NbaAssignRange(NbaAssignRangeData::boxed(elem as SigId, hi, lo, val))
                                 } else {
-                                    Insn::BlockingAssignRange(elem as SigId, hi, lo, *val)
+                                    Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(elem as SigId, hi, lo, val))
                                 };
                                 folded += 1;
                             }
                         }
                     }
-                }
-                Insn::BlockingAssignArray(arr, idx, val, w)
-                | Insn::NbaAssignArray(arr, idx, val, w)
-                    if fold_stores & 4 != 0 =>
-                {
-                    let ArrayOperand::Dense {
+                } }, Insn::NbaAssignArrayRange(__bx46) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&__bx46.array, &__bx46.index_reg, &__bx46.hi_reg, &__bx46.lo_reg, &__bx46.value_reg); {
+                    let (arr, idx, h, l, val, nba) = match &insns[i] {
+                        Insn::BlockingAssignArrayRange(d) => (
+                            d.array.as_ref(),
+                            d.index_reg,
+                            d.hi_reg,
+                            d.lo_reg,
+                            d.value_reg,
+                            false,
+                        ),
+                        Insn::NbaAssignArrayRange(d) => (
+                            d.array.as_ref(),
+                            d.index_reg,
+                            d.hi_reg,
+                            d.lo_reg,
+                            d.value_reg,
+                            true,
+                        ),
+                        _ => unreachable!(),
+                    };
+                    let &ArrayOperand::Dense {
                         first_id,
                         lo: alo,
                         hi: ahi,
                         ..
-                    } = arr.as_ref()
+                    } = arr
                     else {
                         continue;
                     };
-                    if let Some(ui) = known.get(idx).and_then(|v| const_index(v)) {
+                    let ki = known.get(&idx).and_then(|v| const_index(v));
+                    let kh = known.get(&h).and_then(|v| const_index(v));
+                    let kl = known.get(&l).and_then(|v| const_index(v));
+                    if let (Some(ui), Some(uh), Some(ul)) = (ki, kh, kl) {
                         let ui = ui as i64;
-                        if ui >= *alo && ui <= *ahi {
+                        if ui >= alo && ui <= ahi {
                             let elem = first_id + (ui - alo) as usize;
-                            if signal_widths.get(elem).copied() == Some(*w) {
-                                let nba = matches!(insns[i], Insn::NbaAssignArray(..));
+                            let w = signal_widths.get(elem).copied().unwrap_or(0);
+                            let (hi, lo) = (uh.max(ul), uh.min(ul));
+                            if hi < w {
                                 insns[i] = if nba {
-                                    Insn::NbaAssign(elem as SigId, *val, *w)
+                                    Insn::NbaAssignRange(NbaAssignRangeData::boxed(elem as SigId, hi, lo, val))
                                 } else {
-                                    Insn::BlockingAssign(elem as SigId, *val, *w)
+                                    Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(elem as SigId, hi, lo, val))
                                 };
                                 folded += 1;
                             }
                         }
                     }
-                }
+                } }
+                Insn::BlockingAssignArray(__bx47) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&__bx47.array, &__bx47.index_reg, &__bx47.value_reg, &__bx47.width); {
+                    let (arr, idx, val, w, nba) = match &insns[i] {
+                        Insn::BlockingAssignArray(d) => {
+                            (d.array.as_ref(), d.index_reg, d.value_reg, d.width, false)
+                        }
+                        Insn::NbaAssignArray(d) => {
+                            (d.array.as_ref(), d.index_reg, d.value_reg, d.width, true)
+                        }
+                        _ => unreachable!(),
+                    };
+                    let &ArrayOperand::Dense {
+                        first_id,
+                        lo: alo,
+                        hi: ahi,
+                        ..
+                    } = arr
+                    else {
+                        continue;
+                    };
+                    if let Some(ui) = known.get(&idx).and_then(|v| const_index(v)) {
+                        let ui = ui as i64;
+                        if ui >= alo && ui <= ahi {
+                            let elem = first_id + (ui - alo) as usize;
+                            if signal_widths.get(elem).copied() == Some(w) {
+                                insns[i] = if nba {
+                                    Insn::NbaAssign(elem as SigId, val, w)
+                                } else {
+                                    Insn::BlockingAssign(elem as SigId, val, w)
+                                };
+                                folded += 1;
+                            }
+                        }
+                    }
+                } }, Insn::NbaAssignArray(__bx48) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&__bx48.array, &__bx48.index_reg, &__bx48.value_reg, &__bx48.width); {
+                    let (arr, idx, val, w, nba) = match &insns[i] {
+                        Insn::BlockingAssignArray(d) => {
+                            (d.array.as_ref(), d.index_reg, d.value_reg, d.width, false)
+                        }
+                        Insn::NbaAssignArray(d) => {
+                            (d.array.as_ref(), d.index_reg, d.value_reg, d.width, true)
+                        }
+                        _ => unreachable!(),
+                    };
+                    let &ArrayOperand::Dense {
+                        first_id,
+                        lo: alo,
+                        hi: ahi,
+                        ..
+                    } = arr
+                    else {
+                        continue;
+                    };
+                    if let Some(ui) = known.get(&idx).and_then(|v| const_index(v)) {
+                        let ui = ui as i64;
+                        if ui >= alo && ui <= ahi {
+                            let elem = first_id + (ui - alo) as usize;
+                            if signal_widths.get(elem).copied() == Some(w) {
+                                insns[i] = if nba {
+                                    Insn::NbaAssign(elem as SigId, val, w)
+                                } else {
+                                    Insn::BlockingAssign(elem as SigId, val, w)
+                                };
+                                folded += 1;
+                            }
+                        }
+                    }
+                } }
                 // `[l:r]` with both bounds folded to non-negative 32-bit
                 // constants is exactly `RangeSelectConst` (the dynamic form
                 // only differs for a negative low bound, which takes the
                 // signed x-fill path). The const form lowers to two-state;
                 // the dynamic one bails the whole block.
-                Insn::RangeSelect(d, base, l, r) => {
+                Insn::RangeSelect(__bx22) => {let (d, base, l, r) = (&__bx22.dest, &__bx22.base, &__bx22.left, &__bx22.right); 
                     let kl = known.get(l).and_then(|v| const_index(v));
                     let kr = known.get(r).and_then(|v| const_index(v));
                     if let (Some(ul), Some(ur)) = (kl, kr) {
                         if ul <= i32::MAX as u32 && ur <= i32::MAX as u32 {
-                            insns[i] = Insn::RangeSelectConst(*d, *base, ul.max(ur), ul.min(ur));
+                            insns[i] = Insn::RangeSelectConst(RangeSelectConstData::boxed(*d, *base, ul.max(ur), ul.min(ur)));
                             folded += 1;
                         }
                     }
@@ -2259,15 +3418,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx49) if (__bx49.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx49.kind, &__bx49.l, &__bx49.r, &__bx49.r#tmp, &__bx49.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -2428,15 +3591,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx50) if (__bx50.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx50.kind, &__bx50.l, &__bx50.r, &__bx50.r#tmp, &__bx50.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -2524,7 +3691,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // The fused op replaces the BINOP's slot so any surviving
             // `ClearSigned` of the left operand still runs first.
-            insns[j] = Insn::BinOpConst(d, l, k, kind);
+            insns[j] = Insn::BinOpConst(BinOpConstData::boxed(d, l, k, kind));
             rr.add(&insns[j]);
             FUSED_BINOP_CONST[kind as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2613,15 +3780,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx51) if (__bx51.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx51.kind, &__bx51.l, &__bx51.r, &__bx51.r#tmp, &__bx51.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -2656,29 +3827,44 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::Resize(..) => {}
 
                 // Result width varies per entry; drop tracking for the dest.
-                Insn::CaseLut(d, ..) => store(&mut rw, *d, None),
+                Insn::CaseLut(__bx23) => { let (d, _, _, _) = (&__bx23.dest, &__bx23.base, &__bx23.table, &__bx23.default); store(&mut rw, *d, None)},
                 // Class-member load: the width isn't statically known (the
                 // member's Value width follows its runtime type) — bare
                 // dest store, no width/plain bogus elision.
-                Insn::LoadClassMember(d, ..) => store(&mut rw, *d, None),
+                Insn::LoadClassMember(__bx24) => { let (d, _, _) = (&__bx24.reg0, &__bx24.reg1, &__bx24.r#ref); store(&mut rw, *d, None)},
                 // Class-member store defines nothing (only the heap object).
                 Insn::StoreClassMember(..) => {}
                 // Method call: dest width isn't statically known (callee
                 // return width follows its runtime type) — bare dest store,
                 // and any writeback argument registers `a..a+n` may be
                 // overwritten in place by `vm_drain_arg_temps`.
-                Insn::CallMethod(d, _, _, a, n)
-                | Insn::CallScopedMethod(d, _, _, a, n) => {
-                    store(&mut rw, *d, None);
-                    for x in *a..*a + (*n as RegId) {
+                Insn::CallMethod(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
                         store(&mut rw, x, None);
                     }
                 }
-                Insn::CallFreeFunction(d, _, a, n)
-                | Insn::CallStaticScoped(d, _, a, n)
-                | Insn::ConstructObject(d, _, a, n) => {
-                    store(&mut rw, *d, None);
-                    for x in *a..*a + (*n as RegId) {
+                Insn::CallScopedMethod(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
+                        store(&mut rw, x, None);
+                    }
+                }
+                Insn::CallFreeFunction(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
+                        store(&mut rw, x, None);
+                    }
+                }
+                Insn::CallStaticScoped(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
+                        store(&mut rw, x, None);
+                    }
+                }
+                Insn::ConstructObject(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
                         store(&mut rw, x, None);
                     }
                 }
@@ -2691,15 +3877,16 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::StoreClassStatic(..) => {}
                 // Collection builtin: dest width follows the runtime member
                 // (count / exists flag / popped element) — bare dest store.
-                Insn::CallCollMethod(d, _, _, a, n, _) => {
-                    store(&mut rw, *d, None);
-                    for x in *a..*a + (*n as RegId) {
+                Insn::CallCollMethod(d) => {
+                    store(&mut rw, d.dest, None);
+                    for x in d.arg_start..d.arg_start + (d.n_args as RegId) {
                         store(&mut rw, x, None);
                     }
                 }
                 // Collection element read: width follows the runtime store —
                 // bare dest store (like LoadClassMember).
-                Insn::QueuePop(d, ..) | Insn::LoadCollElem(d, ..) => store(&mut rw, *d, None),
+                Insn::QueuePop(d, ..) => store(&mut rw, *d, None),
+                Insn::LoadCollElem(d) => store(&mut rw, d.dest, None),
                 // Collection element store defines nothing (the storage key
                 // is a flat string in `signals`).
                 Insn::StoreCollElem(..) => {}
@@ -2715,7 +3902,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // `$cast`: the 1/0 result's width is statically 32, but the
                 // register route also re-defines the dest slot at a runtime
                 // width (the frame arm's fit) — drop both from tracking.
-                Insn::Cast(c, _, d, ..) => {
+                Insn::Cast(__bx25) => {let (c, _, d) = (&__bx25.insn, &__bx25.dest, &__bx25.src); 
                     store(&mut rw, *d, None);
                     if let CastDest::Reg(r) = &c.dest {
                         store(&mut rw, *r, None);
@@ -2735,12 +3922,12 @@ impl<'a> BytecodeCompiler<'a> {
                     store(&mut rw, a.d2, None);
                 }
                 // Control only; defines nothing.
-                Insn::CaseJump(..) | Insn::CaseMaskJump(..) => {}
+                Insn::CaseJump(..) => {}, Insn::CaseMaskJump(..) => {}
                 // Fused compare+branch: the embedded scratch gets the 1-bit
                 // compare result; the branch defines nothing else. (This
                 // pass runs BEFORE the late fusion pass, so these arms only
                 // matter for re-runs over already-fused streams.)
-                Insn::CmpBranch(_, _, _, tmp, _) => store(&mut rw, *tmp, Some((1, true))),
+                Insn::CmpBranch(__bx26) => { let (_, _, _, tmp, _) = (&__bx26.kind, &__bx26.l, &__bx26.r, &__bx26.r#tmp, &__bx26.target); store(&mut rw, *tmp, Some((1, true)))},
                 // The constant branch does not write its four-state scratch.
                 Insn::CmpBranchConst(..) => {}
                 // `dst = resize(src, w)`: width is known, but a same-width
@@ -2751,7 +3938,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // String result: width is the text length, not static.
                 Insn::Format(d, ..) => store(&mut rw, *d, None),
-                Insn::StrOp(d, ..) => store(&mut rw, *d, None),
+                Insn::StrOp(__bx27) => { let (d, _, _) = (&__bx27.dest, &__bx27.kind, &__bx27.args); store(&mut rw, *d, None)},
                 Insn::BlockingAssignString(..) => {}
 
                 // The exec arms clone the boxed `Value` verbatim.
@@ -2765,7 +3952,18 @@ impl<'a> BytecodeCompiler<'a> {
                 // `set_signal_real`) assume possibly-real, which only forgoes
                 // elisions. `is_fill` never reaches a stored signal value:
                 // `resize`/`resize_for_assign` clear it on the way in.
-                Insn::LoadSignal(d, s) | Insn::LoadSignalSigned(d, s) => {
+                Insn::LoadSignal(d, s) => {
+                    let plain = signal_real
+                        .and_then(|sr| sr.get(*s as usize).copied())
+                        .map(|is_real| !is_real)
+                        .unwrap_or(false);
+                    let f = signal_widths
+                        .get(*s as usize)
+                        .copied()
+                        .and_then(ok)
+                        .map(|w| (w, plain));
+                    store(&mut rw, *d, f);
+                }, Insn::LoadSignalSigned(d, s) => {
                     let plain = signal_real
                         .and_then(|sr| sr.get(*s as usize).copied())
                         .map(|is_real| !is_real)
@@ -2777,47 +3975,38 @@ impl<'a> BytecodeCompiler<'a> {
                         .map(|w| (w, plain));
                     store(&mut rw, *d, f);
                 }
-                Insn::LoadProcessLocal(d, _) => store(&mut rw, *d, None),
+                Insn::LoadProcessLocal(d) => store(&mut rw, d.dest, None),
                 Insn::LoadProcessStatus(d, _) => store(&mut rw, *d, Some((32, true))),
                 // `Value::bit_select` is 1 bit on every path, including the
                 // §11.5.1 out-of-range read.
-                Insn::LoadSignalBit(d, _, _)
-                | Insn::BitSelect(d, _, _)
-                | Insn::BitSelectConst(d, _, _) => store(&mut rw, *d, Some((1, true))),
+                Insn::LoadSignalBit(d, _, _) => store(&mut rw, *d, Some((1, true))), Insn::BitSelect(d, _, _) => store(&mut rw, *d, Some((1, true))), Insn::BitSelectConst(d, _, _) => store(&mut rw, *d, Some((1, true))),
                 // `Value::range_select` is `|l-r|+1` on every path — except
                 // `range_select_zext`'s guard against an underflowed index,
                 // which returns a bounded all-X value instead; `ok` excludes
                 // exactly the widths that can reach it.
-                Insn::LoadSignalRangeDyn(d, _, _, w) => {
+                Insn::LoadSignalRangeDyn(__bx28) => {let (d, _, _, w) = (&__bx28.dest, &__bx28.signal_id, &__bx28.lo_reg, &__bx28.width); 
                     let f = ok(*w).map(|w| (w, true));
                     store(&mut rw, *d, f);
                 }
-                Insn::LoadSignalRange(d, _, l, r) | Insn::RangeSelectConst(d, _, l, r) => {
+                Insn::LoadSignalRange(__bx10) => { let (d, _, l, r) = (&__bx10.dest, &__bx10.signal_id, &__bx10.left, &__bx10.right); {
                     let f = l
                         .abs_diff(*r)
                         .checked_add(1)
                         .and_then(ok)
                         .map(|w| (w, true));
                     store(&mut rw, *d, f);
-                }
+                } }, Insn::RangeSelectConst(__bx11) => { let (d, _, l, r) = (&__bx11.dest, &__bx11.base, &__bx11.left, &__bx11.right); {
+                    let f = l
+                        .abs_diff(*r)
+                        .checked_add(1)
+                        .and_then(ok)
+                        .map(|w| (w, true));
+                    store(&mut rw, *d, f);
+                } }
 
                 // Every comparison and logical/reduction operator returns
                 // `from_u64(_, 1)` or `new(1)` — 1 bit on every path.
-                Insn::Eq(d, ..)
-                | Insn::Neq(d, ..)
-                | Insn::CaseEq(d, ..)
-                | Insn::CasezEq(d, ..)
-                | Insn::CasexEq(d, ..)
-                | Insn::Lt(d, ..)
-                | Insn::Leq(d, ..)
-                | Insn::Gt(d, ..)
-                | Insn::Geq(d, ..)
-                | Insn::LogAnd(d, ..)
-                | Insn::LogOr(d, ..)
-                | Insn::LogNot(d, _)
-                | Insn::ReduceAnd(d, _)
-                | Insn::ReduceOr(d, _)
-                | Insn::ReduceXor(d, _) => store(&mut rw, *d, Some((1, true))),
+                Insn::Eq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::Neq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::CaseEq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::CasezEq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::CasexEq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::Lt(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::Leq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::Gt(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::Geq(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::LogAnd(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::LogOr(d, ..) => store(&mut rw, *d, Some((1, true))), Insn::LogNot(d, _) => store(&mut rw, *d, Some((1, true))), Insn::ReduceAnd(d, _) => store(&mut rw, *d, Some((1, true))), Insn::ReduceOr(d, _) => store(&mut rw, *d, Some((1, true))), Insn::ReduceXor(d, _) => store(&mut rw, *d, Some((1, true))),
 
                 // `vm_regs[d] = vm_regs[s].clone()` / `copy_from`, both of
                 // which copy `width` verbatim.
@@ -2838,7 +4027,13 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // All three shift helpers return `self.width` on every path,
                 // real and fill operands included.
-                Insn::Shl(d, l, _) | Insn::Shr(d, l, _) | Insn::AShr(d, l, _) => {
+                Insn::Shl(d, l, _) => {
+                    let f = fact(&rw, *l).map(|(w, _)| (w, true));
+                    store(&mut rw, *d, f);
+                }, Insn::Shr(d, l, _) => {
+                    let f = fact(&rw, *l).map(|(w, _)| (w, true));
+                    store(&mut rw, *d, f);
+                }, Insn::AShr(d, l, _) => {
                     let f = fact(&rw, *l).map(|(w, _)| (w, true));
                     store(&mut rw, *d, f);
                 }
@@ -2848,10 +4043,25 @@ impl<'a> BytecodeCompiler<'a> {
                 // `bitwise_op_slow`, and the §5.7.1 fill widening, which
                 // normalises both operands to `max(w).max(1)` before
                 // recursing. A real operand is not special-cased at all.
-                Insn::BitAnd(d, l, r)
-                | Insn::BitOr(d, l, r)
-                | Insn::BitXor(d, l, r)
-                | Insn::BitXnor(d, l, r) => {
+                Insn::BitAnd(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, _)), Some((b, _))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::BitOr(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, _)), Some((b, _))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::BitXor(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, _)), Some((b, _))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::BitXnor(d, l, r) => {
                     let f = match (fact(&rw, *l), fact(&rw, *r)) {
                         (Some((a, _)), Some((b, _))) => ok(a.max(b)).map(|w| (w, true)),
                         _ => None,
@@ -2861,11 +4071,31 @@ impl<'a> BytecodeCompiler<'a> {
                 // The arithmetic operators DO special-case a real operand
                 // (`from_f64`, always 64 bits regardless of the operands'
                 // widths), so both operands must be known non-real.
-                Insn::Add(d, l, r)
-                | Insn::Sub(d, l, r)
-                | Insn::Mul(d, l, r)
-                | Insn::Div(d, l, r)
-                | Insn::Mod(d, l, r) => {
+                Insn::Add(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, true)), Some((b, true))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::Sub(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, true)), Some((b, true))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::Mul(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, true)), Some((b, true))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::Div(d, l, r) => {
+                    let f = match (fact(&rw, *l), fact(&rw, *r)) {
+                        (Some((a, true)), Some((b, true))) => ok(a.max(b)).map(|w| (w, true)),
+                        _ => None,
+                    };
+                    store(&mut rw, *d, f);
+                }, Insn::Mod(d, l, r) => {
                     let f = match (fact(&rw, *l), fact(&rw, *r)) {
                         (Some((a, true)), Some((b, true))) => ok(a.max(b)).map(|w| (w, true)),
                         _ => None,
@@ -2883,7 +4113,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // non-fill because §5.7.1 widening renormalises them);
                 // `Eq`/`CaseEq` land in the 1-bit comparison rule, since
                 // `is_equal`/`case_eq` return `from_u64(_, 1)` on every path.
-                Insn::BinOpConst(d, s, k, kind) => {
+                Insn::BinOpConst(__bx29) => {let (d, s, k, kind) = (&__bx29.dest, &__bx29.src, &__bx29.val, &__bx29.kind); 
                     let f = match kind {
                         BinOpConstKind::Eq | BinOpConstKind::CaseEq => Some((1, true)),
                         // `bitwise_xor` has no single-width guarantee worth
@@ -2915,7 +4145,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // either branch) are `max(tw, ew)` wide, which is a single
                 // known width when the two agree. Store `dest` last: it may
                 // alias a branch register.
-                Insn::Select(d, _, t, e) => {
+                Insn::Select(__bx30) => {let (d, _, t, e) = (&__bx30.dest, &__bx30.cond, &__bx30.r#then, &__bx30.r#else); 
                     let (ft, fe) = (fact(&rw, *t), fact(&rw, *e));
                     let f = match (ft, fe) {
                         (Some((a, true)), Some((b, true))) if a == b => Some((a, true)),
@@ -2963,13 +4193,10 @@ impl<'a> BytecodeCompiler<'a> {
                 // dynamic range select are register values, and an array
                 // element read that fails to resolve returns a 1-bit X
                 // instead of the element.
-                Insn::RangeSelect(d, _, _, _)
-                | Insn::RangeSelectW(d, _, _, _, _)
-                | Insn::LoadArrayElem(d, _, _)
-                | Insn::LoadDynElem(d, _, _) => store(&mut rw, *d, None),
+                Insn::RangeSelect(__bx12) => { let (d, _, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.left, &__bx12.right); store(&mut rw, *d, None) }, Insn::RangeSelectW(__bx13) => { let (d, _, _, _, _) = (&__bx13.dest, &__bx13.base, &__bx13.idx, &__bx13.width, &__bx13.up); store(&mut rw, *d, None) }, Insn::LoadArrayElem(__bx14) => { let (d, _, _) = (&__bx14.dest, &__bx14.array, &__bx14.index_reg); store(&mut rw, *d, None) }, Insn::LoadDynElem(__bx15) => { let (d, _, _) = (&__bx15.dest, &__bx15.op, &__bx15.index_reg); store(&mut rw, *d, None) },
 
                 // Stamp/clear `is_signed`; storage and width are untouched.
-                Insn::SetSigned(_) | Insn::ClearSigned(_) | Insn::DropXz(_) => {}
+                Insn::SetSigned(_) => {}, Insn::ClearSigned(_) => {}, Insn::DropXz(_) => {}
                 // A real becomes a 64-bit integer (its width already); any
                 // other value is untouched, so the fact still holds.
                 Insn::RealToInt(_) => {}
@@ -3056,15 +4283,19 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t)
-                    if (*t as usize) < is_target.len() =>
-                {
+                Insn::BranchIfFalse(_, t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
+                }, Insn::BranchUnlessZero(_, t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }, Insn::CmpBranch(__bx52) if (__bx52.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx52.kind, &__bx52.l, &__bx52.r, &__bx52.r#tmp, &__bx52.target); {
+                    is_target[*t as usize] = true;
+                } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
+                    is_target[*t as usize] = true;
+                }
+                Insn::CmpBranchConst(d) if (d.target as usize) < is_target.len() => {
+                    is_target[d.target as usize] = true;
                 }
                 _ => {}
             }
@@ -3119,11 +4350,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let vref = match &mut insns[j] {
-                Insn::BlockingAssign(_, v, _)
-                | Insn::NbaAssign(_, v, _)
-                | Insn::BlockingAssignDelayed(_, v, _)
-                | Insn::BlockingAssignRange(_, _, _, v)
-                | Insn::NbaAssignRange(_, _, _, v) => v,
+                Insn::BlockingAssign(_, v, _) => v, Insn::NbaAssign(_, v, _) => v, Insn::BlockingAssignDelayed(__bx50) => { let (_, v, _) = (&__bx50.signal_id, &__bx50.value_reg, &__bx50.delay); v }, Insn::BlockingAssignRange(__bx51) => { let (_, _, _, v) = (&__bx51.signal_id, &__bx51.hi, &__bx51.lo, &__bx51.value_reg); v }, Insn::NbaAssignRange(__bx52) => { let (_, _, _, v) = (&__bx52.signal_id, &__bx52.hi, &__bx52.lo, &__bx52.value_reg); v },
                 _ => continue,
             };
             if *vref != d {
@@ -3133,11 +4360,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             match &mut insns[j] {
-                Insn::BlockingAssign(_, v, _)
-                | Insn::NbaAssign(_, v, _)
-                | Insn::BlockingAssignDelayed(_, v, _)
-                | Insn::BlockingAssignRange(_, _, _, v)
-                | Insn::NbaAssignRange(_, _, _, v) => *v = s,
+                Insn::BlockingAssign(_, v, _) => *v = s, Insn::NbaAssign(_, v, _) => *v = s, Insn::BlockingAssignDelayed(__bx53) => { let (_, v, _) = (&__bx53.signal_id, &mut __bx53.value_reg, &__bx53.delay); *v = s }, Insn::BlockingAssignRange(__bx54) => { let (_, _, _, v) = (&__bx54.signal_id, &__bx54.hi, &__bx54.lo, &mut __bx54.value_reg); *v = s }, Insn::NbaAssignRange(__bx55) => { let (_, _, _, v) = (&__bx55.signal_id, &__bx55.hi, &__bx55.lo, &mut __bx55.value_reg); *v = s },
                 _ => unreachable!(),
             }
             insns[i] = Insn::Nop;
@@ -3192,41 +4415,24 @@ impl<'a> BytecodeCompiler<'a> {
             match &insns[i] {
                 Insn::Nop => {}
                 // -- 1-bit unsigned results --
-                Insn::Eq(d, _, _)
-                | Insn::Neq(d, _, _)
-                | Insn::CaseEq(d, _, _)
-                | Insn::CasezEq(d, _, _)
-                | Insn::CasexEq(d, _, _)
-                | Insn::Lt(d, _, _)
-                | Insn::Leq(d, _, _)
-                | Insn::Gt(d, _, _)
-                | Insn::Geq(d, _, _)
-                | Insn::LogAnd(d, _, _)
-                | Insn::LogOr(d, _, _)
-                | Insn::LogNot(d, _) => set_to = Some((*d, true)),
+                Insn::Eq(d, _, _) => set_to = Some((*d, true)), Insn::Neq(d, _, _) => set_to = Some((*d, true)), Insn::CaseEq(d, _, _) => set_to = Some((*d, true)), Insn::CasezEq(d, _, _) => set_to = Some((*d, true)), Insn::CasexEq(d, _, _) => set_to = Some((*d, true)), Insn::Lt(d, _, _) => set_to = Some((*d, true)), Insn::Leq(d, _, _) => set_to = Some((*d, true)), Insn::Gt(d, _, _) => set_to = Some((*d, true)), Insn::Geq(d, _, _) => set_to = Some((*d, true)), Insn::LogAnd(d, _, _) => set_to = Some((*d, true)), Insn::LogOr(d, _, _) => set_to = Some((*d, true)), Insn::LogNot(d, _) => set_to = Some((*d, true)),
                 // -- unconditionally unsigned constructors --
-                Insn::BitAnd(d, _, _)
-                | Insn::BitOr(d, _, _)
-                | Insn::BitXor(d, _, _)
-                | Insn::LoadSignalBit(d, _, _)
-                | Insn::LoadSignalRange(d, _, _, _)
-                | Insn::Concat(d, _) => set_to = Some((*d, true)),
+                Insn::BitAnd(d, _, _) => set_to = Some((*d, true)), Insn::BitOr(d, _, _) => set_to = Some((*d, true)), Insn::BitXor(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalBit(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalRange(__bx56) => { let (d, _, _, _) = (&__bx56.dest, &__bx56.signal_id, &__bx56.left, &__bx56.right); set_to = Some((*d, true)) }, Insn::Concat(d, _) => set_to = Some((*d, true)),
                 // -- signed only when BOTH operands are --
-                Insn::Add(d, l, r) | Insn::Sub(d, l, r) | Insn::Mul(d, l, r) => {
+                Insn::Add(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::Sub(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::Mul(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
                 }
                 // -- flag preserved / propagated from the source --
-                Insn::BitNot(d, sr)
-                | Insn::Shl(d, sr, _)
-                | Insn::Shr(d, sr, _)
-                | Insn::Replicate(d, sr, _)
-                | Insn::Move(d, sr)
-                | Insn::MoveResize(d, sr, _) => set_to = Some((*d, clean.contains(sr))),
+                Insn::BitNot(d, sr) => set_to = Some((*d, clean.contains(sr))), Insn::Shl(d, sr, _) => set_to = Some((*d, clean.contains(sr))), Insn::Shr(d, sr, _) => set_to = Some((*d, clean.contains(sr))), Insn::Replicate(d, sr, _) => set_to = Some((*d, clean.contains(sr))), Insn::Move(d, sr) => set_to = Some((*d, clean.contains(sr))), Insn::MoveResize(d, sr, _) => set_to = Some((*d, clean.contains(sr))),
                 Insn::Resize(_, _) => {}
                 Insn::LoadConst(d, v) => set_to = Some((*d, !v.is_signed && !v.is_real)),
                 Insn::LoadSignal(d, sig) => set_to = Some((*d, sig_unsigned(*sig))),
                 Insn::LoadSignalSigned(d, _) => set_to = Some((*d, false)),
-                Insn::BinOpConst(d, sr, k, kind) => {
+                Insn::BinOpConst(__bx31) => {let (d, sr, k, kind) = (&__bx31.dest, &__bx31.src, &__bx31.val, &__bx31.kind); 
                     let c = match kind {
                         // `bitwise_and/or/xor` clear the flag unconditionally
                         // (the register-form rule above); losing that for
@@ -3252,26 +4458,9 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::SetSigned(r) => set_to = Some((*r, false)),
                 // X/Z to 0 keeps the flag; a real rounds to an unsigned
                 // integer, anything else is untouched.
-                Insn::DropXz(_) | Insn::RealToInt(_) => {}
+                Insn::DropXz(_) => {}, Insn::RealToInt(_) => {}
                 // -- no register writes: state flows through --
-                Insn::Jump(_)
-                | Insn::BranchIfFalse(_, _)
-                | Insn::BranchUnlessZero(_, _)
-                | Insn::BranchIfSignalFalse(_, _, _)
-                | Insn::CmpBranch(_, _, _, _, _)
-                | Insn::CmpBranchConst(..)
-                | Insn::BlockingAssign(_, _, _)
-                | Insn::BlockingAssignDelayed(_, _, _)
-                | Insn::NbaAssign(_, _, _)
-                | Insn::BlockingAssignRange(_, _, _, _)
-                | Insn::NbaAssignRange(_, _, _, _)
-                | Insn::BlockingAssignBitDyn(_, _, _)
-                | Insn::NbaAssignBitDyn(_, _, _)
-                | Insn::BlockingAssignArray(_, _, _, _)
-                | Insn::NbaAssignArray(_, _, _, _)
-                | Insn::BlockingAssignArrayRange(_, _, _, _, _)
-                | Insn::NbaAssignArrayRange(_, _, _, _, _)
-                | Insn::NbaAssignArrayRead(_, _, _, _) => {}
+                Insn::Jump(_) => {}, Insn::BranchIfFalse(_, _) => {}, Insn::BranchUnlessZero(_, _) => {}, Insn::BranchIfSignalFalse(_, _, _) => {}, Insn::CmpBranch(__bx53) => { let (_, _, _, _, _) = (&__bx53.kind, &__bx53.l, &__bx53.r, &__bx53.r#tmp, &__bx53.target); {} }, Insn::CmpBranchConst(__bx54) => { let (_, _, _, _, _) = (&__bx54.kind, &__bx54.src, &__bx54.val, &__bx54.tmp, &__bx54.target); {} }, Insn::BlockingAssign(_, _, _) => {}, Insn::BlockingAssignDelayed(__bx55) => { let (_, _, _) = (&__bx55.signal_id, &__bx55.value_reg, &__bx55.delay); {} }, Insn::NbaAssign(_, _, _) => {}, Insn::BlockingAssignRange(__bx56) => { let (_, _, _, _) = (&__bx56.signal_id, &__bx56.hi, &__bx56.lo, &__bx56.value_reg); {} }, Insn::NbaAssignRange(__bx57) => { let (_, _, _, _) = (&__bx57.signal_id, &__bx57.hi, &__bx57.lo, &__bx57.value_reg); {} }, Insn::BlockingAssignBitDyn(_, _, _) => {}, Insn::NbaAssignBitDyn(_, _, _) => {}, Insn::BlockingAssignArray(__bx58) => { let (_, _, _, _) = (&__bx58.array, &__bx58.index_reg, &__bx58.value_reg, &__bx58.width); {} }, Insn::NbaAssignArray(__bx59) => { let (_, _, _, _) = (&__bx59.array, &__bx59.index_reg, &__bx59.value_reg, &__bx59.width); {} }, Insn::BlockingAssignArrayRange(__bx60) => { let (_, _, _, _, _) = (&__bx60.array, &__bx60.index_reg, &__bx60.hi_reg, &__bx60.lo_reg, &__bx60.value_reg); {} }, Insn::NbaAssignArrayRange(__bx61) => { let (_, _, _, _, _) = (&__bx61.array, &__bx61.index_reg, &__bx61.hi_reg, &__bx61.lo_reg, &__bx61.value_reg); {} }, Insn::NbaAssignArrayRead(__bx62) => { let (_, _, _, _) = (&__bx62.dst_sig, &__bx62.array, &__bx62.idx_sig, &__bx62.width); {} }
                 // -- anything else: unknown effects, forget everything --
                 _ => clean.clear(),
             }
@@ -3309,10 +4498,11 @@ impl<'a> BytecodeCompiler<'a> {
         let is_target = Self::branch_target_map(insns);
         let mut i = 0;
         while i + 1 < insns.len() {
-            let Insn::BinOpConst(_, _, _, BinOpConstKind::Add) = insns[i] else {
+            let Insn::BinOpConst(bx) = &insns[i] else {
                 i += 1;
                 continue;
             };
+            if bx.kind != BinOpConstKind::Add { i += 1; continue; }
             let mut j = i + 1;
             let mut blocked = false;
             while j < insns.len() {
@@ -3329,18 +4519,21 @@ impl<'a> BytecodeCompiler<'a> {
                 i += 1;
                 continue;
             }
-            let Insn::BinOpConst(_, _, _, BinOpConstKind::Add) = insns[j] else {
+            let Insn::BinOpConst(bxj) = &insns[j] else {
                 i = j;
                 continue;
             };
-            let Insn::BinOpConst(d1, s1, k1, _) = std::mem::replace(&mut insns[i], Insn::Nop)
+            if bxj.kind != BinOpConstKind::Add { i = j; continue; }
+            let Insn::BinOpConst(bx1) = std::mem::replace(&mut insns[i], Insn::Nop)
             else {
                 unreachable!()
             };
-            let Insn::BinOpConst(d2, s2, k2, _) = std::mem::replace(&mut insns[j], Insn::Nop)
+            let (d1, s1, k1, _) = (bx1.dest, bx1.src, bx1.val, bx1.kind);
+            let Insn::BinOpConst(bx2) = std::mem::replace(&mut insns[j], Insn::Nop)
             else {
                 unreachable!()
             };
+            let (d2, s2, k2, _) = (bx2.dest, bx2.src, bx2.val, bx2.kind);
             insns[i] = Insn::BinOpConstAdd2(Box::new(AddC2 {
                 d1,
                 s1,
@@ -3385,14 +4578,30 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::BranchIfFalse(_, t)
-                | Insn::BranchUnlessZero(_, t)
-                | Insn::BranchIfSignalFalse(_, t, _)
-                | Insn::CmpBranch(_, _, _, _, t)
-                | Insn::CmpBranchConst(_, _, _, _, t)
-                | Insn::Jump(t) => {
+                Insn::BranchIfFalse(_, t) => {
                     if let Some(&m) = map.get(*t as usize) {
                         *t = m;
+                    }
+                }, Insn::BranchUnlessZero(_, t) => {
+                    if let Some(&m) = map.get(*t as usize) {
+                        *t = m;
+                    }
+                }, Insn::BranchIfSignalFalse(_, t, _) => {
+                    if let Some(&m) = map.get(*t as usize) {
+                        *t = m;
+                    }
+                }, Insn::CmpBranch(__bx63) => { let (_, _, _, _, t) = (&__bx63.kind, &__bx63.l, &__bx63.r, &__bx63.r#tmp, &mut __bx63.target); {
+                    if let Some(&m) = map.get(*t as usize) {
+                        *t = m;
+                    }
+                } }, Insn::Jump(t) => {
+                    if let Some(&m) = map.get(*t as usize) {
+                        *t = m;
+                    }
+                }
+                Insn::CmpBranchConst(d) => {
+                    if let Some(&m) = map.get(d.target as usize) {
+                        d.target = m;
                     }
                 }
                 _ => {}

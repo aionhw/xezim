@@ -1466,20 +1466,30 @@ impl Simulator {
             let _ = write!(f, "B {} W", b);
             for ins in cb.instructions.iter() {
                 match ins {
-                    EI::NbaAssign(sig, ..)
-                    | EI::NbaAssignConst(sig, ..)
-                    | EI::NbaAssignRange(sig, ..)
-                    | EI::NbaAssignRangeDyn(sig, ..)
-                    | EI::NbaAssignBitDyn(sig, ..)
-                    | EI::NbaAssignArrayRead(sig, ..) => {
+                    EI::NbaAssign(sig, ..) => {
                         let _ = write!(f, " {}", sig);
-                    }
-                    EI::NbaAssignArray(arr, ..) | EI::NbaAssignArrayRange(arr, ..) => {
+                    }, EI::NbaAssignConst(__bx0) => { let (sig, _, _) = (&__bx0.signal_id, &__bx0.val, &__bx0.width); {
+                        let _ = write!(f, " {}", sig);
+                    } }, EI::NbaAssignRange(__bx1) => { let (sig, _, _, _) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); {
+                        let _ = write!(f, " {}", sig);
+                    } }, EI::NbaAssignRangeDyn(__bx2) => { let (sig, _, _, _) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
+                        let _ = write!(f, " {}", sig);
+                    } }, EI::NbaAssignBitDyn(sig, ..) => {
+                        let _ = write!(f, " {}", sig);
+                    }, EI::NbaAssignArrayRead(__bx3) => { let (sig, _, _, _) = (&__bx3.dst_sig, &__bx3.array, &__bx3.idx_sig, &__bx3.width); {
+                        let _ = write!(f, " {}", sig);
+                    } }
+                    EI::NbaAssignArray(__bx4) => { let (arr, _, _, _) = (&__bx4.array, &__bx4.index_reg, &__bx4.value_reg, &__bx4.width); {
                         if let super::bytecode::ArrayOperand::Dense { first_id, .. } = arr.as_ref()
                         {
                             let _ = write!(f, " A{}", first_id);
                         }
-                    }
+                    } }, EI::NbaAssignArrayRange(__bx5) => { let (arr, _, _, _, _) = (&__bx5.array, &__bx5.index_reg, &__bx5.hi_reg, &__bx5.lo_reg, &__bx5.value_reg); {
+                        if let super::bytecode::ArrayOperand::Dense { first_id, .. } = arr.as_ref()
+                        {
+                            let _ = write!(f, " A{}", first_id);
+                        }
+                    } }
                     _ => {}
                 }
             }

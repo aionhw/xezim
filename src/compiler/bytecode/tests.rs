@@ -227,18 +227,18 @@ fn constant_branch_fusion_preserves_kinds_and_constants() {
             Value::from_u128(1 << 80, 96),
         ] {
             let mut insns = vec![
-                Insn::BinOpConst(2, 0, Box::new(k.clone()), kind),
+                Insn::BinOpConst(BinOpConstData::boxed(2, 0, Box::new(k.clone()), kind)),
                 Insn::Nop,
                 Insn::BranchIfFalse(2, 4),
                 Insn::Move(5, 0),
             ];
             BytecodeCompiler::fuse_cmp_branch_move_resize(&mut insns);
-            let Insn::CmpBranchConst(fused_kind, src, fused_k, tmp, target) = &insns[0] else {
+            let Insn::CmpBranchConst(d) = &insns[0] else {
                 panic!("constant equality was not fused: {:?}", insns[0]);
             };
-            assert_eq!(*fused_kind, kind);
-            assert_eq!((*src, *tmp, *target), (0, 2, 4));
-            assert_eq!(**fused_k, k);
+            assert_eq!(d.kind, kind);
+            assert_eq!((d.src, d.tmp, d.target), (0, 2, 4));
+            assert_eq!(*d.val, k);
             assert!(matches!(insns[2], Insn::Nop));
         }
     }
@@ -247,7 +247,7 @@ fn constant_branch_fusion_preserves_kinds_and_constants() {
 #[test]
 fn constant_branch_fusion_preserves_live_results_and_branch_entries() {
     let compare =
-        || Insn::BinOpConst(2, 0, Box::new(Value::from_u64(3, 8)), BinOpConstKind::Eq);
+        || Insn::BinOpConst(BinOpConstData::boxed(2, 0, Box::new(Value::from_u64(3, 8)), BinOpConstKind::Eq));
     let streams = [
         // The true path replaces the result; the false path still reads it.
         vec![
@@ -276,39 +276,45 @@ fn constant_branch_fusion_preserves_live_results_and_branch_entries() {
 
 #[test]
 fn constant_branch_targets_and_read_operands_survive_rewrites() {
-    let mut branch = Insn::CmpBranchConst(
+    let mut branch = Insn::CmpBranchConst(CmpBranchConstData::boxed(
         BinOpConstKind::CaseEq,
         1,
         Box::new(Value::from_u64(3, 8)),
         2,
         4,
-    );
+    ));
     assert!(branch.offset_regs_and_targets(5, 7));
-    assert!(matches!(branch, Insn::CmpBranchConst(_, 6, _, 7, 11)));
+    assert!(matches!(&branch, Insn::CmpBranchConst(d) if (d.src, d.tmp, d.target) == (6, 7, 11)));
     assert!(BytecodeCompiler::insn_reads_reg(&branch, 6));
     assert!(!BytecodeCompiler::insn_reads_reg(&branch, 7));
     assert_eq!(BytecodeCompiler::dest_reg(&branch), None);
     assert!(BytecodeCompiler::replace_read_reg(&mut branch, 6, 9));
-    assert!(matches!(branch, Insn::CmpBranchConst(_, 9, _, 7, 11)));
+    assert!(matches!(&branch, Insn::CmpBranchConst(d) if (d.src, d.tmp, d.target) == (9, 7, 11)));
 
     let mut insns = vec![
-        Insn::CmpBranchConst(BinOpConstKind::Eq, 0, Box::new(Value::zero(8)), 1, 4),
+        Insn::CmpBranchConst(CmpBranchConstData::boxed(
+            BinOpConstKind::Eq,
+            0,
+            Box::new(Value::zero(8)),
+            1,
+            4,
+        )),
         Insn::Nop,
         Insn::Move(3, 0),
         Insn::Nop,
     ];
     assert!(BytecodeCompiler::branch_target_map(&insns)[4]);
     BytecodeCompiler::compact_nops(&mut insns);
-    assert!(matches!(insns[0], Insn::CmpBranchConst(_, _, _, _, 2)));
+    assert!(matches!(&insns[0], Insn::CmpBranchConst(d) if d.target == 2));
     let mut live = RegLiveness::new(insns.len());
     assert!(live.read_before_write(&insns, &[0], 0));
-    let back = [Insn::CmpBranchConst(
+    let back = [Insn::CmpBranchConst(CmpBranchConstData::boxed(
         BinOpConstKind::Eq,
         0,
         Box::new(Value::zero(8)),
         1,
         0,
-    )];
+    ))];
     assert!(BytecodeCompiler::has_backward_branch(&back));
 }
 
@@ -318,7 +324,13 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
         let cb = CompiledBlock {
             instructions: vec![
                 Insn::LoadSignal(0, 0),
-                Insn::CmpBranchConst(kind, 0, Box::new(Value::from_u64(3, 8)), 1, 3),
+                Insn::CmpBranchConst(CmpBranchConstData::boxed(
+                    kind,
+                    0,
+                    Box::new(Value::from_u64(3, 8)),
+                    1,
+                    3,
+                )),
                 Insn::NbaAssign(1, 0, 8),
             ],
             num_regs: 2,
@@ -360,7 +372,8 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
             let mut cb = cb.clone();
             let narrow_xz_case_eq =
                 kind == BinOpConstKind::CaseEq && k.has_xz() && k.width <= 64;
-            cb.instructions[1] = Insn::CmpBranchConst(kind, 0, Box::new(k), 1, 3);
+            cb.instructions[1] =
+                Insn::CmpBranchConst(CmpBranchConstData::boxed(kind, 0, Box::new(k), 1, 3));
             let res = lower_two_state(
                 &cb,
                 &[8, 8],
@@ -381,7 +394,7 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
         let mut cb = cb.clone();
         let mut k = Value::from_u64(3, 16);
         k.is_signed = true;
-        cb.instructions[1] = Insn::CmpBranchConst(kind, 0, Box::new(k), 1, 3);
+        cb.instructions[1] = Insn::CmpBranchConst(CmpBranchConstData::boxed(kind, 0, Box::new(k), 1, 3));
         assert!(
             lower_two_state(
                 &cb,
@@ -499,11 +512,15 @@ fn comparison_fusion_accepts_recycled_temporaries() {
     BytecodeCompiler::fuse_cmp_branch_move_resize(&mut insns);
     assert!(matches!(
         insns[0],
-        Insn::CmpBranch(CmpKind::CaseEq, 0, 1, 3, 4)
+        Insn::CmpBranch(ref cb)
+            if cb.kind == CmpKind::CaseEq
+                && cb.l == 0 && cb.r == 1 && cb.r#tmp == 3 && cb.target == 4
     ));
     assert!(matches!(
         insns[4],
-        Insn::CmpBranch(CmpKind::CaseEq, 0, 2, 3, 7)
+        Insn::CmpBranch(ref cb)
+            if cb.kind == CmpKind::CaseEq
+                && cb.l == 0 && cb.r == 2 && cb.r#tmp == 3 && cb.target == 7
     ));
     assert!(matches!(insns[1], Insn::Nop));
     assert!(matches!(insns[5], Insn::Nop));
@@ -541,11 +558,13 @@ fn constant_fusion_accepts_recycled_temporaries() {
     assert!(matches!(insns[4], Insn::Nop));
     assert!(matches!(
         insns[1],
-        Insn::BinOpConst(3, 0, _, BinOpConstKind::CaseEq)
+        Insn::BinOpConst(ref b)
+            if b.dest == 3 && b.src == 0 && b.kind == BinOpConstKind::CaseEq
     ));
     assert!(matches!(
         insns[5],
-        Insn::BinOpConst(3, 0, _, BinOpConstKind::CaseEq)
+        Insn::BinOpConst(ref b)
+            if b.dest == 3 && b.src == 0 && b.kind == BinOpConstKind::CaseEq
     ));
 }
 
@@ -626,7 +645,8 @@ fn constant_fusion_preserves_the_consumers_replacement_definition() {
     assert!(matches!(insns[0], Insn::Nop));
     assert!(matches!(
         insns[1],
-        Insn::BinOpConst(2, 0, _, BinOpConstKind::Add)
+        Insn::BinOpConst(ref b)
+            if b.dest == 2 && b.src == 0 && b.kind == BinOpConstKind::Add
     ));
     assert!(matches!(insns[2], Insn::Move(5, 2)));
 }
@@ -687,7 +707,7 @@ fn case_jump_admits_short_dense_tables() {
 fn reg_readers_match_a_full_scan() {
     let k = || Box::new(Value::from_u64(3, 8));
     let fallback = || {
-        Insn::EvalExprFallback(
+        Insn::EvalExprFallback(EvalExprFallbackData::boxed(
             Box::new((
                 Arc::new(ident_expr("x")),
                 Arc::from(""),
@@ -695,12 +715,12 @@ fn reg_readers_match_a_full_scan() {
             )),
             9,
             8,
-        )
+        ))
     };
     let mut insns = vec![
         Insn::LoadConst(1, k()),
         Insn::Add(2, 1, 1),
-        Insn::Select(3, 2, 1, 4),
+        Insn::Select(SelectData::boxed(3, 2, 1, 4)),
         Insn::Concat(5, Box::new(vec![1, 3, 3])),
         Insn::BranchIfFalse(5, 0),
         Insn::Move(6, 2),
@@ -728,7 +748,7 @@ fn reg_readers_match_a_full_scan() {
     check(&insns, &rr);
     // Edit the way the passes do: remove the old form, add the new one.
     rr.remove(&insns[1]);
-    insns[1] = Insn::BinOpConst(2, 4, k(), BinOpConstKind::Add);
+    insns[1] = Insn::BinOpConst(BinOpConstData::boxed(2, 4, k(), BinOpConstKind::Add));
     rr.add(&insns[1]);
     check(&insns, &rr);
     // A fallback reads every register.
@@ -1200,13 +1220,13 @@ fn dead_constant_branch_folding() {
     // CmpBranchConst Eq: known src == K -> comparison true -> Nop.
     let mut e2 = vec![
         Insn::LoadConst(0, Box::new(Value::from_u64(5, 8))),
-        Insn::CmpBranchConst(
+        Insn::CmpBranchConst(CmpBranchConstData::boxed(
             BinOpConstKind::Eq,
             0,
             Box::new(Value::from_u64(5, 8)),
             2,
             11,
-        ),
+        )),
     ];
     fold(&mut e2);
     assert!(matches!(e2[1], Insn::Nop), "{:?}", e2[1]);
@@ -1215,7 +1235,7 @@ fn dead_constant_branch_folding() {
     let mut cb = vec![
         Insn::LoadConst(0, Box::new(Value::from_u64(7, 8))),
         Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
-        Insn::CmpBranch(CmpKind::Lt, 0, 1, 2, 13),
+        Insn::CmpBranch(CmpBranchData::boxed(CmpKind::Lt, 0, 1, 2, 13)),
     ];
     fold(&mut cb);
     assert!(matches!(cb[2], Insn::Jump(13)), "{:?}", cb[2]);
@@ -1223,7 +1243,7 @@ fn dead_constant_branch_folding() {
     let mut ce = vec![
         Insn::LoadConst(0, Box::new(Value::from_u64(3, 8))),
         Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
-        Insn::CmpBranch(CmpKind::Eq, 0, 1, 2, 5),
+        Insn::CmpBranch(CmpBranchData::boxed(CmpKind::Eq, 0, 1, 2, 5)),
     ];
     fold(&mut ce);
     assert!(matches!(ce[2], Insn::Nop), "{:?}", ce[2]);

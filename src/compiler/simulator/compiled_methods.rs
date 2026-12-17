@@ -3983,13 +3983,8 @@ impl Simulator {
                 let uses_this = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
                     match i {
-                        I::CallScopedMethod(_, t, ..) => *t as usize == this_reg as usize,
-                        I::CallMethod(_, h, ..)
-                        | I::CallCollMethod(_, h, ..)
-                        | I::LoadClassMember(_, h, _)
-                        | I::StoreClassMember(h, ..)
-                        | I::LoadCollElem(_, h, ..)
-                        | I::StoreCollElem(h, ..) => *h as usize == this_reg as usize,
+                        I::CallScopedMethod(__bx0) => { let (_, t, _, _, _) = (&__bx0.dest, &__bx0.this_reg, &__bx0.target, &__bx0.arg_start, &__bx0.n_args); *t as usize == this_reg as usize},
+                        I::CallMethod(__bx0) => { let (_, h, _, _, _) = (&__bx0.dest, &__bx0.handle_reg, &__bx0.target, &__bx0.arg_start, &__bx0.n_args); *h as usize == this_reg as usize }, I::CallCollMethod(__bx1) => { let (_, h, _, _, _, _) = (&__bx1.dest, &__bx1.handle_reg, &__bx1.target, &__bx1.arg_start, &__bx1.n_args, &__bx1.bare); *h as usize == this_reg as usize }, I::LoadClassMember(__bx2) => { let (_, h, _) = (&__bx2.reg0, &__bx2.reg1, &__bx2.r#ref); *h as usize == this_reg as usize }, I::StoreClassMember(__bx3) => { let (h, _, _) = (&__bx3.reg0, &__bx3.reg1, &__bx3.r#ref); *h as usize == this_reg as usize }, I::LoadCollElem(__bx4) => { let (_, h, _, _) = (&__bx4.dest, &__bx4.handle_reg, &__bx4.member, &__bx4.index_reg); *h as usize == this_reg as usize }, I::StoreCollElem(__bx5) => { let (h, _, _, _) = (&__bx5.handle_reg, &__bx5.member, &__bx5.index_reg, &__bx5.value_reg); *h as usize == this_reg as usize },
                         _ => false,
                     }
                 };
@@ -4580,31 +4575,31 @@ impl Simulator {
             .collect();
         let getter_field = if coerce.is_empty() {
             match meaningful.as_slice() {
-                [Insn::LoadClassMember(d, h, mref)]
-                    if *h == rc_entry.this_reg && *d == rc_entry.result_reg =>
+                [Insn::LoadClassMember(bx)]
+                    if bx.reg1 == rc_entry.this_reg && bx.reg0 == rc_entry.result_reg =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
-                [Insn::LoadClassMember(d, h, mref), Insn::Move(rd, s)]
-                    if *h == rc_entry.this_reg && *rd == rc_entry.result_reg && *s == *d =>
+                [Insn::LoadClassMember(bx), Insn::Move(rd, s)]
+                    if bx.reg1 == rc_entry.this_reg && *rd == rc_entry.result_reg && *s == bx.reg0 =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
-                [Insn::LoadClassMember(d, h, mref), Insn::Resize(rd, _)]
-                    if *h == rc_entry.this_reg && *rd == rc_entry.result_reg && *rd == *d =>
+                [Insn::LoadClassMember(bx), Insn::Resize(rd, _)]
+                    if bx.reg1 == rc_entry.this_reg && *rd == rc_entry.result_reg && *rd == bx.reg0 =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
                 [
-                    Insn::LoadClassMember(d, h, mref),
+                    Insn::LoadClassMember(bx),
                     Insn::Move(rd, s),
                     Insn::Resize(rrd, _),
-                ] if *h == rc_entry.this_reg
+                ] if bx.reg1 == rc_entry.this_reg
                     && *rd == rc_entry.result_reg
-                    && *s == *d
+                    && *s == bx.reg0
                     && *rrd == *rd =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
                 _ => None,
             }
@@ -4616,20 +4611,20 @@ impl Simulator {
                 // A struct member cell (`p.a = x`) is fitted to the member
                 // width by the instruction itself, which the setter shortcut
                 // skips.
-                [Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg
-                        && *v == rc_entry.this_reg + 1
-                        && mref.agg_width.is_none() =>
+                [Insn::StoreClassMember(bx)]
+                    if bx.reg0 == rc_entry.this_reg
+                        && bx.reg1 == rc_entry.this_reg + 1
+                        && bx.r#ref.agg_width.is_none() =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
-                [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg
+                [Insn::Move(v2, v1), Insn::StoreClassMember(bx)]
+                    if bx.reg0 == rc_entry.this_reg
                         && *v1 == rc_entry.this_reg + 1
-                        && *v == *v2
-                        && mref.agg_width.is_none() =>
+                        && *v2 == bx.reg1
+                        && bx.r#ref.agg_width.is_none() =>
                 {
-                    Some(mref.field.as_ref())
+                    Some(bx.r#ref.field.as_ref())
                 }
                 _ => None,
             }

@@ -4268,12 +4268,16 @@ impl Simulator {
                     continue;
                 };
                 let [
-                    I::LoadSignalRange(reg, src, src_hi, src_lo),
-                    I::BlockingAssignRange(dst, dst_hi, dst_lo, value_reg),
+                    I::LoadSignalRange(bx1),
+                    I::BlockingAssignRange(bx2_r),
                 ] = compiled.instructions.as_slice()
                 else {
                     continue;
                 };
+                let (reg, src, src_hi, src_lo) =
+                    (&bx1.dest, &bx1.signal_id, &bx1.left, &bx1.right);
+                let (dst, dst_hi, dst_lo, value_reg) =
+                    (&bx2_r.signal_id, &bx2_r.hi, &bx2_r.lo, &bx2_r.value_reg);
                 if reg != value_reg || src_hi < src_lo || dst_hi < dst_lo {
                     continue;
                 }
@@ -4698,14 +4702,18 @@ impl Simulator {
                     Some(cb) => {
                         for ins in cb.instructions.iter() {
                             match ins {
-                                DI::LoadSignal(_, sig)
-                                | DI::LoadSignalSigned(_, sig)
-                                | DI::LoadSignalBit(_, sig, _)
-                                | DI::LoadSignalRange(_, sig, _, _)
-                                | DI::BranchIfSignalFalse(sig, _, _) => {
+                                DI::LoadSignal(_, sig) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalSigned(_, sig) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalBit(_, sig, _) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalRange(__bx0) => { let (_, sig, _, _) = (&__bx0.dest, &__bx0.signal_id, &__bx0.left, &__bx0.right); {
+                                    observed.insert(*sig as usize);
+                                } }, DI::BranchIfSignalFalse(sig, _, _) => {
                                     observed.insert(*sig as usize);
                                 }
-                                DI::NbaAssignArrayRead(_, _, idx, _) => {
+                                DI::NbaAssignArrayRead(__bx0) => {let (_, _, idx, _) = (&__bx0.dst_sig, &__bx0.array, &__bx0.idx_sig, &__bx0.width); 
                                     observed.insert(*idx as usize);
                                 }
                                 _ => {}
@@ -4889,23 +4897,30 @@ impl Simulator {
                     Some(cb) => {
                         for ins in cb.instructions.iter() {
                             match ins {
-                                CI::NbaAssign(sig, ..)
-                                | CI::NbaAssignConst(sig, ..)
-                                | CI::NbaAssignRange(sig, ..)
-                                | CI::NbaAssignRangeDyn(sig, ..)
-                                | CI::NbaAssignBitDyn(sig, ..)
-                                | CI::NbaAssignArrayRead(sig, ..)
-                                | CI::BlockingAssign(sig, ..)
-                                | CI::BlockingAssignRange(sig, ..)
-                                | CI::BlockingAssignRangeDyn(sig, ..)
-                                | CI::BlockingAssignBitDyn(sig, ..)
-                                | CI::BlockingAssignString(sig, ..) => {
+                                CI::NbaAssign(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::NbaAssignConst(__bx1) => { let (sig, _, _) = (&__bx1.signal_id, &__bx1.val, &__bx1.width); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignRange(__bx2) => { let (sig, _, _, _) = (&__bx2.signal_id, &__bx2.hi, &__bx2.lo, &__bx2.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignRangeDyn(__bx3) => { let (sig, _, _, _) = (&__bx3.signal_id, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignBitDyn(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::NbaAssignArrayRead(__bx4) => { let (sig, _, _, _) = (&__bx4.dst_sig, &__bx4.array, &__bx4.idx_sig, &__bx4.width); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssign(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::BlockingAssignRange(__bx5) => { let (sig, _, _, _) = (&__bx5.signal_id, &__bx5.hi, &__bx5.lo, &__bx5.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssignRangeDyn(__bx6) => { let (sig, _, _, _) = (&__bx6.signal_id, &__bx6.hi_reg, &__bx6.lo_reg, &__bx6.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssignBitDyn(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::BlockingAssignString(sig, ..) => {
                                     edge_written.insert(*sig as usize);
                                 }
-                                CI::NbaAssignArray(arr, ..)
-                                | CI::NbaAssignArrayRange(arr, ..)
-                                | CI::BlockingAssignArray(arr, ..)
-                                | CI::BlockingAssignArrayRange(arr, ..) => {
+                                CI::NbaAssignArray(__bx0) => { let (arr, _, _, _) = (&__bx0.array, &__bx0.index_reg, &__bx0.value_reg, &__bx0.width); {
                                     if let super::bytecode::ArrayOperand::Dense {
                                         first_id,
                                         lo,
@@ -4918,7 +4933,46 @@ impl Simulator {
                                             edge_written.insert(first_id + k);
                                         }
                                     }
-                                }
+                                } }, CI::NbaAssignArrayRange(__bx1) => { let (arr, _, _, _, _) = (&__bx1.array, &__bx1.index_reg, &__bx1.hi_reg, &__bx1.lo_reg, &__bx1.value_reg); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }, CI::BlockingAssignArray(__bx2) => { let (arr, _, _, _) = (&__bx2.array, &__bx2.index_reg, &__bx2.value_reg, &__bx2.width); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }, CI::BlockingAssignArrayRange(__bx3) => { let (arr, _, _, _, _) = (&__bx3.array, &__bx3.index_reg, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }
                                 _ => {}
                             }
                         }
@@ -4974,10 +5028,7 @@ impl Simulator {
                 let mut hit = 0usize;
                 for ins in cb.instructions.iter() {
                     let sig = match ins {
-                        CI::LoadSignal(_, sig)
-                        | CI::LoadSignalSigned(_, sig)
-                        | CI::LoadSignalBit(_, sig, _)
-                        | CI::LoadSignalRange(_, sig, _, _) => Some(*sig as usize),
+                        CI::LoadSignal(_, sig) => Some(*sig as usize), CI::LoadSignalSigned(_, sig) => Some(*sig as usize), CI::LoadSignalBit(_, sig, _) => Some(*sig as usize), CI::LoadSignalRange(__bx7) => { let (_, sig, _, _) = (&__bx7.dest, &__bx7.signal_id, &__bx7.left, &__bx7.right); Some(*sig as usize) },
                         _ => None,
                     };
                     if let Some(sig) = sig {
@@ -5715,7 +5766,7 @@ impl Simulator {
                         for ins in compiled.instructions.iter() {
                             match ins {
                                 VI::LoadSignalBit(_, id, b) => loads.push((*id, *b)),
-                                VI::LoadSignalRange(_, id, l, r) if l == r => loads.push((*id, *l)),
+                                VI::LoadSignalRange(__bx1) if __bx1.left == __bx1.right => { let (_, id, l, _r) = (&__bx1.dest, &__bx1.signal_id, &__bx1.left, &__bx1.right); loads.push((*id, *l))},
                                 VI::LoadSignal(_, id)
                                     if self
                                         .signal_widths
@@ -5729,7 +5780,7 @@ impl Simulator {
                                 VI::BitXor(..) => shape.push('^'),
                                 VI::BitNot(..) => shape.push('~'),
                                 VI::Move(..) | VI::MoveResize(..) | VI::Resize(..) => {}
-                                VI::BlockingAssignRange(id, hi, lo, _) if hi == lo => {
+                                VI::BlockingAssignRange(__bx2) if __bx2.hi == __bx2.lo => {let (id, hi, _lo, _) = (&__bx2.signal_id, &__bx2.hi, &__bx2.lo, &__bx2.value_reg); 
                                     store = Some((*id, *hi));
                                 }
                                 VI::BlockingAssign(id, _, w)
@@ -5902,11 +5953,15 @@ impl Simulator {
                 let Some(cb) = cb else { continue };
                 for ins in cb.instructions.iter() {
                     match ins {
-                        KI::LoadSignal(_, sg)
-                        | KI::LoadSignalSigned(_, sg)
-                        | KI::LoadSignalBit(_, sg, _)
-                        | KI::LoadSignalRange(_, sg, _, _)
-                        | KI::BranchIfSignalFalse(sg, _, _) => {
+                        KI::LoadSignal(_, sg) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalSigned(_, sg) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalBit(_, sg, _) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalRange(__bx8) => { let (_, sg, _, _) = (&__bx8.dest, &__bx8.signal_id, &__bx8.left, &__bx8.right); {
+                            edge_reads.insert(*sg as usize);
+                        } }, KI::BranchIfSignalFalse(sg, _, _) => {
                             edge_reads.insert(*sg as usize);
                         }
                         _ => {}

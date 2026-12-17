@@ -599,7 +599,7 @@ mod enabled {
             let mut seen = std::collections::HashSet::new();
             for insn in insns {
                 let id_opt = match insn {
-                    Insn::LoadSignal(_, sid) | Insn::LoadSignalSigned(_, sid) => Some(*sid as u32),
+                    Insn::LoadSignal(_, sid) => Some(*sid as u32), Insn::LoadSignalSigned(_, sid) => Some(*sid as u32),
                     Insn::BranchIfSignalFalse(sid, _, _) => Some(*sid as u32),
                     _ => None,
                 };
@@ -645,7 +645,7 @@ mod enabled {
             let mut seen = std::collections::HashSet::new();
             for insn in insns {
                 let id_opt = match insn {
-                    Insn::LoadSignal(_, sid) | Insn::LoadSignalSigned(_, sid) => Some(*sid as u32),
+                    Insn::LoadSignal(_, sid) => Some(*sid as u32), Insn::LoadSignalSigned(_, sid) => Some(*sid as u32),
                     Insn::BranchIfSignalFalse(sid, _, _) => Some(*sid as u32),
                     _ => None,
                 };
@@ -871,12 +871,12 @@ mod enabled {
             for (i, insn) in insns.iter().enumerate() {
                 let mut targets: Vec<usize> = Vec::new();
                 match insn {
-                    Insn::BranchIfFalse(_, t)
-                    | Insn::Jump(t)
-                    | Insn::BranchUnlessZero(_, t)
-                    | Insn::CmpBranch(_, _, _, _, t)
-                    | Insn::CmpBranchConst(_, _, _, _, t)
-                    | Insn::BranchIfSignalFalse(_, t, _) => targets.push(*t as usize),
+                    Insn::BranchIfFalse(_, t) => targets.push(*t as usize),
+                    Insn::Jump(t) => targets.push(*t as usize),
+                    Insn::BranchUnlessZero(_, t) => targets.push(*t as usize),
+                    Insn::CmpBranch(cb) => targets.push(cb.target as usize),
+                    Insn::CmpBranchConst(cb) => targets.push(cb.target as usize),
+                    Insn::BranchIfSignalFalse(_, t, _) => targets.push(*t as usize),
                     Insn::CaseJump(_, cj) => {
                         targets.extend(cj.table.iter().map(|&t| t as usize));
                         targets.push(cj.default as usize);
@@ -1203,11 +1203,11 @@ mod enabled {
                     // Fused compare+branch: compute the compare into the
                     // embedded dead register with the SAME emitters as the
                     // unfused insns, then branch on definite-true (v & ~x).
-                    Insn::CmpBranchConst(kind, src, k, tmp, target) => {
+                    Insn::CmpBranchConst(__bx0) => {let (kind, src, k, tmp, target) = (&__bx0.kind, &__bx0.src, &__bx0.val, &__bx0.tmp, &__bx0.target); 
                         if k.is_fill || k.is_real || k.width > 64 {
                             return Err(());
                         }
-                        let cmp = Insn::BinOpConst(*tmp, *src, k.clone(), *kind);
+                        let cmp = Insn::BinOpConst(crate::compiler::bytecode::BinOpConstData::boxed(*tmp, *src, k.clone(), *kind));
                         emit_insn(
                             &mut builder,
                             &cmp,
@@ -1245,7 +1245,7 @@ mod enabled {
                         builder.ins().brif(known1, fall_b, &[], target_b, &[]);
                         live = false;
                     }
-                    Insn::CmpBranch(kind, l, r, tmp, target) => {
+                    Insn::CmpBranch(__bx1) => {let (kind, l, r, tmp, target) = (&__bx1.kind, &__bx1.l, &__bx1.r, &__bx1.r#tmp, &__bx1.target); 
                         use crate::compiler::bytecode::CmpKind as CK;
                         match kind {
                             CK::CaseEq => {
@@ -1451,9 +1451,37 @@ mod enabled {
                     // single u64 load from a baked-in pointer + offset.
                     // Falls through to the FFI path when storage is
                     // unset (XEZIM_INLINE_BITS=0) or sid out of range.
-                    Insn::LoadSignal(dest, sig_id) | Insn::LoadSignalSigned(dest, sig_id)
-                        if inline_storage.map_or(false, |(_, len)| (*sig_id as u32) < len) =>
-                    {
+                    Insn::LoadSignal(dest, sig_id) if inline_storage.map_or(false, |(_, len)| (*sig_id as u32) < len) => {
+                        let (base_ptr, _len) = inline_storage.unwrap();
+                        let base = builder.ins().iconst(pointer_type, base_ptr as i64);
+                        // Each `[u64; 2]` entry is 16 bytes: val_bits at offset
+                        // 0, xz_bits at offset 8. BOTH planes must be written.
+                        // Storing only the value plane left `xz_slots[dest]`
+                        // holding whatever the register last had, so every X/Z
+                        // signal read back as a determinate value — silently
+                        // wrong results, not a crash. (Verified: it wedges the
+                        // C906 under `XEZIM_JIT=1 XEZIM_INLINE_BITS=1`.) This
+                        // is the same trap that took the NBA fast paths out of
+                        // service in `FOUR_STATE_NBA_FAST_OK` above; the read
+                        // path was missed at the time.
+                        let offset = (*sig_id as i32) * 16;
+                        let val = builder
+                            .ins()
+                            .load(types::I64, MemFlags::trusted(), base, offset);
+                        let xzv =
+                            builder
+                                .ins()
+                                .load(types::I64, MemFlags::trusted(), base, offset + 8);
+                        st2(
+                            &mut builder,
+                            pointer_type,
+                            &reg_slots,
+                            &xz_slots,
+                            *dest,
+                            val,
+                            xzv,
+                        );
+                    }, Insn::LoadSignalSigned(dest, sig_id) if inline_storage.map_or(false, |(_, len)| (*sig_id as u32) < len) => {
                         let (base_ptr, _len) = inline_storage.unwrap();
                         let base = builder.ins().iconst(pointer_type, base_ptr as i64);
                         // Each `[u64; 2]` entry is 16 bytes: val_bits at offset
@@ -1644,7 +1672,7 @@ mod enabled {
             // identical semantics to the reg-reg forms with the constant's
             // planes folded in at compile time. The block gate already
             // rejected fill/real constants.
-            BinOpConst(d, sr, k, kind) => {
+            Insn::BinOpConst(__bx2) => {let (d, sr, k, kind) = (&__bx2.dest, &__bx2.src, &__bx2.val, &__bx2.kind); 
                 use crate::compiler::bytecode::BinOpConstKind as K;
                 let (kv0, kx0) = k.raw_bits();
                 let (sv, sx) = ld2(builder, pointer_type, regs, xz, *sr);
@@ -1838,7 +1866,7 @@ mod enabled {
             // Value-table lookup (fused constant case): x/z or out-of-range
             // selector picks the default. The tables are leaked host-side
             // and addressed as absolute constants, like the xz prelude.
-            CaseLut(d, src, lut) => {
+            Insn::CaseLut(__bx3) => {let (d, src, lut) = (&__bx3.dest, &__bx3.base, __bx3); 
                 let n_e = lut.table.len();
                 let mut vt: Vec<u64> = Vec::with_capacity(n_e + 1);
                 let mut xt: Vec<u64> = Vec::with_capacity(n_e + 1);
@@ -1918,7 +1946,23 @@ mod enabled {
                 let cx = builder.ins().iconst(types::I64, xb as i64);
                 st2(builder, pointer_type, regs, xz, *dest, c, cx);
             }
-            LoadSignal(dest, sig_id) | LoadSignalSigned(dest, sig_id) => {
+            LoadSignal(dest, sig_id) => {
+                // SoA raw loads when the plane mirror covers the id (the
+                // default); one fused bridge call otherwise.
+                match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id) {
+                    Some((v, x)) => st2(builder, pointer_type, regs, xz, *dest, v, x),
+                    None => {
+                        let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                        let vp = builder
+                            .ins()
+                            .stack_addr(pointer_type, regs[*dest as usize], 0);
+                        let xp = builder
+                            .ins()
+                            .stack_addr(pointer_type, xz[*dest as usize], 0);
+                        builder.ins().call(load2_ref, &[sim_ptr, id, vp, xp]);
+                    }
+                }
+            }, LoadSignalSigned(dest, sig_id) => {
                 // SoA raw loads when the plane mirror covers the id (the
                 // default); one fused bridge call otherwise.
                 match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id) {
@@ -2244,7 +2288,7 @@ mod enabled {
                 let w = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(store_4s_ref, &[sim_ptr, id, v, x, w]);
             }
-            BlockingAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
+            Insn::BlockingAssignRangeDyn(__bx4) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&__bx4.signal_id, &__bx4.hi_reg, &__bx4.lo_reg, &__bx4.value_reg); 
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
@@ -2265,7 +2309,7 @@ mod enabled {
             }
             // Constant-bounds forms of the same stores: materialize the
             // bounds and share the dynamic bridges.
-            BlockingAssignRange(sig_id, hi, lo, val_reg) => {
+            Insn::BlockingAssignRange(__bx5) => {let (sig_id, hi, lo, val_reg) = (&__bx5.signal_id, &__bx5.hi, &__bx5.lo, &__bx5.value_reg); 
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
@@ -2291,7 +2335,7 @@ mod enabled {
             }
             // Fused LoadConst + NbaAssign: both planes are compile-time
             // constants. The gate rejected fill/real constants.
-            NbaAssignConst(sig_id, k, width) => {
+            Insn::NbaAssignConst(__bx6) => {let (sig_id, k, width) = (&__bx6.signal_id, &__bx6.val, &__bx6.width); 
                 let (kv, kx) = k.raw_bits();
                 let vc = builder.ins().iconst(types::I64, kv as i64);
                 let xc = builder.ins().iconst(types::I64, kx as i64);
@@ -2302,7 +2346,7 @@ mod enabled {
             // Dense-array non-blocking element store (`mem[addr] <= data`):
             // same index rules as the blocking form, scheduled via the NBA
             // bridge. Out-of-range (or unresolvable) indices store nowhere.
-            NbaAssignArray(arr, idx_reg, val_reg, width) => {
+            Insn::NbaAssignArray(__bx7) => {let (arr, idx_reg, val_reg, width) = (&__bx7.array, &__bx7.index_reg, &__bx7.value_reg, &__bx7.width); 
                 let crate::compiler::bytecode::ArrayOperand::Dense {
                     first_id, lo, hi, ..
                 } = arr.as_ref()
@@ -2342,7 +2386,7 @@ mod enabled {
             // NbaAssign): index comes straight from a signal, the element
             // value goes straight to the NBA queue. Out-of-range and x/z
             // indices schedule an all-x element, like the interpreter.
-            NbaAssignArrayRead(dst_sig, arr, idx_sig, width) => {
+            Insn::NbaAssignArrayRead(__bx8) => {let (dst_sig, arr, idx_sig, width) = (&__bx8.dst_sig, &__bx8.array, &__bx8.idx_sig, &__bx8.width); 
                 let crate::compiler::bytecode::ArrayOperand::Dense {
                     first_id,
                     lo,
@@ -2408,7 +2452,7 @@ mod enabled {
                 let wc = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(nba_4s_ref, &[sim_ptr, dc, v, x, wc]);
             }
-            NbaAssignRange(sig_id, hi, lo, val_reg) => {
+            Insn::NbaAssignRange(__bx9) => {let (sig_id, hi, lo, val_reg) = (&__bx9.signal_id, &__bx9.hi, &__bx9.lo, &__bx9.value_reg); 
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
@@ -2417,7 +2461,7 @@ mod enabled {
                     .ins()
                     .call(nba_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
             }
-            NbaAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
+            Insn::NbaAssignRangeDyn(__bx10) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&__bx10.signal_id, &__bx10.hi_reg, &__bx10.lo_reg, &__bx10.value_reg); 
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
@@ -2501,7 +2545,7 @@ mod enabled {
                     st2(builder, pointer_type, regs, xz, *dest, vb, xb);
                 }
             }
-            LoadSignalRange(dest, sig_id, left, right) => {
+            Insn::LoadSignalRange(__bx11) => {let (dest, sig_id, left, right) = (&__bx11.dest, &__bx11.signal_id, &__bx11.left, &__bx11.right); 
                 let lo = (*left).min(*right);
                 let hi = (*left).max(*right);
                 let w = left.abs_diff(*right) + 1;
@@ -2562,7 +2606,7 @@ mod enabled {
             // definitely-false one takes e, and an UNKNOWN condition merges:
             // bits where both branches are known and agree keep their value,
             // every other bit reads x.
-            Select(dest, c, t, e) => {
+            Insn::Select(__bx12) => {let (dest, c, t, e) = (&__bx12.dest, &__bx12.cond, &__bx12.r#then, &__bx12.r#else); 
                 let (cv, cx) = ld2(builder, pointer_type, regs, xz, *c);
                 let (tv, tx) = ld2(builder, pointer_type, regs, xz, *t);
                 let (ev, ex) = ld2(builder, pointer_type, regs, xz, *e);
@@ -2679,7 +2723,7 @@ mod enabled {
                     st2(builder, pointer_type, regs, xz, *dest, vb, xb);
                 }
             }
-            RangeSelect(dest, base, left_r, right_r) => {
+            Insn::RangeSelect(__bx13) => {let (dest, base, left_r, right_r) = (&__bx13.dest, &__bx13.base, &__bx13.left, &__bx13.right); 
                 let w = reg_w.get(*base as usize).copied().unwrap_or(0);
                 if w == 0 {
                     return Err(());
@@ -2769,7 +2813,7 @@ mod enabled {
                 let out_x = builder.ins().select(bclean, out_x0, xfull);
                 st2(builder, pointer_type, regs, xz, *dest, out_v, out_x);
             }
-            RangeSelectConst(dest, base, l_imm, r_imm) => {
+            Insn::RangeSelectConst(__bx14) => {let (dest, base, l_imm, r_imm) = (&__bx14.dest, &__bx14.base, &__bx14.left, &__bx14.right); 
                 let w = reg_w.get(*base as usize).copied().unwrap_or(0);
                 if w == 0 {
                     return Err(());
@@ -2810,7 +2854,7 @@ mod enabled {
             // interpreter exactly: an X/Z index reads as index 0
             // (`to_u64().unwrap_or(0)`), and an out-of-range index yields a
             // 1-bit X. Named arrays abort the block's compilation.
-            LoadArrayElem(d, arr, idx_reg) => {
+            Insn::LoadArrayElem(__bx15) => {let (d, arr, idx_reg) = (&__bx15.dest, &__bx15.array, &__bx15.index_reg); 
                 let crate::compiler::bytecode::ArrayOperand::Dense {
                     first_id,
                     lo,
@@ -2867,7 +2911,7 @@ mod enabled {
             }
             // Dense-array blocking element store. Same index rules as the
             // load; an out-of-range (or unresolvable) index stores nowhere.
-            BlockingAssignArray(arr, idx_reg, val_reg, width) => {
+            Insn::BlockingAssignArray(__bx16) => {let (arr, idx_reg, val_reg, width) = (&__bx16.array, &__bx16.index_reg, &__bx16.value_reg, &__bx16.width); 
                 let crate::compiler::bytecode::ArrayOperand::Dense {
                     first_id, lo, hi, ..
                 } = arr.as_ref()
@@ -3031,8 +3075,29 @@ mod enabled {
         let rw = |r: &u16| reg_w.get(*r as usize).copied().unwrap_or(0);
         let need_mask = |d: u16, w: u32| if w >= 1 && w < 64 { Some((d, w)) } else { None };
         match insn {
-            BitNot(d, s) | Negate(d, s) => need_mask(*d, rw(s)),
-            BitXnor(d, l, r) | Add(d, l, r) | Sub(d, l, r) | Mul(d, l, r) => {
+            BitNot(d, s) => need_mask(*d, rw(s)), Negate(d, s) => need_mask(*d, rw(s)),
+            BitXnor(d, l, r) => {
+                let (lw, rw_) = (rw(l), rw(r));
+                if lw == 0 || rw_ == 0 {
+                    None
+                } else {
+                    need_mask(*d, lw.max(rw_))
+                }
+            }, Add(d, l, r) => {
+                let (lw, rw_) = (rw(l), rw(r));
+                if lw == 0 || rw_ == 0 {
+                    None
+                } else {
+                    need_mask(*d, lw.max(rw_))
+                }
+            }, Sub(d, l, r) => {
+                let (lw, rw_) = (rw(l), rw(r));
+                if lw == 0 || rw_ == 0 {
+                    None
+                } else {
+                    need_mask(*d, lw.max(rw_))
+                }
+            }, Mul(d, l, r) => {
                 let (lw, rw_) = (rw(l), rw(r));
                 if lw == 0 || rw_ == 0 {
                     None
@@ -3040,8 +3105,8 @@ mod enabled {
                     need_mask(*d, lw.max(rw_))
                 }
             }
-            Shl(d, l, _) | AShr(d, l, _) => need_mask(*d, rw(l)),
-            BinOpConst(d, sr, k, kind) => {
+            Shl(d, l, _) => need_mask(*d, rw(l)), AShr(d, l, _) => need_mask(*d, rw(l)),
+            Insn::BinOpConst(__bx17) => {let (d, sr, k, kind) = (&__bx17.dest, &__bx17.src, &__bx17.val, &__bx17.kind); 
                 use crate::compiler::bytecode::BinOpConstKind as K;
                 match kind {
                     K::Add | K::Mul | K::Sub => {
@@ -3082,12 +3147,14 @@ mod enabled {
             SetSigned(r) => reg_s[*r as usize] = true,
             ClearSigned(r) => reg_s[*r as usize] = false,
             Concat(d, _) => reg_s[*d as usize] = false,
-            Replicate(d, ..) | CaseLut(d, ..) => reg_s[*d as usize] = false,
+            Replicate(d, ..) => reg_s[*d as usize] = false, CaseLut(__bx0) => { let (d, _, _, _) = (&__bx0.dest, &__bx0.base, &__bx0.table, &__bx0.default); reg_s[*d as usize] = false },
             MoveResize(d, sr, _) => reg_s[*d as usize] = reg_s[*sr as usize],
-            CmpBranch(_, _, _, tmp, _) | CmpBranchConst(_, _, _, tmp, _) => {
+            CmpBranch(__bx0) => { let (_, _, _, tmp, _) = (&__bx0.kind, &__bx0.l, &__bx0.r, &__bx0.r#tmp, &__bx0.target); {
                 reg_s[*tmp as usize] = false
-            }
-            BinOpConst(d, sr, k, kind) => {
+            } }, CmpBranchConst(__bx1) => { let (_, _, _, tmp, _) = (&__bx1.kind, &__bx1.src, &__bx1.val, &__bx1.tmp, &__bx1.target); {
+                reg_s[*tmp as usize] = false
+            } }
+            Insn::BinOpConst(__bx18) => {let (d, sr, k, kind) = (&__bx18.dest, &__bx18.src, &__bx18.val, &__bx18.kind); 
                 use crate::compiler::bytecode::BinOpConstKind as K;
                 reg_s[*d as usize] = match kind {
                     K::Add | K::Xor | K::And | K::Or | K::Mul | K::Sub => {
@@ -3096,7 +3163,7 @@ mod enabled {
                     K::Eq | K::CaseEq => false,
                 }
             }
-            LoadArrayElem(d, arr, _) => {
+            Insn::LoadArrayElem(__bx19) => {let (d, arr, _) = (&__bx19.dest, &__bx19.array, &__bx19.index_reg); 
                 reg_s[*d as usize] = match arr.as_ref() {
                     crate::compiler::bytecode::ArrayOperand::Dense {
                         first_id,
@@ -3107,33 +3174,11 @@ mod enabled {
                 }
             }
             Move(d, s2) => reg_s[*d as usize] = reg_s[*s2 as usize],
-            BitNot(d, s2) | Negate(d, s2) => reg_s[*d as usize] = reg_s[*s2 as usize],
-            Add(d, l, r)
-            | Sub(d, l, r)
-            | Mul(d, l, r)
-            | BitAnd(d, l, r)
-            | BitOr(d, l, r)
-            | BitXor(d, l, r)
-            | BitXnor(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize],
-            Shl(d, l, _) | Shr(d, l, _) | AShr(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize],
-            Eq(d, ..)
-            | Neq(d, ..)
-            | CaseEq(d, ..)
-            | CasezEq(d, ..)
-            | CasexEq(d, ..)
-            | Lt(d, ..)
-            | Leq(d, ..)
-            | Gt(d, ..)
-            | Geq(d, ..)
-            | LogAnd(d, ..)
-            | LogOr(d, ..)
-            | LogNot(d, _)
-            | ReduceAnd(d, _)
-            | ReduceOr(d, _)
-            | ReduceXor(d, _)
-            | BitSelect(d, ..)
-            | BitSelectConst(d, ..) => reg_s[*d as usize] = false,
-            Select(d, _, t, e) => reg_s[*d as usize] = reg_s[*t as usize] && reg_s[*e as usize],
+            BitNot(d, s2) => reg_s[*d as usize] = reg_s[*s2 as usize], Negate(d, s2) => reg_s[*d as usize] = reg_s[*s2 as usize],
+            Add(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], Sub(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], Mul(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], BitAnd(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], BitOr(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], BitXor(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize], BitXnor(d, l, r) => reg_s[*d as usize] = reg_s[*l as usize] && reg_s[*r as usize],
+            Shl(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize], Shr(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize], AShr(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize],
+            Eq(d, ..) => reg_s[*d as usize] = false, Neq(d, ..) => reg_s[*d as usize] = false, CaseEq(d, ..) => reg_s[*d as usize] = false, CasezEq(d, ..) => reg_s[*d as usize] = false, CasexEq(d, ..) => reg_s[*d as usize] = false, Lt(d, ..) => reg_s[*d as usize] = false, Leq(d, ..) => reg_s[*d as usize] = false, Gt(d, ..) => reg_s[*d as usize] = false, Geq(d, ..) => reg_s[*d as usize] = false, LogAnd(d, ..) => reg_s[*d as usize] = false, LogOr(d, ..) => reg_s[*d as usize] = false, LogNot(d, _) => reg_s[*d as usize] = false, ReduceAnd(d, _) => reg_s[*d as usize] = false, ReduceOr(d, _) => reg_s[*d as usize] = false, ReduceXor(d, _) => reg_s[*d as usize] = false, BitSelect(d, ..) => reg_s[*d as usize] = false, BitSelectConst(d, ..) => reg_s[*d as usize] = false,
+            Insn::Select(__bx20) => { let (d, _, t, e) = (&__bx20.dest, &__bx20.cond, &__bx20.r#then, &__bx20.r#else); reg_s[*d as usize] = reg_s[*t as usize] && reg_s[*e as usize]},
             _ => {}
         }
         update_reg_width_only(insn, reg_w, sig_w);
@@ -3149,20 +3194,22 @@ mod enabled {
         let get = |reg_w: &[u32], r: &u16| reg_w.get(*r as usize).copied().unwrap_or(0);
         match insn {
             LoadConst(d, v) => set(reg_w, d, v.width),
-            LoadSignal(d, sid) | LoadSignalSigned(d, sid) => {
+            LoadSignal(d, sid) => {
+                set(reg_w, d, sig_w.get(*sid as usize).copied().unwrap_or(0))
+            }, LoadSignalSigned(d, sid) => {
                 set(reg_w, d, sig_w.get(*sid as usize).copied().unwrap_or(0))
             }
             LoadSignalBit(d, _, _) => set(reg_w, d, 1),
-            LoadSignalRange(d, _, hi, lo) => set(reg_w, d, hi.abs_diff(*lo) + 1),
+            Insn::LoadSignalRange(__bx21) => { let (d, _, hi, lo) = (&__bx21.dest, &__bx21.signal_id, &__bx21.left, &__bx21.right); set(reg_w, d, hi.abs_diff(*lo) + 1)},
             // Same shape as `LoadSignalRange` (the unfused form of it). Needed
             // for parity with the bytecode compiler's `elide_redundant_resizes`
             // pass: a `Resize` it removes because it proved the width leaves
             // this table to derive that width by the same rules, and only these
             // two and `Select` were missing.
-            RangeSelectConst(d, _, hi, lo) => set(reg_w, d, hi.abs_diff(*lo) + 1),
+            Insn::RangeSelectConst(__bx22) => { let (d, _, hi, lo) = (&__bx22.dest, &__bx22.base, &__bx22.left, &__bx22.right); set(reg_w, d, hi.abs_diff(*lo) + 1)},
             // Both `?:` outcomes and the X-condition `merge_unknown` are
             // `max(then, else)` wide; unknown unless the two branches agree.
-            Select(d, _, t, e) => {
+            Insn::Select(__bx23) => {let (d, _, t, e) = (&__bx23.dest, &__bx23.cond, &__bx23.r#then, &__bx23.r#else); 
                 let (tw, ew) = (get(reg_w, t), get(reg_w, e));
                 set(reg_w, d, if tw == ew { tw } else { 0 })
             }
@@ -3170,7 +3217,7 @@ mod enabled {
                 let w = get(reg_w, s);
                 set(reg_w, d, w)
             }
-            LoadArrayElem(d, arr, _) => {
+            Insn::LoadArrayElem(__bx24) => {let (d, arr, _) = (&__bx24.dest, &__bx24.array, &__bx24.index_reg); 
                 let w = match arr.as_ref() {
                     crate::compiler::bytecode::ArrayOperand::Dense {
                         first_id, elem_w, ..
@@ -3194,7 +3241,7 @@ mod enabled {
             }
             Resize(d, w) => set(reg_w, d, *w),
             MoveResize(d, _, w) => set(reg_w, d, *w),
-            CmpBranch(_, _, _, tmp, _) | CmpBranchConst(_, _, _, tmp, _) => set(reg_w, tmp, 1),
+            CmpBranch(__bx2) => { let (_, _, _, tmp, _) = (&__bx2.kind, &__bx2.l, &__bx2.r, &__bx2.r#tmp, &__bx2.target); set(reg_w, tmp, 1) }, CmpBranchConst(__bx3) => { let (_, _, _, tmp, _) = (&__bx3.kind, &__bx3.src, &__bx3.val, &__bx3.tmp, &__bx3.target); set(reg_w, tmp, 1) },
             Replicate(d, sr, cnt) => {
                 let sw = get(reg_w, sr);
                 let total = (sw as u64) * (*cnt as u64);
@@ -3208,12 +3255,12 @@ mod enabled {
                     },
                 )
             }
-            CaseLut(d, _, lut) => {
+            Insn::CaseLut(__bx25) => {let (d, _, lut) = (&__bx25.dest, &__bx25.base, __bx25); 
                 let w0 = lut.default.width;
                 let uniform = lut.table.iter().all(|e| e.width == w0);
                 set(reg_w, d, if uniform && w0 <= 64 { w0 } else { 0 })
             }
-            BinOpConst(d, sr, k, kind) => {
+            Insn::BinOpConst(__bx26) => {let (d, sr, k, kind) = (&__bx26.dest, &__bx26.src, &__bx26.val, &__bx26.kind); 
                 use crate::compiler::bytecode::BinOpConstKind as K;
                 match kind {
                     K::Eq | K::CaseEq => set(reg_w, d, 1),
@@ -3231,40 +3278,47 @@ mod enabled {
                     }
                 }
             }
-            BitNot(d, s) | Negate(d, s) => {
+            BitNot(d, s) => {
+                let w = get(reg_w, s);
+                set(reg_w, d, w)
+            }, Negate(d, s) => {
                 let w = get(reg_w, s);
                 set(reg_w, d, w)
             }
-            BitAnd(d, l, r)
-            | BitOr(d, l, r)
-            | BitXor(d, l, r)
-            | BitXnor(d, l, r)
-            | Add(d, l, r)
-            | Sub(d, l, r)
-            | Mul(d, l, r) => {
+            BitAnd(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, BitOr(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, BitXor(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, BitXnor(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, Add(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, Sub(d, l, r) => {
+                let (lw, rw) = (get(reg_w, l), get(reg_w, r));
+                set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
+            }, Mul(d, l, r) => {
                 let (lw, rw) = (get(reg_w, l), get(reg_w, r));
                 set(reg_w, d, if lw == 0 || rw == 0 { 0 } else { lw.max(rw) })
             }
-            Shl(d, l, _) | Shr(d, l, _) | AShr(d, l, _) => {
+            Shl(d, l, _) => {
+                let w = get(reg_w, l);
+                set(reg_w, d, w)
+            }, Shr(d, l, _) => {
+                let w = get(reg_w, l);
+                set(reg_w, d, w)
+            }, AShr(d, l, _) => {
                 let w = get(reg_w, l);
                 set(reg_w, d, w)
             }
-            Eq(d, ..)
-            | Neq(d, ..)
-            | CaseEq(d, ..)
-            | CasezEq(d, ..)
-            | CasexEq(d, ..)
-            | Lt(d, ..)
-            | Leq(d, ..)
-            | Gt(d, ..)
-            | Geq(d, ..)
-            | LogAnd(d, ..)
-            | LogOr(d, ..)
-            | LogNot(d, _)
-            | ReduceAnd(d, _)
-            | ReduceOr(d, _)
-            | ReduceXor(d, _) => set(reg_w, d, 1),
-            BitSelect(d, ..) | BitSelectConst(d, ..) => set(reg_w, d, 1),
+            Eq(d, ..) => set(reg_w, d, 1), Neq(d, ..) => set(reg_w, d, 1), CaseEq(d, ..) => set(reg_w, d, 1), CasezEq(d, ..) => set(reg_w, d, 1), CasexEq(d, ..) => set(reg_w, d, 1), Lt(d, ..) => set(reg_w, d, 1), Leq(d, ..) => set(reg_w, d, 1), Gt(d, ..) => set(reg_w, d, 1), Geq(d, ..) => set(reg_w, d, 1), LogAnd(d, ..) => set(reg_w, d, 1), LogOr(d, ..) => set(reg_w, d, 1), LogNot(d, _) => set(reg_w, d, 1), ReduceAnd(d, _) => set(reg_w, d, 1), ReduceOr(d, _) => set(reg_w, d, 1), ReduceXor(d, _) => set(reg_w, d, 1),
+            BitSelect(d, ..) => set(reg_w, d, 1), BitSelectConst(d, ..) => set(reg_w, d, 1),
             _ => {}
         }
     }

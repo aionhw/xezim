@@ -210,7 +210,7 @@ type ElemPackedDims = (Vec<(i64, i64)>, bool);
 /// variants carry one, and they are what pushed the enum to 24 bytes — an
 /// awkward size that costs a three-instruction `lea/add/lea` to address and
 /// packs only 2.67 instructions per 64-byte cache line.
-type SigId = u32;
+pub type SigId = u32;
 
 /// Narrow a `usize` signal-table index to the in-instruction [`SigId`].
 ///
@@ -671,12 +671,17 @@ impl RegLiveness {
                         pc = *target as usize;
                         continue;
                     }
-                    Insn::BranchIfFalse(_, target)
-                    | Insn::BranchUnlessZero(_, target)
-                    | Insn::BranchIfSignalFalse(_, target, _)
-                    | Insn::CmpBranch(_, _, _, _, target)
-                    | Insn::CmpBranchConst(_, _, _, _, target) => {
+                    Insn::BranchIfFalse(_, target) => {
                         self.pending.push(*target as usize);
+                    }, Insn::BranchUnlessZero(_, target) => {
+                        self.pending.push(*target as usize);
+                    }, Insn::BranchIfSignalFalse(_, target, _) => {
+                        self.pending.push(*target as usize);
+                    }, Insn::CmpBranch(__bx0) => { let (_, _, _, _, target) = (&__bx0.kind, &__bx0.l, &__bx0.r, &__bx0.r#tmp, &__bx0.target); {
+                        self.pending.push(*target as usize);
+                    } }
+                    Insn::CmpBranchConst(d) => {
+                        self.pending.push(d.target as usize);
                     }
                     Insn::CaseJump(_, jump) => {
                         self.pending.extend(jump.table.iter().map(|&t| t as usize));
@@ -1535,7 +1540,10 @@ impl<'a> BytecodeCompiler<'a> {
     pub fn set_process_locals(&mut self, locals: &HashMap<String, Value>) {
         for (name, value) in locals {
             let reg = self.alloc_reg();
-            self.emit(Insn::LoadProcessLocal(reg, name.clone().into_boxed_str()));
+            self.emit(Insn::LoadProcessLocal(LoadProcessLocalData::boxed(
+                reg,
+                name.clone().into_boxed_str(),
+            )));
             self.local_var_regs.insert(name.clone(), (reg, value.width));
             self.process_local_names.insert(name.clone());
         }
@@ -2054,12 +2062,9 @@ impl<'a> BytecodeCompiler<'a> {
         let mut nba_targets: Vec<u32> = Vec::new();
         for i in &self.insns {
             let id = match i {
-                Insn::NbaAssign(id, _, _)
-                | Insn::NbaAssignConst(id, _, _)
-                | Insn::NbaAssignRange(id, _, _, _)
-                | Insn::NbaAssignRangeDyn(id, _, _, _)
-                | Insn::NbaAssignArrayRead(id, _, _, _)
-                | Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
+                Insn::NbaAssign(id, _, _) => Some(*id as u32), Insn::NbaAssignRange(__bx1) => { let (id, _, _, _) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); Some(*id as u32) }, Insn::NbaAssignRangeDyn(__bx2) => { let (id, _, _, _) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); Some(*id as u32) }, Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
+                Insn::NbaAssignConst(d) => Some(d.signal_id as u32),
+                Insn::NbaAssignArrayRead(d) => Some(d.dst_sig as u32),
                 _ => None,
             };
             if let Some(id) = id {
