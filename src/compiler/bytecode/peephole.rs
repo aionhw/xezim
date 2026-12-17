@@ -1547,46 +1547,45 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::Geq(d, a, b)
                 | Insn::Shl(d, a, b)
                 | Insn::Shr(d, a, b)
-                | Insn::AShr(d, a, b) => {
-                    let r = if let (Some(av), Some(bv)) = (known.get(a), known.get(b)) {
+                | Insn::AShr(d, a, b)
+                    if known.contains_key(a) && known.contains_key(b) =>
+                {
+                    let (av, bv) = (known[a].clone(), known[b].clone());
+                    let r = {
                         let r = match insns[i] {
-                            Insn::Add(..) => av.add(bv),
-                            Insn::Sub(..) => av.sub(bv),
-                            Insn::Mul(..) => av.mul(bv),
-                            Insn::Div(..) => av.div(bv),
-                            Insn::Mod(..) => av.modulo(bv),
-                            Insn::Pow(..) => av.power(bv),
-                            Insn::BitAnd(..) => av.bitwise_and(bv),
-                            Insn::BitOr(..) => av.bitwise_or(bv),
-                            Insn::BitXor(..) => av.bitwise_xor(bv),
-                            Insn::BitXnor(..) => av.bitwise_xor(bv).bitwise_not(),
-                            Insn::LogAnd(..) => av.logic_and(bv),
-                            Insn::LogOr(..) => av.logic_or(bv),
-                            Insn::Eq(..) => av.is_equal(bv),
-                            Insn::Neq(..) => av.is_not_equal(bv),
-                            Insn::CaseEq(..) => av.case_eq(bv),
-                            Insn::CasezEq(..) => av.casez_eq(bv),
-                            Insn::CasexEq(..) => av.casex_eq(bv),
-                            Insn::Lt(..) => av.less_than(bv),
-                            Insn::Leq(..) => av.less_equal(bv),
-                            Insn::Gt(..) => av.greater_than(bv),
-                            Insn::Geq(..) => av.greater_equal(bv),
-                            Insn::Shl(..) => av.shift_left(bv),
-                            Insn::Shr(..) => av.shift_right(bv),
-                            Insn::AShr(..) => av.arith_shift_right(bv),
+                            Insn::Add(..) => av.add(&bv),
+                            Insn::Sub(..) => av.sub(&bv),
+                            Insn::Mul(..) => av.mul(&bv),
+                            Insn::Div(..) => av.div(&bv),
+                            Insn::Mod(..) => av.modulo(&bv),
+                            Insn::Pow(..) => av.power(&bv),
+                            Insn::BitAnd(..) => av.bitwise_and(&bv),
+                            Insn::BitOr(..) => av.bitwise_or(&bv),
+                            Insn::BitXor(..) => av.bitwise_xor(&bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(&bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(&bv),
+                            Insn::LogOr(..) => av.logic_or(&bv),
+                            Insn::Eq(..) => av.is_equal(&bv),
+                            Insn::Neq(..) => av.is_not_equal(&bv),
+                            Insn::CaseEq(..) => av.case_eq(&bv),
+                            Insn::CasezEq(..) => av.casez_eq(&bv),
+                            Insn::CasexEq(..) => av.casex_eq(&bv),
+                            Insn::Lt(..) => av.less_than(&bv),
+                            Insn::Leq(..) => av.less_equal(&bv),
+                            Insn::Gt(..) => av.greater_than(&bv),
+                            Insn::Geq(..) => av.greater_equal(&bv),
+                            Insn::Shl(..) => av.shift_left(&bv),
+                            Insn::Shr(..) => av.shift_right(&bv),
+                            Insn::AShr(..) => av.arith_shift_right(&bv),
                             _ => unreachable!(),
                         };
-                        Some(r)
-                    } else {
-                        None
+                        r
                     };
-                    if let Some(r) = r {
-                        let d = *d;
-                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
-                        known.insert(d, r);
-                        folded += 1;
-                        continue;
-                    }
+                    let d = *d;
+                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                    known.insert(d, r);
+                    folded += 1;
+                    continue;
                 }
                 // Unary folding.
                 Insn::BitNot(d, s)
@@ -1643,6 +1642,106 @@ impl<'a> BytecodeCompiler<'a> {
                             folded += 1;
                             continue;
                         }
+                    }
+                }
+                // Constant Move / MoveResize: the source is already known, so
+                // the copy is a load (bit-exact, same width/sign).
+                Insn::Move(d, s) => {
+                    if d != s {
+                        if let Some(sv) = known.get(s) {
+                            let r = sv.clone();
+                            let d = *d;
+                            insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                            known.insert(d, r);
+                            folded += 1;
+                            continue;
+                        }
+                    }
+                }
+                Insn::MoveResize(d, s, _) => {
+                    if d != s {
+                        if let Some(sv) = known.get(s) {
+                            let r = sv.clone();
+                            let d = *d;
+                            insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                            known.insert(d, r);
+                            folded += 1;
+                            continue;
+                        }
+                    }
+                }
+                // Strength reductions / algebraic identities (item-2
+                // expansion). Shift-amount and Power-exponent result widths
+                // are SELF-DETERMINED (they do not widen the result), so
+                // these rewrites cannot lose width and are bit-exact for any
+                // register width of the magnitude operand:
+                //   x << 0 == x << 0 == x >> 0 == x        (width = x's width)
+                //   x ** 1 == x                             (Pow width = base)
+                //   x ** 2 == x * x                         (Mul of base at base width)
+                Insn::Shl(d, a, amt)
+                | Insn::Shr(d, a, amt)
+                | Insn::AShr(d, a, amt)
+                    if known
+                        .get(amt)
+                        .is_some_and(|v| !v.is_real && v.is_nonzero() == Some(false)) =>
+                {
+                    let (d, a) = (*d, *a);
+                    if let Some(av) = known.get(&a) {
+                        let r = av.clone();
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                    } else {
+                        insns[i] = Insn::Move(d, a);
+                    }
+                    folded += 1;
+                    continue;
+                }
+                Insn::Pow(d, a, b) => {
+                    let (d, a, b) = (*d, *a, *b);
+                    if let Some(bv) = known.get(&b) {
+                        if !bv.is_real && bv.to_u64() == Some(1) {
+                            // x ** 1 == x, width = base width.
+                            if let Some(av) = known.get(&a) {
+                                let r = av.clone();
+                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                known.insert(d, r);
+                            } else {
+                                insns[i] = Insn::Move(d, a);
+                            }
+                            folded += 1;
+                            continue;
+                        }
+                        if !bv.is_real && bv.to_u64() == Some(2) {
+                            // x ** 2 == x * x (base self-multiplied at base width).
+                            insns[i] = Insn::Mul(d, a, a);
+                            folded += 1;
+                            continue;
+                        }
+                    }
+                }
+                // Constant Concat: every element known, concatenate once exactly
+                // as the VM's `Value::concat` does (same width = sum of parts).
+                Insn::Concat(d, parts) => {
+                    if parts.iter().all(|&p| known.contains_key(&p)) {
+                        let vals: Vec<Value> = parts.iter().map(|&p| known[&p].clone()).collect();
+                        let d = *d;
+                        let r = Value::concat(&vals);
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }
+                // Constant Replicate: src known, replicate n times exactly as
+                // the VM's `Value::replicate` (width = n * src.width).
+                Insn::Replicate(d, s, n) => {
+                    if let Some(sv) = known.get(s) {
+                        let d = *d;
+                        let r = sv.replicate(*n as usize);
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
                     }
                 }
                 Insn::BlockingAssignBitDyn(sig, idx, val) => {

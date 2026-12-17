@@ -85,7 +85,9 @@ Insn::RetCollection(..) | Insn::AssignPendingColl(..) => {
     break;
 }
 Insn::LoadConst(dest, val) => {
-    $r[*dest as usize] = (**val).clone();
+    // Reuse vm_regs[dest]'s buffer via copy_from — no alloc for a
+    // wide constant into a same-capacity register.
+    $r[*dest as usize].copy_from(&**val);
 }
 Insn::Resize(reg, width) => {
     let r = *reg as usize;
@@ -145,7 +147,8 @@ Insn::CaseLut(d, src, lut) => {
     } else {
         s.to_u64().and_then(|i| lut.table.get(i as usize))
     };
-    $r[*d as usize] = hit.unwrap_or(&lut.default).clone();
+    let src = hit.unwrap_or(&lut.default);
+    $r[*d as usize].copy_from(src);
 }
 Insn::BinOpConstAdd2(a) => {
     $r[a.d1 as usize] = $r[a.s1 as usize].add(&a.k1);
@@ -546,14 +549,17 @@ impl Simulator {
                     break;
                 }
                 Insn::LoadSignal(dest, sig_id) => {
-                    let sig_id = &(*sig_id as usize);
-                    vm_regs[*dest as usize] = signal_table[*sig_id].clone();
+                    let d = *dest as usize;
+                    let s = *sig_id as usize;
+                    // Reuse vm_regs[d]'s buffer when it already matches the
+                    // signal's storage; otherwise falls back to the clone.
+                    vm_regs[d].copy_from(&signal_table[s]);
                 }
                 Insn::LoadSignalSigned(dest, sig_id) => {
-                    let sig_id = &(*sig_id as usize);
-                    let mut v = signal_table[*sig_id].clone();
-                    v.is_signed = true;
-                    vm_regs[*dest as usize] = v;
+                    let d = *dest as usize;
+                    let s = *sig_id as usize;
+                    vm_regs[d].copy_from(&signal_table[s]);
+                    vm_regs[d].is_signed = true;
                 }
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
@@ -829,7 +835,7 @@ impl Simulator {
                         signal_name_to_id,
                     );
                     if let Some(eid) = id.filter(|&e| !is_packed_id(e)) {
-                        vm_regs[*dest as usize] = signal_table[eid].clone();
+                        vm_regs[*dest as usize].copy_from(&signal_table[eid]);
                     } else if let Some(eid) = id {
                         vm_regs[*dest as usize] = match packed {
                             Some(p) => p.read(eid),
@@ -1031,14 +1037,15 @@ impl Simulator {
                     break;
                 }
                 Insn::LoadSignal(dest, sig_id) => {
-                    let sig_id = &(*sig_id as usize);
-                    vm_regs[*dest as usize] = view[*sig_id].clone();
+                    let d = *dest as usize;
+                    let s = *sig_id as usize;
+                    vm_regs[d].copy_from(&view[s]);
                 }
                 Insn::LoadSignalSigned(dest, sig_id) => {
-                    let sig_id = &(*sig_id as usize);
-                    let mut v = view[*sig_id].clone();
-                    v.is_signed = true;
-                    vm_regs[*dest as usize] = v;
+                    let d = *dest as usize;
+                    let s = *sig_id as usize;
+                    vm_regs[d].copy_from(&view[s]);
+                    vm_regs[d].is_signed = true;
                 }
                 Insn::LoadProcessLocal(dest, _) | Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
@@ -1147,7 +1154,7 @@ impl Simulator {
                         break;
                     }
                     if let Some(eid) = id {
-                        vm_regs[*dest as usize] = view[eid].clone();
+                        vm_regs[*dest as usize].copy_from(&view[eid]);
                     } else {
                         let w = bytecode_array_elem_width(array_name, array_first_id, view);
                         vm_regs[*dest as usize] = if array_name.elem_two_state() {

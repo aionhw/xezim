@@ -4676,6 +4676,33 @@ pub fn lower_two_state(
                     });
                 }
             }
+            Insn::Pow(d, a, b) => {
+                // §11.8.1 Table 11-21/§11.4.3: the result takes the BASE's
+                // width and signedness; the exponent is self-determined.
+                // Only fold the constant-exponent, narrow case here; a
+                // variable or wide exponent keeps the (correct) 4-state Pow
+                // path via the gate below.
+                let wa = rw[*a as usize]?;
+                let wb = rw[*b as usize]?;
+                if wa > 64 || wb > 64 {
+                    gate!("power wide operand");
+                }
+                let (Some(ka), Some(kb)) = (rc[*a as usize], rc[*b as usize]) else {
+                    gate!("power dynamic exponent");
+                };
+                let mut base = Value::from_u64(ka, wa);
+                base.is_signed = sg[*a as usize];
+                let mut expo = Value::from_u64(kb, wb);
+                expo.is_signed = sg[*b as usize];
+                // Both operands are x/z-free, so the power is a clean 2-state
+                // result at the base width - evaluate exactly as the VM does.
+                let r = base.power(&expo);
+                def!(rw, *d, wa);
+                sg[*d as usize] = sg[*a as usize];
+                let v = r.to_u64().unwrap_or(0) & ts_mask(wa);
+                rc[*d as usize] = Some(v);
+                out.push(TsInsn::Const { d: *d as u16, v });
+            }
             Insn::Replicate(d, src, n) => {
                 let sw = rw[*src as usize]?;
                 let n = *n;
