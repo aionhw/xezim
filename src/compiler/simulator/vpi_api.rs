@@ -263,8 +263,11 @@ fn systf_call_site(obj: *mut c_void, who: &str) -> Option<usize> {
 
 /// §38.33: attach `userdata` to a system task/function call instance.
 /// Returns 1 on success, 0 on failure.
+///
+/// # Safety
+/// `obj` must be NULL or a live `VpiHandle` pointer.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c_int {
+pub unsafe extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c_int {
     let Some(site) = systf_call_site(obj, "vpi_put_userdata") else {
         return 0;
     };
@@ -282,8 +285,11 @@ pub extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c
 
 /// §38.14: the user data of a call instance; NULL when none was put, or on
 /// failure.
+///
+/// # Safety
+/// `obj` must be NULL or a live `VpiHandle` pointer.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
+pub unsafe extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
     let Some(site) = systf_call_site(obj, "vpi_get_userdata") else {
         return std::ptr::null_mut();
     };
@@ -298,8 +304,12 @@ pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
 }
 
 /// §38.12: fill `data` from a `vpiUserSystf` handle.
+///
+/// # Safety
+/// `obj` must be NULL or a live `VpiHandle` pointer, and `data` must be NULL
+/// or point to a writable `s_vpi_systf_data`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
+pub unsafe extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
     if data.is_null() {
         vpi_error(
             vpi::ERROR,
@@ -438,7 +448,8 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
         let mut v = Vec::new();
         if !it.is_null() {
             loop {
-                let x = super::vpi_scan(it);
+                // SAFETY: `it` is a live iterator handle from `vpi_iterate`.
+                let x = unsafe { super::vpi_scan(it) };
                 if x.is_null() {
                     break;
                 }

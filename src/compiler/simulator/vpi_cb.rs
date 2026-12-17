@@ -301,14 +301,20 @@ thread_local! {
 
 struct CallbackContext {
     previous_simulator: *mut Simulator,
+    previous_borrowed: bool,
     previous_depth: u32,
 }
 
 impl CallbackContext {
     fn enter(simulator: *mut Simulator, depth: u32) -> Self {
         let previous_simulator = ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator));
+        let previous_borrowed = ACTIVE_SIM_BORROWED.with(|cell| cell.replace(false));
         CB_DEPTH.with(|cell| cell.set(depth + 1));
-        Self { previous_simulator, previous_depth: depth }
+        Self {
+            previous_simulator,
+            previous_borrowed,
+            previous_depth: depth,
+        }
     }
 }
 
@@ -316,6 +322,7 @@ impl Drop for CallbackContext {
     fn drop(&mut self) {
         CB_DEPTH.with(|cell| cell.set(self.previous_depth));
         ACTIVE_SIMULATOR.with(|cell| cell.set(self.previous_simulator));
+        ACTIVE_SIM_BORROWED.with(|cell| cell.set(self.previous_borrowed));
     }
 }
 
@@ -452,10 +459,10 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     sim.vpi_sync_output();
     {
         let _context = CallbackContext::enter(sp, depth);
-        type CbFn = extern "C" fn(*mut s_cb_data) -> c_int;
+        type CbFn = unsafe extern "C" fn(*mut s_cb_data) -> c_int;
         // SAFETY: the VPI client registered this routine with the callback ABI.
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
-        routine(&mut cb_data);
+        unsafe { routine(&mut cb_data) };
     }
     if one_shot {
         // The handle stays valid (the client frees it); the entry goes.
@@ -1190,7 +1197,8 @@ impl Simulator {
             );
         }
         if !temp.is_null() {
-            vpi_free_object(temp);
+            // SAFETY: `temp` was created above via `into_raw()` and is not aliased.
+            unsafe { vpi_free_object(temp) };
         }
     }
 
@@ -1286,7 +1294,8 @@ impl Simulator {
                         );
                     }
                     if !temp.is_null() {
-                        vpi_free_object(temp);
+                        // SAFETY: `temp` was created above via `into_raw()` and is not aliased.
+                        unsafe { vpi_free_object(temp) };
                     }
                 }
                 Pending::Disable { ids } => {
@@ -1558,7 +1567,7 @@ fn vpi_watch_target(sim: &Simulator, h: &VpiHandle) -> Result<CbTarget, String> 
 /// Register a callback (§38.36). Returns a callback handle, or NULL (with a
 /// `vpi_chk_error` diagnostic) when the request cannot be honoured.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
+pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     let fail = |msg: String| -> *mut c_void {
         vpi_error(
             vpi::ERROR,
@@ -1797,7 +1806,7 @@ fn cb_id_of(handle: *mut c_void) -> Option<u64> {
 /// registered), valid until the next call. Returns 1, or 0 for a handle
 /// that is not a registered callback — including a one-shot that has fired.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_cb_data) -> c_int {
+pub unsafe extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_cb_data) -> c_int {
     if cb_data_p.is_null() {
         vpi_error(vpi::ERROR, "vpi_get_cb_info: NULL cb_data_p".into());
         return 0;
@@ -1848,7 +1857,7 @@ pub extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_cb_data
 /// has already fired just frees the handle. Returns 1, or 0 when `cb_obj` is
 /// not a callback handle.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
+pub unsafe extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
     let Some(id) = cb_id_of(cb_obj) else {
         vpi_error(vpi::ERROR, "vpi_remove_cb: not a callback handle".into());
         return 0;
@@ -1863,7 +1872,8 @@ pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
             sim.vpi_cb_delete(id);
         }
     }
-    vpi_free_object(cb_obj);
+    // SAFETY: `cb_obj` was validated by `vpi_deref` and is owned by the caller.
+    unsafe { vpi_free_object(cb_obj) };
     1
 }
 
@@ -1877,7 +1887,7 @@ pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
 /// cbInteractiveScopeChange. vpiReset is refused: xezim cannot rewind a
 /// simulation.
 #[unsafe(no_mangle)]
-pub extern "C" fn xezim_vpi_control(operation: c_int, _arg: c_int, handle: *mut c_void) -> c_int {
+pub unsafe extern "C" fn xezim_vpi_control(operation: c_int, _arg: c_int, handle: *mut c_void) -> c_int {
     match operation {
         vpi::STOP | vpi::FINISH => try_active_sim("vpi_control", |sim| {
             sim.flush_file_writes();

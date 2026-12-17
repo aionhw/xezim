@@ -121,8 +121,13 @@ fn put_due_time(sim: &mut Simulator, h: &VpiHandle, time: &s_vpi_time) -> Option
 /// `vpiVectorVal` was among the ignored ones, which is the format
 /// HDL backdoor read routines use: `vpi_get_value` returned success having
 /// written nothing into the caller's buffer.
+/// Read a VPI object's value (§38.16).
+///
+/// # Safety
+/// `handle` must be NULL or a live `VpiHandle` pointer; `value_p` must be
+/// NULL or point to a writable `s_vpi_value`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut s_vpi_value) {
+pub unsafe extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut s_vpi_value) {
     if value_p.is_null() {
         return;
     }
@@ -315,8 +320,12 @@ pub(super) fn fill_vpi_value(
 }
 
 /// Write, force, release or schedule a deposit via VPI (§38.34).
+///
+/// # Safety
+/// `handle` must be NULL or a live `VpiHandle` pointer; `value_p` and
+/// `time_p` must be NULL or valid pointers for the requested operation.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_put_value(
+pub unsafe extern "C" fn vpi_put_value(
     handle: *mut libc::c_void,
     value_p: *mut s_vpi_value,
     time_p: *mut s_vpi_time,
@@ -349,7 +358,8 @@ pub extern "C" fn vpi_put_value(
                         sim.vpi_put_targets.remove(&(put.target, key));
                     }
                 });
-                vpi_free_object(handle);
+                // SAFETY: `handle` is a live `SchedEvent` handle being cancelled.
+                unsafe { vpi_free_object(handle) };
             } else {
                 vpi_error(vpi::ERROR, "vpi_put_value: expected a vpiSchedEvent".into());
             }

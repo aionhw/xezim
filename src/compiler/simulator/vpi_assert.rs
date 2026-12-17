@@ -113,7 +113,7 @@ pub struct s_vpi_attempt_info {
     attempt_start_time: s_vpi_time,
 }
 
-type AssertCbFn = extern "C" fn(
+type AssertCbFn = unsafe extern "C" fn(
     c_int,
     *mut s_vpi_time,
     *mut c_void,
@@ -129,6 +129,29 @@ struct AssertCb {
     user_data: usize,
 }
 
+/// Owns a `VpiHandle` registered in `LIVE_VPI_HANDLES` for passing to
+/// assertion callbacks. `Drop` reclaims it via `VpiHandle::take_raw` (a no-op
+/// if C code erroneously freed it via `vpi_free_object`).
+struct OwnedVpiHandle(*mut c_void);
+
+impl OwnedVpiHandle {
+    fn new(handle: VpiHandle) -> Self {
+        Self(handle.into_raw())
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+}
+
+impl Drop for OwnedVpiHandle {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was created by `VpiHandle::into_raw`; `take_raw`
+        // checks `LIVE_VPI_HANDLES` before reclaiming.
+        let _ = unsafe { VpiHandle::take_raw(self.0) };
+    }
+}
+
 /// One assertion object with callbacks.
 struct Target {
     /// The object's index in the model.
@@ -136,7 +159,7 @@ struct Target {
     aref: AssertRef,
     /// The handle the routines are called with. Owned here: a routine must
     /// not free it.
-    handle: Box<VpiHandle>,
+    handle: OwnedVpiHandle,
     /// The site, once its statement has run.
     site: Option<usize>,
     cbs: Vec<AssertCb>,
@@ -306,15 +329,14 @@ impl Simulator {
         if self.vpi_assert.depth >= MAX_CB_DEPTH {
             return;
         }
-        let handle = &*t.handle as *const VpiHandle as *mut c_void;
+        let handle = t.handle.as_ptr();
         // `$display` output made so far comes first.
         self.vpi_sync_output();
         let now = self.time;
         let sp = self as *mut Simulator;
         for (id, rtn, user_data) in calls {
-            let sim = unsafe { &mut *sp };
             // Removed by an earlier routine of this report.
-            let live = sim
+            let live = self
                 .vpi_assert
                 .targets
                 .get(ti)
@@ -327,18 +349,24 @@ impl Simulator {
                 detail: std::ptr::null_mut(),
                 attempt_start_time: sim_time(start),
             };
-            sim.vpi_assert.depth += 1;
-            let prev = ACTIVE_SIMULATOR.with(|c| c.replace(sp));
-            let routine: AssertCbFn = unsafe { std::mem::transmute(rtn as *const ()) };
-            routine(
-                reason,
-                &mut cb_time,
-                handle,
-                &mut info,
-                user_data as *mut c_char,
-            );
-            ACTIVE_SIMULATOR.with(|c| c.set(prev));
-            unsafe { &mut *sp }.vpi_assert.depth -= 1;
+            self.vpi_assert.depth += 1;
+            {
+                let _sim_guard = ActiveSimGuard::enter(sp);
+                // SAFETY: `rtn` was registered via `unsafe extern "C" fn
+                // vpi_register_assertion_cb` and verified non-null; `self` is
+                // not accessed directly while `_sim_guard` is live.
+                let routine: AssertCbFn = unsafe { std::mem::transmute(rtn as *const ()) };
+                unsafe {
+                    routine(
+                        reason,
+                        &mut cb_time,
+                        handle,
+                        &mut info,
+                        user_data as *mut c_char,
+                    );
+                }
+            }
+            self.vpi_assert.depth -= 1;
         }
     }
 
@@ -640,8 +668,13 @@ impl Simulator {
 /// A property instance reports the start, success and failure of its
 /// directive's attempts; a property declaration accepts the registration and
 /// reports nothing, having no attempts of its own.
+/// # Safety
+/// `assertion` must be NULL or a live `VpiHandle` pointer. When non-NULL,
+/// `cb_rtn` must be a valid `extern "C"` assertion callback function pointer
+/// matching the VPI signature that remains valid while the callback is
+/// registered, and `user_data` must remain valid for any callback invocations.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_register_assertion_cb(
+pub unsafe extern "C" fn vpi_register_assertion_cb(
     assertion: *mut c_void,
     reason: c_int,
     cb_rtn: *mut c_void,
@@ -660,11 +693,11 @@ pub extern "C" fn vpi_register_assertion_cb(
     if !known_reason(reason) {
         return fail("not an assertion callback reason");
     }
-    let Some(h) = (unsafe { vpi_deref(assertion) }) else {
+    let Some(h) = (unsafe { vpi_clone(assertion) }) else {
         return fail("NULL assertion handle");
     };
     let id = try_active_sim("vpi_register_assertion_cb", |sim| {
-        let (obj, aref) = vpi_model::assert_ref(sim, h)?;
+        let (obj, aref) = vpi_model::assert_ref(sim, &h)?;
         let st = &mut *sim.vpi_assert;
         if st.ended {
             return None;
@@ -675,7 +708,7 @@ pub extern "C" fn vpi_register_assertion_cb(
                 st.targets.push(Target {
                     obj,
                     aref,
-                    handle: Box::new(h.clone()),
+                    handle: OwnedVpiHandle::new(h.clone()),
                     site: None,
                     cbs: Vec::new(),
                 });
@@ -715,7 +748,7 @@ pub extern "C" fn vpi_register_assertion_cb(
 /// as far as its `type` field: anything but vpiSimTime or vpiScaledRealTime
 /// there means "no time" (every attempt, for Kill).
 #[unsafe(no_mangle)]
-pub extern "C" fn xezim_vpi_control_assertion(
+pub unsafe extern "C" fn xezim_vpi_control_assertion(
     op: c_int,
     handle: *mut c_void,
     time_p: *mut s_vpi_time,
