@@ -827,7 +827,12 @@ mod fiber {
                     ));
                 }
                 let co: *mut Co = (*this).co.as_mut().expect("fiber");
-                if let CoroutineResult::Return(()) = (*co).resume(()) {
+                let result = super::super::processes::with_alternate_stack(
+                    (*this).floor,
+                    stack_len() - GUARD,
+                    || (*co).resume(()),
+                );
+                if let CoroutineResult::Return(()) = result {
                     (*this).done = true;
                 }
             }
@@ -902,8 +907,11 @@ mod fiber {
             .ok_or_else(|| "XEZIM_STACK_MB is too large".to_owned())?;
         let stack = map_stack(len)
             .map_err(|err| format!("cannot reserve a {mb} MiB simulation stack: {err}"))?;
-        corosensei::on_stack(stack, || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        let low = stack.map + GUARD;
+        super::super::processes::with_alternate_stack(low, len - GUARD, || {
+            corosensei::on_stack(stack, || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            })
         })
         .map_err(|_| "simulation panicked".to_owned())
     }
