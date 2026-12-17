@@ -776,9 +776,10 @@ impl<'a> BytecodeCompiler<'a> {
             let mut elem_of: Vec<Option<(usize, i64, i64)>> = vec![None; template.len()];
             let mut skip = vec![false; template.len()];
             for (i, ins) in template.iter().enumerate() {
-                let Insn::LoadArrayElem(_, arr, t) = ins else {
+                let Insn::LoadArrayElem(bx) = ins else {
                     continue;
                 };
+                let (_, arr, t) = (bx.dest, &bx.array, &bx.index_reg);
                 let ArrayOperand::Dense {
                     first_id, lo, hi, ..
                 } = &**arr
@@ -816,17 +817,19 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut plain = false;
                 for (n, i) in template.iter().enumerate() {
                     match (i, elem_of[n]) {
-                        (Insn::LoadArrayElem(d, ..), Some((first, lo, hi)))
+                        (Insn::LoadArrayElem(bx1), Some((first, lo, hi)))
                             if idx.is_some_and(|x| x >= lo && x <= hi)
                                 && first + ((hi - lo) as usize) < self.signal_widths.len() =>
                         {
+                            let d = &bx1.dest;
                             let eid = first + (idx.unwrap() - lo) as usize;
                             self.emit(Insn::LoadSignal(*d, eid as SigId));
                             plain = *d == r
                                 && self.signal_widths[eid] == width
                                 && !self.signal_signed[eid];
                         }
-                        (Insn::LoadArrayElem(_, _, t), Some(_)) => {
+                        (Insn::LoadArrayElem(bx2), Some(_)) => {
+                            let t = &bx2.index_reg;
                             // Out of range: the generic read (x), as compiled.
                             self.emit(Insn::LoadConst(*t, Box::new(kv.clone())));
                             self.emit(i.clone());
@@ -891,11 +894,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn reduce_operand_ok(insns: &[Insn], k_id: Option<usize>, acc_id: usize) -> bool {
         let hit = |s: SigId| s as usize == acc_id || Some(s as usize) == k_id;
         insns.iter().all(|i| match i {
-            Insn::LoadSignal(_, s)
-            | Insn::LoadSignalSigned(_, s)
-            | Insn::LoadSignalRange(_, s, ..)
-            | Insn::LoadSignalRangeDyn(_, s, ..)
-            | Insn::LoadSignalBit(_, s, _) => !hit(*s),
+            Insn::LoadSignal(_, s) => !hit(*s), Insn::LoadSignalSigned(_, s) => !hit(*s), Insn::LoadSignalRange(__bx0) => { let (_, s, _, _) = (&__bx0.dest, &__bx0.signal_id, &__bx0.left, &__bx0.right); !hit(*s) }, Insn::LoadSignalRangeDyn(__bx1) => { let (_, s, _, _) = (&__bx1.dest, &__bx1.signal_id, &__bx1.lo_reg, &__bx1.width); !hit(*s) }, Insn::LoadSignalBit(_, s, _) => !hit(*s),
             Insn::LoadConst(..)
             | Insn::LoadArrayElem(..)
             | Insn::Resize(..)

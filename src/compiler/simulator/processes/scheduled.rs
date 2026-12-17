@@ -47,17 +47,7 @@ impl Simulator {
         let mut v: Vec<u32> = Vec::new();
         for i in &cb.instructions {
             match i {
-                Insn::BlockingAssign(id, ..)
-                | Insn::BlockingAssignString(id, _)
-                | Insn::BlockingAssignRange(id, ..)
-                | Insn::BlockingAssignRangeDyn(id, ..)
-                | Insn::BlockingAssignBitDyn(id, ..)
-                | Insn::NbaAssign(id, ..)
-                | Insn::NbaAssignConst(id, ..)
-                | Insn::NbaAssignRange(id, ..)
-                | Insn::NbaAssignRangeDyn(id, ..)
-                | Insn::NbaAssignBitDyn(id, ..)
-                | Insn::NbaAssignArrayRead(id, ..) => v.push(*id as u32),
+                Insn::BlockingAssign(id, ..) => v.push(*id as u32), Insn::BlockingAssignString(id, _) => v.push(*id as u32), Insn::BlockingAssignRange(__bx0) => { let (id, _, _, _) = (&__bx0.signal_id, &__bx0.hi, &__bx0.lo, &__bx0.value_reg); v.push(*id as u32) }, Insn::BlockingAssignRangeDyn(__bx1) => { let (id, _, _, _) = (&__bx1.signal_id, &__bx1.hi_reg, &__bx1.lo_reg, &__bx1.value_reg); v.push(*id as u32) }, Insn::BlockingAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssign(id, ..) => v.push(*id as u32), Insn::NbaAssignConst(__bx2) => { let (id, _, _) = (&__bx2.signal_id, &__bx2.val, &__bx2.width); v.push(*id as u32) }, Insn::NbaAssignRange(__bx3) => { let (id, _, _, _) = (&__bx3.signal_id, &__bx3.hi, &__bx3.lo, &__bx3.value_reg); v.push(*id as u32) }, Insn::NbaAssignRangeDyn(__bx4) => { let (id, _, _, _) = (&__bx4.signal_id, &__bx4.hi_reg, &__bx4.lo_reg, &__bx4.value_reg); v.push(*id as u32) }, Insn::NbaAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssignArrayRead(__bx5) => { let (id, _, _, _) = (&__bx5.dst_sig, &__bx5.array, &__bx5.idx_sig, &__bx5.width); v.push(*id as u32) },
                 Insn::StmtFallback(payload) => {
                     // Output-only system tasks (the fallbacks the FSM gate
                     // admits) write no signal; anything else is opaque.

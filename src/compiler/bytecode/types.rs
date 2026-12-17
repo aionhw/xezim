@@ -672,7 +672,7 @@ impl<'a> BytecodeCompiler<'a> {
         };
         let src_reg = self.compile_expr(&args[1], 0)?;
         let out = self.alloc_reg();
-        self.emit(Insn::Cast(
+        self.emit(Insn::Cast(CastData::boxed(
             Box::new(CastInsn {
                 dest,
                 expr: Box::new(args[0].clone()),
@@ -685,7 +685,7 @@ impl<'a> BytecodeCompiler<'a> {
             }),
             src_reg,
             out,
-        ));
+        )));
         if ctx_width > 0 {
             self.emit(Insn::Resize(out, ctx_width));
         }

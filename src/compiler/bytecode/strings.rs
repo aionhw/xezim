@@ -328,7 +328,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         let dst = self.alloc_reg();
-        self.emit(Insn::StrOp(dst, kind, Box::new(regs)));
+        self.emit(Insn::StrOp(StrOpData::boxed(dst, kind, Box::new(regs))));
         Some(dst)
     }
 

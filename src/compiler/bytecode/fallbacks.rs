@@ -77,11 +77,11 @@ impl<'a> BytecodeCompiler<'a> {
         };
         self.trace_fallback_site_carrying(reason, e.span, "expr", &locals);
         let r = self.alloc_reg();
-        self.emit(Insn::EvalExprFallback(
+        self.emit(Insn::EvalExprFallback(EvalExprFallbackData::boxed(
             Box::new((Arc::new(e.clone()), Arc::from(reason), locals)),
             r,
             ctx_width,
-        ));
+        )));
         Some(r)
     }
 

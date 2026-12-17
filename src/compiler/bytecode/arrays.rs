@@ -387,7 +387,7 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<RegId> {
         let (array, flat) = self.compile_2d_flat_index(hier, i_expr, j_expr)?;
         let dest = self.alloc_reg();
-        self.emit(Insn::LoadArrayElem(dest, array, flat));
+        self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(dest, array, flat)));
         Some(dest)
     }
 

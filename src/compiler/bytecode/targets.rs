@@ -297,12 +297,12 @@ impl<'a> BytecodeCompiler<'a> {
                             slot
                         } else {
                             let out = self.alloc_reg();
-                            self.emit(Insn::BinOpConst(
+                            self.emit(Insn::BinOpConst(BinOpConstData::boxed(
                                 out,
                                 slot,
                                 Box::new(Value::from_u64(w - 1, 32)),
                                 BinOpConstKind::Sub,
-                            ));
+                            )));
                             out
                         };
                         let offset = w as i64 - 1;
@@ -444,18 +444,18 @@ impl<'a> BytecodeCompiler<'a> {
                 lo
             } else {
                 let hi = c.alloc_reg();
-                c.emit(Insn::BinOpConst(
+                c.emit(Insn::BinOpConst(BinOpConstData::boxed(
                     hi,
                     lo,
                     Box::new(Value::from_u64(u64::from(w) - 1, 32)),
                     BinOpConstKind::Add,
-                ));
+                )));
                 hi
             };
             c.emit(if nba {
-                Insn::NbaAssignRangeDyn(sig, hi, lo, v)
+                Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(sig, hi, lo, v))
             } else {
-                Insn::BlockingAssignRangeDyn(sig, hi, lo, v)
+                Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(sig, hi, lo, v))
             });
         };
         let slot_bit = |c: &mut Self, slot: RegId| {
@@ -476,12 +476,12 @@ impl<'a> BytecodeCompiler<'a> {
         ));
         // Unsigned compares: a slot below 0 has wrapped to a large value.
         let last = self.alloc_reg();
-        self.emit(Insn::BinOpConst(
+        self.emit(Insn::BinOpConst(BinOpConstData::boxed(
             last,
             run.first,
             Box::new(Value::from_u64(run.n - 1, 32)),
             BinOpConstKind::Add,
-        ));
+        )));
         let first_in = self.alloc_reg();
         self.emit(Insn::Lt(first_in, run.first, count));
         let last_in = self.alloc_reg();
@@ -503,7 +503,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.emit(Insn::BranchIfFalse(any, 0));
             let pick = |c: &mut Self, cond: RegId, t: RegId, e: RegId| {
                 let out = c.alloc_reg();
-                c.emit(Insn::Select(out, cond, t, e));
+                c.emit(Insn::Select(SelectData::boxed(out, cond, t, e)));
                 out
             };
             // An end outside the dimension moves in to that end of it.
@@ -513,12 +513,12 @@ impl<'a> BytecodeCompiler<'a> {
             let hi_full = self.alloc_reg();
             self.emit(Insn::Add(hi_full, run.base, hi_rel));
             let top = self.alloc_reg();
-            self.emit(Insn::BinOpConst(
+            self.emit(Insn::BinOpConst(BinOpConstData::boxed(
                 top,
                 run.base,
                 Box::new(Value::from_u64(run.count * u64::from(run.ew) - 1, 32)),
                 BinOpConstKind::Add,
-            ));
+            )));
             let hi = pick(self, last_in, hi_full, top);
             // A run starting below slot 0 loses its low `n - 1 - last`
             // elements: shift their bits out of the value.
@@ -536,9 +536,9 @@ impl<'a> BytecodeCompiler<'a> {
             let shifted = self.alloc_reg();
             self.emit(Insn::Shr(shifted, value, shift));
             self.emit(if nba {
-                Insn::NbaAssignRangeDyn(sig, hi, lo, shifted)
+                Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(sig, hi, lo, shifted))
             } else {
-                Insn::BlockingAssignRangeDyn(sig, hi, lo, shifted)
+                Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(sig, hi, lo, shifted))
             });
             let end = self.insns.len() as u32;
             self.insns[skip] = Insn::BranchIfFalse(any, end);
@@ -550,12 +550,12 @@ impl<'a> BytecodeCompiler<'a> {
                 run.first
             } else {
                 let s = self.alloc_reg();
-                self.emit(Insn::BinOpConst(
+                self.emit(Insn::BinOpConst(BinOpConstData::boxed(
                     s,
                     run.first,
                     Box::new(Value::from_u64(k, 32)),
                     BinOpConstKind::Add,
-                ));
+                )));
                 s
             };
             let ok = self.alloc_reg();
@@ -564,12 +564,12 @@ impl<'a> BytecodeCompiler<'a> {
             self.emit(Insn::BranchIfFalse(ok, 0));
             let part = self.alloc_reg();
             let k = k as u32;
-            self.emit(Insn::RangeSelectConst(
+            self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
                 part,
                 value,
                 (k + 1) * run.ew - 1,
                 k * run.ew,
-            ));
+            )));
             let lo = slot_bit(self, slot);
             store(self, lo, run.ew, part);
             let next = self.insns.len() as u32;
@@ -625,9 +625,9 @@ impl<'a> BytecodeCompiler<'a> {
                 PackedPathTarget::Range(lo, width) => {
                     let (hi, resized) = self.packed_path_store_regs(lo, width, val_reg);
                     self.emit(if nba {
-                        Insn::NbaAssignRangeDyn(sig, hi, lo, resized)
+                        Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(sig, hi, lo, resized))
                     } else {
-                        Insn::BlockingAssignRangeDyn(sig, hi, lo, resized)
+                        Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(sig, hi, lo, resized))
                     });
                 }
                 PackedPathTarget::Slots(run) => self.emit_slot_run_store(sig, run, val_reg, nba),
@@ -754,12 +754,12 @@ impl<'a> BytecodeCompiler<'a> {
                     let resized = self.alloc_reg();
                     self.emit(Insn::Move(resized, val_reg));
                     self.emit(Insn::Resize(resized, mw));
-                    self.emit(Insn::NbaAssignRange(
+                    self.emit(Insn::NbaAssignRange(NbaAssignRangeData::boxed(
                         as_sig_id(base_id),
                         off + mw - 1,
                         off,
                         resized,
-                    ));
+                    )));
                     true
                 } else {
                     self.bail("nba_ident_unresolved");
@@ -792,7 +792,9 @@ impl<'a> BytecodeCompiler<'a> {
                             else {
                                 return false;
                             };
-                            self.emit(Insn::NbaAssignArray(array, idx_reg, val_reg, width));
+                            self.emit(Insn::NbaAssignArray(NbaAssignArrayData::boxed(
+                                array, idx_reg, val_reg, width,
+                            )));
                             return true;
                         }
                     }
@@ -820,12 +822,12 @@ impl<'a> BytecodeCompiler<'a> {
                                 ));
                                 let hi_reg = self.alloc_reg();
                                 self.emit(Insn::Add(hi_reg, lo_reg, em1_reg));
-                                self.emit(Insn::NbaAssignRangeDyn(
+                                self.emit(Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
                                     lo_reg,
                                     val_reg,
-                                ));
+                                )));
                                 return true;
                             }
                         }
@@ -861,7 +863,9 @@ impl<'a> BytecodeCompiler<'a> {
                     && let ExprKind::Ident(hier) = &base.kind
                     && let Some((array, flat)) = self.compile_2d_flat_index(hier, i_expr, j_expr)
                 {
-                    self.emit(Insn::NbaAssignArray(array, flat, val_reg, width));
+                    self.emit(Insn::NbaAssignArray(NbaAssignArrayData::boxed(
+                        array, flat, val_reg, width,
+                    )));
                     return true;
                 }
                 if self.try_packed_path_nba(lhs, val_reg) {
@@ -934,7 +938,7 @@ impl<'a> BytecodeCompiler<'a> {
                                         val_reg
                                     };
                                     let (hi, lo) = (phys_hi as u32, phys_lo.max(0) as u32);
-                                    self.emit(Insn::NbaAssignRange(as_sig_id(id), hi, lo, val_reg));
+                                    self.emit(Insn::NbaAssignRange(NbaAssignRangeData::boxed(as_sig_id(id), hi, lo, val_reg)));
                                     return true;
                                 }
                             }
@@ -981,12 +985,12 @@ impl<'a> BytecodeCompiler<'a> {
                                         (idx, other)
                                     }
                                 };
-                                self.emit(Insn::NbaAssignRangeDyn(
+                                self.emit(Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
                                     lo_reg,
                                     resized,
-                                ));
+                                )));
                                 return true;
                             }
                         }
@@ -1016,7 +1020,7 @@ impl<'a> BytecodeCompiler<'a> {
                                     return false;
                                 }
                                 let (hi, lo) = (hi as u32, lo as u32);
-                                self.emit(Insn::NbaAssignRange(as_sig_id(id), hi, lo, val_reg));
+                                self.emit(Insn::NbaAssignRange(NbaAssignRangeData::boxed(as_sig_id(id), hi, lo, val_reg)));
                                 return true;
                             }
                         }
@@ -1052,12 +1056,12 @@ impl<'a> BytecodeCompiler<'a> {
                                     (idx, other)
                                 }
                             };
-                            self.emit(Insn::NbaAssignRangeDyn(
+                            self.emit(Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(
                                 as_sig_id(id),
                                 hi_reg,
                                 lo_reg,
                                 resized,
-                            ));
+                            )));
                             return true;
                         }
                     }
@@ -1065,7 +1069,7 @@ impl<'a> BytecodeCompiler<'a> {
                 if *kind == RangeKind::Constant {
                     if let Some((id, hi, lo)) = self.flattened_const_range_target(expr, left, right)
                     {
-                        self.emit(Insn::NbaAssignRange(as_sig_id(id), hi, lo, val_reg));
+                        self.emit(Insn::NbaAssignRange(NbaAssignRangeData::boxed(as_sig_id(id), hi, lo, val_reg)));
                         return true;
                     }
                 }
@@ -1107,12 +1111,12 @@ impl<'a> BytecodeCompiler<'a> {
                                                 let delta = Value::from_u64(w - 1, 32);
                                                 if matches!(kind, RangeKind::IndexedUp) {
                                                     // hi = base + w - 1, lo = base
-                                                    self.emit(Insn::BinOpConst(
+                                                    self.emit(Insn::BinOpConst(BinOpConstData::boxed(
                                                         other,
                                                         b,
                                                         Box::new(delta),
                                                         BinOpConstKind::Add,
-                                                    ));
+                                                    )));
                                                     Some((other, b))
                                                 } else {
                                                     // hi = base, lo = base - w + 1
@@ -1136,7 +1140,9 @@ impl<'a> BytecodeCompiler<'a> {
                                         return false;
                                     };
                                     self.emit(Insn::NbaAssignArrayRange(
-                                        array, idx_reg, hi_reg, lo_reg, val_reg,
+                                        NbaAssignArrayRangeData::boxed(
+                                            array, idx_reg, hi_reg, lo_reg, val_reg,
+                                        ),
                                     ));
                                     return true;
                                 }
@@ -1186,7 +1192,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(hi_val as u64, 32)),
                     ));
                     let part_reg = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(part_reg, val_reg, hi_reg, lo_reg));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg)));
                     self.emit(Insn::Resize(part_reg, pw));
                     if !self.compile_nba_target(p, part_reg, pw) {
                         return false;
@@ -1202,9 +1208,9 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some((array, idx_reg, hi_reg, lo_reg, resized)) =
                     self.packed_array_member_store(expr, &member.name, val_reg)
                 {
-                    self.emit(Insn::NbaAssignArrayRange(
+                    self.emit(Insn::NbaAssignArrayRange(NbaAssignArrayRangeData::boxed(
                         array, idx_reg, hi_reg, lo_reg, resized,
-                    ));
+                    )));
                     return true;
                 }
                 if self.try_packed_path_nba(lhs, val_reg) {
@@ -1222,12 +1228,12 @@ impl<'a> BytecodeCompiler<'a> {
                     if two_state && !self.stored_value_two_state(resized) {
                         self.emit(Insn::DropXz(resized));
                     }
-                    self.emit(Insn::NbaAssignRange(
+                    self.emit(Insn::NbaAssignRange(NbaAssignRangeData::boxed(
                         as_sig_id(base_id),
                         off + mw - 1,
                         off,
                         resized,
-                    ));
+                    )));
                     return true;
                 }
                 self.bail("nba_member_access");
@@ -1260,11 +1266,11 @@ impl<'a> BytecodeCompiler<'a> {
                     return false;
                 };
                 let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
-                self.emit(Insn::StoreClassMember(
+                self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                     this,
                     val_reg,
-                    Box::new(ClassMemberRef::new(bare, hint)),
-                ));
+                    ClassMemberRef::new(bare, hint),
+                )));
                 return true;
             }
             return false;
@@ -1287,11 +1293,11 @@ impl<'a> BytecodeCompiler<'a> {
             };
             let recv_cls = self.method_handle_chain_class(base);
             let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
-            self.emit(Insn::StoreClassMember(
+            self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                 handle_reg,
                 val_reg,
-                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
-            ));
+                ClassMemberRef::new(member.name.as_str(), hint),
+            )));
             return true;
         }
         false
@@ -1338,7 +1344,7 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(false);
                 };
                 self.emit(Insn::BlockingAssignArrayRange(
-                    array, idx_reg, b_reg, b_reg, val_reg,
+                    BlockingAssignArrayRangeData::boxed(array, idx_reg, b_reg, b_reg, val_reg),
                 ));
             }
             Err(id) => {
@@ -1348,7 +1354,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let resized = self.alloc_reg();
                 self.emit(Insn::Move(resized, val_reg));
                 self.emit(Insn::Resize(resized, 1));
-                self.emit(Insn::BlockingAssignRange(as_sig_id(id), b, b, resized));
+                self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(as_sig_id(id), b, b, resized)));
             }
         }
         Some(true)
@@ -1709,14 +1715,14 @@ impl<'a> BytecodeCompiler<'a> {
             })),
             _ => None,
         };
-        self.emit(Insn::StoreDynElem(
+        self.emit(Insn::StoreDynElem(StoreDynElemData::boxed(
             Box::new(DynStoreOp {
                 lvalue: Arc::new(elem_lvalue),
                 member,
             }),
             idx,
             val_reg,
-        ));
+        )));
         Some(true)
     }
 
@@ -1853,11 +1859,11 @@ impl<'a> BytecodeCompiler<'a> {
                         .copied()
                 })
             {
-                self.emit(Insn::StoreClassMember(
+                self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                     this_reg,
                     val_reg,
-                    Box::new(ClassMemberRef::struct_cell(key, w, signed)),
-                ));
+                    ClassMemberRef::struct_cell(key, w, signed),
+                )));
                 return true;
             }
         }
@@ -1893,11 +1899,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             let recv_cls = self.method_handle_chain_class(base);
             let hint = self.member_slot_hint(recv_cls.as_deref(), &member.name);
-            self.emit(Insn::StoreClassMember(
+            self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                 handle_reg,
                 val_reg,
-                Box::new(ClassMemberRef::new(member.name.as_str(), hint)),
-            ));
+                ClassMemberRef::new(member.name.as_str(), hint),
+            )));
             return true;
         }
         if let Some(done) = self.compile_dyn_elem_store(lhs, val_reg, width) {
@@ -2182,7 +2188,9 @@ impl<'a> BytecodeCompiler<'a> {
                     self.packed_array_member_store(expr, &member.name, val_reg)
                 {
                     self.emit(Insn::BlockingAssignArrayRange(
-                        array, idx_reg, hi_reg, lo_reg, resized,
+                        BlockingAssignArrayRangeData::boxed(
+                            array, idx_reg, hi_reg, lo_reg, resized,
+                        ),
                     ));
                     return true;
                 }
@@ -2198,12 +2206,12 @@ impl<'a> BytecodeCompiler<'a> {
                     if two_state && !self.stored_value_two_state(resized) {
                         self.emit(Insn::DropXz(resized));
                     }
-                    self.emit(Insn::BlockingAssignRange(
+                    self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
                         as_sig_id(base_id),
                         off + mw - 1,
                         off,
                         resized,
-                    ));
+                    )));
                     return true;
                 }
                 self.bail("blocking_target_member_access");
@@ -2231,11 +2239,11 @@ impl<'a> BytecodeCompiler<'a> {
                             return false;
                         };
                         let hint = self.member_slot_hint(self.method_class.as_deref(), bare);
-                        self.emit(Insn::StoreClassMember(
+                        self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                             this,
                             val_reg,
-                            Box::new(ClassMemberRef::new(bare, hint)),
-                        ));
+                            ClassMemberRef::new(bare, hint),
+                        )));
                         return true;
                     }
                     // Step 9g: a bare STATIC-property store —
@@ -2267,10 +2275,10 @@ impl<'a> BytecodeCompiler<'a> {
                         && self.class_shadow_names.contains(bare)
                     {
                         if self.member_safe_names.contains(bare) {
-                            self.emit(Insn::StoreClassMember(
+                            self.emit(Insn::StoreClassMember(ClassMemberData::boxed(
                                 self.method_this_reg.expect("this in method_mode"),
                                 val_reg,
-                                Box::new(ClassMemberRef::lexical(
+                                ClassMemberRef::lexical(
                                     bare,
                                     self.member_slot_hint(
                                         self.method_class.as_deref(),
@@ -2279,8 +2287,8 @@ impl<'a> BytecodeCompiler<'a> {
                                     self.method_class
                                         .clone()
                                         .expect("method_class in method_mode"),
-                                )),
-                            ));
+                                ),
+                            )));
                             return true;
                         }
                         self.bail("method_class_shadow");
@@ -2314,12 +2322,12 @@ impl<'a> BytecodeCompiler<'a> {
                     let resized = self.alloc_reg();
                     self.emit(Insn::Move(resized, val_reg));
                     self.emit(Insn::Resize(resized, mw));
-                    self.emit(Insn::BlockingAssignRange(
+                    self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
                         as_sig_id(base_id),
                         off + mw - 1,
                         off,
                         resized,
-                    ));
+                    )));
                     true
                 } else {
                     self.bail("blocking_target");
@@ -2346,7 +2354,9 @@ impl<'a> BytecodeCompiler<'a> {
                             else {
                                 return false;
                             };
-                            self.emit(Insn::BlockingAssignArray(array, idx_reg, val_reg, width));
+                            self.emit(Insn::BlockingAssignArray(BlockingAssignArrayData::boxed(
+                                array, idx_reg, val_reg, width,
+                            )));
                             return true;
                         }
                     }
@@ -2387,12 +2397,12 @@ impl<'a> BytecodeCompiler<'a> {
                                 ));
                                 let hi_reg = self.alloc_reg();
                                 self.emit(Insn::Add(hi_reg, lo_reg, em1_reg));
-                                self.emit(Insn::BlockingAssignRangeDyn(
+                                self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
                                     lo_reg,
                                     val_reg,
-                                ));
+                                )));
                                 return true;
                             }
                         }
@@ -2492,24 +2502,24 @@ impl<'a> BytecodeCompiler<'a> {
                                         let resized = self.alloc_reg();
                                         self.emit(Insn::Move(resized, val_reg));
                                         self.emit(Insn::Resize(resized, range_w));
-                                        self.emit(Insn::BlockingAssignRange(
+                                        self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
                                             as_sig_id(id),
                                             hi,
                                             lo,
                                             resized,
-                                        ));
+                                        )));
                                         return true;
                                     }
                                 }
                                 if let (Some(hi_reg), Some(lo_reg)) =
                                     (self.compile_expr(left, 0), self.compile_expr(right, 0))
                                 {
-                                    self.emit(Insn::BlockingAssignRangeDyn(
+                                    self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                         as_sig_id(id),
                                         hi_reg,
                                         lo_reg,
                                         val_reg,
-                                    ));
+                                    )));
                                     return true;
                                 }
                             }
@@ -2543,12 +2553,12 @@ impl<'a> BytecodeCompiler<'a> {
                                             }
                                         }
                                         if r >= 0 {
-                                            self.emit(Insn::BlockingAssignRange(
+                                            self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
                                                 as_sig_id(id),
                                                 l as u32,
                                                 r as u32,
                                                 resized,
-                                            ));
+                                            )));
                                             return true;
                                         }
                                     }
@@ -2580,12 +2590,12 @@ impl<'a> BytecodeCompiler<'a> {
                                         (idx, other)
                                     }
                                 };
-                                self.emit(Insn::BlockingAssignRangeDyn(
+                                self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
                                     lo_reg,
                                     resized,
-                                ));
+                                )));
                                 return true;
                             }
                         }
@@ -2623,24 +2633,24 @@ impl<'a> BytecodeCompiler<'a> {
                                     let resized = self.alloc_reg();
                                     self.emit(Insn::Move(resized, val_reg));
                                     self.emit(Insn::Resize(resized, range_w));
-                                    self.emit(Insn::BlockingAssignRange(
+                                    self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(
                                         as_sig_id(id),
                                         hi,
                                         lo,
                                         resized,
-                                    ));
+                                    )));
                                     return true;
                                 }
                             }
                             if let (Some(hi_reg), Some(lo_reg)) =
                                 (self.compile_expr(left, 0), self.compile_expr(right, 0))
                             {
-                                self.emit(Insn::BlockingAssignRangeDyn(
+                                self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                     as_sig_id(id),
                                     hi_reg,
                                     lo_reg,
                                     val_reg,
-                                ));
+                                )));
                                 return true;
                             }
                         }
@@ -2676,12 +2686,12 @@ impl<'a> BytecodeCompiler<'a> {
                                     (idx, other)
                                 }
                             };
-                            self.emit(Insn::BlockingAssignRangeDyn(
+                            self.emit(Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(
                                 as_sig_id(id),
                                 hi_reg,
                                 lo_reg,
                                 resized,
-                            ));
+                            )));
                             return true;
                         }
                     }
@@ -2693,7 +2703,7 @@ impl<'a> BytecodeCompiler<'a> {
                         let resized = self.alloc_reg();
                         self.emit(Insn::Move(resized, val_reg));
                         self.emit(Insn::Resize(resized, range_w));
-                        self.emit(Insn::BlockingAssignRange(as_sig_id(id), hi, lo, resized));
+                        self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(as_sig_id(id), hi, lo, resized)));
                         return true;
                     }
                 }
@@ -2723,7 +2733,7 @@ impl<'a> BytecodeCompiler<'a> {
                         let resized = self.alloc_reg();
                         self.emit(Insn::Move(resized, val_reg));
                         self.emit(Insn::Resize(resized, hi - lo + 1));
-                        self.emit(Insn::BlockingAssignRange(as_sig_id(id), hi, lo, resized));
+                        self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(as_sig_id(id), hi, lo, resized)));
                         return true;
                     }
                 }
@@ -2792,7 +2802,9 @@ impl<'a> BytecodeCompiler<'a> {
                                         return false;
                                     };
                                     self.emit(Insn::BlockingAssignArrayRange(
-                                        array, idx_reg, hi_reg, lo_reg, val_reg,
+                                        BlockingAssignArrayRangeData::boxed(
+                                            array, idx_reg, hi_reg, lo_reg, val_reg,
+                                        ),
                                     ));
                                     return true;
                                 }
@@ -2834,7 +2846,7 @@ impl<'a> BytecodeCompiler<'a> {
                         Box::new(Value::from_u64(hi_val as u64, 32)),
                     ));
                     let part_reg = self.alloc_reg();
-                    self.emit(Insn::RangeSelect(part_reg, val_reg, hi_reg, lo_reg));
+                    self.emit(Insn::RangeSelect(RangeSelectData::boxed(part_reg, val_reg, hi_reg, lo_reg)));
                     self.emit(Insn::Resize(part_reg, pw));
                     if !self.compile_blocking_target(p, part_reg, pw) {
                         return false;
@@ -2895,11 +2907,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             self.emit(Insn::Resize(val_reg, width));
             if delay > 0 {
-                self.emit(Insn::BlockingAssignDelayed(
+                self.emit(Insn::BlockingAssignDelayed(BlockingAssignDelayedData::boxed(
                     as_sig_id(dst_id),
                     val_reg,
                     delay,
-                ));
+                )));
             } else {
                 self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
             }

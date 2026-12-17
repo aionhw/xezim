@@ -1123,14 +1123,17 @@ impl<'a> BytecodeCompiler<'a> {
                             .find_map(Self::call_insn_dest)
                             == Some(val_reg)
                     {
-                        self.emit(Insn::AssignPendingColl(key.into_boxed_str(), val_reg));
+                        self.emit(Insn::AssignPendingColl(AssignPendingCollData::boxed(
+                            key.into_boxed_str(),
+                            val_reg,
+                        )));
                         return true;
                     }
                     let lhs_is_str = self.lvalue_is_string_target_static(lvalue);
                     let store_reg = if lhs_is_str {
                         if !self.expr_has_string_type_static(rvalue) {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![val_reg])));
+                            self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![val_reg]))));
                             tr
                         } else {
                             val_reg
@@ -1296,11 +1299,12 @@ impl<'a> BytecodeCompiler<'a> {
                     {
                         if let Some(sel) = self.compile_expr(expr, 0) {
                             let dst = self.alloc_reg();
-                            self.emit(Insn::CaseLut(
-                                dst,
-                                sel,
-                                Box::new(CaseLutData { table, default }),
-                            ));
+                            self.emit(Insn::CaseLut(Box::new(CaseLutData {
+                                dest: dst,
+                                base: sel,
+                                table,
+                                default,
+                            })));
                             if self.compile_blocking_target(&lhs, dst, res_w) {
                                 return true;
                             }
@@ -1508,7 +1512,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 if ok {
                     for (nm, reg) in &cells {
-                        self.emit(Insn::StoreStaticLocal(nm.as_str().into(), *reg));
+                        self.emit(Insn::StoreStaticLocal(StoreStaticLocalData::boxed(
+                            nm.as_str().into(),
+                            *reg,
+                        )));
                     }
                 }
                 self.m_labels.truncate(m_depth);
@@ -1767,7 +1774,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 }
                                 if ok {
                                     let dst = self.alloc_reg();
-                                    self.emit(Insn::StrOp(dst, kind, Box::new(regs)));
+                                    self.emit(Insn::StrOp(StrOpData::boxed(dst, kind, Box::new(regs))));
                                     if self.compile_blocking_target(&recv, dst, 0) {
                                         return true;
                                     }
@@ -1935,11 +1942,11 @@ impl<'a> BytecodeCompiler<'a> {
                             let store_reg = if lhs_is_str {
                                 if !self.expr_has_string_type_static(rvalue) {
                                     let tr = self.alloc_reg();
-                                    self.emit(Insn::StrOp(
+                                    self.emit(Insn::StrOp(StrOpData::boxed(
                                         tr,
                                         StrOpKind::ToStr,
                                         Box::new(vec![val_reg]),
-                                    ));
+                                    )));
                                     tr
                                 } else {
                                     val_reg
@@ -2307,11 +2314,11 @@ impl<'a> BytecodeCompiler<'a> {
                     let store_reg = if lhs_is_str {
                         if !self.expr_has_string_type_static(rhs) {
                             let tr = self.alloc_reg();
-                            self.emit(Insn::StrOp(
+                            self.emit(Insn::StrOp(StrOpData::boxed(
                                 tr,
                                 StrOpKind::ToStr,
                                 Box::new(vec![val_reg]),
-                            ));
+                            )));
                             tr
                         } else {
                             val_reg
@@ -3010,12 +3017,12 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             format!("{class}\u{0}{empty_mask}")
         };
-        self.emit(Insn::ConstructObject(
+        self.emit(Insn::ConstructObject(ConstructObjectData::boxed(
             dest,
             Box::new(Name(name.into_boxed_str())),
             arg_start,
             n,
-        ));
+        )));
         Some(dest)
     }
 
