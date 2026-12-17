@@ -1,10 +1,10 @@
 //! Native code for two-state streams (exploration, `XEZIM_TS_JIT=1`, jit
 //! feature). A straight-line lowered stream becomes one cranelift function
 //! `fn(sim, signal_table_base) -> u32` (0 ok, 1 x-read bail, 2 abort):
-//! registers are SSA values, signal loads are direct 32-byte-stride loads
-//! against the documented `Value` layout, stores call the simulator's
-//! two-state store helpers. Anything else (control flow, wide registers,
-//! element access) is left to the executor.
+//! registers are SSA values, signal loads are direct `size_of::<Value>`-strided
+//! loads against the documented `Value` layout, and stores call the
+//! simulator's two-state store helpers. Anything else (control flow, wide
+//! registers, element access) is left to the executor.
 
 #[cfg(feature = "jit")]
 pub mod enabled {
@@ -620,7 +620,7 @@ pub mod enabled {
             // non-inline tag (abort) or any x/z bit (x-read bail).
             macro_rules! load_sig {
                 ($sig:expr) => {{
-                    let off = ($sig as i64) * 32;
+                    let off = ($sig as i64) * std::mem::size_of::<XValue>() as i64;
                     let base = b.ins().iadd_imm(table, off);
                     // One branch per load: a non-inline tag or any x/z bit
                     // both hand the block to the four-state path (the
