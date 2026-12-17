@@ -1938,12 +1938,16 @@ impl Simulator {
                             let resolved = pname.and_then(|n| {
                                 let body = self.module.property_decls.get(&n).cloned()?;
                                 let map = self.sva_bind_actuals(&n, args);
-                                Some(super::elaborate::rewrite_expr(
-                                    &body,
-                                    "",
-                                    &map,
-                                    &std::collections::HashSet::new(),
-                                    &HashMap::default(),
+                                // §16.14.7: a clock bound to a defaulted
+                                // `$inferred_clock` is the assertion's own.
+                                Some(Self::sva_drop_inferred_clock(
+                                    super::elaborate::rewrite_expr(
+                                        &body,
+                                        "",
+                                        &map,
+                                        &std::collections::HashSet::new(),
+                                        &HashMap::default(),
+                                    ),
                                 ))
                             });
                             resolved.unwrap_or_else(|| a.expr.clone())

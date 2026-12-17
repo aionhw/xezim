@@ -100,16 +100,16 @@ impl Simulator {
                     .sva_named_key(e)
                     .or_else(|| h.path.last().map(|s| s.name.name.clone()));
                 if let Some(name) = key {
-                    if let Some(body) = sim.module.property_decls.get(&name).cloned() {
+                    if let Some(body) = sim.sva_instance_clock_body(&name, &[]) {
                         if seen.insert(name.clone()) {
                             Self::collect_sva_clocks(&body, sim, lists, seen);
                         }
                     }
                 }
             }
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call { func, args } => {
                 if let Some(name) = sim.sva_named_key(func) {
-                    if let Some(body) = sim.module.property_decls.get(&name).cloned() {
+                    if let Some(body) = sim.sva_instance_clock_body(&name, args) {
                         if seen.insert(name.clone()) {
                             Self::collect_sva_clocks(&body, sim, lists, seen);
                         }
@@ -131,6 +131,45 @@ impl Simulator {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The body of the named sequence or property `key` as instantiated with
+    /// `args`, for reading its clock: each formal bound to its actual or its
+    /// default. §16.14.7: a clock that is a defaulted `$inferred_clock` is
+    /// the clock inferred at the instance, which for an assertion's top-level
+    /// instance is the assertion's own inferred clock, so that clocking
+    /// event is dropped and the assertion keeps the clock it infers.
+    fn sva_instance_clock_body(&self, key: &str, args: &[Expression]) -> Option<Expression> {
+        let body = self.module.property_decls.get(key)?;
+        if !self.module.property_param_defaults.contains_key(key) && args.is_empty() {
+            return Some(body.as_ref().clone());
+        }
+        let map = self.sva_bind_actuals(key, args);
+        let body = super::elaborate::rewrite_expr(
+            body,
+            "",
+            &map,
+            &std::collections::HashSet::new(),
+            &HashMap::default(),
+        );
+        Some(Self::sva_drop_inferred_clock(body))
+    }
+
+    /// `@($inferred_clock) p` read as `p`.
+    pub(super) fn sva_drop_inferred_clock(e: Expression) -> Expression {
+        match e.kind {
+            ExprKind::SvaClocked { events, body }
+                if !events.is_empty()
+                    && events.iter().all(|ev| {
+                        ev.edge.is_none()
+                            && matches!(&ev.expr.kind, ExprKind::SystemCall { name, args }
+                                if name == "$inferred_clock" && args.is_empty())
+                    }) =>
+            {
+                Self::sva_drop_inferred_clock(*body)
+            }
+            kind => Expression { kind, ..e },
         }
     }
 

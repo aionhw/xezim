@@ -702,3 +702,6 @@ mod clocking_block_property;
 
 #[path = "scheduling/sva_empty_repetition.rs"]
 mod sva_empty_repetition;
+
+#[path = "scheduling/inferred_clock_default_argument.rs"]
+mod inferred_clock_default_argument;
