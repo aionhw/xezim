@@ -774,6 +774,12 @@ impl Simulator {
                 // the owning statement owns that one, so only a call-free
                 // operand may be probed here.
                 if !Self::expr_contains_call(expr) {
+                    if h.path.len() >= 2
+                        && h.root.is_none()
+                        && let Some(w) = self.struct_member_declared_width(expr)
+                    {
+                        return Some(w);
+                    }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
                             return Some(w);
@@ -902,6 +908,9 @@ impl Simulator {
                 // owning statement holds that one, so only a call-free operand
                 // may be probed here.
                 if !Self::expr_contains_call(expr) {
+                    if let Some(w) = self.struct_member_declared_width(expr) {
+                        return Some(w);
+                    }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
                             return Some(w);
@@ -975,6 +984,176 @@ impl Simulator {
     /// element of an array, queue or associative property (§11.6.1).
     fn class_var_path_width(&mut self, h: &HierarchicalIdentifier) -> Option<u32> {
         self.class_var_path_width_impl(h, false)
+    }
+
+    /// Borrow the declared `(DataType, unpacked_dims_count)` of a root name
+    /// (local, `this` class property, or module variable) without cloning.
+    fn root_dt_and_unpacked_dims<'a>(&'a self, name: &str) -> Option<(&'a DataType, usize)> {
+        let storage_dims = || -> usize {
+            if let Some((dims, _)) = self.array_nd_opt(name) {
+                dims.len()
+            } else if self.has_array_2d(name) {
+                2
+            } else if self.has_array_entry(name)
+                || self.has_queue_var(name)
+                || self.has_dynamic_array(name)
+                || self.is_associative_array(name)
+            {
+                1
+            } else {
+                0
+            }
+        };
+        if let Some(t) = self.local_typedef_type_of_ref(name) {
+            let dt = self.module.typedef_types.get(t)?;
+            return Some((dt, storage_dims()));
+        }
+        let frames = match self.method_local_base.last() {
+            Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
+            None => &self.local_stack[..],
+        };
+        let in_frame = frames.iter().rev().any(|m| m.contains_key(name))
+            || self.local_class_type_of(name).is_some();
+        if in_frame {
+            return None;
+        }
+        if let Some(h) = self.this_stack.last().copied().flatten()
+            && let Some(cn) = self
+                .heap
+                .get(h)
+                .and_then(|o| o.as_ref())
+                .map(|i| i.class_name.as_str())
+        {
+            let mut cur = Some(cn);
+            let mut guard = 0;
+            while let Some(c) = cur {
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(c) else {
+                    break;
+                };
+                if let Some(dt) = cd.property_types.get(name) {
+                    let dims = if let Some((d, _)) = cd.array_nd_properties.get(name) {
+                        d.len()
+                    } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(name) {
+                        d.len() + 1
+                    } else if cd.array_properties.contains_key(name)
+                        || cd.queue_properties.contains_key(name)
+                        || cd.assoc_properties.contains_key(name)
+                    {
+                        1
+                    } else {
+                        0
+                    };
+                    return Some((dt, dims));
+                }
+                cur = cd.extends.as_deref();
+            }
+        }
+        let dt = self.module.var_decl_types.get(name)?;
+        Some((dt, storage_dims()))
+    }
+
+    /// Borrow the declared `(DataType, unpacked_dims_count)` of a variable,
+    /// indexed collection element, or struct-member chain without evaluating
+    /// or cloning any struct type.
+    pub(super) fn expr_declared_dt_ref<'a>(
+        &'a self,
+        expr: &Expression,
+    ) -> Option<(&'a DataType, usize)> {
+        let mut cur = Self::peel_parens(expr);
+        let mut indices = 0usize;
+        while let ExprKind::Index { expr: base, .. } = &cur.kind {
+            indices += 1;
+            cur = Self::peel_parens(base);
+        }
+        let (dt, dims) = match &cur.kind {
+            ExprKind::Ident(h) => {
+                if h.root.is_some()
+                    || h.path.is_empty()
+                    || h.path.iter().any(|s| !s.selects.is_empty())
+                {
+                    return None;
+                }
+                let (mut dt, mut dims) = self.root_dt_and_unpacked_dims(&h.path[0].name.name)?;
+                for seg in &h.path[1..] {
+                    if dims != 0 {
+                        return None;
+                    }
+                    let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+                        return None;
+                    };
+                    let (mdt, md_dims) = su.members.iter().find_map(|m| {
+                        m.declarators
+                            .iter()
+                            .find(|md| md.name.name == seg.name.name)
+                            .map(|md| (&m.data_type, md.dimensions.len()))
+                    })?;
+                    dt = mdt;
+                    dims = md_dims;
+                }
+                (dt, dims)
+            }
+            ExprKind::MemberAccess { expr: base, member } => {
+                let (bdt, bdims) = self.expr_declared_dt_ref(base)?;
+                if bdims != 0 {
+                    return None;
+                }
+                let DataType::Struct(su) = self.resolve_dt_ref(bdt) else {
+                    return None;
+                };
+                su.members.iter().find_map(|m| {
+                    m.declarators
+                        .iter()
+                        .find(|md| md.name.name == member.name)
+                        .map(|md| (&m.data_type, md.dimensions.len()))
+                })?
+            }
+            _ => return None,
+        };
+        if indices > 0 {
+            if dims != indices {
+                return None;
+            }
+            return Some((dt, 0));
+        }
+        Some((dt, dims))
+    }
+
+    /// True when `expr` is known from declarations alone to have a struct
+    /// value type (0 remaining unpacked dimensions), so it can never be a
+    /// class handle.
+    pub(super) fn expr_declared_is_struct(&self, expr: &Expression) -> bool {
+        self.expr_declared_dt_ref(expr)
+            .is_some_and(|(dt, dims)| {
+                dims == 0 && matches!(self.resolve_dt_ref(dt), DataType::Struct(_))
+            })
+    }
+
+    /// Declared bit width of a scalar struct-member expression (e.g.
+    /// `garr[i].m0`, `gq[i].m0`, `p.m0`, `l.m0`) by borrow, without
+    /// evaluating the receiver or cloning the struct type.
+    fn struct_member_declared_width(&self, expr: &Expression) -> Option<u32> {
+        let (dt, dims) = self.expr_declared_dt_ref(expr)?;
+        if dims != 0 {
+            return None;
+        }
+        match self.resolve_dt_ref(dt) {
+            DataType::Struct(su) if su.packed => {}
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_) => {}
+            _ => return None,
+        }
+        let w = super::elaborate::resolve_type_width_env(
+            dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(w)
     }
 
     /// `class_var_path_width` for a path whose last segment is indexed by

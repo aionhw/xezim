@@ -142,6 +142,9 @@ impl Simulator {
                     return h.map(|h| (h, prop));
                 }
             }
+            if self.expr_declared_is_struct(&obj) {
+                return None;
+            }
             let h = self.eval_expr(&obj).to_u64()? as usize;
             if h == 0 || self.heap.get(h).and_then(|o| o.as_ref()).is_none() {
                 return None;

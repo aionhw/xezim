@@ -224,12 +224,20 @@ impl Simulator {
     /// declaration (`local_typedef_type_of` starts from the top of
     /// `local_type_stack`, which holds only the ACTIVE call frames).
     pub(super) fn local_typedef_type_of(&self, name: &str) -> Option<String> {
+        self.local_typedef_type_of_ref(name).map(str::to_string)
+    }
+
+    /// Borrowed variant of [`Self::local_typedef_type_of`] avoiding allocation on hot paths.
+    pub(super) fn local_typedef_type_of_ref(&self, name: &str) -> Option<&str> {
         let frames = if let Some(&base) = self.method_local_base.last() {
             self.local_type_stack.get(base..).unwrap_or(&[])
         } else {
             &self.local_type_stack[..]
         };
-        frames.iter().rev().find_map(|(_, t)| t.get(name).cloned())
+        frames
+            .iter()
+            .rev()
+            .find_map(|(_, t)| t.get(name).map(String::as_str))
     }
 
     /// The typedef `name` has in the innermost active frame that declares
