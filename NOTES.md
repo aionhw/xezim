@@ -26,6 +26,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Land all of a time slot's zero-delay VPI puts before running the
+  value-change callbacks they trigger. cocotb applies a step's writes, its
+  `Clock`s included, as such puts, and a coroutine woken by one clock's edge
+  that then waited for a second clock's edge in the same step resumed at once
+  instead of a period later (§38.34, §38.36.1, #2106).
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).
 - Apply pull strength to strong values passed by resistive MOS switches
