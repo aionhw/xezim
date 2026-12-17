@@ -307,25 +307,64 @@ impl Simulator {
             // above and below (including the package strip), so the select fell
             // through to a bit-select of the whole-array read and returned 0.
             // Unwrap the wrapper for the package-collection shape and re-enter.
-            if let ExprKind::Index { expr: base, index } = &expr.kind
-                && let ExprKind::Paren(inner) = &base.kind
-                && let ExprKind::Ident(h) = &inner.kind
-                && h.path.len() == 2
-                && h.path[0].selects.is_empty()
-                && self.module.packages.contains(&h.path[0].name.name)
-                && self
-                    .pkg_qual_collection_key(&h.path[0].name.name, &h.path[1].name.name)
-                    .is_some()
-            {
-                let rewritten = Expression::new(
-                    ExprKind::Index {
-                        expr: inner.clone(),
-                        index: index.clone(),
-                    },
-                    expr.span,
-                );
-                return self.eval_expr_ctx(&rewritten, ctx_width);
+            //
+            // Generalised (issue #2029): a `Paren` around a select base is
+            // SEMANTICALLY TRANSPARENT — `(arr)[i]` ≡ `arr[i]`, and a packed
+            // select `(scalar)[i]` ≡ `scalar[i]` — but it defeats EVERY
+            // base-shape probe above and below (the unpacked-array element
+            // reads, nested-collection reads, the package strip). That is the
+            // shape `let_subst` emits when a let actual is an unpacked
+            // array/collection actual (wrapped in a Paren so it binds as one
+            // operand, §11.13), so an array-formal let `let lget(a,i)=a[i]`
+            // called as `lget(arr,2)` fell through to a bit-select of the
+            // whole-array read and returned x. Unwrap and re-enter for ALL
+            // bases; the select then resolves through its normal collection
+            // arms.
+            let unwrap_paren = match &expr.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                ExprKind::RangeSelect { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                _ => false,
+            };
+            if unwrap_paren {
+                match &expr.kind {
+                    ExprKind::Index { expr: base, index } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::Index {
+                                expr: inner.clone(),
+                                index: index.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    ExprKind::RangeSelect {
+                        expr: base, kind, left, right,
+                    } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::RangeSelect {
+                                expr: inner.clone(),
+                                kind: *kind,
+                                left: left.clone(),
+                                right: right.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    _ => unreachable!(),
+                }
             }
+
             // §13.5.2: an indexed / part-selected read through a `ref` formal
             // reads the caller's actual (see `ref_formal_redirect_hier`).
             if matches!(
@@ -551,13 +590,10 @@ impl Simulator {
                 // IEEE 1800-2023 §5.9 / §6.16: A string literal is a packed array
                 // of 8-bit characters; an empty string literal `""` in an integral
                 // context is 8'h00 (`Value::zero(8)`). When converted to `string`,
-                // NUL bytes are removed. `Value::from_string` maps chars > 0x7F to
-                // Latin-1 bytes (1 byte per char).
-                if s.is_empty() {
-                    Value::zero(8)
-                } else {
-                    Value::from_string(s)
-                }
+                // NUL bytes are removed. `Value::from_sv_string_literal` maps chars
+                // > 0x7F to Latin-1 bytes (1 byte per char) and an empty literal to
+                // `zero(8)`.
+                Value::from_sv_string_literal(s)
             }
             ExprKind::Ident(hier) => {
                 // §14.3: the flat spelling of `cb.sig[i]` (the select on the
@@ -850,6 +886,7 @@ impl Simulator {
                     head.selects.clear();
                     let head_id = HierarchicalIdentifier {
                         root: hier.root.clone(),
+                        module_scoped: hier.module_scoped,
                         path: vec![head],
                         span: hier.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1120,7 +1157,12 @@ impl Simulator {
                             return v;
                         }
                     }
-                    if let Some(locals) = self.local_stack.last() {
+                    // §11.13: a free identifier of a design-element `let` body
+                    // binds in the let's declaring scope — a same-named CALLER
+                    // block local does not shadow it.
+                    if !hier.module_scoped
+                        && let Some(locals) = self.local_stack.last()
+                    {
                         if let Some(val) = locals.get(name) {
                             return val.clone();
                         }
@@ -1948,7 +1990,12 @@ impl Simulator {
                                 .is_some_and(|owner| owner == &hier.path[0].name.name);
                         let instance_fn =
                             !package_head && self.module.functions.contains_key(&joined);
-                        if package_fn || instance_fn {
+                        let package_let = package_head
+                            && self.get_signal_value_by_name(leaf).is_none()
+                            && (self.module.lets.contains_key(&scoped)
+                                || self.module.lets.contains_key(leaf));
+                        let instance_let = !package_head && self.module.lets.contains_key(&joined);
+                        if package_fn || package_let || instance_fn || instance_let {
                             return self.eval_call(expr, &[]);
                         }
 
@@ -4581,20 +4628,46 @@ impl Simulator {
                             let lo_b = dl.min(dr);
                             if lo_b != 0 {
                                 // §11.5.1: below the declared low bound (or an
-                                // x/z index) reads x, not the low bit.
+                                // x/z index) reads x for a 4-state type, 0 for a
+                                // 2-state one (issue #2028 #1).
+                                let ts = self.module.two_state_signals.contains(&*nm);
                                 return match self.eval_expr(index).to_index() {
                                     Some(i) if i >= lo_b => {
                                         self.eval_expr(expr).bit_select((i - lo_b) as usize)
                                     }
+                                    _ if ts => Value::zero(1),
                                     _ => Value::new(1),
                                 };
                             }
                         }
                     }
                 }
+                // §11.5.1: a bit-select into a 2-state vector out of the
+                // declared range reads 0 (issue #2028 #1); a 4-state one reads
+                // x. `Value::bit_select` only knows the runtime value (which
+                // for an all-defined `bit` is indistinguishable from an
+                // all-defined `logic`), so the declared 2-state-ness has to be
+                // supplied here, from the elaborated `two_state_signals`.
+                let base_two_state = self
+                    .module
+                    .two_state_signals
+                    .contains(base_nm.as_deref().unwrap_or(""));
                 match self.eval_expr(index).to_index() {
-                    Some(i) if i >= 0 => self.eval_expr(expr).bit_select(i as usize),
-                    _ => Value::new(1),
+                    Some(i) if i >= 0 => {
+                        let base = self.eval_expr(expr);
+                        if base_two_state && (i as u64) >= base.width as u64 {
+                            Value::zero(1)
+                        } else {
+                            base.bit_select(i as usize)
+                        }
+                    }
+                    _ => {
+                        if base_two_state {
+                            Value::zero(1)
+                        } else {
+                            Value::new(1)
+                        }
+                    }
                 }
             }
             ExprKind::RangeSelect {

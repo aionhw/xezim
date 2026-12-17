@@ -762,6 +762,7 @@ impl Simulator {
         let synth = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: inst.to_string(),
@@ -2650,6 +2651,7 @@ impl Simulator {
         Some(Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: names
                     .into_iter()
                     .map(|name| crate::ast::expr::HierPathSegment {
@@ -2722,6 +2724,7 @@ impl Simulator {
         }
         Self::clocking_scoped_segs(&HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span: e.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2813,6 +2816,7 @@ impl Simulator {
         Some(Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: segs
                     .into_iter()
                     .map(|name| crate::ast::expr::HierPathSegment {
@@ -4210,6 +4214,7 @@ impl Simulator {
         Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path,
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4383,6 +4388,7 @@ impl Simulator {
         Some(Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root,
+                module_scoped: false,
                 path,
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

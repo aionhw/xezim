@@ -461,6 +461,7 @@ impl Simulator {
             });
             let hier = HierarchicalIdentifier {
                 root: h.root.clone(),
+                module_scoped: h.module_scoped,
                 path,
                 span: h.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

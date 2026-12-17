@@ -116,6 +116,7 @@ impl Simulator {
             let synth = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier {
                             name: nm,
@@ -315,6 +316,7 @@ impl Simulator {
                         ExprKind::Ident(h) => {
                             let head_id = HierarchicalIdentifier {
                                 root: h.root.clone(),
+                                module_scoped: h.module_scoped,
                                 path: vec![h.path[0].clone()],
                                 span: h.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

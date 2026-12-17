@@ -296,43 +296,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// never truncate; a shift/divide OPERAND must take the LRM width or the
     /// dropped carry returns: `(a<<4)>>2` at 8 bits read 0x8c for 0x0c).
     pub(super) fn lrm_self_width(&mut self, e: &Expression) -> u32 {
-        match &e.kind {
-            ExprKind::Paren(i) => self.lrm_self_width(i),
-            ExprKind::Number(NumberLiteral::Integer { size: Some(sz), .. }) => *sz,
-            ExprKind::Number(n @ NumberLiteral::Integer { size: None, .. }) => {
-                super::elaborate::number_literal_width(n)
-            }
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => 1,
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot => self.lrm_self_width(operand),
-                _ => 1,
-            },
-            ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Mod
-                | BinaryOp::BitAnd
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitXnor => self.lrm_self_width(left).max(self.lrm_self_width(right)),
-                BinaryOp::ShiftLeft
-                | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftLeft
-                | BinaryOp::ArithShiftRight
-                | BinaryOp::Power => self.lrm_self_width(left),
-                _ => 1,
-            },
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .lrm_self_width(then_expr)
-                .max(self.lrm_self_width(else_expr)),
-            _ => self.expr_max_width(e),
-        }
+        super::elaborate::expression_self_width(e, self)
     }
 
     /// Static signedness of an expression operand (§11.8.1), where knowable.
@@ -421,6 +385,14 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn expr_signedness(&mut self, e: &Expression) -> Option<bool> {
+        super::elaborate::expression_signedness(e, self)
+    }
+
+    /// The leaf part of §11.8.1 signedness: everything `expr_signedness`
+    /// resolved from a declared name/member/call/index/number, which the
+    /// shared operator-shape oracle recurses into here (operator shapes are
+    /// consumed by the oracle itself and never reach this match).
+    pub(super) fn expr_leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
         if let Some((_, m)) = self.formal_struct_member(e) {
             return Some(m.signed);
         }
@@ -430,7 +402,6 @@ impl<'a> BytecodeCompiler<'a> {
         match &e.kind {
             ExprKind::Number(NumberLiteral::Integer { signed, .. }) => Some(*signed),
             ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => Some(false),
-            ExprKind::Paren(i) => self.expr_signedness(i),
             // §20/§21: an `int`/`integer`-valued system function is SIGNED
             // (`$countones(x) - 8 < 0` is a signed compare); `bit`, `time`
             // and the unsigned-int ones are not; `$past`/`$sampled` carry
@@ -565,12 +536,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.operand_scrub_is_noop(e).then_some(false)
             }
-            ExprKind::RangeSelect { .. }
-            | ExprKind::Concatenation(_)
-            | ExprKind::Replication { .. } => Some(false),
             ExprKind::SystemCall { name, args } => match name.as_str() {
-                "$signed" => Some(true),
-                "$unsigned" => Some(false),
                 // §6.24.1: a SIZE cast preserves the operand's signedness.
                 "$__xz_size_cast" => args.get(1).and_then(|a| self.expr_signedness(a)),
                 // §6.24.1: a type cast (`u8_t'(x)`) has the type's sign; a
@@ -585,58 +551,11 @@ impl<'a> BytecodeCompiler<'a> {
                         None
                     }
                 }
+                // `$signed`/`$unsigned` and the pure operator shapes are
+                // handled by the shared oracle; any other system function is
+                // unsigned or unknown.
                 _ => None,
             },
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Plus
-                | UnaryOp::Minus
-                | UnaryOp::BitNot
-                | UnaryOp::PreIncr
-                | UnaryOp::PreDecr
-                | UnaryOp::PostIncr
-                | UnaryOp::PostDecr => self.expr_signedness(operand),
-                // Reductions and ! are 1-bit unsigned.
-                _ => Some(false),
-            },
-            ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Mod
-                | BinaryOp::BitAnd
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitXnor
-                | BinaryOp::Power => {
-                    match (self.expr_signedness(left), self.expr_signedness(right)) {
-                        (Some(true), Some(true)) => Some(true),
-                        (Some(false), _) | (_, Some(false)) => Some(false),
-                        _ => None,
-                    }
-                }
-                // Shifts take the LEFT operand's signedness.
-                BinaryOp::ShiftLeft
-                | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftLeft
-                | BinaryOp::ArithShiftRight => self.expr_signedness(left),
-                // Comparisons / logical ops are 1-bit unsigned.
-                _ => Some(false),
-            },
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                match (
-                    self.expr_signedness(then_expr),
-                    self.expr_signedness(else_expr),
-                ) {
-                    (Some(true), Some(true)) => Some(true),
-                    (Some(false), _) | (_, Some(false)) => Some(false),
-                    _ => None,
-                }
-            }
             _ => None,
         }
     }
@@ -1218,5 +1137,18 @@ impl<'a> BytecodeCompiler<'a> {
             }
             _ => 0,
         }
+    }
+}
+
+/// The bytecode compiler supplies its declared-type leaf signedness to the
+/// shared §11.8.1 oracle (see `expr_leaf_signedness`).
+impl<'a> super::elaborate::TypeEnv for BytecodeCompiler<'a> {
+    fn leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
+        self.expr_leaf_signedness(e)
+    }
+
+    #[inline]
+    fn leaf_width(&mut self, e: &Expression) -> u32 {
+        self.expr_max_width(e)
     }
 }

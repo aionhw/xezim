@@ -1476,6 +1476,7 @@ impl Simulator {
                             let lhs = Expression::new(
                                 ExprKind::Ident(HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: d.name.clone(),
                                         selects: vec![],

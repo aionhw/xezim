@@ -90,6 +90,7 @@ impl Simulator {
             path[0].name.name = storage.clone();
             return Some(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path,
                 span: hier.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -128,6 +129,7 @@ impl Simulator {
         path.extend(rest);
         Some(crate::ast::expr::HierarchicalIdentifier {
             root: ah.root.clone(),
+            module_scoped: ah.module_scoped,
             path,
             span: hier.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -173,6 +175,7 @@ impl Simulator {
                 let e = Expression::new(
                     ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: id.clone(),
                             selects: Vec::new(),

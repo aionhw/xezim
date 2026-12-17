@@ -3664,6 +3664,7 @@ impl Simulator {
         };
         let fh = crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![crate::ast::expr::HierPathSegment {
                 name: member.clone(),
                 selects: Vec::new(),

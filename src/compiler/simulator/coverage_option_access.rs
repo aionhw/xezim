@@ -61,6 +61,7 @@ impl Simulator {
         let head = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: hier.root.clone(),
+                module_scoped: hier.module_scoped,
                 path: hier.path[..n - 3].to_vec(),
                 span: hier.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

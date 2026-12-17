@@ -26,6 +26,13 @@ impl Simulator {
             return None;
         }
         let name = h.path.last()?.name.name.as_str();
+        let chain_key = match h.path.len() {
+            1 => name.to_string(),
+            2 if self.module.packages.contains(&h.path[0].name.name) => {
+                format!("{}::{}", h.path[0].name.name, name)
+            }
+            _ => return None,
+        };
         let ld = match h.path.len() {
             1 => self.module.lets.get(name)?.clone(),
             2 if self.module.packages.contains(&h.path[0].name.name) => {
@@ -46,8 +53,21 @@ impl Simulator {
         {
             return None;
         }
+        if self.let_call_chain.iter().any(|n| *n == chain_key) {
+            // §11.13 (issue #2029 #7): a `let` body that (mutually) re-enters
+            // its own expansion is a recursive declaration and is illegal;
+            // report it cleanly instead of overflowing the stack.
+            eprintln!(
+                "Error: recursive let '{}' — a let body may not call itself, directly or mutually (IEEE 1800-2023 §11.13)",
+                chain_key
+            );
+            return None;
+        }
         let e = ld.expand(args, func.span).ok()?;
-        Some(self.eval_expr_ctx(&e, ctx_width))
+        self.let_call_chain.push(chain_key);
+        let v = self.eval_expr_ctx(&e, ctx_width);
+        self.let_call_chain.pop();
+        Some(v)
     }
 
     /// IEEE 1800-2023 §11.13: a let the parser could not expand where it was
@@ -57,8 +77,21 @@ impl Simulator {
     /// their defaults), evaluated self-determined.
     pub(super) fn exec_let_call(&mut self, ld: &LetDeclaration, args: &[Expression]) -> Value {
         let span = args.first().map(|a| a.span).unwrap_or(ld.span);
+        let key = &ld.name.name;
+        if self.let_call_chain.iter().any(|n| n == key) {
+            eprintln!(
+                "Error: recursive let '{}' — a let body may not call itself, directly or mutually (IEEE 1800-2023 §11.13)",
+                key
+            );
+            return Value::zero(32);
+        }
         match ld.expand(args, span) {
-            Ok(e) => self.eval_expr(&e),
+            Ok(e) => {
+                self.let_call_chain.push(key.clone());
+                let v = self.eval_expr(&e);
+                self.let_call_chain.pop();
+                v
+            }
             Err(msg) => {
                 eprintln!("Error: {} (IEEE 1800-2023 §11.13)", msg);
                 Value::zero(32)
@@ -1441,6 +1474,7 @@ impl Simulator {
         let base = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: base_name.to_string(),
@@ -2306,6 +2340,7 @@ impl Simulator {
             return Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: hier.root.clone(),
+                    module_scoped: hier.module_scoped,
                     path,
                     span: base.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

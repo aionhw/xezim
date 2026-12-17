@@ -397,6 +397,7 @@ impl Simulator {
             Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier {
                             name: name.to_string(),
@@ -5688,6 +5689,7 @@ impl<'a> ConstSpecExprParser<'a> {
             let ident_expr = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path,
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

@@ -742,6 +742,7 @@ fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: ast::Identifier {
                     name: name.to_string(),

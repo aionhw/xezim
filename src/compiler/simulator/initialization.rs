@@ -1098,6 +1098,7 @@ impl Simulator {
                     *lvalue = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: q.clone(),
@@ -1284,9 +1285,7 @@ impl Simulator {
     /// shows up in enum encodings.
     pub(super) fn const_expr_u64(e: &Expression, params: &HashMap<String, Value>) -> Option<u64> {
         match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer {
-                size,
-                signed,
+            ExprKind::Number(num @ NumberLiteral::Integer {
                 base,
                 value,
                 cached_val,
@@ -1298,7 +1297,10 @@ impl Simulator {
                     NumberBase::Hex => 16,
                     NumberBase::Decimal => 10,
                 };
-                let w = size.unwrap_or_else(|| Value::unsized_integer_width(value, r, *signed));
+                // §5.7.1 self-determined literal width from the shared oracle
+                // (Part 3.2 ConstEnv consolidation) — identical to
+                // `Value::unsized_integer_width` for unsized literals.
+                let w = super::elaborate::number_literal_width(num);
                 if let Some((vb, xz, cw)) = cached_val.get() {
                     if cw == w {
                         return Value::from_inline(vb, xz, w).to_u64();
@@ -1747,6 +1749,7 @@ impl Simulator {
             Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: name.to_string(),
@@ -3078,6 +3081,7 @@ impl Simulator {
                 Expression::new(
                     ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: crate::ast::Identifier {
                                 name: nm.to_string(),
@@ -5484,6 +5488,7 @@ impl Simulator {
             may_bind_static_vif: true,
             static_vif_array_names: HashSet::default(),
             recv_call_memo: Vec::new(),
+            let_call_chain: Vec::new(),
             vif_tokens_stored: false,
             tb_cache: task_suspend::CycleMemo::default(),
             ts: task_suspend::TsState::default(),

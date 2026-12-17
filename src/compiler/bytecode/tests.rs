@@ -746,6 +746,7 @@ fn ident_expr(name: &str) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: crate::ast::Identifier {
                     name: name.to_owned(),

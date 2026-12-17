@@ -66,6 +66,7 @@ impl Simulator {
         };
         Some(crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![seg(pin), seg(prop)],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),

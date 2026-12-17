@@ -2,6 +2,73 @@
 
 use crate::harness::{Order, check, check_error};
 
+// §11.4.8 / §11.8.1: signed bitwise results keep `is_signed` (both operands
+// signed) and sign-extend a narrower signed operand. Exercises the 4-state
+// bytecode VM loop (always @(posedge clk)) where the old word_ops `vm_bit*`
+// fast paths and `Value::bitwise_*` hardcoded an unsigned result, breaking
+// downstream `>>>` (issue #2026 #8).
+#[test]
+fn c11_4_8_signed_bitwise_keeps_signedness() {
+    check(
+        "signed_bitwise_4state_vm",
+        r#"
+module top;
+    logic clk = 0;
+    logic signed [7:0]  a = -8'sd4, b = -8'sd4;
+    logic signed [15:0] b16 = 16'shAAAA;
+    logic signed [7:0]  r1, r2, r3, r4;
+    logic signed [15:0] ra1, ra2, ra3;
+    always @(posedge clk) begin
+        r1  <= (a & b) >>> 1;   // 0xFC >>> 1 -> 0xFE (arithmetic)
+        r2  <= (a ^ b) >>> 1;   // 0x00 >>> 1 -> 0x00
+        r3  <= (a ~^ b) >>> 1;  // 0xFF >>> 1 -> 0xFF
+        r4  <= (a | b) >>> 1;   // 0xFC >>> 1 -> 0xFE
+        ra1 <= a & b16;         // sign-extend a: 0xFFFC & 0xAAAA = 0xAAA8
+        ra2 <= a | b16;         // 0xFFFC | 0xAAAA = 0xFFFE
+        ra3 <= a ^ b16;         // 0xFFFC ^ 0xAAAA = 0x5556
+    end
+    initial begin
+        #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h %h %h", r1, r2, r3, r4);
+        $display("T|%h %h %h", ra1, ra2, ra3);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|fe 00 ff fe", "T|aaa8 fffe 5556"],
+        &[],
+    );
+}
+
+// §11.5.1: an out-of-range bit-select of a 2-state vector reads 0 (not x,
+// which is the 4-state behaviour). The declared type — not the runtime
+// storage — is the discriminator: an all-defined `bit` is byte-identical to
+// an all-defined `logic`. Exercises the AST interpreter path that $display
+// uses (issue #2028 #1).
+#[test]
+fn c11_5_1_two_state_oob_bit_select_is_zero() {
+    check(
+        "two_state_oob_bit_select",
+        r#"
+module top;
+    bit [7:0] b = 8'hA5;   // 2-state: OOB reads 0
+    logic [7:0] l;         // 4-state: OOB reads x
+    int idx = 10, xidx = -1;
+    initial begin
+        $display("T|%b %b", b[idx], b[xidx]);   // 0 0
+        $display("T|%b %b", l[15], l[8]);       // x x
+        $display("T|%b %b %b %b", b[1'bx], b[-1], b[0], l[0]); // 0 0 1 x
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 0", "T|x x", "T|0 0 1 x"],
+        &[],
+    );
+}
+
 // §11.6.1, §11.8.1: a select context does not make relational operands unsigned.
 #[test]
 fn signed_relational_operands_in_selects() {
@@ -25,6 +92,168 @@ endmodule
         &[],
     );
 }
+
+// §11.5.1: a const parameter part-select that runs past the declared high
+// bound keeps its in-range low bits and reads x in the overrun bits — it must
+// not zero the whole result. A `bit` (2-state) base/target coerces those x to
+// 0 (issue #2028 #2).
+#[test]
+fn c11_5_1_const_param_partial_oob_part_select() {
+    check(
+        "const_param_partial_oob_part_select",
+        r#"
+module top;
+    localparam logic [7:0] V  = 8'hA5;   // 1010_0101
+    localparam logic [15:0] LV = 16'hA5F0;
+    localparam bit [7:0]    BV = 8'hA5;
+    localparam logic [3:0]  P1 = V[8:6];   // {x,1,0}   -> 0x10
+    localparam logic [3:0]  P2 = V[9:7];   // {x,x,1}   -> 0xx1
+    localparam logic [3:0]  P3 = V[6:4];   // 001       -> 0010
+    localparam logic [15:0] P4 = LV[20:17];// {x,x,x,x} -> all x (16-bit)
+    localparam bit [3:0]    P5 = BV[8:6];  // {0,1,0}   -> 0010
+    localparam bit [3:0]    P6 = BV[9:7];  // {0,0,1}   -> 0001
+    initial begin
+        $display("T|%b %b %b", P1, P2, P3);
+        $display("T|%b %b %b", P4, P5, P6);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0x10 0xx1 0010", "T|000000000000xxxx 0010 0001"],
+        &[],
+    );
+}
+
+// §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
+// and `<->` bind LOOSER than the ternary `?:` and are right-associative.
+// `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
+// RHS (issue #2026 #1).
+#[test]
+fn c11_4_7_logical_eq_implies_precedence() {
+    check(
+        "logical_eq_implies_precedence",
+        r#"
+module top;
+  logic [3:0] w;
+  initial begin
+    // <-> looser than ?: -> a <-> (b ? c : d); c,d are 4-bit, result 1-bit
+    w = 1'b1 <-> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 1<->(A)=1 -> 0001
+    // -> looser than ?: -> a -> (b ? c : d)
+    w = 1'b0 -> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 0->A=1 -> 0001
+    // ternary else nests <-> -> a ? b : (c <-> d)
+    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // 1?3:(1)=3 -> 0011
+    // -> right-assoc -> a -> (b -> c)
+    w = 1'b1 -> 1'b0 -> 1'b1; $display("T|%b", w);        // 1->(0->1)=1 -> 0001
+    // <-> right-assoc -> a <-> (b <-> c)
+    w = 1'b0 <-> 1'b0 <-> 1'b1; $display("T|%b", w);      // 0<->(0<->1)=0<->0=1 -> 0001
+    // ternary right-assoc -> a ? b : (c ? d : e)
+    w = 1'b0 ? 4'h1 : 1'b1 ? 4'h2 : 4'h3; $display("T|%b", w); // 2 -> 0010
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0001", "T|0001", "T|0011", "T|0001", "T|0001", "T|0010"],
+        &[],
+    );
+}
+
+// §11.13: a let formal bound to an UNPACKED ARRAY actual expands to a
+// parenthesised base expression that the runtime must treat as transparent.
+// `let lget(a, i) = a[i]` called `lget(arr, 2)` and `let lsum3(a) =
+// a[0]+a[1]+a[2]` called `lsum3(arr)` previously fell through to a
+// bit-select of the whole-array read and returned x (issue #2029).
+#[test]
+fn c11_13_let_unpacked_array_formal() {
+    check(
+        "let_unpacked_array_formal",
+        r#"
+module top;
+  let lget(a, i) = a[i];                   // array + index formals
+  let lsum3(a) = a[0] + a[1] + a[2];       // array indexed by literal
+  logic [7:0] arr [3];
+  logic [7:0] r;
+  initial begin
+    arr[0] = 8'd1; arr[1] = 8'd2; arr[2] = 8'd3;
+    r = arr[0] + arr[2];    $display("T|%0d", r);  // 4 (direct)
+    r = lget(arr, 8'd2);    $display("T|%0d", r);  // 3 (array + index formal)
+    r = lsum3(arr);         $display("T|%0d", r);  // 6 (array formal)
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|4", "T|3", "T|6"],
+        &[],
+    );
+}
+
+// §11.13 / #2029 #6: a zero-arity package `let` used bare (`C = ZERO`),
+// scoped bare (`r2 = p::ZERO`) and as a call (`r3 = p::ADD(2)`) resolves to
+// the same value every way; the bare form in a `localparam` const-evaluates.
+#[test]
+fn c11_13_let_zero_arg_pkg_value() {
+    check(
+        "let_zero_arg_pkg",
+        r#"
+package p;
+  localparam int K = 7;
+  let ZERO = K + 1;
+  let ADD(a, b = 3) = a + b + K;
+endpackage
+module top;
+  import p::*;
+  localparam int C2 = ZERO;
+  int r1, r2, r3;
+  initial begin
+    r1 = ZERO;
+    r2 = p::ZERO;
+    r3 = p::ADD(2);
+    $display("T|C2=%0d r1=%0d r2=%0d r3=%0d", C2, r1, r2, r3);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|C2=8 r1=8 r2=8 r3=12"],
+        &[],
+    );
+}
+
+// §11.13 / #2029 #5: a free identifier of a design-element (module) `let`
+// body binds in the let's DECLARING scope, never at a call site. Here a
+// block-local `x` shadows the module `x`; `add_x(5)` must still read the
+// module `x` (10), giving 15, not the caller's local (100 → 105). The same
+// holds whether the local is a compile-time constant or runtime-assigned.
+#[test]
+fn c11_13_let_free_ident_binds_in_declaring_scope() {
+    check(
+        "let_declaring_scope",
+        r#"
+module top;
+  int x = 10;
+  let add_x(a) = a + x;
+  int r1, r2;
+  initial begin
+    int x;
+    x = 100;                 // runtime-assigned caller local, same bare name
+    r1 = add_x(5);           // module x=10, not the local 100
+    begin
+      int x = 100;           // compile-time local in a nested block
+      r2 = add_x(5);
+    end
+    $display("T|r1=%0d r2=%0d", r1, r2);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r1=15 r2=15"],
+        &[],
+    );
+}
+
 
 // §11.4.12.1: string replication
 #[test]

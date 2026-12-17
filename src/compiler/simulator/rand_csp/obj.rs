@@ -48,6 +48,7 @@ fn ident_expr(path: Vec<crate::ast::expr::HierPathSegment>, span: crate::ast::Sp
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),

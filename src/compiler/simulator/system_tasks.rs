@@ -3844,6 +3844,7 @@ impl Simulator {
                                     if flat.contains('.') {
                                         let ident = HierarchicalIdentifier {
                                             root: None,
+                                            module_scoped: false,
                                             path: vec![HierPathSegment {
                                                 name: crate::ast::Identifier {
                                                     name: flat.clone(),

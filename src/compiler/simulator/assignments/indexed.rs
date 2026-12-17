@@ -2390,6 +2390,7 @@ impl Simulator {
                 Some(Expression::new(
                     ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path,
                         span: e.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
