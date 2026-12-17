@@ -19,6 +19,8 @@ mod packed_matrix_workload;
 mod design_shape_regression;
 #[path = "perf/front_end_levers.rs"]
 mod front_end_levers;
+#[path = "perf/comb_fixed_bit.rs"]
+mod comb_fixed_bit;
 #[path = "perf/loop_block_counters.rs"]
 mod loop_block_counters;
 #[path = "perf/packed_record_edge_loop.rs"]

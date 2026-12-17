@@ -59,10 +59,15 @@ endmodule
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|ext| ext == "xezcomb"))
         .expect("prepared combinational cache");
-    let mut bytes = std::fs::read(&prepared).unwrap();
-    bytes[..8].copy_from_slice(b"XZCMB028");
-    std::fs::write(&prepared, bytes).unwrap();
-    assert!(run().contains("bad format marker"));
-    assert!(run().contains("prepared-comb hit"));
+    // Reject both the upstream order and the pre-port precise order: the latter
+    // predates the scope-read, startup-event and held-observer updates, and the
+    // pre-fix order predates the dense whole-reader admission boundary.
+    for old_magic in [b"XZCMB028", b"XZCMB101", b"XZCMB102", b"XZCMB103"] {
+        let mut bytes = std::fs::read(&prepared).unwrap();
+        bytes[..8].copy_from_slice(old_magic);
+        std::fs::write(&prepared, bytes).unwrap();
+        assert!(run().contains("bad format marker"));
+        assert!(run().contains("prepared-comb hit"));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

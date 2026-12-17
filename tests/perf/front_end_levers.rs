@@ -348,11 +348,27 @@ fn topo_join_orders_bit_driven_nets() {
     ];
     let joined = run("topo_join", TOPO_JOIN, &[("XEZIM_COMPILE_PHASES", "1")]);
     assert_eq!(t_lines(&joined), want, "{joined}");
-    // `v` (128 writers) and the ripple chain `c` (129 writers, 128 of which
-    // also read it) both cross the writers x readers threshold.
+    // §10.3 / §11.5.1: these readers select particular bits. Precise direct
+    // edges can be smaller than whole-SID joins; demanding joins would restore
+    // false dependencies on the ripple chain. Keep the original 2^14 dense
+    // relation threshold as a representation-independent storage regression
+    // guard, alongside the reference outputs above and join-disabled below.
+    let graph = joined
+        .lines()
+        .find(|line| line.contains("topo-order graph:"))
+        .expect("graph diagnostic");
+    let edges: usize = graph
+        .split("join nodes, ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(
-        joined.contains("2 join nodes"),
-        "expected both wide nets joined:\n{joined}"
+        edges < (1 << 14),
+        "fixed-bit relations expanded into a dense graph:\n{joined}"
     );
     let plain = run("topo_join_off", TOPO_JOIN, &[("XEZIM_TOPO_JOIN", "0")]);
     assert_eq!(t_lines(&plain), want, "{plain}");
