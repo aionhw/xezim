@@ -2238,11 +2238,7 @@ impl<'a> BytecodeCompiler<'a> {
     ///   x / 2^k  ->  x >> k        (x unsigned, K.width <= x.width)
     ///   x % 2^k  ->  x & (2^k - 1) (x unsigned, K.width <= x.width)
     pub(super) fn strength_reduce_shift(insns: &mut Vec<Insn>, signal_widths: &[u32]) {
-        use std::sync::OnceLock;
-        static ON: OnceLock<bool> = OnceLock::new();
-        if !*ON.get_or_init(|| !matches!(std::env::var("XEZIM_STRENGTH_SHIFT").as_deref(), Ok("0")))
-            || insns.len() < 2
-        {
+        if insns.len() < 2 {
             return;
         }
         let n = insns.len();
