@@ -3233,12 +3233,11 @@ impl<'a> BytecodeCompiler<'a> {
                 None
             }
             // §11.4.13 set membership, restricted to what makes `==?`
-            // degenerate to `==`: every member a compile-time constant with
-            // no x/z bits. That is the enum-list shape ibex's decoder and CSR
-            // logic use (`csr_op inside {CSR_OP_WRITE, ...}`) — ~2.6 such
-            // evaluations per cycle ran interpreted. An x in the OPERAND
-            // still propagates exactly per LRM: Eq yields x, and x|1 = 1,
-            // x|0 = x. Ranges and wildcard members keep the interpreter.
+            // degenerate to `==`: every member a compile-time constant (with
+            // no x/z bits) or a constant-bound range `[lo:hi]` with `lo <= hi`.
+            // An x in the OPERAND still propagates exactly per LRM: Eq/Geq/Leq
+            // yield x, and x|1 = 1, x|0 = x. Wildcard/dynamic/empty-range
+            // members keep the interpreter.
             ExprKind::Inside { expr: e, ranges } => {
                 // Step 8 (string formals): `inside` on a string formal takes
                 // the packed wildcard match; interpreter string semantics
@@ -3247,22 +3246,67 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("string_formal_inside");
                     return None;
                 }
-                let mut members: Vec<Value> = Vec::with_capacity(ranges.len());
+                enum InsideMember {
+                    Const(Value),
+                    Range(Value, Value),
+                }
+                let mut members: Vec<InsideMember> = Vec::with_capacity(ranges.len());
+                let mut const_vals: Vec<Value> = Vec::with_capacity(ranges.len());
                 let mut ok = true;
                 for m in ranges {
-                    match self.inside_member_const(m) {
-                        Some(v) => members.push(v),
-                        None => {
-                            ok = false;
-                            break;
+                    let mut cur = m;
+                    while let ExprKind::Paren(inner) = &cur.kind {
+                        cur = inner;
+                    }
+                    if let ExprKind::Range(lo, hi) = &cur.kind {
+                        match (self.inside_member_const(lo), self.inside_member_const(hi)) {
+                            (Some(lv), Some(hv)) => {
+                                const_vals.push(lv.clone());
+                                const_vals.push(hv.clone());
+                                members.push(InsideMember::Range(lv, hv));
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    } else {
+                        match self.inside_member_const(cur) {
+                            Some(v) => {
+                                const_vals.push(v.clone());
+                                members.push(InsideMember::Const(v));
+                            }
+                            None => {
+                                ok = false;
+                                break;
+                            }
                         }
                     }
                 }
                 // §11.4.13, §11.4.5: a real operand is compared with `==`,
                 // converting each member to real, so the members must keep
                 // their own sign; the unsigned compare below is integral only.
-                if ok && self.inside_needs_numeric_eq(e, &members) {
+                if ok && self.inside_needs_numeric_eq(e, &const_vals) {
                     ok = false;
+                }
+                let wmax = const_vals
+                    .iter()
+                    .map(|v| v.width)
+                    .fold(self.lrm_self_width(e), u32::max)
+                    .max(1);
+                if ok {
+                    for mem in &members {
+                        if let InsideMember::Range(lv, hv) = mem {
+                            let mut lu = lv.resize(wmax);
+                            lu.is_signed = false;
+                            let mut hu = hv.resize(wmax);
+                            hu.is_signed = false;
+                            if lu.greater_than(&hu).is_true() {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
                 }
                 if !ok || members.is_empty() {
                     if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_Inside") {
@@ -3271,11 +3315,6 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("Expr_Inside");
                     return None;
                 }
-                let wmax = members
-                    .iter()
-                    .map(|v| v.width)
-                    .fold(self.lrm_self_width(e), u32::max)
-                    .max(1);
                 let src = self.compile_expr(e, wmax)?;
                 // Fresh register: Resize/ClearSigned must not mutate a shared
                 // one (same rule as the named cast above).
@@ -3284,13 +3323,37 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::Resize(er, wmax));
                 self.emit(Insn::ClearSigned(er));
                 let mut acc: Option<RegId> = None;
-                for v in members {
-                    let mut c = v.resize(wmax);
-                    c.is_signed = false;
-                    let cr = self.alloc_reg();
-                    self.emit(Insn::LoadConst(cr, Box::new(c)));
-                    let t = self.alloc_reg();
-                    self.emit(Insn::Eq(t, er, cr));
+                for mem in members {
+                    let t = match mem {
+                        InsideMember::Const(v) => {
+                            let mut c = v.resize(wmax);
+                            c.is_signed = false;
+                            let cr = self.alloc_reg();
+                            self.emit(Insn::LoadConst(cr, Box::new(c)));
+                            let t = self.alloc_reg();
+                            self.emit(Insn::Eq(t, er, cr));
+                            t
+                        }
+                        InsideMember::Range(lv, hv) => {
+                            let mut lc = lv.resize(wmax);
+                            lc.is_signed = false;
+                            let lor = self.alloc_reg();
+                            self.emit(Insn::LoadConst(lor, Box::new(lc)));
+                            let t_lo = self.alloc_reg();
+                            self.emit(Insn::Geq(t_lo, er, lor));
+
+                            let mut hc = hv.resize(wmax);
+                            hc.is_signed = false;
+                            let hir = self.alloc_reg();
+                            self.emit(Insn::LoadConst(hir, Box::new(hc)));
+                            let t_hi = self.alloc_reg();
+                            self.emit(Insn::Leq(t_hi, er, hir));
+
+                            let t = self.alloc_reg();
+                            self.emit(Insn::LogAnd(t, t_lo, t_hi));
+                            t
+                        }
+                    };
                     acc = Some(match acc {
                         None => t,
                         Some(a) => {
@@ -3301,6 +3364,70 @@ impl<'a> BytecodeCompiler<'a> {
                     });
                 }
                 acc
+            }
+            // §10.4.1 / §11.4.1: assignment expression `(lvalue = rvalue)`.
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                if self.is_event_expr(lvalue)
+                    || !Self::incdec_operand_pure(lvalue)
+                    || self.lvalue_is_string_target_static(lvalue)
+                    || self.expr_is_string_static(rvalue)
+                    || Self::is_new_shape(rvalue)
+                    || matches!(rvalue.kind, ExprKind::ShallowCopy { .. })
+                    || (self.method_mode
+                        && matches!(rvalue.kind, ExprKind::Call { .. })
+                        && self.local_coll_lhs_key(lvalue).is_some())
+                {
+                    if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_AssignExpr") {
+                        return Some(r);
+                    }
+                    self.bail("Expr_AssignExpr");
+                    return None;
+                }
+                let width = self.infer_lhs_width(lvalue);
+                let start = self.insns.len();
+                let start_reg = self.next_reg;
+                let rctx = self.assign_rhs_ctx(lvalue, width);
+                let lowered = (|| {
+                    let val_reg = self.compile_expr(rvalue, rctx)?;
+                    let store_reg = self.alloc_reg();
+                    self.emit(Insn::Move(store_reg, val_reg));
+                    if width > 0 {
+                        if !self.value_may_be_real(lvalue) {
+                            self.emit_real_to_int_fit(store_reg, rvalue, width);
+                        } else if self.lvalue_is_real(lvalue) {
+                            self.emit_real_target_fit(store_reg, rvalue);
+                        }
+                        self.emit(Insn::Resize(store_reg, width));
+                    }
+                    if !self.compile_blocking_target(lvalue, store_reg, width) {
+                        return None;
+                    }
+                    let out = if matches!(
+                        &lvalue.kind,
+                        ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty())
+                    ) {
+                        // Re-reading a bare Ident captures the LHS's own coercions
+                        // (2-state X/Z drop, signedness, real<->int rounding,
+                        // width truncation).
+                        self.compile_expr(lvalue, ctx_width)?
+                    } else {
+                        store_reg
+                    };
+                    if ctx_width > 0 && ctx_width > width && !self.lvalue_is_real(lvalue) {
+                        self.emit(Insn::Resize(out, ctx_width));
+                    }
+                    Some(out)
+                })();
+                if let Some(out) = lowered {
+                    return Some(out);
+                }
+                self.truncate_insns(start);
+                self.next_reg = start_reg;
+                if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_AssignExpr") {
+                    return Some(r);
+                }
+                self.bail("Expr_AssignExpr");
+                None
             }
             ExprKind::Call { func, args } => {
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
