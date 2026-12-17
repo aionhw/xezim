@@ -4,6 +4,7 @@
 //! the regression before it lands in c910-scale perf numbers.
 
 use xezim::compiler::bytecode::Insn;
+use xezim_core::ast::expr::{ExprKind, Expression, NumberLiteral};
 use xezim_core::value::Value;
 
 #[test]
@@ -30,8 +31,38 @@ fn value_size_bounded() {
     let sz = std::mem::size_of::<Value>();
     eprintln!("size_of Value = {}", sz);
     assert!(
-        sz <= 32,
-        "Value grew to {} B (A1 candidate: strip is_signed/is_real)",
+        sz <= 24,
+        "Value grew to {} B (Phase 5 item 1 shrank it 32 B -> 24 B)",
         sz
+    );
+}
+
+#[test]
+fn expression_size_fits_boxed_variants() {
+    // Phase 5 item 1 (issue #2030): boxing the 14 fat ExprKind variants
+    // (Number, Ident, MemberAccess, SystemCall, RangeSelect, Call, ...) cut
+    // the AST node from 72-80 B to 48 B. 48 B is the accepted interim
+    // target (issue asked for <=40, deferred because Binary/Conditional stay
+    // inline as hot nodes).
+    let expr = std::mem::size_of::<Expression>();
+    let kind = std::mem::size_of::<ExprKind>();
+    let num = std::mem::size_of::<NumberLiteral>();
+    eprintln!("size_of Expression = {} B", expr);
+    eprintln!("size_of ExprKind   = {} B", kind);
+    eprintln!("size_of NumberLit  = {} B", num);
+    assert!(
+        expr <= 48,
+        "Expression grew to {} B (re-box a fat variant to keep the AST node <=48 B)",
+        expr
+    );
+    assert!(
+        kind <= 32,
+        "ExprKind grew to {} B",
+        kind
+    );
+    assert!(
+        num <= 48,
+        "NumberLiteral grew to {} B",
+        num
     );
 }
