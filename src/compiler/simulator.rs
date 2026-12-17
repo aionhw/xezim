@@ -780,6 +780,7 @@ mod inline_constraints;
 mod inspection;
 mod isolated_gates;
 mod jit_runtime;
+mod dist_default;
 mod mailboxes;
 mod method_types;
 mod named_events;

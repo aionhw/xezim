@@ -4144,7 +4144,7 @@ impl Simulator {
         for (i, r) in ranges.iter().enumerate() {
             let w_kind = weights.get(i).and_then(|w| w.as_ref());
             let w = match w_kind {
-                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) => {
+                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) | Some(DistWeight::Default(e)) => {
                     self.eval_expr(e).to_u64().unwrap_or(1)
                 }
                 None => 1,
@@ -4166,7 +4166,7 @@ impl Simulator {
                     // §18.5.3: a real span has one weight for the entire
                     // range, and the draw retains its fractional endpoints.
                     if real_target || lov.is_real || hiv.is_real {
-                        if matches!(w_kind, Some(DistWeight::Total(_)))
+                        if matches!(w_kind, Some(DistWeight::Total(_) | DistWeight::Default(_)))
                             && let Some((lo, hi)) = Self::real_span_bounds(&lov, &hiv)
                         {
                             items.push((DistItem::RealSpan(lo, hi), w as u128 * SCALER));
@@ -4184,7 +4184,7 @@ impl Simulator {
                     let span = (h as i128 - l as i128 + 1) as u128;
                     let mass = match w_kind {
                         // `:/` — w is the weight of the whole item.
-                        Some(DistWeight::Total(_)) => w as u128 * SCALER,
+                        Some(DistWeight::Total(_) | DistWeight::Default(_)) => w as u128 * SCALER,
                         // `:=` (and the default) — w is the weight of EVERY
                         // value in the item.
                         _ => (w as u128 * SCALER).saturating_mul(span),
@@ -4217,7 +4217,7 @@ impl Simulator {
         let mut kept = Vec::with_capacity(ranges.len());
         for (i, r) in ranges.iter().enumerate() {
             let w = match weights.get(i).and_then(|w| w.as_ref()) {
-                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) => {
+                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) | Some(DistWeight::Default(e)) => {
                     self.eval_expr(e).to_u64().unwrap_or(1)
                 }
                 None => 1,

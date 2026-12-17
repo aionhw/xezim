@@ -921,7 +921,7 @@ impl Simulator {
                     }
                     for weight in dist_weights.iter().flatten() {
                         match weight {
-                            DistWeight::Each(e) | DistWeight::Total(e) => f(e),
+                            DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => f(e),
                         }
                     }
                 }
