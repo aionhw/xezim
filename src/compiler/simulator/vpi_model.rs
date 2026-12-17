@@ -6954,3 +6954,39 @@ pub(super) fn str_result(s: &str) -> *mut libc::c_char {
         buf.as_mut_ptr() as *mut libc::c_char
     })
 }
+
+#[cfg(test)]
+mod flat_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn integral_signal_properties_do_not_build_the_model() {
+        let mut sim = crate::simulate(
+            "module t; logic signed [8:0] data; wire [3:0] bus = data[3:0]; endmodule",
+            0,
+        )
+        .expect("elaborate");
+        assert!(!sim.module.source_texts.is_empty());
+        let id = *sim.signal_name_to_id.get("data").expect("data signal");
+        let data = VpiHandle::signal(id, c::REG, "data", "t.data");
+
+        assert_eq!(get(&mut sim, c::SIZE, &data), Some(9));
+        assert_eq!(get(&mut sim, c::SIGNED, &data), Some(1));
+        assert_eq!(get(&mut sim, c::TYPE, &data), Some(c::REG));
+        assert_eq!(
+            get_str(&mut sim, c::FULL_NAME, &data),
+            Some(Some("t.data".to_string()))
+        );
+        let id = *sim.signal_name_to_id.get("bus").expect("bus signal");
+        let bus = VpiHandle::signal(id, c::NET, "bus", "t.bus");
+        assert_eq!(get(&mut sim, c::TYPE, &bus), Some(c::NET));
+        assert_eq!(get(&mut sim, c::SIZE, &bus), Some(4));
+        assert_eq!(get(&mut sim, c::SIGNED, &bus), Some(0));
+        MODEL.with(|cell| assert!(cell.borrow().is_none()));
+
+        // Source locations still need the full model, and must be available
+        // when the direct-property path has already answered a query.
+        assert!(get(&mut sim, c::LINE_NO, &data).is_some_and(|line| line > 0));
+        MODEL.with(|cell| assert!(cell.borrow().is_some()));
+    }
+}
