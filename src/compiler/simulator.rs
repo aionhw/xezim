@@ -707,7 +707,9 @@ macro_rules! write_sig {
 // Combine precise ordering with updated scope reads and startup/observer semantics;
 // reject upstream XZCMB101, pre-port XZCMB102 and pre-fix XZCMB103 prepared
 // artifacts: a dense whole-reader design now keeps the legacy join.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB104";
+// Retain ordering above the direct writer limit through a join node (#1837):
+// reject the pre-merge XZCMB104 prepared artifacts as well.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB105";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
