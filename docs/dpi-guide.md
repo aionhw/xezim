@@ -625,6 +625,12 @@ at a time-0 clock edge reads the declaration initializer or the type's
 default. With `--vpi-start-sampled-defaults` it is, for the bits it wrote; a
 write from the time-0 `cbReadWriteSynch` still is not.
 
+While the simulator is inside a VPI callback or `$systf` routine, other
+threads may call VPI as well, one at a time: cocotb's `bridge` reads and
+writes signals from such a thread. Once the routine has returned, a call from
+another thread fails with a message. With several simulators running in one
+process, only their own threads can call VPI.
+
 xezim has no statement objects, so `cbStmt` takes a scope and reports that
 scope as `obj`, and `cbForce`/`cbRelease`/`cbAssign`/`cbDeassign` registered
 with a NULL `obj` report the affected net or variable (a handle valid only
