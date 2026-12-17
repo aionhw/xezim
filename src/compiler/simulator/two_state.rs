@@ -3365,6 +3365,34 @@ impl Simulator {
                     wmask_top(&mut r, *w);
                     wregs[*d as usize] = r;
                 }
+                TsInsn::WAShr { d, s, amt, w } => {
+                    let x = wregs[*s as usize];
+                    let n = regs[*amt as usize];
+                    // Sign bit = MSB of an `w`-bit two's-complement value; the
+                    // window starting at bit `w-1` carries it in rel bit 0.
+                    let sign = (wget64(&x, *w - 1) & 1) != 0;
+                    let mut r = if n >= *w as u64 {
+                        // Shifting >= width: the whole result is the sign.
+                        let mut z = [u64::MAX; N];
+                        wmask_top(&mut z, *w as u16);
+                        z
+                    } else if sign {
+                        // Logical right-shift then sign-fill bits [w-n, w).
+                        let r = wshr(x, n as u32);
+                        let mut fill = [u64::MAX; N];
+                        wmask_top(&mut fill, *w as u16);
+                        let fill = wshl(fill, (*w as u32) - (n as u32));
+                        let mut acc = [0u64; N];
+                        for i in 0..N {
+                            acc[i] = r[i] | fill[i];
+                        }
+                        acc
+                    } else {
+                        wshr(x, n as u32)
+                    };
+                    wmask_top(&mut r, *w as u16);
+                    wregs[*d as usize] = r;
+                }
                 TsInsn::RangeFromW { d, s, lo, mask } => {
                     regs[*d as usize] = wget64(&wregs[*s as usize], *lo as u32) & mask;
                 }
@@ -4241,6 +4269,7 @@ impl Simulator {
                     | TsInsn::WElemStoreNba(..)
                     | TsInsn::WNot { .. }
                     | TsInsn::WRange { .. }
+                    | TsInsn::WAShr { .. }
                     | TsInsn::RangeFromW { .. }
                     | TsInsn::BitFromW { .. }
                     | TsInsn::WConcat { .. }
@@ -6008,6 +6037,7 @@ impl Simulator {
                     | TsInsn::WElemStoreNba(..)
                     | TsInsn::WNot { .. }
                     | TsInsn::WRange { .. }
+                    | TsInsn::WAShr { .. }
                     | TsInsn::RangeFromW { .. }
                     | TsInsn::BitFromW { .. }
                     | TsInsn::WConcat { .. }

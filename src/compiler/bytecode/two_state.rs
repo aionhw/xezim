@@ -839,6 +839,17 @@ pub enum TsInsn {
         lo: u16,
         w: u16,
     },
+    /// Wide (65..=512) arithmetic shift-right in the wide bank. `amt` is a
+    /// NARROW register. Result width = `w` = the source width: the MSB is the
+    /// sign bit (bytecode emits AShr only in a signed context), the vacated
+    /// high bits are sign-filled, and an amount ≥ w yields all-sign-bits (not
+    /// 0, unlike a logical shift).
+    WAShr {
+        d: u16,
+        s: u16,
+        amt: u16,
+        w: u32,
+    },
     /// Narrow (≤64) slice of a wide register.
     RangeFromW {
         d: u16,
@@ -1080,6 +1091,7 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WOr { .. }
             | TsInsn::WNot { .. }
             | TsInsn::WRange { .. }
+            | TsInsn::WAShr { .. }
             | TsInsn::RangeFromW { .. }
             | TsInsn::BitFromW { .. }
             | TsInsn::WConcat { .. }
@@ -1330,6 +1342,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::WOr { .. }
             | TsInsn::WNot { .. }
             | TsInsn::WRange { .. }
+            | TsInsn::WAShr { .. }
             | TsInsn::RangeFromW { .. }
             | TsInsn::BitFromW { .. }
             | TsInsn::WConcat { .. }
@@ -2611,13 +2624,14 @@ pub fn lower_two_state(
             Insn::LoadSignal(d, sig) | Insn::LoadSignalSigned(d, sig) => {
                 let sig = *sig as usize;
                 // A signed source (an `integer` loop counter, typically) is
-                // admitted narrow only, as an unsigned bit pattern tagged
-                // signed in `sg`; wide signed sources still bail.
+                // admitted narrow as an unsigned bit pattern tagged signed in
+                // `sg`; a WIDE signed source is admitted into the wide bank the
+                // same way — the bank stores raw bit patterns, so a signedness
+                // tag only drives signed compares/widening (which gate
+                // themselves) and AShr (which re-derives the sign from the
+                // runtime MSB).
                 let signed = signal_signed.get(sig).copied().unwrap_or(true)
                     || matches!(insn, Insn::LoadSignalSigned(..));
-                if signed && !sig_ok(sig) {
-                    gate!("wide signed signal");
-                }
                 if sig_ok(sig) {
                     note_read(
                         sig,
@@ -2643,6 +2657,7 @@ pub fn lower_two_state(
                         reads_wide.push((s32, skip));
                     }
                     def!(rw, *d, signal_widths[sig]);
+                    sg[*d as usize] = signed;
                     out.push(TsInsn::WLoadSig {
                         d: *d as u16,
                         sig: sig as u32,
@@ -3133,22 +3148,25 @@ pub fn lower_two_state(
             // pattern (MSB = sign, runtime data): the executor re-derives it.
             // Result width = left operand width, like `Shr`.
             Insn::AShr(d, a, b) => {
-                let wa = narrow_reg!(rw, *a, "wide operand (ashr)");
-                narrow_reg!(rw, *b, "wide shift amount");
-                if !sg[*a as usize] {
+                let a_sg = sg[*a as usize];
+                if !a_sg {
                     // A logical shift on an unsigned register; bytecode normally
                     // lowers this to `Shr`, but keep the identity explicit.
                     gate!("ashr unsigned");
                 }
-                let a_sg = sg[*a as usize];
+                narrow_reg!(rw, *b, "wide shift amount");
+                let wa = rw[*a as usize]?;
+                if wa > 512 {
+                    gate!("wide ashr >512b");
+                }
                 def!(rw, *d, wa);
                 sg[*d as usize] = a_sg;
-                out.push(TsInsn::AShr {
-                    d: *d as u16,
-                    s: *a as u16,
-                    amt: *b as u16,
-                    w: wa,
-                });
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if wa > 64 {
+                    out.push(TsInsn::WAShr { d, s: a, amt: b, w: wa });
+                } else {
+                    out.push(TsInsn::AShr { d, s: a, amt: b, w: wa });
+                }
             }
             // 4-state table semantics (x/z selector -> default) cannot lower
             // to the 2-state pipeline. `CaseJump` is the exception and is
@@ -4038,8 +4056,11 @@ pub fn lower_two_state(
                 }
                 if *w > 64 {
                     // Wide store: register and destination agree exactly (a
-                    // Resize precedes otherwise); signed wide targets bail.
-                    if *w > 512 || cw != *w || signal_signed[sig] {
+                    // Resize precedes otherwise). Same-width signed targets
+                    // are a plain bit-pattern copy (no sign-extension); the
+                    // two-state bank stores raw bits and signedness only
+                    // biases later signed ops (which gate themselves).
+                    if *w > 512 || cw != *w {
                         gate!("bare bail at bytecode.rs:16082");
                     }
                     side_effects = true;
@@ -4939,6 +4960,7 @@ pub fn lower_two_state(
                 | TsInsn::WElemStoreNba(..)
                 | TsInsn::WNot { .. }
                 | TsInsn::WRange { .. }
+                | TsInsn::WAShr { .. }
                 | TsInsn::RangeFromW { .. }
                 | TsInsn::BitFromW { .. }
                 | TsInsn::WConcat { .. }
