@@ -2,6 +2,74 @@
 
 use super::*;
 
+/// Exactly the width and signedness the register a `dest`-defining `insn`
+/// produces, when both are determinable without evaluating. Returns `None`
+/// (no tracking) whenever either is uncertain — under-tracking only makes the
+/// peephole's strength-reduction folds more conservative, never wrong.
+///
+/// Mirrors the §11.8 width/signedness rules the VM applies: binary int ops
+/// take the max operand width and are signed only if BOTH operands signed,
+/// shifts/power take the magnitude operand's width/sign, comparisons and
+/// logical/reduction ops yield unsigned 1-bit, and a concat/replicate/select
+/// is unsigned (select width = max arm width; sign tracked only when both arms
+/// agree).
+fn measure_ws(
+    insn: &Insn,
+    ws: &HashMap<RegId, u32>,
+    sg: &HashMap<RegId, bool>,
+    signal_widths: &[u32],
+) -> Option<(u32, bool)> {
+    use Insn::*;
+    let w = |r: RegId| ws.get(&r).copied();
+    let sgn = |r: RegId| sg.get(&r).copied();
+    // max-width binary int op, signed iff both signed.
+    let max2 = |a: RegId, b: RegId| Some((w(a).max(w(b))?, sgn(a)? && sgn(b)?));
+    match insn {
+        LoadConst(_, k) => Some((k.width, k.is_signed)),
+        LoadSignal(_, sig) | LoadSignalSigned(_, sig) => {
+            let width = signal_widths.get(*sig as usize).copied()?;
+            Some((width, matches!(insn, LoadSignalSigned(..))))
+        }
+        // LoadProcessLocal / LoadStaticLocal / LoadProcessStatus / Resize /
+        // Range/bit selects / LoadArrayElem / LoadDynElem / Format / StrOp /
+        // CaseLut / LoadSignalRange: width or sign not determinable here.
+        Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Div(_, a, b) | Mod(_, a, b)
+        | BitAnd(_, a, b) | BitOr(_, a, b) | BitXor(_, a, b) | BitXnor(_, a, b) => {
+            max2(*a, *b)
+        }
+        Pow(_, a, _) | Shl(_, a, _) | Shr(_, a, _) | AShr(_, a, _) | BitNot(_, a)
+        | Negate(_, a) | DropXz(a) => Some((w(*a)?, sgn(*a)?)),
+        Move(_, src) => Some((w(*src)?, sgn(*src)?)),
+        MoveResize(_, src, wd) => Some((*wd, sgn(*src)?)),
+        SetSigned(_) | ClearSigned(_) | RealToInt(_) => None,
+        Eq(..) | Neq(..) | CaseEq(..) | CasezEq(..) | CasexEq(..) | Lt(..) | Leq(..)
+        | Gt(..) | Geq(..) | LogAnd(..) | LogOr(..) | LogNot(..) | ReduceAnd(..)
+        | ReduceOr(..) | ReduceXor(..) => Some((1, false)),
+        Select(_, _, a, b) => {
+            let wa = w(*a)?;
+            let wb = w(*b)?;
+            let sa = sgn(*a)?;
+            if sa != sgn(*b)? {
+                return None;
+            }
+            Some((wa.max(wb), sa))
+        }
+        Concat(_, parts) => {
+            let mut tw = 0u32;
+            for &p in parts.iter() {
+                tw = tw.checked_add(w(p)?)?;
+            }
+            Some((tw, false))
+        }
+        Replicate(_, src, n) => Some((w(*src)?.saturating_mul(*n as u32), false)),
+        BinOpConst(_, _sr, k, _) => {
+            Some((w(*_sr).map(|x| x.max(k.width))?, sgn(*_sr)? && k.is_signed))
+        }
+        // Everything else this loop treats as a 1-reg define is opaque.
+        _ => None,
+    }
+}
+
 impl<'a> BytecodeCompiler<'a> {
     /// Does `insn` read register `r`? Conservative: unknown/AST-fallback
     /// instructions report `true`. Used by the fuse peephole's liveness
@@ -1400,10 +1468,20 @@ impl<'a> BytecodeCompiler<'a> {
             Some(u as u32)
         };
         let mut known: HashMap<RegId, Value> = HashMap::default();
+        // Width / signedness of each register's value (exact, when determinable
+        // from the defining instruction). The strength-reduction folds below
+        // (`x+0`, `x*1`, `x*2^k -> Shl`, unsigned `x/2^k -> Shr`) must know the
+        // magnitude operand's width so a wider constant cannot narrow the
+        // result, and its signedness so the rewrite is sign-preserving. Kept
+        // conservative: any width/sign we cannot prove exactly is `None`.
+        let mut known_width: HashMap<RegId, u32> = HashMap::default();
+        let mut known_signed: HashMap<RegId, bool> = HashMap::default();
         let mut folded = 0usize;
         for i in 0..n {
             if is_target[i] {
                 known.clear();
+                known_width.clear();
+                known_signed.clear();
             }
             // Register the instruction defines (None: defines no register).
             // Anything not listed clears all knowledge.
@@ -1517,6 +1595,47 @@ impl<'a> BytecodeCompiler<'a> {
                         folded += 1;
                         continue;
                     }
+                    // Source not known — the operand is a variable. Apply the
+                    // same width-/sign-gated identity and zero reductions the
+                    // two-register arm uses below, exactly when the constant
+                    // is an unsigned, non-real, x/z-free integer narrow enough
+                    // that the result stays bit-, width- and sign-identical:
+                    //   x + 0 / x - 0 -> Move(d, x)      x * 1 -> Move(d, x)
+                    //   x * 0 -> LoadConst(d, 0)
+                    let k_clean = !k.is_real && !k.is_signed && !k.has_xz();
+                    if k_clean {
+                        let vw = known_width.get(src).copied();
+                        let is_mul = matches!(kind, BinOpConstKind::Mul);
+                        let addsub = matches!(kind, BinOpConstKind::Add | BinOpConstKind::Sub);
+                        if let Some(vw) = vw {
+                            let k_zero = k.is_nonzero() == Some(false);
+                            let k_one = k.to_u64() == Some(1);
+                            if k.width <= vw && ((addsub && k_zero) || (is_mul && k_one)) {
+                                let (d, src) = (*d, *src);
+                                if let Some(v) = known.get(&src) {
+                                    let r = v.clone();
+                                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                    known.insert(d, r);
+                                } else {
+                                    insns[i] = Insn::Move(d, src);
+                                }
+                                folded += 1;
+                                continue;
+                            }
+                            if is_mul && k_zero {
+                                let sign = known_signed
+                                    .get(&src)
+                                    .is_some_and(|&s| s && k.is_signed);
+                                let mut r = Value::zero(vw.max(k.width));
+                                r.is_signed = sign;
+                                let d = *d;
+                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                known.insert(d, r);
+                                folded += 1;
+                                continue;
+                            }
+                        }
+                    }
                 }
                 // §11.4.x two-register ALU / unary folding (item-3 expansion):
                 // when both operands (or the unary source) are already known
@@ -1616,6 +1735,136 @@ impl<'a> BytecodeCompiler<'a> {
                         let d = *d;
                         insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
                         known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }
+                // Identity / zero strength reductions (item-2 expansion,
+                // gated on the magnitude operand's tracked WIDTH so a wider
+                // constant cannot narrow the result, and on the constant being
+                // an unsigned, non-real, x/z-free integer so the rewrite is
+                // bit-, width- AND sign-identical to the original op):
+                //   x + 0 == x    x - 0 == x    x * 1 == x   (result = x)
+                //   x * 0 == 0                               (width = max)
+                // A `Move`-based rewrite additionally requires the constant's
+                // declared width <= x's width so max(x.w, k.w) == x.w. The
+                // shift-strength reductions (`x*2^k -> Shl`, unsigned `x/2^k
+                // -> Shr`, `x%2^k -> BitAnd`) need a register holding the
+                // EXPONENT/mask, which never exists in the stream (only the
+                // shifted value 2^k is materialized), so they are not folded
+                // here.
+                Insn::Add(d, a, b) | Insn::Sub(d, a, b) | Insn::Mul(d, a, b) => {
+                    // One operand known-constant, the other a variable (not
+                    // known): the both-known case is handled by the ALU arm
+                    // above and folded to a LoadConst.
+                    let a_known = known.contains_key(a);
+                    let b_known = known.contains_key(b);
+                    if a_known ^ b_known {
+                        let (kr, vr) = if a_known { (*a, *b) } else { (*b, *a) };
+                        let k = &known[&kr];
+                        let vw = known_width.get(&vr).copied();
+                        let addsub = matches!(insns[i], Insn::Add(..) | Insn::Sub(..));
+                        let k_int = !k.is_real && !k.is_signed && !k.has_xz();
+                        let k_zero = k_int && k.is_nonzero() == Some(false);
+                        let k_one = k_int && k.to_u64() == Some(1);
+                        if let Some(vw) = vw {
+                            // Result (width = x.w, value = x, sign = x.s).
+                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                                let (d, vr) = (*d, vr);
+                                if let Some(v) = known.get(&vr) {
+                                    let r = v.clone();
+                                    insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                    known.insert(d, r);
+                                } else {
+                                    insns[i] = Insn::Move(d, vr);
+                                }
+                                folded += 1;
+                                continue;
+                            }
+                            // x * 0 == 0 at width = max(x.w, k.w); sign is the
+                            // product of source signs (known when x tracked).
+                            if !addsub && k_zero {
+                                let sign = known_signed
+                                    .get(&vr)
+                                    .is_some_and(|&s| s && k.is_signed);
+                                let mut r = Value::zero(vw.max(k.width));
+                                r.is_signed = sign;
+                                let d = *d;
+                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                known.insert(d, r);
+                                folded += 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                // Dead constant branches: a conditional branch whose condition
+                // (or fused comparison operands) are already known in this
+                // block jumps deterministically. Folding to `Jump`/`Nop` keeps
+                // every index in place (both are single-slot), so targets stay
+                // valid; `Jump` removes the never-fall-through path, `Nop` the
+                // never-taken one. Mirrors the exact exec-time predicates:
+                //   BranchIfFalse jumps unless the value is_true
+                //   BranchUnlessZero jumps unless DEFINITE zero
+                //   CmpBranch/_Const jumps unless the compare result is_true
+                Insn::BranchIfFalse(cond, target) => {
+                    if let Some(cv) = known.get(cond) {
+                        insns[i] = if cv.is_true() {
+                            Insn::Nop
+                        } else {
+                            Insn::Jump(*target)
+                        };
+                        folded += 1;
+                        continue;
+                    }
+                }
+                Insn::BranchUnlessZero(cond, target) => {
+                    if let Some(cv) = known.get(cond) {
+                        insns[i] = if cv.is_nonzero() == Some(false) {
+                            Insn::Nop
+                        } else {
+                            Insn::Jump(*target)
+                        };
+                        folded += 1;
+                        continue;
+                    }
+                }
+                Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
+                    if let Some(sv) = known.get(src) {
+                        use BinOpConstKind as K;
+                        let res = match kind {
+                            K::Eq => sv.is_equal(k),
+                            K::CaseEq => sv.case_eq(k),
+                            _ => unreachable!("constant branch requires equality"),
+                        };
+                        insns[i] = if res.is_true() {
+                            Insn::Nop
+                        } else {
+                            Insn::Jump(*target)
+                        };
+                        folded += 1;
+                        continue;
+                    }
+                }
+                Insn::CmpBranch(kind, l, r, _tmp, target) => {
+                    if known.contains_key(l) && known.contains_key(r) {
+                        use CmpKind as CK;
+                        let lv = &known[l];
+                        let rv = &known[r];
+                        let res = match kind {
+                            CK::Eq => lv.is_equal(rv),
+                            CK::Neq => lv.is_not_equal(rv),
+                            CK::CaseEq => lv.case_eq(rv),
+                            CK::Lt => lv.less_than(rv),
+                            CK::Leq => lv.less_equal(rv),
+                            CK::Gt => lv.greater_than(rv),
+                            CK::Geq => lv.greater_equal(rv),
+                        };
+                        insns[i] = if res.is_true() {
+                            Insn::Nop
+                        } else {
+                            Insn::Jump(*target)
+                        };
                         folded += 1;
                         continue;
                     }
@@ -1903,9 +2152,26 @@ impl<'a> BytecodeCompiler<'a> {
                     } else {
                         known.remove(&d);
                     }
+                    // Exact width/signedness of the value this definition
+                    // produces, when determinable. Mirrors the value semantics
+                    // of each instruction so the strength folds are precise.
+                    match measure_ws(&insns[i], &known_width, &known_signed, signal_widths) {
+                        Some((w, s)) => {
+                            known_width.insert(d, w);
+                            known_signed.insert(d, s);
+                        }
+                        None => {
+                            known_width.remove(&d);
+                            known_signed.remove(&d);
+                        }
+                    }
                 }
                 Some(None) => {}
-                None => known.clear(),
+                None => {
+                    known.clear();
+                    known_width.clear();
+                    known_signed.clear();
+                }
             }
             if matches!(
                 insns[i],
@@ -1919,6 +2185,8 @@ impl<'a> BytecodeCompiler<'a> {
                     | Insn::CaseMaskJump(..)
             ) {
                 known.clear();
+                known_width.clear();
+                known_signed.clear();
             }
         }
         if folded == 0 {

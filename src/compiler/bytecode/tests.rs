@@ -1074,6 +1074,138 @@ fn arithmetic_on_a_possibly_real_operand_keeps_its_resize() {
     assert!(matches!(insns[5], Insn::Nop));
 }
 
+// Phase 4 deferred-item-2: dead-constant branch folding in
+// `fold_const_regs_masked`. `BranchIfFalse` on a known true condition
+// becomes a Nop (never taken); on a known false/x condition it becomes an
+// unconditional Jump to the same target (always taken).
+#[test]
+fn dead_constant_branch_folding() {
+    let fold = |insns: &mut Vec<Insn>| {
+        BytecodeCompiler::fold_const_regs(insns, &[]);
+    };
+    let truev = Value::from_u64(3, 8); // nonzero
+    let falsev = Value::from_u64(0, 8);
+    // cond = known true -> BranchIfFalse never fires -> Nop.
+    let mut t = vec![
+        Insn::LoadConst(0, Box::new(truev.clone())),
+        Insn::BranchIfFalse(0, 7),
+    ];
+    fold(&mut t);
+    assert!(matches!(t[1], Insn::Nop), "{:?}", t[1]);
+    // cond = known false -> BranchIfFalse always fires -> Jump(target).
+    let mut f = vec![
+        Insn::LoadConst(0, Box::new(falsev.clone())),
+        Insn::BranchIfFalse(0, 9),
+    ];
+    fold(&mut f);
+    assert!(matches!(f[1], Insn::Jump(9)), "{:?}", f[1]);
+    // BranchUnlessZero: known false -> never fires -> Nop; known true -> Jump.
+    let mut uf = vec![
+        Insn::LoadConst(0, Box::new(falsev.clone())),
+        Insn::BranchUnlessZero(0, 3),
+    ];
+    fold(&mut uf);
+    assert!(matches!(uf[1], Insn::Nop), "{:?}", uf[1]);
+    let mut ut = vec![
+        Insn::LoadConst(0, Box::new(truev.clone())),
+        Insn::BranchUnlessZero(0, 4),
+    ];
+    fold(&mut ut);
+    assert!(matches!(ut[1], Insn::Jump(4)), "{:?}", ut[1]);
+    // CmpBranchConst Eq: known src == K -> comparison true -> Nop.
+    let mut e2 = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(5, 8))),
+        Insn::CmpBranchConst(
+            BinOpConstKind::Eq,
+            0,
+            Box::new(Value::from_u64(5, 8)),
+            2,
+            11,
+        ),
+    ];
+    fold(&mut e2);
+    assert!(matches!(e2[1], Insn::Nop), "{:?}", e2[1]);
+    // CmpBranch (two-register): both comparison operands known -> fold.
+    // 7 < 3 is false -> branch fires -> Jump.
+    let mut cb = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(7, 8))),
+        Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
+        Insn::CmpBranch(CmpKind::Lt, 0, 1, 2, 13),
+    ];
+    fold(&mut cb);
+    assert!(matches!(cb[2], Insn::Jump(13)), "{:?}", cb[2]);
+    // 3 == 3 is true -> branch never fires -> Nop.
+    let mut ce = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(3, 8))),
+        Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
+        Insn::CmpBranch(CmpKind::Eq, 0, 1, 2, 5),
+    ];
+    fold(&mut ce);
+    assert!(matches!(ce[2], Insn::Nop), "{:?}", ce[2]);
+}
+
+// Phase 4 deferred-item-2: width-gated identity / zero strength reductions in
+// `fold_const_regs_masked`: x+0 -> Move(x), x-0 -> Move(x), x*1 -> Move(x),
+// x*0 -> LoadConst(0). These fire only when the magnitude operand's width is
+// tracked AND the constant is an unsigned non-real x/z-free integer no wider
+// than the operand (so max(x.w, k.w) == x.w and the result is bit-, width- and
+// sign-identical).
+#[test]
+fn identity_strength_reductions() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    // x = LoadSignal 8-bit unsigned; then x + 0 -> Move(d, x).
+    let zero = Value::from_u64(0, 8);
+    let one = Value::from_u64(1, 8);
+    // x + 0
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a);
+    assert!(matches!(a[2], Insn::Move(2, 0)), "{:?}", a[2]);
+    // x - 0
+    let mut s = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s);
+    assert!(matches!(s[2], Insn::Move(2, 0)), "{:?}", s[2]);
+    // x * 1
+    let mut m = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(one.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut m);
+    assert!(matches!(m[2], Insn::Move(2, 0)), "{:?}", m[2]);
+    // x * 0 -> LoadConst(2, 0) at width max(8, 8) = 8.
+    let mut z = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut z);
+    assert!(matches!(z[2], Insn::LoadConst(2, ref k) if k.width == 8 && k.is_nonzero() == Some(false)),
+        "{:?}", z[2]);
+    // A WIDER constant must NOT fold the Move identity (would narrow the
+    // result): x + 16'd0 on an 8-bit x keeps the Add.
+    let wide = Value::from_u64(0, 16);
+    let mut w = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(wide)),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut w);
+    assert!(matches!(w[2], Insn::Add(2, 0, 1)), "{:?}", w[2]);
+}
+
 // class-perf: an all-or-nothing method-body compile lowers `this.<member>`
 // reads and writes to LoadClassMember/StoreClassMember, never an AST
 // fallback, for a body the compiler fully understands.
