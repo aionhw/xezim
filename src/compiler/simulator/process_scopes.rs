@@ -4326,6 +4326,17 @@ impl Simulator {
                 ExprKind::Paren(Box::new(self.freeze_lvalue_indices(inner))),
                 e.span,
             ),
+            ExprKind::AssignmentPattern(items) => Expression::new(
+                ExprKind::AssignmentPattern(
+                    items.iter().map(|item| match item {
+                        AssignmentPatternItem::Ordered(target) => {
+                            AssignmentPatternItem::Ordered(self.freeze_lvalue_indices(target))
+                        }
+                        other => other.clone(),
+                    }).collect(),
+                ),
+                e.span,
+            ),
             // §10.4.2 [#1872 P1 item 8]: a path segment's `selects` are a rare
             // in-lvalue form (`.name[i]`), but the catch-all previously cloned
             // them unfrozen. Freeze each embedded index here too.
