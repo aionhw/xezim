@@ -18,6 +18,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
 - Answer common VPI queries about directly declared integral signals from
   elaborated metadata without building the whole-design object model (#1723).
+- Retain combinational ordering for independent readers of nets with more than
+  1,024 writers without adding an edge for every writer-reader pair (#1837).
 
 **Correctness**
 
