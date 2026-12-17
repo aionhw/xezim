@@ -40,6 +40,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Set the coverage work-area path without changing the process environment (#2100).
 - Keep read-only level-sensitive blocks in the observer pass when the
   levelized settle is requested (#2108).
+- Accept VPI calls from another thread while the simulator waits in a VPI
+  routine, as cocotb's `bridge` makes them. Since 68b74813 they failed: the
+  time read as 0, and reading a signal crashed cocotb (§38, #2096).
 
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).
