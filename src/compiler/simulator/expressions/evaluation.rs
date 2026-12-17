@@ -2941,6 +2941,16 @@ impl Simulator {
                     .max(self.lrm_self_width(then_expr).unwrap_or(0))
                     .max(self.lrm_self_width(else_expr).unwrap_or(0));
                 if c.is_nonzero().is_none() {
+                    // §11.4.11: with an X/z condition, a STRING conditional is
+                    // indeterminate; the reference resolves it to the default
+                    // string value (empty). `merge_unknown` below only merges
+                    // integral bits, so a string arm must be short-circuited
+                    // here (`1'bx ? "abc" : "abd"` is `""`).
+                    if self.operand_has_string_type(then_expr)
+                        || self.operand_has_string_type(else_expr)
+                    {
+                        return Value::from_string("");
+                    }
                     // IEEE 1800 §11.4.11 Table 11-21: per-bit merge — bit is known
                     // only where both branches agree; otherwise X.
                     let mut t = self.eval_expr_typed(then_expr, arm_ctx, arms_unsigned);
@@ -2951,6 +2961,22 @@ impl Simulator {
                         t = t.resize(e.width);
                     } else if e.is_fill && !t.is_fill {
                         e = e.resize(t.width);
+                    }
+                    // §11.6.1 Table 11-21: BOTH branches sit at the same width
+                    // before the bit merge. `eval_expr_typed` returns a bare
+                    // ident at its declared width regardless of arm_ctx, so a
+                    // narrow signed arm keeps leading unknowns (`1'bx ? n4 :
+                    // n8` with a 4-bit n4 and 8-bit n8 merged n4 as 4-bit,
+                    // ORing in four leading Xs). Equalize to the wider arm;
+                    // each arm extends by its own signedness, so a signed 4
+                    // bit -1 -> 8'hff and merges cleanly with the 8-bit arm —
+                    // issue #2028 #12.
+                    let mw = t.width.max(e.width);
+                    if t.width < mw {
+                        t = t.resize(mw);
+                    }
+                    if e.width < mw {
+                        e = e.resize(mw);
                     }
                     t.merge_unknown(&e)
                 } else {

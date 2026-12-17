@@ -365,6 +365,37 @@ endmodule
     );
 }
 
+// §11.4.11 / issue #2026 #9: an X/z conditional must (a) equalize BOTH
+// branches to the wider width before the per-bit merge, or a narrow signed arm
+// keeps leading unknowns — `1'bx ? n4 : n8` with a 4-bit n4 and 8-bit n8 must
+// sign-extend n4 to 0xff (not xxxx1111) — and (b) resolve a STRING conditional
+// to the default empty string, both at run time and in a string localparam's
+// elaboration (`1'bx ? "a" : "b"` is "").
+#[test]
+fn c11_4_11_x_condition_merge_widen_and_string_default() {
+    check(
+        "x_condition_merge_widen_and_string_default",
+        r#"
+module top;
+  string s1 = "abc", s2 = "abd", sr;
+  logic signed [3:0] n4 = -4'sd1;
+  logic signed [7:0] n8 = -8'sd1;
+  logic signed [7:0] sm;
+  localparam string PS = 1'bx ? "a" : "b";
+  initial begin
+    sr = 1'bx ? s1 : s2;
+    sm = (1'bx ? n4 : n8);
+    $display("T|sr=[%s] sm=%b PS=[%s]", sr, sm, PS);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|sr=[] sm=11111111 PS=[]"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a
