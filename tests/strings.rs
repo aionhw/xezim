@@ -159,6 +159,8 @@ mod vpi_net_kinds;
 mod vpi_object_model_walk;
 #[path = "strings/vpi_package_resolver_deposit.rs"]
 mod vpi_package_resolver_deposit;
+#[path = "strings/vpi_put_batch.rs"]
+mod vpi_put_batch;
 #[path = "strings/vpi_put_value_delay.rs"]
 mod vpi_put_value_delay;
 #[path = "strings/vpi_put_value_param.rs"]
