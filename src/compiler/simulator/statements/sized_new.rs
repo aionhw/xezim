@@ -125,6 +125,150 @@ impl Simulator {
         all_vals
     }
 
+    /// §10.10.3: the items of an unpacked array concatenation, with each
+    /// braced item that holds a queue or unpacked array operand replaced by
+    /// its own items. Any other braced item is a vector or string
+    /// concatenation (§11.4.12), one element.
+    pub(in crate::compiler::simulator) fn splice_array_braces<'e>(
+        &mut self,
+        exprs: &'e [Expression],
+        out: &mut Vec<&'e Expression>,
+    ) {
+        for e in exprs {
+            match &e.kind {
+                ExprKind::Concatenation(inner) if self.braces_hold_array(inner) => {
+                    self.splice_array_braces(inner, out)
+                }
+                _ => out.push(e),
+            }
+        }
+    }
+
+    /// Whether braced items hold, at any depth, a queue or unpacked array
+    /// operand, a slice of one or a call returning one: an operand no vector
+    /// concatenation takes. Decided without evaluating anything: an operand
+    /// with a side effect (`m[i++]`, a call returning no collection) counts
+    /// as a vector operand.
+    fn braces_hold_array(&mut self, exprs: &[Expression]) -> bool {
+        exprs.iter().any(|e| match &e.kind {
+            ExprKind::Concatenation(inner) => self.braces_hold_array(inner),
+            ExprKind::Call { func, .. } => self.call_returns_collection(func),
+            ExprKind::RangeSelect { expr: base, .. } => match &base.kind {
+                ExprKind::Ident(h) => {
+                    let n = self.resolve_hier_name(h).into_owned();
+                    let n = self.instance_assoc_member(&n).unwrap_or(n);
+                    self.has_array_entry(&n)
+                }
+                _ => false,
+            },
+            _ if !Self::cond_expr_is_effect_free(e, false) => false,
+            _ => {
+                self.array_operand_name(e).is_some()
+                    || self
+                        .nested_index_name(e)
+                        .is_some_and(|n| self.has_dynamic_array(&n))
+            }
+        })
+    }
+
+    /// `e` with each index expression that has a side effect evaluated now,
+    /// once, left to right, and replaced by a literal of its value, and with
+    /// a call that returns the object a member is read from (`get().ql`) made
+    /// now and replaced by a literal of the handle. The operand then names
+    /// the same element however often it is looked up and read (§11.3.2).
+    /// `None` when a side effect sits anywhere else, or when an index with
+    /// one names `$` or has a real value.
+    pub(in crate::compiler::simulator) fn freeze_side_effect_indices(
+        &mut self,
+        e: &Expression,
+    ) -> Option<Expression> {
+        if Self::cond_expr_is_effect_free(e, false) {
+            return Some(e.clone());
+        }
+        let mut out = e.clone();
+        match &mut out.kind {
+            ExprKind::Index { expr, index } => {
+                **expr = self.freeze_side_effect_indices(expr)?;
+                if !Self::cond_expr_is_effect_free(index, false) {
+                    **index = self.freeze_index(index)?;
+                }
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                **expr = match self.freeze_side_effect_indices(expr) {
+                    Some(f) => f,
+                    None => self.freeze_handle_receiver(expr)?,
+                };
+            }
+            ExprKind::Paren(expr) => {
+                **expr = self.freeze_side_effect_indices(expr)?;
+            }
+            ExprKind::Ident(h) => {
+                for sel in h.path.iter_mut().flat_map(|seg| seg.selects.iter_mut()) {
+                    if !Self::cond_expr_is_effect_free(sel, false) {
+                        *sel = self.freeze_index(sel)?;
+                    }
+                }
+                h.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                h.cached_resolved_name = crate::ast::cache::NameCache::new();
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+
+    /// A literal of the index `index`, evaluated now. `None` when it names
+    /// `$`, which only the reader of its collection binds, or is real.
+    fn freeze_index(&mut self, index: &Expression) -> Option<Expression> {
+        if Self::expr_contains_dollar(index) {
+            return None;
+        }
+        let v = self.eval_expr(index);
+        Self::value_literal(&v, index.span)
+    }
+
+    /// The receiver `e` of a member access when it is a call whose declared
+    /// return type is a class (`get()` of `get().ql`): the call is made now
+    /// and replaced by a literal of the handle it returns, which the member
+    /// lookup and read take as that object. `None` for any other receiver.
+    fn freeze_handle_receiver(&mut self, e: &Expression) -> Option<Expression> {
+        let call = Self::unparen(e);
+        let ExprKind::Call { func, .. } = &call.kind else {
+            return None;
+        };
+        let DataType::TypeReference { name, .. } = self.call_return_type(func)? else {
+            return None;
+        };
+        let tn = self
+            .resolve_type_param_binding(&name.name.name)
+            .unwrap_or_else(|| name.name.name.clone());
+        self.resolved_class_key(&tn)?;
+        let h = self.eval_expr(call);
+        Self::value_literal(&h, e.span)
+    }
+
+    /// A sized literal of `v`'s bits, width and signedness, x and z bits
+    /// included. `None` for a real value.
+    fn value_literal(v: &Value, span: crate::ast::Span) -> Option<Expression> {
+        if v.is_real || v.width == 0 {
+            return None;
+        }
+        let (base, value) = if v.has_xz() {
+            (NumberBase::Binary, v.to_bin_string())
+        } else {
+            (NumberBase::Hex, v.to_hex_string())
+        };
+        Some(Expression::new(
+            ExprKind::Number(NumberLiteral::Integer {
+                size: Some(v.width),
+                signed: v.is_signed,
+                base,
+                value,
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }),
+            span,
+        ))
+    }
+
     /// The array operand that a conditional or an unpacked-array cast item
     /// of an unpacked concatenation stands for; `None` for any other item.
     /// Only the condition is evaluated.

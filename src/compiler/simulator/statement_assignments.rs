@@ -1002,33 +1002,16 @@ impl Simulator {
     ) {
         let is_dyn = self.has_dynamic_array(lname) || self.class_queue_prop(lname);
         let elem_is_scalar = self.foreach_dims(lname).is_none_or(|d| d.len() == 1);
-        let items: Vec<_> = exprs.iter().collect();
-        // §10.10 / §7.8: in a queue (or array) of ASSOCIATIVE
-        // arrays, an associative operand (`q = {src}`) is one
-        // whole element: its entries are copied into it.
-        // Evaluated as one value, the element kept no entries.
-        let assoc_srcs: Vec<Option<String>> =
-            if !self.has_any_assoc_arrays() {
-                Vec::new()
-            } else {
-                items.iter().map(|e| self.assoc_value_operand(e)).collect()
-            };
-        if assoc_srcs.iter().any(Option::is_some) {
-            let lo = self.array_bounds_opt(lname).map_or(0, |t| t.0);
-            for (i, (e, src)) in items.iter().zip(assoc_srcs).enumerate() {
-                let elem = format!("{}[{}]", lname, lo + i as i64);
-                match src {
-                    Some(src) => self.store_assoc_elem(&elem, &src),
-                    None => {
-                        let v = self.eval_expr(e);
-                        self.set_signal_value_by_name(&elem, v);
-                    }
-                }
-            }
-            if is_dyn {
-                self.set_queue_size(lname, items.len() as u64);
-            }
-            return;
+        // §10.10.3: braces around a queue or unpacked array operand
+        // (`{0, {q, 9}}`) form no vector concatenation, which cannot take an
+        // unpacked operand, and the LRM gives the form no other meaning.
+        // Their operands are spliced in, as on Verilator, rather than lost.
+        // Any other braced item is one element (`{q, {pc, insn}}`).
+        let mut items = Vec::with_capacity(exprs.len());
+        if elem_is_scalar {
+            self.splice_array_braces(exprs, &mut items);
+        } else {
+            items.extend(exprs);
         }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
         let (lo, hi, _w) = self.array_bounds_opt(lname)
@@ -1043,7 +1026,55 @@ impl Simulator {
             return;
         }
         let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
-        let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
+        let all_vals = if self.has_any_assoc_arrays() {
+            // §10.10 / §7.8: in a queue (or array) of ASSOCIATIVE
+            // arrays, an associative operand (`q = {src}`) is one
+            // whole element: its entries are copied into it.
+            // Evaluated as one value, the element kept no entries.
+            // §11.3.2: each operand is evaluated once, before the next.
+            // Looking it up as an associative array evaluates its
+            // side-effecting indices and receiver call (`m[i++]`,
+            // `get().ql`), so those are evaluated first and the lookup and
+            // the read both use their values.
+            let mut first_row = first_row;
+            let mut srcs = Vec::with_capacity(items.len());
+            let mut vals = Vec::with_capacity(items.len());
+            for (k, e) in items.into_iter().enumerate() {
+                let row = first_row.take_if(|(r, _)| std::ptr::eq(*r, e));
+                let frozen = (row.is_none() && !Self::cond_expr_is_effect_free(e, false))
+                    .then(|| self.freeze_side_effect_indices(e))
+                    .flatten();
+                let e = frozen.as_ref().unwrap_or(e);
+                let src = self.assoc_value_operand(e);
+                // A preceding operand can change an object's receiver.
+                let row = row.filter(|(_, row)| k == 0 || !row.object_member());
+                vals.push(match src {
+                    Some(_) => Vec::new(),
+                    None => self.unpacked_concat_operand_values(vec![e], expand_rows, row),
+                });
+                srcs.push(src);
+            }
+            if srcs.iter().any(Option::is_some) {
+                let mut n = 0;
+                for (src, vals) in srcs.into_iter().zip(vals) {
+                    if let Some(src) = src {
+                        self.store_assoc_elem(&format!("{}[{}]", lname, lo + n), &src);
+                        n += 1;
+                    }
+                    for v in vals {
+                        self.set_signal_value_by_name(&format!("{}[{}]", lname, lo + n), v);
+                        n += 1;
+                    }
+                }
+                if is_dyn {
+                    self.set_queue_size(lname, n as u64);
+                }
+                return;
+            }
+            vals.into_iter().flatten().collect()
+        } else {
+            self.unpacked_concat_operand_values(items, expand_rows, first_row)
+        };
         // §7.10.5: drop elements above a bounding queue's bound before
         // writing, so out-of-bound cells never land in signals (#1875).
         let write_n = usize::try_from(self.bounded_write_len(lname, all_vals.len()))
