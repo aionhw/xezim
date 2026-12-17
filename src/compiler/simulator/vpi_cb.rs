@@ -6,6 +6,8 @@
 //! `VpiHandle` of kind `Callback` that carries that id, so `vpi_get(vpiType)`,
 //! `vpi_free_object` and `vpi_compare_objects` treat it like any other object.
 //! Freeing the handle does not remove the callback; `vpi_remove_cb` does both.
+//! The handle of a one-shot is released once its routine has returned, as a
+//! client such as cocotb registers millions and never frees them.
 //!
 //! Hooks in the scheduler and the interpreter are gated on `vpi_cb_mask`, which
 //! has bit `r` set while a callback of reason `r` is registered, so a run with
@@ -162,6 +164,8 @@ pub(super) struct VpiCbEntry {
     one_shot: bool,
     /// Registered by xezim itself (the UVM HDL polling service).
     internal: bool,
+    /// The handle ID `vpi_register_cb` returned for a one-shot, else 0.
+    handle: usize,
 }
 
 /// Deferred notifications, fired at the next checkpoint so they see the state
@@ -466,8 +470,11 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
         unsafe { routine(&mut cb_data) };
     }
     if one_shot {
-        // The handle stays valid (the client frees it); the entry goes.
-        unsafe { &mut *sp }.vpi_cb.entries.remove(&id);
+        // Both the entry and the handle go: a client does not have to free
+        // the handle of a callback that has fired.
+        if let Some(e) = unsafe { &mut *sp }.vpi_cb.entries.remove(&id) {
+            VpiHandle::take_raw(std::ptr::without_provenance_mut(e.handle));
+        }
     }
     true
 }
@@ -615,6 +622,7 @@ impl Simulator {
             live: true,
             one_shot: false,
             internal: true,
+            handle: 0,
         });
     }
 
@@ -1596,7 +1604,7 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     };
     let obj_h = vpi_lookup(d.obj);
 
-    let r = try_active_sim("vpi_register_cb", |sim| -> Result<u64, String> {
+    let r = try_active_sim("vpi_register_cb", |sim| -> Result<*mut c_void, String> {
         let now = sim.time;
         let tpu = ticks_per_unit_of(sim, d.obj);
         let mut e = VpiCbEntry {
@@ -1615,6 +1623,7 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
             live: true,
             one_shot: is_one_shot(reason),
             internal: false,
+            handle: 0,
         };
         // The time format a value / statement callback reports with.
         let event_time_type = || -> Result<c_int, String> {
@@ -1782,14 +1791,21 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
                 return Err(format!("reason {} is not supported", other));
             }
         }
-        Ok(sim.vpi_cb_insert(e))
+        let one_shot = e.one_shot;
+        let id = sim.vpi_cb_insert(e);
+        let mut h = VpiHandle::signal(id as usize, VPI_CALLBACK, "", "");
+        h.kind = VpiKind::Callback;
+        if !one_shot {
+            return Ok(h.into_raw());
+        }
+        let raw = h.into_raw_one_shot();
+        if let Some(e) = sim.vpi_cb.entries.get_mut(&id) {
+            e.handle = raw.addr();
+        }
+        Ok(raw)
     });
     match r {
-        Some(Ok(id)) => {
-            let mut h = VpiHandle::signal(id as usize, VPI_CALLBACK, "", "");
-            h.kind = VpiKind::Callback;
-            h.into_raw()
-        }
+        Some(Ok(handle)) => handle,
         Some(Err(msg)) => fail(format!("reason {}: {}", reason, msg)),
         None => std::ptr::null_mut(),
     }
@@ -1855,11 +1871,14 @@ pub unsafe extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_
 
 /// Remove a callback and free its handle (§38.35). Works from inside any
 /// callback routine, including the callback's own. Removing a one-shot that
-/// has already fired just frees the handle. Returns 1, or 0 when `cb_obj` is
-/// not a callback handle.
+/// has already fired does nothing, as its handle is already released. Returns
+/// 1, or 0 when `cb_obj` is not a callback handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
     let Some(id) = cb_id_of(cb_obj) else {
+        if is_one_shot_id(cb_obj) {
+            return 1;
+        }
         vpi_error(vpi::ERROR, "vpi_remove_cb: not a callback handle".into());
         return 0;
     };
