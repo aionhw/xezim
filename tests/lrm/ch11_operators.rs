@@ -551,6 +551,35 @@ endmodule
     );
 }
 
+// §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*
+// stream, not an integral width-crossing — the joined string simply takes all
+// the bytes and must NOT trip the truncation legality error that applies to
+// integral targets (regression: UVM's `m_uvm_string_queue_join = {>>{i}}`
+// over an 8 KiB message queue).
+#[test]
+fn c11_4_14_stream_string_queue_not_truncation_error() {
+    check(
+        "stream_string_queue_join",
+        r#"
+module top;
+  function automatic string join_str(ref string q[$]);
+    join_str = {>>{q}};
+  endfunction
+  string q[$] = '{"ab", "cd", "ef"};
+  string r;
+  initial begin
+    r = join_str(q);
+    $display("T|r=[%s]", r);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r=[abcdef]"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their

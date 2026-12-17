@@ -3114,7 +3114,13 @@ impl Simulator {
                 // value is returned unchanged there. A NARROWER target is an
                 // LRM error (a stream may not be truncated — `int j =
                 // {>>{a, b, c}}`), reported fatal like the reference.
-                if ctx_width > 0 && ctx_width < streamed.width {
+                let is_string_stream = exprs
+                    .iter()
+                    .any(|p| self.operand_has_string_type(p));
+                let may_trunc = !is_string_stream
+                    && ctx_width > 0
+                    && ctx_width < streamed.width;
+                if may_trunc {
                     self.emit_severity_text(
                         "Error",
                         "Width do not match between LHS and RHS: streaming concat may not be truncated",
