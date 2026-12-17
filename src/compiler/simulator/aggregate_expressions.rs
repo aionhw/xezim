@@ -5569,6 +5569,16 @@ impl Simulator {
                 }
                 Value::from_f64(if total > 0.0 { sum / total } else { 0.0 })
             }
+            "$__xz_checker_random_value" => {
+                let width = args.first().and_then(|e| self.eval_expr(e).to_u64())
+                    .and_then(|width| u32::try_from(width).ok())
+                    .filter(|&width| width <= super::elaborate::max_packed_width())
+                    .unwrap_or(0);
+                let words: Vec<_> = (0..width.div_ceil(64))
+                    .map(|_| u64::from(self.rng_u32()) | (u64::from(self.rng_u32()) << 32))
+                    .collect();
+                Value::from_words(&words, width)
+            }
             "$urandom" => {
                 if let Some(seed_arg) = args.first() {
                     // §18.13.1: `seed` is an input (`$urandom [(int seed)]`),

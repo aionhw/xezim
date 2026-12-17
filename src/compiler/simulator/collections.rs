@@ -5997,6 +5997,7 @@ impl Simulator {
         let lvalue = crate::ast::expr::Expression::new(
             crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: target.to_owned(),

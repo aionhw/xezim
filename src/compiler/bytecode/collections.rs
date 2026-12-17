@@ -332,7 +332,9 @@ impl<'a> BytecodeCompiler<'a> {
         &self,
         hier: &crate::ast::expr::HierarchicalIdentifier,
     ) -> Option<(RegId, u32)> {
-        if self.local_var_regs.is_empty() || hier.path.len() != 1 {
+        // §11.13: a free identifier of a design-element `let` body binds in
+        // the let's declaring scope; no block local shadows it here.
+        if hier.module_scoped || self.local_var_regs.is_empty() || hier.path.len() != 1 {
             return None;
         }
         let seg = &hier.path[0];

@@ -699,3 +699,15 @@ mod program_exit_24_7;
 mod sequence_triggered_matched;
 #[path = "scheduling/clocking_block_property.rs"]
 mod clocking_block_property;
+
+#[path = "scheduling/sva_empty_repetition.rs"]
+mod sva_empty_repetition;
+
+#[path = "scheduling/inferred_clock_default_argument.rs"]
+mod inferred_clock_default_argument;
+
+#[path = "scheduling/global_clocking_sampled_functions.rs"]
+mod global_clocking_sampled_functions;
+
+#[path = "scheduling/checker_free_variable.rs"]
+mod checker_free_variable;

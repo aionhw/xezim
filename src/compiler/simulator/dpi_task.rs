@@ -84,6 +84,7 @@ struct DpiAmbient {
     unwinding: bool,
     rps_depth: usize,
     active_sim: *mut Simulator,
+    active_sim_borrowed: bool,
     active_scope: *mut libc::c_void,
 }
 
@@ -597,6 +598,7 @@ impl Simulator {
             unwinding: self.dpi_unwinding,
             rps_depth: RPS_DEPTH.with(|c| c.get()),
             active_sim: ACTIVE_SIMULATOR.with(|c| c.get()),
+            active_sim_borrowed: ACTIVE_SIM_BORROWED.with(|b| b.get()),
             active_scope: ACTIVE_SCOPE.with(|c| c.get()),
         }
     }
@@ -624,6 +626,7 @@ impl Simulator {
         self.dpi_unwinding = a.unwinding;
         RPS_DEPTH.with(|c| c.set(a.rps_depth));
         ACTIVE_SIMULATOR.with(|c| c.set(a.active_sim));
+        ACTIVE_SIM_BORROWED.with(|b| b.set(a.active_sim_borrowed));
         ACTIVE_SCOPE.with(|c| c.set(a.active_scope));
     }
 

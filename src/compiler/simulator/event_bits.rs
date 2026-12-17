@@ -418,6 +418,7 @@ fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: Some(crate::ast::expr::HierRoot::Root),
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: crate::ast::Identifier {
                     name: name.to_string(),

@@ -292,6 +292,12 @@ impl Simulator {
         if h.path.len() != 1 || h.root.is_some() || self.ref_redirect_hot || self.name_stats_on {
             return None;
         }
+        // §11.13: a free identifier of a design-element `let` body binds in
+        // its declaring scope — never a caller block local or class property.
+        // Defer to the full read path, which routes it to the module signal.
+        if h.module_scoped {
+            return None;
+        }
         let seg = &h.path[0];
         if !seg.selects.is_empty() {
             return None;

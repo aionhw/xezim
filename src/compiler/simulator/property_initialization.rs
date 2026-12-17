@@ -647,6 +647,7 @@ pub(super) fn prop_ident_expr(name: &str) -> Expression {
     Expression::new(
         ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![crate::ast::expr::HierPathSegment {
                 name: crate::ast::Identifier {
                     name: name.to_string(),

@@ -550,11 +550,9 @@ impl<'a> BytecodeCompiler<'a> {
                 None
             }
             ExprKind::StringLiteral(s) => {
-                let mut v = if s.is_empty() {
-                    Value::zero(8)
-                } else {
-                    Value::from_string(s)
-                };
+                // Empty literal `""` is a packed 8'b0 (§6.16 / issue #2029 #2),
+                // folded via the shared helper.
+                let mut v = Value::from_sv_string_literal(s);
                 if ctx_width > 0 {
                     v = v.resize(ctx_width);
                 }

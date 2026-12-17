@@ -1630,7 +1630,6 @@ impl Simulator {
             }
             None => args,
         };
-        let prev_active = ACTIVE_SIMULATOR.with(|cell| cell.get());
         if !self.dpi_bindings.contains_key(sv_name) {
             let c_name = self.module.dpi_imports.get(sv_name)?.c_name.clone();
             // Binding is attempted once per import; UVM's regex helpers are
@@ -1647,14 +1646,12 @@ impl Simulator {
             // symbols no library resolved.
             if !self.dpi_bindings.contains_key(sv_name) {
                 if let Some(v) = self.exec_uvm_dpi_builtin(&c_name, sv_name, args) {
-                    ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
                     return Some(v);
                 }
             }
         }
         let spec = self.module.dpi_imports.get(sv_name)?.clone();
         if self.dpi_unsupported.contains(sv_name) {
-            ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
             return Some(Value::zero(32));
         }
         // Foreign code may read what the design wrote to a file.
@@ -1672,7 +1669,6 @@ impl Simulator {
                 self.fatal_finish_number = Some(1);
                 self.finished = true;
             }
-            ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
             return Some(Value::zero(32));
         };
         let ret_kind = binding.ret;
@@ -2106,7 +2102,7 @@ impl Simulator {
 
         // Set active simulator for VPI callbacks
         let self_ptr = self as *mut Simulator;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
+        let _active_sim_guard = ActiveSimGuard::enter(self_ptr);
 
         // Set the active DPI scope to match the import's declaration
         // site. DPI routines rely on `svGetScope` returning the caller's
@@ -2332,8 +2328,6 @@ impl Simulator {
             // No side effects expected; kept for future optimization hooks.
             let _ = &mut result;
         }
-        // Restore the caller's active simulator context after DPI call.
-        ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
         // Restore the previous DPI scope so nested DPI calls don't
         // leak scope state across invocations.
         ACTIVE_SCOPE.with(|cell| cell.set(prev_scope));

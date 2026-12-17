@@ -1116,6 +1116,7 @@ impl Simulator {
                     let head_expr = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: head.to_string(),
@@ -1138,6 +1139,7 @@ impl Simulator {
                 }
                 let ident = HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: base.clone(),

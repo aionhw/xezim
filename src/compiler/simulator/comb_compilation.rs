@@ -69,9 +69,31 @@ impl Simulator {
         // The cap exists because a parameter-underflow generate loop aliases
         // every `bus[i]` to one signal id, and a named design's
         // `10000 x 20000 = 200 M` whole-SID edges (1.6 GB) OOMed the compile.
+        // Bound direct dependency edges for nets whose many writers
+        // also read the net. Independent readers can still retain all
+        // their predecessors through a join node below.
         use super::comb_dependencies::{
             BuildOutcome, MAX_WRITERS_PER_NET, Reason, TOPO_JOIN_MIN_EDGES, build_static_graph,
         };
+        // The legacy join switch and the writer probe are needed both by the
+        // legacy construction below and by the cycle cutter's outside-read
+        // census, so both live at function scope.
+        // The legacy join threshold is shared with the precise path's
+        // dense-admission boundary, so the two can never drift.
+        let topo_join_on = !matches!(std::env::var("XEZIM_TOPO_JOIN").as_deref(), Ok("0"));
+        // `writers` is ascending (pushed in entry order).
+        fn is_writer(writers: &[usize], b: usize) -> bool {
+            let (mut lo, mut hi) = (0usize, writers.len());
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if writers[mid] < b {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo < writers.len() && writers[lo] == b
+        }
         let outcome = if !self.sdf_delays.is_empty() {
             BuildOutcome::PreserveLegacy(Reason::Scheduled)
         } else {
@@ -105,9 +127,6 @@ impl Simulator {
                 // join edge back to it would close a false cycle). Nets below the
                 // product threshold keep the plain edges, so ordinary graphs, and
                 // their tie-breaks in cyclic regions, are unchanged.
-                // The legacy join threshold is shared with the precise path's
-                // dense-admission boundary, so the two can never drift.
-                let topo_join_on = !matches!(std::env::var("XEZIM_TOPO_JOIN").as_deref(), Ok("0"));
                 // Keyed by a type of its own: sharing the monomorphized maps the
                 // run-time paths use (`HashMap<usize, u32>` is the NBA index)
                 // moved their inlining and cost the simulation ~1% on c906.
@@ -141,8 +160,10 @@ impl Simulator {
                         );
                     }
                     for (key, (w, r)) in counts {
-                        if (2..=MAX_WRITERS_PER_NET).contains(&w)
-                            && w.saturating_mul(r) >= TOPO_JOIN_MIN_EDGES
+                        if w >= 2
+                            && r != 0
+                            && (w > MAX_WRITERS_PER_NET
+                                || w.saturating_mul(r) >= TOPO_JOIN_MIN_EDGES)
                         {
                             join_of.insert(key, u32::MAX);
                         }
@@ -150,19 +171,6 @@ impl Simulator {
                 }
                 if Profile::<COUNT>::enabled() {
                     Profile::<COUNT>::storage(2, Usage::map(&join_of));
-                }
-                // `writers` is ascending (pushed in entry order).
-                fn is_writer(writers: &[usize], b: usize) -> bool {
-                    let (mut lo, mut hi) = (0usize, writers.len());
-                    while lo < hi {
-                        let mid = (lo + hi) / 2;
-                        if writers[mid] < b {
-                            lo = mid + 1;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    lo < writers.len() && writers[lo] == b
                 }
                 let has_sig_ranges = entries.iter().any(|e| !e.cold.read_sig_ranges.is_empty());
                 let sorted_writers: Vec<(usize, u32)> = if has_sig_ranges {
@@ -210,20 +218,6 @@ impl Simulator {
                                     add(&mut c.single_writer_sid_references, 1)
                                 });
                             }
-                            if writers.len() > MAX_WRITERS_PER_NET {
-                                if !capped_warned {
-                                    capped_warned = true;
-                                    std::eprintln!(
-                                        "[xezim][warning] net sid={} has {} combinational \
-                                writers (> {}); skipping its dependency edges — likely a \
-                                parameter-underflow generate-loop artifact",
-                                        sid,
-                                        writers.len(),
-                                        MAX_WRITERS_PER_NET
-                                    );
-                                }
-                                continue;
-                            }
                             if let Some(slot) = join_of.get_mut(&Key(NetKey(sid))) {
                                 if !is_writer(writers, b) {
                                     if *slot == u32::MAX {
@@ -248,6 +242,19 @@ impl Simulator {
                                     }
                                     continue;
                                 }
+                            }
+                            if writers.len() > MAX_WRITERS_PER_NET {
+                                if !capped_warned {
+                                    capped_warned = true;
+                                    std::eprintln!(
+                                        "[xezim][warning] net sid={} has {} combinational \
+                                        writers (> {}); skipping direct dependency edges",
+                                        sid,
+                                        writers.len(),
+                                        MAX_WRITERS_PER_NET
+                                    );
+                                }
+                                continue;
                             }
                             for &a in writers {
                                 Profile::<COUNT>::count(|c| {
@@ -360,7 +367,7 @@ impl Simulator {
                         // Stored edges equal logical relations only for a
                         // direct CSR: a join carries W + R edges for a W x R
                         // relation, and a net above MAX_WRITERS_PER_NET drops
-                        // its edges entirely. Report the logical count where it
+                        // its direct edges. Report the logical count where it
                         // is exact and leave it zero where the legacy route
                         // cannot state it, rather than emitting a stored-edge
                         // count under a logical-relation name.
@@ -438,14 +445,17 @@ impl Simulator {
                     // through which a change enters a cycle.
                     let outside_reads: Vec<u32> = entries
                         .iter()
-                        .map(|e| {
+                        .enumerate()
+                        .map(|(reader, e)| {
                             let read = &e.cold.read_signal_ids;
                             read.iter()
                                 .filter(|&&sid| {
                                     let sid = sid as usize;
                                     sid < num_signals
                                         && writers_by_sig.get(&Key(sid)).is_none_or(|w| {
-                                            !precise_graph && w.len() > MAX_WRITERS_PER_NET
+                                            !precise_graph
+                                                && w.len() > MAX_WRITERS_PER_NET
+                                                && (!topo_join_on || is_writer(w, reader))
                                         })
                                 })
                                 .count() as u32
@@ -1180,6 +1190,7 @@ impl Simulator {
         Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name: flat, span },
                     selects: Vec::new(),
@@ -1228,6 +1239,7 @@ impl Simulator {
         }
         let hier = crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span: e.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1410,6 +1422,7 @@ impl Simulator {
         }
         let hier = crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path,
             span: member.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2288,6 +2301,7 @@ impl Simulator {
                             c.lhs = Expression::new(
                                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: crate::ast::Identifier {
                                             name: n,
@@ -2329,6 +2343,7 @@ impl Simulator {
                         ca.lhs = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
+                                module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier { name: leaf, span },
                                     selects: Vec::new(),
@@ -3504,6 +3519,7 @@ impl Simulator {
                     // settle activity happened to occur).
                     let hier = HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: r
                             .split('.')
                             .map(|seg| HierPathSegment {
@@ -3859,6 +3875,7 @@ impl Simulator {
                         let span = crate::ast::Span::dummy();
                         let ident = crate::ast::expr::HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: r.clone(),

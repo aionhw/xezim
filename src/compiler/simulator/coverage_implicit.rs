@@ -22,6 +22,7 @@ impl Simulator {
         Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: path
                     .into_iter()
                     .map(|n| crate::ast::expr::HierPathSegment {

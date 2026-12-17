@@ -121,17 +121,23 @@ fn put_due_time(sim: &mut Simulator, h: &VpiHandle, time: &s_vpi_time) -> Option
 /// `vpiVectorVal` was among the ignored ones, which is the format
 /// HDL backdoor read routines use: `vpi_get_value` returned success having
 /// written nothing into the caller's buffer.
+/// Read a VPI object's value (§38.16).
+///
+/// # Safety
+/// `handle` must be NULL or a live `VpiHandle` pointer; `value_p` must be
+/// NULL or point to a writable `s_vpi_value`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut s_vpi_value) {
+pub unsafe extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut s_vpi_value) {
     if value_p.is_null() {
         return;
     }
     let vp = unsafe { &mut *value_p };
-    let Some(h) = (unsafe { vpi_deref(handle) }) else {
+    let Some(h) = vpi_lookup(handle) else {
         vpi_error(vpi::ERROR, "vpi_get_value: null handle".into());
         vp.format = vpi::SUPPRESS_VAL;
         return;
     };
+    let h = h.as_ref();
     // VPI object model (vpi_model.rs): expressions, constants, and the
     // objects that have no value.
     if matches!(h.kind, VpiKind::Obj | VpiKind::Scope) || h.type_code == vpi_model::c::NAMED_EVENT {
@@ -315,8 +321,12 @@ pub(super) fn fill_vpi_value(
 }
 
 /// Write, force, release or schedule a deposit via VPI (§38.34).
+///
+/// # Safety
+/// `handle` must be NULL or a live `VpiHandle` pointer; `value_p` and
+/// `time_p` must be NULL or valid pointers for the requested operation.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_put_value(
+pub unsafe extern "C" fn vpi_put_value(
     handle: *mut libc::c_void,
     value_p: *mut s_vpi_value,
     time_p: *mut s_vpi_time,
@@ -338,92 +348,90 @@ pub extern "C" fn vpi_put_value(
     // Depositing into the call handle sets a system function's return value
     // (IEEE 1800-2017 §38.33). Handled before the simulator lookup because it
     // touches only the call frame.
-    {
-        let Some(h) = (unsafe { vpi_deref(handle) }) else {
-            return std::ptr::null_mut();
-        };
-        if flags == vpi::CANCEL_EVENT {
-            if let VpiKind::SchedEvent(key) = h.kind {
-                let _ = try_active_sim("vpi_put_value", |sim| {
-                    if let Some(put) = sim.vpi_puts.remove(&key) {
-                        sim.vpi_put_targets.remove(&(put.target, key));
-                    }
-                });
-                vpi_free_object(handle);
-            } else {
-                vpi_error(vpi::ERROR, "vpi_put_value: expected a vpiSchedEvent".into());
-            }
-            return std::ptr::null_mut();
-        }
-        if h.kind == VpiKind::SysTfCall {
-            if delayed {
-                vpi_error(
-                    vpi::ERROR,
-                    "vpi_put_value: a $systf return value cannot be delayed".into(),
-                );
-                return std::ptr::null_mut();
-            }
-            if value_p.is_null() {
-                vpi_error(
-                    vpi::ERROR,
-                    "vpi_put_value: null value on a $systf call".into(),
-                );
-                return std::ptr::null_mut();
-            }
-            let w = h.width.max(1);
-            let vp = unsafe { &*value_p };
-            let v = match vp.format {
-                vpi::INT_VAL => Value::from_u64(unsafe { vp.value.integer } as i64 as u64, w),
-                vpi::REAL_VAL => Value::from_f64(unsafe { vp.value.real }),
-                vpi::VECTOR_VAL => {
-                    let ptr = unsafe { vp.value.vector };
-                    if ptr.is_null() {
-                        vpi_error(
-                            vpi::ERROR,
-                            "vpi_put_value: null vector on a $systf call".into(),
-                        );
-                        return std::ptr::null_mut();
-                    }
-                    let words = (w as usize).div_ceil(32);
-                    vecval_to_value(unsafe { std::slice::from_raw_parts(ptr, words) }, w, false)
-                }
-                other => {
-                    vpi_error(
-                        vpi::ERROR,
-                        format!(
-                            "vpi_put_value: format {} unsupported on a $systf call",
-                            other
-                        ),
-                    );
-                    return std::ptr::null_mut();
-                }
-            };
-            let frame = h.frame;
-            VPI_SYSTF_STACK.with(|st| {
-                if let Some(f) = st.borrow_mut().get_mut(frame) {
-                    if f.tf_type == vpi::SYS_FUNC {
-                        f.ret = Some(v);
-                    } else {
-                        vpi_error(
-                            vpi::ERROR,
-                            "vpi_put_value: a $systf TASK has no return value".into(),
-                        );
-                    }
+    let Some(h) = vpi_lookup(handle) else {
+        return std::ptr::null_mut();
+    };
+    let h = h.as_ref();
+    if flags == vpi::CANCEL_EVENT {
+        if let VpiKind::SchedEvent(key) = h.kind {
+            let _ = try_active_sim("vpi_put_value", |sim| {
+                if let Some(put) = sim.vpi_puts.remove(&key) {
+                    sim.vpi_put_targets.remove(&(put.target, key));
                 }
             });
-            return std::ptr::null_mut();
+            vpi_free_object(handle);
+        } else {
+            vpi_error(vpi::ERROR, "vpi_put_value: expected a vpiSchedEvent".into());
         }
-        if h.kind == VpiKind::Constant {
+        return std::ptr::null_mut();
+    }
+    if h.kind == VpiKind::SysTfCall {
+        if delayed {
             vpi_error(
                 vpi::ERROR,
-                "vpi_put_value: a vpiConstant argument is read-only".into(),
+                "vpi_put_value: a $systf return value cannot be delayed".into(),
             );
             return std::ptr::null_mut();
         }
+        if value_p.is_null() {
+            vpi_error(
+                vpi::ERROR,
+                "vpi_put_value: null value on a $systf call".into(),
+            );
+            return std::ptr::null_mut();
+        }
+        let w = h.width.max(1);
+        let vp = unsafe { &*value_p };
+        let v = match vp.format {
+            vpi::INT_VAL => Value::from_u64(unsafe { vp.value.integer } as i64 as u64, w),
+            vpi::REAL_VAL => Value::from_f64(unsafe { vp.value.real }),
+            vpi::VECTOR_VAL => {
+                let ptr = unsafe { vp.value.vector };
+                if ptr.is_null() {
+                    vpi_error(
+                        vpi::ERROR,
+                        "vpi_put_value: null vector on a $systf call".into(),
+                    );
+                    return std::ptr::null_mut();
+                }
+                let words = (w as usize).div_ceil(32);
+                vecval_to_value(unsafe { std::slice::from_raw_parts(ptr, words) }, w, false)
+            }
+            other => {
+                vpi_error(
+                    vpi::ERROR,
+                    format!(
+                        "vpi_put_value: format {} unsupported on a $systf call",
+                        other
+                    ),
+                );
+                return std::ptr::null_mut();
+            }
+        };
+        let frame = h.frame;
+        VPI_SYSTF_STACK.with(|st| {
+            if let Some(f) = st.borrow_mut().get_mut(frame) {
+                if f.tf_type == vpi::SYS_FUNC {
+                    f.ret = Some(v);
+                } else {
+                    vpi_error(
+                        vpi::ERROR,
+                        "vpi_put_value: a $systf TASK has no return value".into(),
+                    );
+                }
+            }
+        });
+        return std::ptr::null_mut();
+    }
+    if h.kind == VpiKind::Constant {
+        vpi_error(
+            vpi::ERROR,
+            "vpi_put_value: a vpiConstant argument is read-only".into(),
+        );
+        return std::ptr::null_mut();
     }
 
     try_active_sim("vpi_put_value", |sim| {
-        let h = unsafe { &*(handle as *const VpiHandle) };
         // VPI object model (vpi_model.rs): objects with no writable value.
         if vpi_model::put_value_rejected(sim, h) {
             return std::ptr::null_mut();

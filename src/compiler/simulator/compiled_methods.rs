@@ -6163,6 +6163,7 @@ impl Simulator {
                 let expr = Expression::new(
                     ExprKind::Ident(HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![HierPathSegment {
                             name: crate::ast::Identifier {
                                 name: name.clone(),
@@ -6389,6 +6390,7 @@ impl Simulator {
                 seg.selects.clear();
                 let bare = HierarchicalIdentifier {
                     root: h.root.clone(),
+                    module_scoped: h.module_scoped,
                     path: vec![seg],
                     span: h.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

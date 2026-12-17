@@ -323,7 +323,7 @@ set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
 
 #[test]
 fn upf_isolation_selects_inputs() {
-    // #2059
+    // #2059 and core#446: the clamp belongs to the isolated receiver.
     verify(
         "upf_isolation_selects_inputs",
         r#"
@@ -337,8 +337,9 @@ module tb;
   initial begin
     supply_on("/tb/VDD", 1.0); supply_on("/tb/VSS", 0.0);
     #1 iso = 1;
-    #1 if (a === 1'b0) $display("PASS: input clamped");
-       else $error("FAIL: a=%b, expected 0", a);
+    #1 if (a === 1'b1 && u_dut.a === 1'b0 && y === 1'b0)
+         $display("PASS: input clamped");
+       else $error("FAIL: driver=%b receiver=%b output=%b", a, u_dut.a, y);
     #1 $finish;
   end
 endmodule

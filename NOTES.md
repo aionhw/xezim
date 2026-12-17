@@ -22,6 +22,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Reduce temporary fixed-bit ordering storage by consuming write facts once and
   retaining compact centered-index nodes and endpoint projections.
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
+- Answer common VPI queries about directly declared integral signals from
+  elaborated metadata without building the whole-design object model (#1723).
+- Retain combinational ordering for independent readers of nets with more than
+  1,024 writers without adding an edge for every writer-reader pair (#1837).
 
 **Correctness**
 
@@ -35,6 +39,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Keep a bus that is written bit by bit and read whole by many entries on the
   legacy join instead of expanding it into the writer x reader product
   (§10.3, §11.5.1); invalidate prepared ordering caches again.
+- Preserve clock filters in defaulted properties and sample past global-clock
+  functions on the declared event (core #453, #2082, #2086).
+- Delay procedural module outputs across port connections, preserve wide random
+  checker initializers, and expand delay-directive macro arguments (core #440,
+  #442, #2070, #2074).
+- Keep VPI object handles valid for in-flight calls and reject simulator access
+  outside its owning thread (#2079).
+
 - Evaluate Accellera UVM 2020.3.2 through its SystemVerilog functions,
   factories, sequence methods and enumerations. Resolve package-qualified
   typedefs and forward class references in virtual method signatures.
@@ -135,6 +147,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   validate opaque scope handles against the active simulation (§35.5.6, #1933).
 - Keep registered VPI routines and their callsite user data within the
   simulation that loaded them (§38.33, #1932).
+- Apply a module path delay to an `output reg` port through the net its
+  port connection drives (§30.4, #2069).
+- Handle empty-matching repetitions beside sequence delays (§16.9.2.1, #2064).
 
 - Keep relational operand signedness when folding select indices and widths
   (§11.6.1, §11.8.1, #1921).

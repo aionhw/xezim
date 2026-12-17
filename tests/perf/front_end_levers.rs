@@ -375,6 +375,30 @@ fn topo_join_orders_bit_driven_nets() {
 }
 
 #[test]
+fn topo_join_keeps_dependencies_above_the_direct_writer_limit() {
+    let source = r#"
+module tb;
+  localparam int W = 1300;
+  logic [3:0] data = 4'b0101;
+  wire [W-1:0] vec;
+  for (genvar i = 0; i < W; i++) begin : gen_bit
+    assign vec[i] = data[i%4];
+  end
+  wire [31:0] count = $countones(vec);
+  initial begin
+    #1 $display("T|count=%0d", count);
+    data = 4'hf;
+    #1 $display("T|count=%0d", count);
+    $finish;
+  end
+endmodule
+"#;
+    let out = run("topo_join_large", source, &[("XEZIM_COMPILE_PHASES", "1")]);
+    assert_eq!(t_lines(&out), ["T|count=650", "T|count=1300"], "{out}");
+    assert!(out.contains("1 join nodes"), "{out}");
+}
+
+#[test]
 fn edge_blocks_keep_the_statements_later_readers_need() {
     let out = run("edge_ast", EDGE_AST, &[("XEZIM_VERBOSE", "1")]);
     assert_eq!(

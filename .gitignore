@@ -78,3 +78,6 @@ target-*/
 # Local-only working notes (perf resume docs etc.) — never published.
 *_RESUME.md
 *-target/
+# Local quick-iteration harness (never published -- stays on disk, untracked)
+/scripts/quick_test.sh
+/scripts/rerun-failings.sh

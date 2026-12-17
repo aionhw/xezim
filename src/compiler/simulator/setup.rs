@@ -254,11 +254,8 @@ impl Simulator {
         if dump_timescales_enabled() {
             self.dump_module_timescales();
         }
-        let prev_active = ACTIVE_SIMULATOR.with(|cell| cell.get());
         let self_ptr = self as *mut Simulator;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
-        let prev_global =
-            GLOBAL_ACTIVE_SIMULATOR.swap(self_ptr, std::sync::atomic::Ordering::AcqRel);
+        let active_sim = ActiveSimGuard::enter(self_ptr);
         self.vpi_self_ptr = self_ptr;
         // §38.36.3 cbEndOfCompile, then cbStartOfSimulation, once each. The
         // model was built before the VPI startup routines ran, so both come
@@ -376,8 +373,7 @@ impl Simulator {
         if std::env::var("XEZIM_RS_STATS").is_ok() {
             xezim_core::value::Value::dump_range_select_stats();
         }
-        ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
-        GLOBAL_ACTIVE_SIMULATOR.store(prev_global, std::sync::atomic::Ordering::Release);
+        drop(active_sim);
     }
 
     /// Detect `initial begin VAR = CONST; forever #d VAR = ~VAR; end`
