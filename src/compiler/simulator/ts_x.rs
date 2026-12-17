@@ -632,6 +632,67 @@ impl Simulator {
                             }
                         );
                     }
+                    TsInsn::Div { d, a, b, mask } => {
+                        let (av, ax, bv, bx) = (v!(*a), x!(*a), v!(*b), x!(*b));
+                        set!(
+                            *d,
+                            if (ax | bx) != 0 || bv == 0 {
+                                (0, *mask)
+                            } else {
+                                ((av / bv) & mask, 0)
+                            }
+                        );
+                    }
+                    TsInsn::Negate { d, s, mask } => {
+                        let (sv, sx) = (v!(*s), x!(*s));
+                        set!(
+                            *d,
+                            if sx != 0 {
+                                (0, *mask)
+                            } else {
+                                ((!sv).wrapping_add(1) & mask, 0)
+                            }
+                        );
+                    }
+                    TsInsn::AShr { d, s, amt, w } => {
+                        let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                        let (sv, sx) = (v!(*s), x!(*s));
+                        let n = v!(*amt);
+                        // An unknown amount, or an unknown sign bit, poisons the
+                        // sign-fill (4-state yields all-X for either).
+                        let amtx = x!(*amt) != 0;
+                        let signx = (*w > 0) && ((sx >> (*w - 1)) & 1) != 0;
+                        if amtx || signx {
+                            set!(*d, (0, m));
+                        } else {
+                            let sign = (*w > 0) && ((sv >> (*w - 1)) & 1) != 0;
+                            let (rv, rx) = if n >= *w as u64 {
+                                if sign { (m, 0) } else { (0, 0) }
+                            } else {
+                                let vac = (*w as u64) - n;
+                                let fill = if sign {
+                                    ((1u64 << n).wrapping_sub(1)) << vac
+                                } else {
+                                    0
+                                };
+                                (((sv >> n) | fill) & m, (sx >> n) & m)
+                            };
+                            set!(*d, (rv, rx));
+                        }
+                    }
+                    TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                        let idx = v!(*i) as i64;
+                        // An unknown index poisons the whole result.
+                        if x!(*i) != 0 {
+                            set!(*d, (0, *mask));
+                        } else {
+                            let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                            if lo < 0 {
+                                lo = 0;
+                            }
+                            set!(*d, ((v!(*s) >> lo as u64) & mask, (x!(*s) >> lo as u64) & mask));
+                        }
+                    }
                     TsInsn::Concat { d, parts } => {
                         // §11.4.12: preserve both planes of a full-word
                         // first part without shifting zero by 64.
