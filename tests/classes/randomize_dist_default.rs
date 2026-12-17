@@ -141,3 +141,30 @@ endmodule
     assert_eq!(get(&c, "bad"), 0);
     within(&c, "zero", 1390, 1610);
 }
+
+#[test]
+fn default_covers_unsigned_longint_without_reintroducing_zero_weight_values() {
+    let c = counts(r#"
+class C;
+  rand longint unsigned x;
+  constraint c {
+    x dist { 0 := 1, 64'hffff_ffff_ffff_ffff := 0, default :/ 1 };
+  }
+endclass
+module t;
+  initial begin
+    C o = new;
+    int ok = 1, zero = 0, bad = 0;
+    repeat (2000) begin
+      ok &= o.randomize();
+      if (o.x == 0) zero++;
+      if (&o.x) bad++;
+    end
+    $display("ok=%0d zero=%0d bad=%0d", ok, zero, bad);
+  end
+endmodule
+"#);
+    assert_eq!(get(&c, "ok"), 1);
+    assert_eq!(get(&c, "bad"), 0);
+    within(&c, "zero", 900, 1100);
+}

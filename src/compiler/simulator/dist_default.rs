@@ -75,6 +75,12 @@ impl Simulator {
                 if let Some((r, w)) = self.dist_without_default(handle, expr, range, dist_weights) {
                     *range = r;
                     *dist_weights = w;
+                } else {
+                    static WARNED: std::sync::Once = std::sync::Once::new();
+                    WARNED.call_once(|| {
+                        eprintln!("[xezim][warning] dist default needs an integral property up to 64 bits and constant bounds and weights");
+                    });
+                    *item = ConstraintItem::Expr(Self::dist_literal(0, expr.span));
                 }
             }
             ConstraintItem::Implication { constraint, .. } => {
@@ -115,7 +121,7 @@ impl Simulator {
             .get(handle)?
             .as_ref()?
             .read_prop(&seg.name.name)?;
-        if v.is_real || v.width == 0 || v.width > 63 {
+        if v.is_real || v.width == 0 || v.width > 64 {
             return None;
         }
         let w = v.width;
@@ -136,21 +142,30 @@ impl Simulator {
         weights: &[Option<DistWeight>],
     ) -> Option<(Vec<ConstraintRange>, Vec<Option<DistWeight>>)> {
         let (dlo, dhi) = self.dist_property_domain(handle, expr)?;
-        let params = Some(&self.module.parameters);
+        let params = &self.module.parameters;
         let bound = |e: &Expression, dollar: i128| -> Option<i128> {
             if matches!(e.kind, ExprKind::Dollar) {
                 return Some(dollar);
             }
-            super::elaborate::const_eval_i64_with_params(e, params).map(i128::from)
+            super::elaborate::const_eval_i64_with_params(e, Some(params))?;
+            let value = super::elaborate::eval_const_expr_val_env(e, params);
+            if value.is_signed {
+                value.to_i64().map(i128::from)
+            } else {
+                value.to_u64().map(i128::from)
+            }
         };
         let mut default_weight = None;
         let mut listed: Vec<(i128, i128)> = Vec::new();
         let mut kept_ranges = Vec::new();
         let mut kept_weights = Vec::new();
+        let mut largest_weight = 1u64;
         for (i, r) in range.iter().enumerate() {
             let w = weights.get(i).cloned().flatten();
             if let Some(DistWeight::Default(e)) = &w {
-                default_weight = Some(bound(e, 0)?);
+                let weight = u64::try_from(bound(e, 0)?).ok()?;
+                largest_weight = largest_weight.max(weight);
+                default_weight = Some(weight);
                 continue;
             }
             let (lo, hi) = match r {
@@ -162,47 +177,38 @@ impl Simulator {
             };
             listed.push((lo.min(hi), lo.max(hi)));
             kept_ranges.push(r.clone());
-            kept_weights.push(Some(Self::scaled_dist_weight(w, expr.span)));
+            let (weight, total) = match w {
+                Some(DistWeight::Each(e)) => (u64::try_from(bound(&e, 0)?).ok()?, false),
+                Some(DistWeight::Total(e)) => (u64::try_from(bound(&e, 0)?).ok()?, true),
+                _ => (1, false),
+            };
+            largest_weight = largest_weight.max(weight);
+            kept_weights.push((weight, total));
         }
-        let default_weight = u64::try_from(default_weight?).ok()?;
+        let default_weight = default_weight?;
+        let scale = SCALE.min(u64::MAX / largest_weight);
+        let mut result_weights: Vec<_> = kept_weights
+            .into_iter()
+            .map(|(weight, total)| {
+                let value = Self::dist_literal(i128::from(weight * scale), expr.span);
+                Some(if total { DistWeight::Total(value) } else { DistWeight::Each(value) })
+            })
+            .collect();
         let gaps = Self::dist_gaps(dlo, dhi, &mut listed);
-        let total: i128 = gaps.iter().map(|(lo, hi)| hi - lo + 1).sum();
-        // A default of weight 0, or one with no value left, admits nothing.
+        let total: u128 = gaps.iter().map(|(lo, hi)| (hi - lo + 1) as u128).sum();
         if default_weight != 0 && total != 0 {
-            let mass = default_weight as f64 * SCALE as f64;
+            let mass = u128::from(default_weight * scale);
             for (lo, hi) in gaps {
-                let share = (mass * (hi - lo + 1) as f64 / total as f64).round().max(1.0);
+                let count = (hi - lo + 1) as u128;
+                let numerator = mass * count;
+                let share = (numerator / total + u128::from(numerator % total >= total.div_ceil(2)))
+                    .max(1);
                 let lit = |v: i128| Self::dist_literal(v, expr.span);
-                kept_ranges.push(ConstraintRange::Range {
-                    lo: lit(lo),
-                    hi: lit(hi),
-                });
-                kept_weights.push(Some(DistWeight::Total(Self::dist_literal(
-                    share as i128,
-                    expr.span,
-                ))));
+                kept_ranges.push(ConstraintRange::Range { lo: lit(lo), hi: lit(hi) });
+                result_weights.push(Some(DistWeight::Total(lit(share as i128))));
             }
         }
-        Some((kept_ranges, kept_weights))
-    }
-
-    /// `w` scaled by SCALE; no weight is `:= 1`.
-    fn scaled_dist_weight(w: Option<DistWeight>, span: crate::ast::Span) -> DistWeight {
-        let scaled = |e: Expression| {
-            Expression::new(
-                ExprKind::Binary {
-                    op: crate::ast::expr::BinaryOp::Mul,
-                    left: Box::new(Expression::new(ExprKind::Paren(Box::new(e)), span)),
-                    right: Box::new(Self::dist_literal(SCALE as i128, span)),
-                },
-                span,
-            )
-        };
-        match w {
-            Some(DistWeight::Total(e)) => DistWeight::Total(scaled(e)),
-            Some(DistWeight::Each(e)) => DistWeight::Each(scaled(e)),
-            _ => DistWeight::Each(Self::dist_literal(SCALE as i128, span)),
-        }
+        Some((kept_ranges, result_weights))
     }
 
     /// `[lo, hi]` minus the union of `listed`, as sorted disjoint ranges.
@@ -230,7 +236,7 @@ impl Simulator {
         let lit = Expression::new(
             ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
                 size: Some(64),
-                signed: true,
+                signed: v <= i64::MAX as i128,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: v.unsigned_abs().to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
