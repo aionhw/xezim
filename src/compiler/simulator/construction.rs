@@ -5700,19 +5700,14 @@ impl Simulator {
                         // one FIFO — the sequencer get_next_item/item_done
                         // shape). The drain keeps delivering while items and
                         // waiters remain.
-                        self.mailboxes.get_mut(&handle).unwrap().push_back(v);
-                        self.mbx_note_put(handle, kind);
+                        self.mbx_enqueue(handle, v, kind);
                         self.drain_mailbox_get_waiters(handle);
                     }
                     return Value::zero(32);
                 }
                 "get" | "peek" => {
                     let val = if method_name == "get" {
-                        let v = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
-                        if v.is_some() {
-                            self.mbx_note_pop(handle);
-                        }
-                        v
+                        self.mbx_dequeue(handle)
                     } else {
                         self.mailboxes.get(&handle).and_then(|q| q.front().cloned())
                     };
@@ -5763,8 +5758,7 @@ impl Simulator {
                         let kind = self.mbx_msg_kind(arg);
                         let v = self.mbx_message(arg);
                         // Push-then-drain — see the blocking `put` arm.
-                        self.mailboxes.get_mut(&handle).unwrap().push_back(v);
-                        self.mbx_note_put(handle, kind);
+                        self.mbx_enqueue(handle, v, kind);
                         self.drain_mailbox_get_waiters(handle);
                     }
                     return Value::from_u64(1, 32);
@@ -5778,11 +5772,7 @@ impl Simulator {
                         return Self::mbx_type_mismatch_result();
                     }
                     let val = if method_name == "try_get" {
-                        let v = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
-                        if v.is_some() {
-                            self.mbx_note_pop(handle);
-                        }
-                        v
+                        self.mbx_dequeue(handle)
                     } else {
                         self.mailboxes.get(&handle).and_then(|q| q.front().cloned())
                     };

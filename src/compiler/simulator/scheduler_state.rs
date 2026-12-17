@@ -417,6 +417,7 @@ pub(super) struct MailboxGetWaiter {
 pub(super) struct MailboxPutWaiter {
     pub(super) pid: usize,
     pub(super) value: Value,
+    pub(super) kind: mailbox_types::MbxMsgKind,
     pub(super) cont: ProcCont,
 }
 

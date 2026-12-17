@@ -33,7 +33,9 @@ impl Simulator {
             ExprKind::Number(NumberLiteral::Real(_) | NumberLiteral::Time(_)) => {
                 return MbxMsgKind::Real;
             }
-            ExprKind::Number(NumberLiteral::Integer { .. }) => return MbxMsgKind::Integral,
+            ExprKind::Number(NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_)) => {
+                return MbxMsgKind::Integral;
+            }
             ExprKind::Ident(_) => {}
             _ => return MbxMsgKind::Unknown,
         }
@@ -71,31 +73,25 @@ impl Simulator {
         )
     }
 
-    /// Record the type class of the message just queued at the back of
-    /// `handle`'s box.
-    pub(super) fn mbx_note_put(&mut self, handle: usize, kind: MbxMsgKind) {
-        let len = self.mailboxes.get(&handle).map_or(0, VecDeque::len);
+    pub(super) fn mbx_enqueue(&mut self, handle: usize, value: Value, kind: MbxMsgKind) {
+        let queue = self.mailboxes.get_mut(&handle).expect("mailbox exists");
         let kinds = self.mbx_msg_kinds.entry(handle).or_default();
+        // Keep storage created by internal callers without type metadata
+        // readable, while preserving the type of the newly queued value.
+        kinds.resize(queue.len(), MbxMsgKind::Unknown);
         kinds.push_back(kind);
-        Self::mbx_kinds_resync(kinds, len);
+        queue.push_back(value);
     }
 
-    /// Drop the type class of the message just taken from the front.
-    pub(super) fn mbx_note_pop(&mut self, handle: usize) {
-        let len = self.mailboxes.get(&handle).map_or(0, VecDeque::len);
+    pub(super) fn mbx_dequeue(&mut self, handle: usize) -> Option<Value> {
+        let value = self.mailboxes.get_mut(&handle)?.pop_front()?;
         if let Some(kinds) = self.mbx_msg_kinds.get_mut(&handle) {
             kinds.pop_front();
-            Self::mbx_kinds_resync(kinds, len);
+            if kinds.is_empty() {
+                self.mbx_msg_kinds.remove(&handle);
+            }
         }
-    }
-
-    /// A box whose queue changed on a path that does not record types no
-    /// longer knows which class goes with which message: forget them all.
-    fn mbx_kinds_resync(kinds: &mut VecDeque<MbxMsgKind>, len: usize) {
-        if kinds.len() != len {
-            kinds.clear();
-            kinds.resize(len, MbxMsgKind::Unknown);
-        }
+        Some(value)
     }
 
     /// §15.4.6, §15.4.8: whether the front message of `handle`'s box is of

@@ -102,3 +102,30 @@ endmodule
         ]
     );
 }
+
+#[test]
+fn a_parked_put_retains_its_message_type() {
+    let source = r#"
+module top;
+  mailbox box = new(1);
+  int first, wrong;
+  string msg;
+  initial begin
+    box.put(17);
+    fork
+      box.put("parked");
+    join_none
+    #1;
+    box.get(first);
+    if (first != 17 || box.try_get(wrong) != -1 || box.num() != 1)
+      $fatal(1, "parked message lost its type");
+    if (box.try_get(msg) != 1 || msg != "parked")
+      $fatal(1, "parked message was lost");
+    $display("PARKED_PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let sim = xezim::simulate(source, 20).expect("simulate");
+    assert!(sim.output.iter().any(|o| o.message.trim() == "PARKED_PASS"));
+}

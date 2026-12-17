@@ -265,8 +265,7 @@ impl Simulator {
             if self.mailbox_put_waiters[&handle].is_empty() {
                 self.mailbox_put_waiters.remove(&handle);
             }
-            self.mailboxes.get_mut(&handle).unwrap().push_back(w.value);
-            self.mbx_note_put(handle, mailbox_types::MbxMsgKind::Unknown);
+            self.mbx_enqueue(handle, w.value, w.kind);
             if w.cont.is_empty() {
                 self.child_finished(w.pid);
             } else {
@@ -295,8 +294,7 @@ impl Simulator {
                 is_peek,
             } = w;
             if !is_peek {
-                self.mailboxes.get_mut(&handle).unwrap().pop_front();
-                self.mbx_note_pop(handle);
+                self.mbx_dequeue(handle);
                 // A consumed slot may admit a parked bounded-put producer.
                 self.admit_mailbox_put_waiter(handle);
             }
