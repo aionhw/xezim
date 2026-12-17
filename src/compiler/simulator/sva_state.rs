@@ -812,22 +812,35 @@ impl SvaNfaBuilder {
                     SvaSeq::Delay(lo.max(1) - 1, hi)
                 })
             };
-            let empty: Option<Vec<SvaSeq>> = match (items.get(i + 1), i.checked_sub(1)) {
-                (Some(SvaSeq::Delay(lo, hi)), _) => shorten(*lo, *hi).map(|d| {
-                    let mut v = items[..i].to_vec();
+            // A preceding delay must also permit a nonzero cycle count.
+            // Earlier empty alternatives can leave consecutive delay terms;
+            // those terms contribute one combined interval to this boundary.
+            let mut left = i;
+            let (mut left_min, mut left_max) = (0u64, 0u64);
+            while let Some(SvaSeq::Delay(lo, hi)) = left.checked_sub(1).and_then(|j| items.get(j)) {
+                left -= 1;
+                left_min = left_min.saturating_add(*lo);
+                left_max = left_max.saturating_add(*hi);
+            }
+            let has_left_delay = left < i && left > 0;
+            let empty: Option<Vec<SvaSeq>> = match items.get(i + 1) {
+                Some(SvaSeq::Delay(lo, hi)) => shorten(*lo, *hi)
+                    .filter(|_| !has_left_delay || left_max > 0)
+                    .map(|d| {
+                        let mut v = items[..if has_left_delay { left } else { i }].to_vec();
+                        if has_left_delay {
+                            v.push(SvaSeq::Delay(left_min.max(1), left_max));
+                        }
+                        v.push(d);
+                        v.extend_from_slice(&items[i + 2..]);
+                        v
+                    }),
+                None if has_left_delay => shorten(left_min, left_max).map(|d| {
+                    let mut v = items[..left].to_vec();
                     v.push(d);
-                    v.extend_from_slice(&items[i + 2..]);
+                    v.push(SvaSeq::Bool(Self::true_lit(crate::ast::Span::dummy())));
                     v
                 }),
-                (None, Some(p)) if matches!(items[p], SvaSeq::Delay(..)) => {
-                    let SvaSeq::Delay(lo, hi) = items[p] else { unreachable!() };
-                    shorten(lo, hi).map(|d| {
-                        let mut v = items[..p].to_vec();
-                        v.push(d);
-                        v.push(SvaSeq::Bool(Self::true_lit(crate::ast::Span::dummy())));
-                        v
-                    })
-                }
                 _ => continue,
             };
             let non_empty = non_empty.map(|ne| {

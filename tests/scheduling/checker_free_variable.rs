@@ -1,7 +1,7 @@
 //! IEEE 1800-2023 §17.7: a checker variable declared `rand` is a free
 //! variable; §17.7.2 starts one not initialized in its declaration with an
-//! unconstrained random value, and with no assume statements in the checker
-//! (an empty assume set) nothing draws it again. `rand bit r;` in a checker
+//! unconstrained random value. A constant free variable keeps that draw.
+//! `rand bit r;` in a checker
 //! was a parse error.
 
 use xezim::simulate;
@@ -21,9 +21,9 @@ fn a_free_checker_variable_starts_random_and_keeps_its_value() {
     let out = lines(
         r#"
 checker ck(event clk, int id);
-  rand bit [63:0] r;
-  rand bit [7:0] k = 8'h5a;
-  always_ff @clk $display("R %0d r=%0h k=%0h", id, r, k);
+  rand const bit [255:0] r;
+  rand const bit [7:0] k = 8'h5a;
+  always_ff @clk $display("R %0d hi=%0h lo=%0h k=%0h", id, r[255:128], r[127:0], k);
 endchecker
 module t;
   bit clk = 0;
@@ -47,10 +47,10 @@ endmodule
     assert_eq!(b[0], b[1]);
     assert_ne!(a[0].split(' ').nth(2), b[0].split(' ').nth(2), "{out:?}");
     assert!(a[0].ends_with("k=5a") && b[0].ends_with("k=5a"), "{out:?}");
-    // 64 random bits: the upper half is drawn too.
-    let r = u64::from_str_radix(a[0].split(' ').nth(2).unwrap().trim_start_matches("r="), 16)
-        .unwrap();
-    let s = u64::from_str_radix(b[0].split(' ').nth(2).unwrap().trim_start_matches("r="), 16)
-        .unwrap();
-    assert!(r >> 32 != 0 || s >> 32 != 0, "{out:?}");
+    // The high half of the 256-bit value needs its own random words.
+    let high = |line: &str| {
+        let value = line.split_whitespace().nth(2).unwrap().trim_start_matches("hi=");
+        u128::from_str_radix(value, 16).unwrap()
+    };
+    assert!(high(a[0]) != 0 || high(b[0]) != 0, "{out:?}");
 }

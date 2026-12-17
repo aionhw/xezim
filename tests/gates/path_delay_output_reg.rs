@@ -32,7 +32,7 @@ module ffw (input clk, d, output q);
   specify (posedge clk => (q +: d)) = (3, 3); endspecify
 endmodule
 module t;
-  reg clk = 0, d = 0; wire qs, qw;
+  reg clk = 0, d = 0; logic qs; wire qw;
   ffs us (clk, d, qs);
   ffw uw (clk, d, qw);
   always @(qs) $display("R qs=%b t=%0t", qs, $time);
@@ -52,4 +52,25 @@ endmodule
             "R qw=1 t=13000",
         ]
     );
+}
+
+#[test]
+fn a_procedural_output_path_keeps_internal_reads_immediate() {
+    let out = lines(r#"
+`timescale 1ns/1ps
+module dut(input clk, d, output reg q);
+  wire mirror = q;
+  always @(posedge clk) q <= d;
+  always @(mirror) $display("R internal=%b t=%0t", mirror, $time);
+  specify (posedge clk => (q +: d)) = 3; endspecify
+endmodule
+module t;
+  reg clk = 0, d = 1;
+  wire q;
+  dut u(clk,d,q);
+  always @(q) $display("R external=%b t=%0t", q, $time);
+  initial begin #10 clk = 1; #10 $finish; end
+endmodule
+"#);
+    assert_eq!(out, ["R internal=1 t=10000", "R external=1 t=13000"]);
 }

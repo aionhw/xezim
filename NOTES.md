@@ -19,6 +19,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve clock filters in defaulted properties and sample past global-clock
+  functions on the declared event (core #453, #2082, #2086).
+- Delay procedural module outputs across port connections, preserve wide random
+  checker initializers, and expand delay-directive macro arguments (core #440,
+  #442, #2070, #2074).
+- Keep VPI object handles valid for in-flight calls and reject simulator access
+  outside its owning thread (#2079).
+
 - Evaluate Accellera UVM 2020.3.2 through its SystemVerilog functions,
   factories, sequence methods and enumerations. Resolve package-qualified
   typedefs and forward class references in virtual method signatures.

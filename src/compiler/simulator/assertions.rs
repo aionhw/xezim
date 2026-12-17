@@ -1,6 +1,7 @@
 //! Simulator assertions.
 
 use super::*;
+use crate::ast::Span;
 
 thread_local! {
     /// §16.13.6: the sequences whose end-point sites are being registered
@@ -161,16 +162,70 @@ impl Simulator {
         match e.kind {
             ExprKind::SvaClocked { events, body }
                 if !events.is_empty()
-                    && events.iter().all(|ev| {
-                        ev.edge.is_none()
-                            && matches!(&ev.expr.kind, ExprKind::SystemCall { name, args }
-                                if name == "$inferred_clock" && args.is_empty())
-                    }) =>
+                    && events.iter().all(Self::sva_is_inferred_clock) =>
             {
                 Self::sva_drop_inferred_clock(*body)
             }
             kind => Expression { kind, ..e },
         }
+    }
+
+    fn sva_is_inferred_clock(ev: &EventExpr) -> bool {
+        ev.edge.is_none()
+            && matches!(&ev.expr.kind, ExprKind::SystemCall { name, args }
+                if name == "$inferred_clock" && args.is_empty())
+    }
+
+    /// Resolve clock defaults at the assertion while retaining any filter
+    /// on the property event and on the assertion's own inferred clock.
+    pub(in crate::compiler::simulator) fn sva_resolve_inferred_events(
+        &self,
+        events: &mut [EventExpr],
+        inferred: Option<&EventExpr>,
+        span: Span,
+    ) {
+        for event in events.iter_mut().filter(|ev| Self::sva_is_inferred_clock(ev)) {
+            if let Some(mut actual) = self.sva_assertion_clock(inferred, span) {
+                if let Some(filter) = event.iff.take() {
+                    actual.iff = Some(match actual.iff.take() {
+                        Some(outer) => Expression::new(ExprKind::Binary {
+                            op: BinaryOp::LogAnd,
+                            left: Box::new(outer),
+                            right: Box::new(filter),
+                        }, span),
+                        None => filter,
+                    });
+                }
+                *event = actual;
+            }
+        }
+    }
+
+    pub(in crate::compiler::simulator) fn sva_assertion_clock(
+        &self,
+        inferred: Option<&EventExpr>,
+        span: Span,
+    ) -> Option<EventExpr> {
+        if let Some(inferred) = inferred {
+            return Some(inferred.clone());
+        }
+        let name = "__xz_default_clocking";
+        let (clk, _) = self.clocking_meta.get(name)?;
+        let edge = match self.clocking_edge.get(name) {
+            Some(EdgeKind::Negedge) => Some(Edge::Negedge),
+            Some(EdgeKind::LsbEdge) => Some(Edge::Edge),
+            Some(EdgeKind::AnyEdge) => None,
+            _ => Some(Edge::Posedge),
+        };
+        Some(EventExpr {
+            expr: Self::hier_ident_expr(vec![HierPathSegment {
+                name: crate::ast::Identifier { name: clk.clone(), span },
+                selects: Vec::new(),
+            }], span),
+            edge,
+            iff: None,
+            span,
+        })
     }
 
     /// A canonical, span-independent string for a clock event

@@ -185,13 +185,11 @@ fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay
 }
 
 impl Simulator {
-    /// §30.4: module paths into an output port that is a variable (`output
-    /// reg q` written by a procedure), mapped to the net that carries them.
-    /// A procedural write to the variable has no continuous driver to delay,
-    /// so the port's connection `parent = q` takes the path: the net `parent`
-    /// when it is the connection's only reader of `q` and `q` has no
-    /// continuous driver of its own. Paths into nets are left as they are.
-    fn path_port_nets(&self, dsts: &[&String]) -> Vec<(String, String)> {
+    /// §30.4: delay a procedurally written output variable at its output
+    /// connection, preserving immediate reads of the variable inside the
+    /// driving module. A plain output connection can drive a net or a
+    /// variable in the parent.
+    fn path_output_connections(&self, dsts: &[&String]) -> Vec<(String, String)> {
         let vars: HashMap<&str, usize> = dsts
             .iter()
             .filter(|d| !self.module.nets.contains(d.as_str()))
@@ -201,7 +199,7 @@ impl Simulator {
         if vars.is_empty() {
             return Vec::new();
         }
-        // Per variable: (continuously driven, readers by whole-net links).
+        // Per variable: (continuously driven, its whole-output connections).
         let mut seen: Vec<(bool, Vec<String>)> = vec![(false, Vec::new()); vars.len()];
         for ca in &self.module.continuous_assigns {
             if let Some(lhs) = ca.lhs_ident_name()
@@ -209,11 +207,12 @@ impl Simulator {
             {
                 seen[i].0 = true;
             }
-            if let Some(rhs) = ca.rhs_ident_name()
-                && let Some(&i) = vars.get(rhs.as_ref())
-                && let Some(lhs) = ca.lhs_ident_name()
+            // Elaboration emits PlainLink with rhs_parent_scoped=false
+            // for a whole-signal output port connection.
+            if let Some((lhs, rhs, false)) = ca.as_plain_link()
+                && let Some(&i) = vars.get(rhs.as_str())
             {
-                seen[i].1.push(lhs.into_owned());
+                seen[i].1.push(lhs.to_string());
             }
         }
         let mut moved = Vec::new();
@@ -221,8 +220,6 @@ impl Simulator {
             let (driven, readers) = &seen[i];
             if !driven
                 && let [parent] = readers.as_slice()
-                && self.module.nets.contains(parent.as_str())
-                && !self.module.module_paths.contains_key(parent.as_str())
             {
                 moved.push((dst.to_string(), parent.clone()));
             }
@@ -233,11 +230,11 @@ impl Simulator {
     /// Resolve specify module paths to their runtime nets and watches.
     pub(super) fn build_module_paths(&mut self, map_delay: impl Fn(u64) -> u64) {
         let dsts: Vec<&String> = self.module.module_paths.keys().collect();
-        let moved = self.path_port_nets(&dsts);
+        let moved = self.path_output_connections(&dsts);
         let mut paths = std::mem::take(&mut self.module.module_paths);
         for (dst, parent) in moved {
             if let Some(p) = paths.remove(&dst) {
-                paths.insert(parent.clone(), p);
+                paths.entry(parent.clone()).or_default().extend(p);
             }
             if let (Some(&from), Some(&to)) = (
                 self.signal_name_to_id.get(dst.as_str()),

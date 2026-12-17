@@ -1953,6 +1953,7 @@ impl Simulator {
         let edge = match edge_code {
             1 => EdgeKind::Posedge,
             2 => EdgeKind::Negedge,
+            3 => EdgeKind::LsbEdge,
             _ => EdgeKind::AnyEdge,
         };
         let sig_id = match &operand.kind {

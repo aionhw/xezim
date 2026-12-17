@@ -29,6 +29,7 @@ pub use simulator::Simulator;
 pub use xezim_core::Value;
 pub use xezim_core::elaborate;
 pub use xezim_core::elaborate::{ElaboratedModule, elaborate_module};
+pub use xezim_core::packed_value;
 pub use xezim_core::sdf;
 pub use xezim_core::stdout_sink;
 pub use xezim_core::value;

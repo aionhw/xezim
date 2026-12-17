@@ -1938,16 +1938,12 @@ impl Simulator {
                             let resolved = pname.and_then(|n| {
                                 let body = self.module.property_decls.get(&n).cloned()?;
                                 let map = self.sva_bind_actuals(&n, args);
-                                // §16.14.7: a clock bound to a defaulted
-                                // `$inferred_clock` is the assertion's own.
-                                Some(Self::sva_drop_inferred_clock(
-                                    super::elaborate::rewrite_expr(
-                                        &body,
-                                        "",
-                                        &map,
-                                        &std::collections::HashSet::new(),
-                                        &HashMap::default(),
-                                    ),
+                                Some(super::elaborate::rewrite_expr(
+                                    &body,
+                                    "",
+                                    &map,
+                                    &std::collections::HashSet::new(),
+                                    &HashMap::default(),
                                 ))
                             });
                             resolved.unwrap_or_else(|| a.expr.clone())
@@ -1977,40 +1973,14 @@ impl Simulator {
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {
                             ExprKind::SvaClocked { events, body } => {
-                                Some((events.clone(), (**body).clone()))
+                                let mut events = events.clone();
+                                self.sva_resolve_inferred_events(
+                                    &mut events, a.inferred_clock.as_deref(), a.span,
+                                );
+                                Some((events, (**body).clone()))
                             }
-                            _ if a.inferred_clock.is_some() => Some((
-                                vec![a.inferred_clock.as_deref().unwrap().clone()],
-                                resolved_expr.clone(),
-                            )),
-                            _ => match self.clocking_meta.get("__xz_default_clocking") {
-                                Some((clk, _)) => {
-                                    let edge = match self
-                                        .clocking_edge
-                                        .get("__xz_default_clocking")
-                                    {
-                                        Some(EdgeKind::Negedge) => Edge::Negedge,
-                                        _ => Edge::Posedge,
-                                    };
-                                    let event = EventExpr {
-                                        expr: Self::hier_ident_expr(
-                                            vec![HierPathSegment {
-                                                name: crate::ast::Identifier {
-                                                    name: clk.clone(),
-                                                    span: a.span,
-                                                },
-                                                selects: Vec::new(),
-                                            }],
-                                            a.span,
-                                        ),
-                                        edge: Some(edge),
-                                        iff: None,
-                                        span: a.span,
-                                    };
-                                    Some((vec![event], resolved_expr.clone()))
-                                }
-                                None => None,
-                            },
+                            _ => self.sva_assertion_clock(a.inferred_clock.as_deref(), a.span)
+                                .map(|event| (vec![event], resolved_expr.clone())),
                         };
                     }
                     if let Some((events, body)) = clocked {

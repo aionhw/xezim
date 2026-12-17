@@ -28,11 +28,41 @@ module t;
   cover property (@($global_clock) $changed_gclk(x)) ch++;
   cover property (@($global_clock) $past_gclk(x)) pa++;
   always @($global_clock) if ($rose_gclk(x)) pr++;
-  final $display("R rose=%0d fell=%0d changed=%0d past=%0d proc=%0d", rs, fl, ch, pa, pr);
+  cover property (@(negedge clk) $past_gclk(x)) $display("R separate at %0t", $time);
+  final $display("R rose=%0d fell=%0d changed=%0d past=%0d proc=%0d",
+                 rs, fl, ch, pa, pr);
 endmodule
 "#;
 
 #[test]
 fn past_gclk_functions_sample_on_the_global_clock() {
-    assert_eq!(lines(SRC), ["R rose=1 fell=1 changed=2 past=1 proc=1"]);
+    assert_eq!(
+        lines(SRC),
+        ["R separate at 20", "R rose=1 fell=1 changed=2 past=1 proc=1"]
+    );
+}
+
+#[test]
+fn global_edge_does_not_sample_an_x_to_z_transition() {
+    let out = lines(r#"
+module t;
+  logic clk = 1'bx;
+  bit x = 0;
+  global clocking gc @(edge clk); endclocking
+  cover property (@($global_clock) $past_gclk(x)) $display("R past high at %0t", $time);
+  initial begin
+    #2 x = 1;
+    #2 clk = 1'bz;
+    #2 x = 0;
+    #2 clk = 1;
+    #2 x = 1;
+    #2 clk = 0;
+    #2 x = 0;
+    #2 clk = 1;
+    #4 clk = 0;
+    #3 $finish;
+  end
+endmodule
+"#);
+    assert_eq!(out, ["R past high at 16"]);
 }

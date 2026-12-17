@@ -67,3 +67,12 @@ fn an_optional_repetition_keeps_both_lengths() {
     let out = run("cover property (@(posedge clk) b[*0:1] ##1 c) $display(\"R m t=%0t\", $time);");
     assert_eq!(out, ["R m t=15", "R m t=15"]);
 }
+
+#[test]
+fn preceding_zero_delay_rejects_an_inner_empty_match() {
+    let out = run(
+        "cover property (@(posedge clk) b ##0 a[*0:1] ##1 b) $display(\"R bad t=%0t\", $time);\n\
+         cover property (@(posedge clk) b ##[0:1] a[*0:1] ##1 c) $display(\"R ok t=%0t\", $time);",
+    );
+    assert_eq!(out, ["R ok t=15"]);
+}
