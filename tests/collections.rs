@@ -70,6 +70,8 @@ mod foreach_negative_dims;
 mod locator_item_index;
 #[path = "collections/lrm_clause7_arrays.rs"]
 mod lrm_clause7_arrays;
+#[path = "collections/mailbox_try_get_type.rs"]
+mod mailbox_try_get_type;
 #[path = "collections/mailbox_array_new.rs"]
 mod mailbox_array_new;
 #[path = "collections/mailbox_bounded.rs"]

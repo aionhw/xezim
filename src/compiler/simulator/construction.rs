@@ -5688,6 +5688,7 @@ impl Simulator {
                     if let Some(arg) = args.first() {
                         // An UNPACKED struct has no single value to queue;
                         // stash it member-wise and queue its shadow id.
+                        let kind = self.mbx_msg_kind(arg);
                         let v = self.mbx_message(arg);
                         // LRM §15.4.2: if a blocking get is waiting on this
                         // mailbox, hand the value directly to the waiter
@@ -5700,13 +5701,18 @@ impl Simulator {
                         // shape). The drain keeps delivering while items and
                         // waiters remain.
                         self.mailboxes.get_mut(&handle).unwrap().push_back(v);
+                        self.mbx_note_put(handle, kind);
                         self.drain_mailbox_get_waiters(handle);
                     }
                     return Value::zero(32);
                 }
                 "get" | "peek" => {
                     let val = if method_name == "get" {
-                        self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front())
+                        let v = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
+                        if v.is_some() {
+                            self.mbx_note_pop(handle);
+                        }
+                        v
                     } else {
                         self.mailboxes.get(&handle).and_then(|q| q.front().cloned())
                     };
@@ -5754,16 +5760,29 @@ impl Simulator {
                                 return Value::zero(32);
                             }
                         }
+                        let kind = self.mbx_msg_kind(arg);
                         let v = self.mbx_message(arg);
                         // Push-then-drain — see the blocking `put` arm.
                         self.mailboxes.get_mut(&handle).unwrap().push_back(v);
+                        self.mbx_note_put(handle, kind);
                         self.drain_mailbox_get_waiters(handle);
                     }
                     return Value::from_u64(1, 32);
                 }
                 "try_get" | "try_peek" => {
+                    // §15.4.6, §15.4.8: a message of another type stays in
+                    // the box, and the call returns a negative integer.
+                    if let Some(arg) = args.first()
+                        && self.mbx_front_mismatch(handle, arg)
+                    {
+                        return Self::mbx_type_mismatch_result();
+                    }
                     let val = if method_name == "try_get" {
-                        self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front())
+                        let v = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
+                        if v.is_some() {
+                            self.mbx_note_pop(handle);
+                        }
+                        v
                     } else {
                         self.mailboxes.get(&handle).and_then(|q| q.front().cloned())
                     };

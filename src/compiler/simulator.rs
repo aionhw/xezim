@@ -781,6 +781,7 @@ mod inspection;
 mod isolated_gates;
 mod jit_runtime;
 mod dist_default;
+mod mailbox_types;
 mod mailboxes;
 mod method_types;
 mod named_events;
@@ -2253,6 +2254,9 @@ pub struct Simulator {
     /// consumed, so the shadows are bounded by the deepest the box ever got
     /// rather than growing with every message put.
     mbx_msg_seq: u64,
+    /// §15.4.6, §15.4.8: the type class of each message queued in a box, in
+    /// queue order (see `mailbox_types`).
+    mbx_msg_kinds: HashMap<usize, std::collections::VecDeque<mailbox_types::MbxMsgKind>>,
     mbx_free_ids: Vec<u64>,
     /// A message `put` as an assignment pattern (`m.put('{a: 1, b: 2})`),
     /// keyed by the tagged token queued in its place. The box does not know

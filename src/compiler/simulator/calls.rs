@@ -1563,6 +1563,7 @@ impl Simulator {
                     // A `put` inside a task body (an argument that is a
                     // formal of that task) arrives here, not through
                     // `exec_method_call`, so the message is built the same way.
+                    let kind = self.mbx_msg_kind(arg);
                     let v = if self.mailboxes.contains_key(&handle) {
                         self.mbx_message(arg)
                     } else {
@@ -1593,10 +1594,12 @@ impl Simulator {
                                     .get_mut(&handle)
                                     .unwrap()
                                     .push_back(v.clone());
+                                self.mbx_note_put(handle, kind);
                             }
                             self.deliver_to_mailbox_waiter(pid, &lvalue, v, cont, !is_peek);
                         } else if let Some(q) = self.mailboxes.get_mut(&handle) {
                             q.push_back(v);
+                            self.mbx_note_put(handle, kind);
                         }
                     } else if let Some(count) = self.semaphores.get_mut(&handle) {
                         *count += v.to_u64().unwrap_or(1) as i64;
@@ -1639,6 +1642,7 @@ impl Simulator {
                             .unwrap()
                             .pop_front()
                             .unwrap();
+                        self.mbx_note_pop(handle);
                         if let Some(arg) = args.first() {
                             self.mbx_assign_delivered(arg, &val, true);
                         } else {
@@ -1684,7 +1688,16 @@ impl Simulator {
                 // (whose user-defined `try_get` method delegates internally)
                 // must fall through to normal method dispatch.
                 if self.mailboxes.contains_key(&handle) {
+                    // §15.4.6: a message of another type stays in the box.
+                    if let Some(arg) = args.first()
+                        && self.mbx_front_mismatch(handle, arg)
+                    {
+                        return Self::mbx_type_mismatch_result();
+                    }
                     let val = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
+                    if val.is_some() {
+                        self.mbx_note_pop(handle);
+                    }
                     if let Some(v) = val {
                         if let Some(arg) = args.first() {
                             self.mbx_assign_delivered(arg, &v, true);

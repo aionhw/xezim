@@ -5578,6 +5578,7 @@ impl Simulator {
             queue_frame_saves: Vec::new(),
             mailboxes: HashMap::default(),
             mbx_msg_seq: 0,
+            mbx_msg_kinds: HashMap::default(),
             mbx_free_ids: Vec::new(),
             mbx_patterns: HashMap::default(),
             mailbox_bound: HashMap::default(),
