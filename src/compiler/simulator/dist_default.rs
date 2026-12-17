@@ -171,6 +171,9 @@ impl Simulator {
                     eval_const_expr_val_env(e, &params)
                 }
             };
+            if value.has_xz() || value.is_real || value.width > 64 {
+                return None;
+            }
             if value.is_signed {
                 value.to_i64().map(i128::from)
             } else {

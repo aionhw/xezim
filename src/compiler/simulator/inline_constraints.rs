@@ -11,7 +11,7 @@ use crate::{log_eprintln as eprintln, log_println as println};
 pub(super) enum DistItem {
     One(Value),
     /// lo, hi, width
-    Span(i64, i64, u32),
+    Span(i128, i128, u32),
     RealSpan(f64, f64),
 }
 
@@ -4108,12 +4108,14 @@ impl Simulator {
             DistItem::Span(l, h, bw) => {
                 // §18.5.4: the values inside one item are equiprobable under
                 // both `:=` and `:/`.
-                let v = if h > l {
-                    self.cur_rng().gen_range(l..=h)
+                let v = if h == l {
+                    l as u64
+                } else if let (Ok(lo), Ok(hi)) = (i64::try_from(l), i64::try_from(h)) {
+                    self.cur_rng().gen_range(lo..=hi) as u64
                 } else {
-                    l
+                    self.cur_rng().gen_range(l..=h) as u64
                 };
-                Some(Value::from_u64(v as u64, bw))
+                Some(Value::from_u64(v, bw))
             }
             DistItem::RealSpan(lo, hi) => Some(self.draw_real_span(lo, hi)),
         }
@@ -4176,12 +4178,20 @@ impl Simulator {
                     // An item must be as wide as its bounds: `[64'h1_0000_0000 :
                     // 64'h1_0000_00FF]` truncated to 32 bits and produced 0.
                     let bw = lov.width.max(hiv.width).max(32);
-                    let l = lov.to_i64().unwrap_or(0);
-                    let h = hiv.to_i64().unwrap_or(l);
+                    let bound = |value: &Value| {
+                        if value.is_signed {
+                            value.to_i64().map(i128::from)
+                        } else {
+                            value.to_u64().map(i128::from)
+                        }
+                    };
+                    let (Some(l), Some(h)) = (bound(&lov), bound(&hiv)) else {
+                        continue;
+                    };
                     if h < l {
                         continue;
                     }
-                    let span = (h as i128 - l as i128 + 1) as u128;
+                    let span = (h - l + 1) as u128;
                     let mass = match w_kind {
                         // `:/` — w is the weight of the whole item.
                         Some(DistWeight::Total(_) | DistWeight::Default(_)) => w as u128 * SCALER,
