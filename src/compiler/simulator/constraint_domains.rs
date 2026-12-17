@@ -2601,7 +2601,8 @@ impl Simulator {
     ) -> bool {
         weights.iter().all(|w| match w {
             Some(crate::ast::decl::DistWeight::Each(e))
-            | Some(crate::ast::decl::DistWeight::Total(e)) => match &e.kind {
+            | Some(crate::ast::decl::DistWeight::Total(e))
+            | Some(crate::ast::decl::DistWeight::Default(e)) => match &e.kind {
                 ExprKind::Number(NumberLiteral::Integer { value, .. }) => {
                     value.parse::<i64>().map(|v| v > 0).unwrap_or(false)
                 }
@@ -4485,7 +4486,7 @@ impl Simulator {
             }
         }
         for w in weights.iter().flatten() {
-            let (DistWeight::Each(e) | DistWeight::Total(e)) = w;
+            let (DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e)) = w;
             check(e);
         }
         ok

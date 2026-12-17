@@ -639,7 +639,10 @@ impl Simulator {
                     if !seen_con.insert(cname.clone()) || con_disabled.contains(cname) {
                         continue;
                     }
+                    let start = items.len();
                     items.extend(con.items.iter().cloned());
+                    // §18.5.3: `default :/ w` items as explicit ranges.
+                    self.expand_dist_defaults(sub, &mut items[start..]);
                 }
             }
             cur = cd.extends.clone();

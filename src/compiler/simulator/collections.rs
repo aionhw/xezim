@@ -6809,7 +6809,10 @@ impl Simulator {
                         continue;
                     }
                     if seen.insert(nm.clone()) {
-                        out.push(ClassConstraint::clone(con));
+                        let mut con = ClassConstraint::clone(con);
+                        // §18.5.3: `default :/ w` items as explicit ranges.
+                        self.expand_dist_defaults(handle, &mut con.items);
+                        out.push(con);
                     }
                 }
                 cur = cd.extends.clone();
