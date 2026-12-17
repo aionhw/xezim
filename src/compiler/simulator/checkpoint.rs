@@ -72,7 +72,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 // §15.4: Types of queued messages and the messages of parked mailbox producers.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x37";
+// §38.34: PendingPut::now marks a zero-delay put.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x38";
 
 #[derive(Default)]
 struct Session {

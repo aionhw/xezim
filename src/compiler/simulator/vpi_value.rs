@@ -30,6 +30,8 @@ pub(super) struct PendingPut {
     /// `XEZIM_DEPOSIT_STICKY`: this put is a deposit onto an `inout`/net, so
     /// the applied value stays as a pull-strength contribution.
     sticky: bool,
+    /// A zero-delay put, due in the time slot it was made in.
+    now: bool,
 }
 
 impl Simulator {
@@ -55,6 +57,7 @@ impl Simulator {
         let mut applied = false;
         let first_new = self.vpi_put_seq;
         let mut rearmed = 0;
+        let held = vpi_cb::hold_value_changes(false);
         while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
             // A deposit can invoke VPI callbacks that change the pending queue.
             let (
@@ -63,6 +66,7 @@ impl Simulator {
                     target,
                     value,
                     sticky,
+                    now,
                 },
             ) = self.vpi_puts.pop_first().unwrap();
             self.vpi_put_targets.remove(&(target, key));
@@ -71,8 +75,16 @@ impl Simulator {
             if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                 break;
             }
+            // §38.34: the zero-delay puts of a time slot (cocotb makes all of
+            // a step's writes so, from one cbReadWriteSynch) land together, as
+            // a routine's own writes do: the settle that follows reports
+            // their changes. A routine woken by one of them then misses the
+            // others' changes, as on Verilator. Delayed puts that mature
+            // together still report one at a time, in order.
+            vpi_cb::hold_value_changes(held || now);
             applied |= deposit_target(self, target, value, sticky);
         }
+        vpi_cb::hold_value_changes(held);
         applied
     }
 
@@ -710,6 +722,7 @@ pub unsafe extern "C" fn vpi_put_value(
                 target,
                 value,
                 sticky,
+                now: due == sim.time,
             });
             if return_event {
                 let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
