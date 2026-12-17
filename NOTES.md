@@ -15,6 +15,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Release the handle of a one-shot VPI callback when it has fired. A client
+  that never frees them, such as cocotb, no longer grows by about 290 bytes
+  per callback (§38.36, #2094).
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
 - Answer common VPI queries about directly declared integral signals from
   elaborated metadata without building the whole-design object model (#1723).
