@@ -11,14 +11,16 @@ fn resistive_mos_switches_pass_a_strong_value_as_pull() {
         r#"
 module t;
   reg d0 = 0, d1 = 1, on = 1, off = 0;
-  wire rn, rp, rc, n, p, c;
+  wire rn, rp, rc, n, p, c, shared;
   rnmos (rn, d1, on);
   rpmos (rp, d0, off);
   rcmos (rc, d1, on, off);
+  rnmos (shared, d1, on);
+  assign (strong0, strong1) shared = 1'b0;
   nmos  (n, d1, on);
   pmos  (p, d0, off);
   cmos  (c, d1, on, off);
-  initial #1 $display("R rnmos=%v rpmos=%v rcmos=%v nmos=%v pmos=%v cmos=%v", rn, rp, rc, n, p, c);
+  initial #1 $display("R rnmos=%v rpmos=%v rcmos=%v nmos=%v pmos=%v cmos=%v shared=%v", rn, rp, rc, n, p, c, shared);
 endmodule
 "#,
         10,
@@ -29,5 +31,5 @@ endmodule
     .map(|o| o.message.trim().to_string())
     .filter(|l| l.starts_with("R "))
     .collect();
-    assert_eq!(out, ["R rnmos=Pu1 rpmos=Pu0 rcmos=Pu1 nmos=St1 pmos=St0 cmos=St1"]);
+    assert_eq!(out, ["R rnmos=Pu1 rpmos=Pu0 rcmos=Pu1 nmos=St1 pmos=St0 cmos=St1 shared=St0"]);
 }
