@@ -12,10 +12,10 @@
 //! no gap, so the default does not admit them (§18.5.3).
 //!
 //! Inline constraints (`randomize() with {...}`) are rewritten the same way.
-//! The rewrite needs the expression's width and every listed bound as a
-//! constant. A dist on anything but a property of at most 63 bits, or with
-//! a bound that is not constant, keeps its default item, which the solver
-//! then reads as a `:/` item over the whole domain.
+//! The rewrite supports integral properties up to 64 bits. Bounds and
+//! weights must be evaluable before solving, including from non-rand
+//! properties. An unsupported distribution emits a warning and is treated
+//! as unsatisfied.
 
 use super::*;
 use crate::ast::decl::{ConstraintItem, ConstraintRange, DistWeight};
@@ -134,7 +134,8 @@ impl Simulator {
     }
 
     /// The ranges and weights of a dist with its default item replaced by
-    /// the gaps between the other items. `None` keeps the dist as written.
+    /// the gaps between the other items. `None` indicates that the
+    /// distribution could not be expanded before solving.
     fn dist_without_default(
         &self,
         handle: usize,
