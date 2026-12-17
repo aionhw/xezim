@@ -121,6 +121,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   simulation that loaded them (§38.33, #1932).
 - Apply a module path delay to an `output reg` port through the net its
   port connection drives (§30.4, #2069).
+- Handle empty-matching repetitions beside sequence delays (§16.9.2.1, #2064).
 
 - Keep relational operand signedness when folding select indices and widths
   (§11.6.1, §11.8.1, #1921).
