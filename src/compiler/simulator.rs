@@ -5274,6 +5274,11 @@ pub struct Simulator {
     /// initializer, else its type's default). §16.9.3 reads it for a clock
     /// tick before the first one. Filled by `capture_sampled_defaults`.
     sampled_defaults: HashMap<usize, Value>,
+    /// `--vpi-start-sampled-defaults`: the cells VPI routines write while
+    /// the cbStartOfSimulation routines run (`Some` only then), each with
+    /// the bits written (`(lsb, width)` of a part, `None` for the whole
+    /// cell). See `adopt_start_of_simulation_writes`.
+    start_of_simulation_writes: Option<Vec<(usize, Option<(u32, u32)>)>>,
     /// The pre-process time-0 settle has run: a value read now is no longer
     /// a default sampled value.
     time0_settled: bool,

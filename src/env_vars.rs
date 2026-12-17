@@ -1095,6 +1095,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Names: arrays of at least this many cells get virtual element names (default 257; 0 = all)",
     ),
     (
+        "XEZIM_VPI_START_SAMPLED_DEFAULTS",
+        "Same as --vpi-start-sampled-defaults: a cbStartOfSimulation write is a default sampled value (§16.5.1; 1 enables)",
+    ),
+    (
         "XEZIM_WAITERS_FIRST",
         "Scheduling: run event waiters before edge blocks (0/1)",
     ),
