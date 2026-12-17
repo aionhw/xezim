@@ -66,9 +66,12 @@ unsigned char uvm_re_compexecfree(const char* re, const char* str,
 // of IEEE 1800.2 and are intentionally not provided.
 //----------------------------------------------------------------------
 
-// Defensive upper bound on vector words we'll accept (4096 words
-// = 16384 bits). UVM's default max width is 1024 bits.
-#define XEZIM_VECVAL_MAX_WORDS 4096
+// The DPI buffer belongs to the UVM HDL data formal. Use the same
+// UVM_HDL_MAX_WIDTH when compiling the SV package and this driver.
+#ifndef UVM_HDL_MAX_WIDTH
+#define UVM_HDL_MAX_WIDTH 1024
+#endif
+#define XEZIM_VECVAL_MAX_WORDS ((UVM_HDL_MAX_WIDTH + 31) / 32)
 
 // Write the vector `value` to `path` using the given vpi_put_value
 // flag (vpiNoDelay / vpiForceFlag / vpiReleaseFlag). Read-modify-
@@ -81,8 +84,7 @@ static int uvm_hdl_set_vlog(char *path, p_vpi_vecval value, int flag) {
     s_vpi_value value_s;
 
     PLI_INT32 size = vpi_get(vpiSize, h);
-    int words = (size + 31) / 32;
-    if (size <= 0 || words > XEZIM_VECVAL_MAX_WORDS) {
+    if (size <= 0 || size > UVM_HDL_MAX_WIDTH) {
         vpi_free_object(h);
         return 0;
     }
@@ -99,6 +101,7 @@ static int uvm_hdl_set_vlog(char *path, p_vpi_vecval value, int flag) {
     // vpi_get_value points value_s.value.vector at SIMULATOR-owned
     // storage, valid only until the next vpi_get_value call. Copy it out
     // before touching it, and before vpi_put_value can reuse the buffer.
+    int words = (size + 31) / 32;
     s_vpi_vecval cur[XEZIM_VECVAL_MAX_WORDS];
     memset(cur, 0, sizeof(cur));
     value_s.format = vpiVectorVal;
@@ -131,11 +134,11 @@ static int uvm_hdl_get_vlog(char *path, p_vpi_vecval value) {
     if (h == NULL) return 0;
 
     PLI_INT32 size = vpi_get(vpiSize, h);
-    int words = (size + 31) / 32;
-    if (size <= 0 || words > XEZIM_VECVAL_MAX_WORDS) {
+    if (size <= 0 || size > UVM_HDL_MAX_WIDTH) {
         vpi_free_object(h);
         return 0;
     }
+    int words = (size + 31) / 32;
 
     s_vpi_value value_s;
     value_s.format = vpiVectorVal;

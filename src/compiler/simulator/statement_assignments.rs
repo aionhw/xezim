@@ -5529,7 +5529,7 @@ impl Simulator {
     /// 4. Packed struct (member declaration order).
     /// 5. Typed RHS assignment pattern (positional items in order).
     /// 6. Packed scalar/vector (sliced MSB-to-LSB into `n` chunks).
-    fn resolve_lhs_pattern_rhs_values(
+    pub(in crate::compiler::simulator) fn resolve_lhs_pattern_rhs_values(
         &mut self,
         rvalue: &Expression,
         n: usize,
