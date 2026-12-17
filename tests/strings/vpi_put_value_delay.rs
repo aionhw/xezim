@@ -250,3 +250,15 @@ fn vpi_earlier_delayed_put_keeps_late_wait_finish_postponed_output() {
     };
     assert_eq!(last(&lines), last(&samples(&no_put)), "{text}");
 }
+
+#[test]
+fn vpi_zero_delay_inertial_puts_land_before_clock_watchers() {
+    let (dir, sv) = build_lib(false);
+    let text = run(&dir, &sv, "batched_clocks", &[], None);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        samples(&text),
+        ["first clock 1000 1", "second clock 2000 0"],
+        "{text}"
+    );
+}

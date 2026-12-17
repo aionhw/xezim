@@ -129,3 +129,107 @@ endmodule
     let sim = xezim::simulate(source, 20).expect("simulate");
     assert!(sim.output.iter().any(|o| o.message.trim() == "PARKED_PASS"));
 }
+
+/// §6.22.2: equal width, sign and state count allow a transfer between
+/// packed integral types. A mismatch leaves the value and destination alone.
+#[test]
+fn typeless_mailbox_checks_integral_geometry_without_evaluating_selectors() {
+    let out = lines(
+        r#"
+module t;
+  mailbox m = new;
+  typedef bit signed [31:0] word_t;
+  int i = 11;
+  int unsigned unsigned_out = 9;
+  byte narrow_out = 7;
+  logic signed [31:0] four_state_out = 2;
+  word_t words[2] = '{12, 13};
+  int dst_idx, src_idx, calls;
+  function automatic int message();
+    calls++;
+    return 19;
+  endfunction
+  initial begin
+    if (m.try_put(i) != 1) $fatal(1);
+    if (m.try_peek(unsigned_out) != -1 || unsigned_out != 9 ||
+        m.try_get(narrow_out) != -1 || narrow_out != 7 ||
+        m.try_get(four_state_out) != -1 || four_state_out != 2 ||
+        m.num() != 1) $fatal(1, "a non-equivalent type was written");
+    if (m.try_peek(words[dst_idx++]) != 1 || dst_idx != 1 ||
+        words[0] != 11 || m.num() != 1) $fatal(1);
+    if (m.try_get(i) != 1) $fatal(1);
+    m.put(words[src_idx++]);
+    if (src_idx != 1 || m.try_get(i) != 1 || i != 11) $fatal(1);
+    m.put(message());
+    if (calls != 1 || m.try_get(i) != 1 || i != 19) $fatal(1);
+    $display("R integral PASS");
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R integral PASS"]);
+}
+
+/// §6.22.2: an enum is distinct from an unrelated enum and from its base.
+/// Class handles can be retrieved through a compatible runtime class.
+#[test]
+fn mailbox_checks_nominal_types_and_shortreal() {
+    let out = lines(
+        r#"
+class A; int x = 9; endclass
+class B extends A; endclass
+class Other; endclass
+module t;
+  typedef enum int {One = 1} one_t;
+  typedef enum int {Two = 1} two_t;
+  typedef one_t alias_t;
+  mailbox m = new;
+  one_t e = One;
+  two_t other_enum;
+  alias_t alias_out;
+  A a;
+  B b;
+  Other other;
+  int i;
+  shortreal short_value = 1.5, short_out;
+  real real_out;
+  initial begin
+    m.put(e);
+    if (m.try_get(other_enum) != -1 || m.try_peek(i) != -1 ||
+        m.try_get(alias_out) != 1 || alias_out != One) $fatal(1, "enum type");
+    m.put(short_value);
+    if (m.try_peek(real_out) != -1 || m.try_get(short_out) != 1 ||
+        short_out != 1.5) $fatal(1, "shortreal type");
+    b = new;
+    a = b;
+    m.put(a);
+    if (m.try_peek(other) != -1 || m.try_get(b) != 1 ||
+        b.x != 9) $fatal(1, "class compatibility");
+    $display("R nominal PASS");
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R nominal PASS"]);
+}
+
+/// §15.4.1: typed mailbox arguments are converted to the formal type.
+#[test]
+fn typed_mailbox_accepts_an_assignment_compatible_argument() {
+    let out = lines(
+        r#"
+module t;
+  typedef mailbox #(byte) byte_box;
+  byte_box m = new;
+  byte out_value;
+  initial begin
+    m.put(257);
+    if (m.try_get(out_value) != 1 || out_value != 1)
+      $fatal(1, "typed mailbox did not convert the put argument");
+    $display("R typed PASS");
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R typed PASS"]);
+}

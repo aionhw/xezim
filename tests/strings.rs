@@ -226,3 +226,6 @@ mod batch22_dpi_fixes;
 
 #[path = "strings/vpi_handle_safety.rs"]
 mod vpi_handle_safety;
+
+#[path = "strings/simulation_stack.rs"]
+mod simulation_stack;
