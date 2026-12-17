@@ -43,6 +43,16 @@ void force_bits(const char *path) {
     vpi_free_object(net);
 }
 
+static void put_one(const char *path, PLI_INT32 flags) {
+    s_vpi_value value = { .format = vpiScalarVal, .value.scalar = vpi1 };
+    vpiHandle net = vpi_handle_by_name((PLI_BYTE8 *)path, NULL);
+    vpi_put_value(net, &value, NULL, flags);
+    vpi_free_object(net);
+}
+
+void deposit_one(const char *path) { put_one(path, vpiNoDelay); }
+void force_one(const char *path) { put_one(path, vpiForceFlag); }
+
 static vpiHandle peer;
 
 static PLI_INT32 report(p_cb_data data) {
@@ -546,4 +556,116 @@ endmodule
 #[test]
 fn deposit_on_a_port_input_reaches_the_design() {
     check_deposit(INPUT_PORT, &["initial xx", "deposited 4b 4a"]);
+}
+
+/// `T ? z : I` on a pad, as an I/O buffer drives it; the z bits are released.
+const CONCAT_DRIVERS: &str = r#"
+`timescale 1ns/1ps
+module pad(inout wire io, input wire i, t);
+  assign io = t ? 1'bz : i;
+endmodule
+module out_var(input wire q, output logic [1:0] y);
+  always_comb y = {q, 1'bz};
+endmodule
+module bus(input wire q, inout wire [1:0] y);
+  assign y = {q, 1'bz};
+endmodule
+module inner(input wire q, inout wire x, y);
+  assign {y, x} = {q, 1'bz};
+endmodule
+module top;
+  import "DPI-C" context function void deposit_one(input string path);
+  import "DPI-C" context function void force_one(input string path);
+  logic q = 0, en = 0;
+  wire [1:0] i = {q, en ? 1'b0 : 1'bz};
+  wire [7:0] a, b;
+  wire [1:0] v;
+  wire c, d, e, f, g, h, k, m, n, o, p, r, s, u;
+  assign {d, c} = {q, en ? 1'b0 : 1'bz};
+  assign {f, e} = i;
+  assign {v[1], g} = {q, en ? 1'b0 : 1'bz};
+  assign (strong0, weak1) {k, h} = {q, en ? 1'b0 : 1'bz};
+  out_var w(.q(q), .y({n, m}));
+  bus x(.q(q), .y({p, o}));
+  inner y(.q(q), .x(r), .y(s));
+  wire pb, pa;
+  pad z[1:0](.io({pb, pa}), .i({q, en ? 1'b0 : q}), .t({1'b0, ~en}));
+
+  function automatic void show(string what);
+    $display("T|%s %b %b", what, {c, e, g, h, m, o, r, pa}, {d, f, v[1], k, n, p, s, pb});
+  endfunction
+
+  initial begin
+    #1 show("initial");
+    deposit_one("top.c"); deposit_one("top.e"); deposit_one("top.g");
+    deposit_one("top.h"); deposit_one("top.m"); deposit_one("top.o");
+    deposit_one("top.r"); deposit_one("top.pa");
+    #1 show("deposited");
+    q = 1;
+    #1 show("neighbour changed");
+    en = 1;
+    #1 show("driver changed");
+    force_one("top.c");
+    #1 q = 0;
+    #1 $display("T|forced %b%b", d, c);
+    release c;
+    #1 $display("T|released %b%b", d, c);
+    $finish;
+  end
+endmodule
+"#;
+
+/// IEEE 1800-2023 §10.3.2, §23.3.3.2, §23.3.3.5 and §38.34: a concatenated
+/// target drives each of its nets separately, also when a port connection
+/// makes the concatenation, and an element of an instance array drives the net
+/// it is connected to. A change of one net's value leaves a deposit on another
+/// in place; a change of the net's own value replaces it.
+#[test]
+fn deposit_on_one_net_of_a_concatenation_survives_its_neighbour() {
+    check_deposit(
+        CONCAT_DRIVERS,
+        &[
+            "initial zzzzzzzz 00000000",
+            "deposited 11111111 00000000",
+            "neighbour changed 11111111 11111111",
+            "driver changed 00001110 11111111",
+            "forced 01",
+            "released 00",
+        ],
+    );
+}
+
+/// The same holds for a `wire` with a second driver: a net of the
+/// concatenation resolves its own contributions (§6.6.1).
+#[test]
+fn concatenation_net_with_a_second_driver_resolves_after_a_deposit() {
+    check_deposit(
+        r#"
+`timescale 1ns/1ps
+module top;
+  import "DPI-C" context function void deposit_one(input string path);
+  logic q = 0, oe = 0;
+  wire a, b;
+  assign {b, a} = {q, 1'bz};
+  assign a = oe ? 1'b0 : 1'bz;
+  initial begin
+    #1 $display("T|initial %b%b", b, a);
+    deposit_one("top.a");
+    #1 q = 1;
+    #1 $display("T|neighbour changed %b%b", b, a);
+    oe = 1;
+    #1 $display("T|driver changed %b%b", b, a);
+    oe = 0;
+    #1 $display("T|released %b%b", b, a);
+    $finish;
+  end
+endmodule
+"#,
+        &[
+            "initial 0z",
+            "neighbour changed 11",
+            "driver changed 10",
+            "released 1z",
+        ],
+    );
 }
