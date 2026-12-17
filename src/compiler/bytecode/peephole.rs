@@ -1518,6 +1518,133 @@ impl<'a> BytecodeCompiler<'a> {
                         continue;
                     }
                 }
+                // §11.4.x two-register ALU / unary folding (item-3 expansion):
+                // when both operands (or the unary source) are already known
+                // x/z-free constants in this linear block, evaluate the op
+                // exactly as the four-state VM does and fold to a LoadConst.
+                // Width and signedness are those of the folded `Value`, which
+                // equals what the register would hold at run time.
+                Insn::Add(d, a, b)
+                | Insn::Sub(d, a, b)
+                | Insn::Mul(d, a, b)
+                | Insn::Div(d, a, b)
+                | Insn::Mod(d, a, b)
+                | Insn::Pow(d, a, b)
+                | Insn::BitAnd(d, a, b)
+                | Insn::BitOr(d, a, b)
+                | Insn::BitXor(d, a, b)
+                | Insn::BitXnor(d, a, b)
+                | Insn::LogAnd(d, a, b)
+                | Insn::LogOr(d, a, b)
+                | Insn::Eq(d, a, b)
+                | Insn::Neq(d, a, b)
+                | Insn::CaseEq(d, a, b)
+                | Insn::CasezEq(d, a, b)
+                | Insn::CasexEq(d, a, b)
+                | Insn::Lt(d, a, b)
+                | Insn::Leq(d, a, b)
+                | Insn::Gt(d, a, b)
+                | Insn::Geq(d, a, b)
+                | Insn::Shl(d, a, b)
+                | Insn::Shr(d, a, b)
+                | Insn::AShr(d, a, b) => {
+                    let r = if let (Some(av), Some(bv)) = (known.get(a), known.get(b)) {
+                        let r = match insns[i] {
+                            Insn::Add(..) => av.add(bv),
+                            Insn::Sub(..) => av.sub(bv),
+                            Insn::Mul(..) => av.mul(bv),
+                            Insn::Div(..) => av.div(bv),
+                            Insn::Mod(..) => av.modulo(bv),
+                            Insn::Pow(..) => av.power(bv),
+                            Insn::BitAnd(..) => av.bitwise_and(bv),
+                            Insn::BitOr(..) => av.bitwise_or(bv),
+                            Insn::BitXor(..) => av.bitwise_xor(bv),
+                            Insn::BitXnor(..) => av.bitwise_xor(bv).bitwise_not(),
+                            Insn::LogAnd(..) => av.logic_and(bv),
+                            Insn::LogOr(..) => av.logic_or(bv),
+                            Insn::Eq(..) => av.is_equal(bv),
+                            Insn::Neq(..) => av.is_not_equal(bv),
+                            Insn::CaseEq(..) => av.case_eq(bv),
+                            Insn::CasezEq(..) => av.casez_eq(bv),
+                            Insn::CasexEq(..) => av.casex_eq(bv),
+                            Insn::Lt(..) => av.less_than(bv),
+                            Insn::Leq(..) => av.less_equal(bv),
+                            Insn::Gt(..) => av.greater_than(bv),
+                            Insn::Geq(..) => av.greater_equal(bv),
+                            Insn::Shl(..) => av.shift_left(bv),
+                            Insn::Shr(..) => av.shift_right(bv),
+                            Insn::AShr(..) => av.arith_shift_right(bv),
+                            _ => unreachable!(),
+                        };
+                        Some(r)
+                    } else {
+                        None
+                    };
+                    if let Some(r) = r {
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }
+                // Unary folding.
+                Insn::BitNot(d, s)
+                | Insn::LogNot(d, s)
+                | Insn::Negate(d, s)
+                | Insn::ReduceAnd(d, s)
+                | Insn::ReduceOr(d, s)
+                | Insn::ReduceXor(d, s) => {
+                    let sv = known.get(s).map(|v| v.clone());
+                    if let Some(sv) = sv {
+                        let r = match insns[i] {
+                            Insn::BitNot(..) => sv.bitwise_not(),
+                            Insn::LogNot(..) => sv.logic_not(),
+                            Insn::Negate(..) => {
+                                let mut rv = if sv.is_real {
+                                    sv.negate()
+                                } else {
+                                    Value::zero(sv.width).sub(&sv).resize(sv.width)
+                                };
+                                rv.is_signed = sv.is_signed;
+                                rv
+                            }
+                            Insn::ReduceAnd(..) => sv.reduce_and(),
+                            Insn::ReduceOr(..) => sv.reduce_or(),
+                            Insn::ReduceXor(..) => sv.reduce_xor(),
+                            _ => unreachable!(),
+                        };
+                        let d = *d;
+                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                        known.insert(d, r);
+                        folded += 1;
+                        continue;
+                    }
+                }
+                // Constant selector: `c ? a : b` with a known non-zero/zero
+                // selector folds to the chosen arm (the x-selector bit-merge
+                // cannot arise on a known constant).
+                Insn::Select(d, c, a, b) => {
+                    if let Some(cv) = known.get(c) {
+                        if !cv.has_xz() {
+                            let take_a = cv.to_u64().is_some_and(|u| u != 0);
+                            let src = if take_a { a } else { b };
+                            if let Some(sv) = known.get(src) {
+                                let r = sv.clone();
+                                let rr = *d;
+                                insns[i] = Insn::LoadConst(rr, Box::new(r.clone()));
+                                known.insert(rr, r);
+                                folded += 1;
+                                continue;
+                            }
+                            // Sel src not known: leave a `Move` from the arm.
+                            let rr = *d;
+                            insns[i] = Insn::Move(rr, *src);
+                            folded += 1;
+                            continue;
+                        }
+                    }
+                }
                 Insn::BlockingAssignBitDyn(sig, idx, val) => {
                     if let Some(u) = known.get(idx).and_then(|v| const_index(v)) {
                         let w = signal_widths.get(*sig as usize).copied().unwrap_or(0);
