@@ -464,3 +464,5 @@ mod collection_stream;
 mod class_collection_stream_ranges;
 #[path = "collections/stream_unpack_range_past_stream.rs"]
 mod stream_unpack_range_past_stream;
+#[path = "collections/unpacked_concat_operands_once.rs"]
+mod unpacked_concat_operands_once;
