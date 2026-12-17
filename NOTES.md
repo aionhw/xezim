@@ -26,6 +26,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Apply default distribution weights to values outside the listed ranges,
+  including unsigned 64-bit properties (core #457, #2088).
+- Apply pull strength to strong values passed by resistive MOS switches
+  (core #459, #2089).
+- Preserve queued mailbox message types when a bounded put suspends (#2093).
+- Apply UPF power-down corruption to generated storage and instance arrays
+  (core #460).
+
 - Preserve clock filters in defaulted properties and sample past global-clock
   functions on the declared event (core #453, #2082, #2086).
 - Delay procedural module outputs across port connections, preserve wide random
