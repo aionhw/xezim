@@ -17,6 +17,527 @@ fn signal_id_u32(id: usize) -> u32 {
 }
 
 impl Simulator {
+    /// One algorithm, statically specialized at the diagnostic boundary before
+    /// writer-map construction. No COUNT=false hook or key callback touches TLS.
+    fn order_comb_entries<const COUNT: bool>(
+        &mut self,
+        mut entries: Vec<CombEntry>,
+        num_signals: usize,
+    ) -> Vec<CombEntry> {
+        let n = entries.len();
+        // writers_by_sig was previously `Vec<Vec<usize>>` sized to
+        // num_signals — a HashMap is cheaper here because at most
+        // a few percent of signal_ids are ever written by a comb
+        // entry (most are pure inputs / clock / RAM cells).
+        // 36 M × 24 B Vec<usize> headers = 864 MB transient on c910;
+        // HashMap drops to a few hundred MB at most.
+        use super::comb_dependencies::metrics::{Key, Profile, Usage, WriterMap, add};
+        let _construction_profile = Profile::<COUNT>::start(n);
+        let mut writers_by_sig: WriterMap<COUNT> = HashMap::default();
+        for (idx, entry) in entries.iter().enumerate() {
+            for &sig_id in &entry.cold.write_signal_ids {
+                let sig_id = sig_id as usize;
+                if sig_id < num_signals {
+                    writers_by_sig.entry(Key(sig_id)).or_default().push(idx);
+                }
+            }
+        }
+        // §20.14 (#1839): retain per-net combinational writer counts for
+        // `$countdrivers` before `writers_by_sig` is dropped.
+        self.comb_writer_counts = writers_by_sig
+            .iter()
+            .map(|(sid, ws)| (sid.0, ws.len() as u32))
+            .collect();
+        Profile::<COUNT>::writers_built();
+        if Profile::<COUNT>::enabled() {
+            Profile::<COUNT>::census(Usage::map(&self.comb_writer_counts));
+            let inputs = entries.iter().fold(Usage::default(), |u, e| {
+                u.plus(Usage::vector(&e.cold.read_signal_ids))
+                    .plus(Usage::vector(&e.cold.write_signal_ids))
+                    .plus(Usage::vector(&e.cold.read_sig_ranges))
+            });
+            Profile::<COUNT>::inputs(inputs);
+            Profile::<COUNT>::storage(0, Usage::default());
+        }
+        // Build forward graph: for each entry B, predecessors = writers of its read signals.
+        // Store successors as a compact CSR adjacency list. The previous
+        // `Vec<Vec<usize>>` paid a Vec header for every comb entry and
+        // produced many small allocations on large flattened designs.
+        // Historical compatibility limit only. Legal disjoint bit drivers
+        // can share one SID. The precise path never applies this cap;
+        // legacy omission/conservative cycles have no finite-budget guarantee.
+        // The cap exists because a parameter-underflow generate loop aliases
+        // every `bus[i]` to one signal id, and a named design's
+        // `10000 x 20000 = 200 M` whole-SID edges (1.6 GB) OOMed the compile.
+        use super::comb_dependencies::{
+            BuildOutcome, MAX_WRITERS_PER_NET, Reason, TOPO_JOIN_MIN_EDGES, build_static_graph,
+        };
+        let outcome = if !self.sdf_delays.is_empty() {
+            BuildOutcome::PreserveLegacy(Reason::Scheduled)
+        } else {
+            build_static_graph(
+                &entries,
+                &self.signal_widths,
+                &writers_by_sig,
+                |expr, scope| self.static_bit_ref(expr, scope),
+            )
+        };
+        let precise_graph = matches!(&outcome, BuildOutcome::Built(_));
+        let single_writer_graph =
+            matches!(&outcome, BuildOutcome::PreserveLegacy(Reason::SingleWriter));
+        let (mut indeg, succ_offsets, succ_entries) = match outcome {
+            BuildOutcome::Built(graph) => (graph.indegrees, graph.offsets, graph.successors),
+            BuildOutcome::PreserveLegacy(reason) => {
+                if COUNT {
+                    eprintln!(
+                        "[COMPILE-PHASE]   static dependencies: preserve legacy ({reason:?})"
+                    );
+                }
+                // A net with W writers and R readers contributes W × R
+                // writer -> reader edges. A vector written bit by bit and read
+                // whole by many entries makes that product explode (a DRAM mat's
+                // 128 per-row `rs[r]` drivers × 4,480 readers: 27 M edges at 64k
+                // cells, most of the compile's peak memory). Such a net gets ONE
+                // join node instead: writers -> join -> readers, W + R edges that
+                // carry exactly the same ordering constraints transitively. Join
+                // nodes are ordered like entries but never emitted. A reader that
+                // is itself one of the net's writers keeps its direct edges (a
+                // join edge back to it would close a false cycle). Nets below the
+                // product threshold keep the plain edges, so ordinary graphs, and
+                // their tie-breaks in cyclic regions, are unchanged.
+                // The legacy join threshold is shared with the precise path's
+                // dense-admission boundary, so the two can never drift.
+                let topo_join_on = !matches!(std::env::var("XEZIM_TOPO_JOIN").as_deref(), Ok("0"));
+                // Keyed by a type of its own: sharing the monomorphized maps the
+                // run-time paths use (`HashMap<usize, u32>` is the NBA index)
+                // moved their inlining and cost the simulation ~1% on c906.
+                #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+                struct NetKey(usize);
+                // A multi-writer net's (writers, readers), then its join node:
+                // u32::MAX until the first reader creates it.
+                let mut join_of: HashMap<Key<NetKey, false, COUNT>, u32> = HashMap::default();
+                if topo_join_on {
+                    let mut counts: HashMap<Key<NetKey, false, COUNT>, (usize, usize)> =
+                        HashMap::default();
+                    for entry in entries.iter() {
+                        for &sid in &entry.cold.write_signal_ids {
+                            let sid = sid as usize;
+                            if sid < num_signals {
+                                counts.entry(Key(NetKey(sid))).or_insert((0, 0)).0 += 1;
+                            }
+                        }
+                    }
+                    for entry in entries.iter() {
+                        for &sid in &entry.cold.read_signal_ids {
+                            if let Some(c) = counts.get_mut(&Key(NetKey(sid as usize))) {
+                                c.1 += 1;
+                            }
+                        }
+                    }
+                    if Profile::<COUNT>::enabled() {
+                        Profile::<COUNT>::storage(
+                            2,
+                            Usage::map(&counts).plus(Usage::map(&join_of)),
+                        );
+                    }
+                    for (key, (w, r)) in counts {
+                        if (2..=MAX_WRITERS_PER_NET).contains(&w)
+                            && w.saturating_mul(r) >= TOPO_JOIN_MIN_EDGES
+                        {
+                            join_of.insert(key, u32::MAX);
+                        }
+                    }
+                }
+                if Profile::<COUNT>::enabled() {
+                    Profile::<COUNT>::storage(2, Usage::map(&join_of));
+                }
+                // `writers` is ascending (pushed in entry order).
+                fn is_writer(writers: &[usize], b: usize) -> bool {
+                    let (mut lo, mut hi) = (0usize, writers.len());
+                    while lo < hi {
+                        let mid = (lo + hi) / 2;
+                        if writers[mid] < b {
+                            lo = mid + 1;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    lo < writers.len() && writers[lo] == b
+                }
+                let has_sig_ranges = entries.iter().any(|e| !e.cold.read_sig_ranges.is_empty());
+                let sorted_writers: Vec<(usize, u32)> = if has_sig_ranges {
+                    let mut sw: Vec<(usize, u32)> = writers_by_sig
+                        .iter()
+                        .flat_map(|(sid, ws)| {
+                            ws.iter().map(move |&w| {
+                                Profile::<COUNT>::count(|c| {
+                                    add(&mut c.populated_sid_range_work, 1)
+                                });
+                                (sid.0, w as u32)
+                            })
+                        })
+                        .collect();
+                    sw.sort_unstable_by(|a, b| {
+                        Profile::<COUNT>::count(|c| add(&mut c.populated_sid_range_work, 1));
+                        a.cmp(b)
+                    });
+                    sw
+                } else {
+                    Vec::new()
+                };
+                let mut indeg = vec![0usize; n];
+                // Use a temporary visited matrix row-by-row to avoid double-counting edges.
+                let mut seen_pred: Vec<u32> = vec![u32::MAX; n];
+                let mut edges: Vec<(u32, u32)> = Vec::new();
+                if Profile::<COUNT>::enabled() {
+                    Profile::<COUNT>::storage(
+                        2,
+                        Usage::map(&join_of).plus(Usage::vector(&sorted_writers)),
+                    );
+                    Profile::<COUNT>::storage(3, Usage::vector(&seen_pred));
+                    Profile::<COUNT>::storage(5, Usage::vector(&indeg));
+                }
+                let mut capped_warned = false;
+                for b in 0..n {
+                    for &sid in &entries[b].cold.read_signal_ids {
+                        let sid = sid as usize;
+                        if sid >= num_signals {
+                            continue;
+                        }
+                        if let Some(writers) = writers_by_sig.get(&Key(sid)) {
+                            if single_writer_graph {
+                                Profile::<COUNT>::count(|c| {
+                                    add(&mut c.single_writer_sid_references, 1)
+                                });
+                            }
+                            if writers.len() > MAX_WRITERS_PER_NET {
+                                if !capped_warned {
+                                    capped_warned = true;
+                                    std::eprintln!(
+                                        "[xezim][warning] net sid={} has {} combinational \
+                                writers (> {}); skipping its dependency edges — likely a \
+                                parameter-underflow generate-loop artifact",
+                                        sid,
+                                        writers.len(),
+                                        MAX_WRITERS_PER_NET
+                                    );
+                                }
+                                continue;
+                            }
+                            if let Some(slot) = join_of.get_mut(&Key(NetKey(sid))) {
+                                if !is_writer(writers, b) {
+                                    if *slot == u32::MAX {
+                                        let j = indeg.len();
+                                        *slot = j as u32;
+                                        indeg.push(0);
+                                        seen_pred.push(u32::MAX);
+                                        let mut prev = usize::MAX;
+                                        for &a in writers {
+                                            if a != prev {
+                                                edges.push((a as u32, j as u32));
+                                                indeg[j] += 1;
+                                                prev = a;
+                                            }
+                                        }
+                                    }
+                                    let j = *slot as usize;
+                                    if seen_pred[j] != b as u32 {
+                                        seen_pred[j] = b as u32;
+                                        edges.push((j as u32, b as u32));
+                                        indeg[b] += 1;
+                                    }
+                                    continue;
+                                }
+                            }
+                            for &a in writers {
+                                Profile::<COUNT>::count(|c| {
+                                    add(&mut c.direct_matches, 1);
+                                    add(&mut c.raw_matches, 1);
+                                    add(&mut c.self_exclusion_tests, 1);
+                                });
+                                if a == b {
+                                    Profile::<COUNT>::count(|c| {
+                                        add(&mut c.self_exclusions, 1);
+                                        if single_writer_graph {
+                                            add(&mut c.single_writer_self_exclusions, 1);
+                                        }
+                                    });
+                                    continue;
+                                }
+                                Profile::<COUNT>::count(|c| add(&mut c.dedup_work, 1));
+                                if seen_pred[a] == b as u32 {
+                                    continue;
+                                }
+                                Profile::<COUNT>::count(|c| {
+                                    add(&mut c.distinct_predecessors, 1);
+                                    if single_writer_graph {
+                                        add(&mut c.single_writer_conservative_relations, 1);
+                                    }
+                                });
+                                seen_pred[a] = b as u32;
+                                edges.push((a as u32, b as u32));
+                                indeg[b] += 1;
+                            }
+                        }
+                    }
+                    for &(lo, hi) in &entries[b].cold.read_sig_ranges {
+                        Profile::<COUNT>::count(|c| add(&mut c.distinct_query_requests, 1));
+                        let start = sorted_writers.partition_point(|&(sid, _)| {
+                            Profile::<COUNT>::count(|c| add(&mut c.populated_sid_range_work, 1));
+                            sid < lo
+                        });
+                        for &(sid, a_u32) in &sorted_writers[start..] {
+                            Profile::<COUNT>::count(|c| add(&mut c.populated_sid_range_work, 1));
+                            if sid >= hi {
+                                break;
+                            }
+                            let a = a_u32 as usize;
+                            Profile::<COUNT>::count(|c| {
+                                add(&mut c.sid_range_matches, 1);
+                                add(&mut c.raw_matches, 1);
+                                add(&mut c.self_exclusion_tests, 1);
+                                if a != b {
+                                    add(&mut c.dedup_work, 1);
+                                }
+                            });
+                            if a == b {
+                                Profile::<COUNT>::count(|c| add(&mut c.self_exclusions, 1));
+                            }
+                            if a != b && seen_pred[a] != b as u32 {
+                                Profile::<COUNT>::count(|c| add(&mut c.distinct_predecessors, 1));
+                                seen_pred[a] = b as u32;
+                                edges.push((a_u32, b as u32));
+                                indeg[b] += 1;
+                            }
+                        }
+                    }
+                }
+                if Profile::<COUNT>::enabled() {
+                    Profile::<COUNT>::storage(
+                        2,
+                        Usage::map(&join_of).plus(Usage::vector(&sorted_writers)),
+                    );
+                    Profile::<COUNT>::storage(3, Usage::vector(&seen_pred));
+                    Profile::<COUNT>::storage(4, Usage::vector(&edges));
+                    Profile::<COUNT>::storage(5, Usage::vector(&indeg));
+                }
+                drop(join_of);
+                drop(seen_pred);
+                Profile::<COUNT>::storage(2, Usage::vector(&sorted_writers));
+                Profile::<COUNT>::storage(3, Usage::default());
+                let n_nodes = indeg.len();
+                if COUNT {
+                    eprintln!(
+                        "[COMPILE-PHASE]   topo-order graph: {} entries, {} join nodes, {} edges ({:.1} MB)",
+                        n,
+                        n_nodes - n,
+                        edges.len(),
+                        edges.capacity() as f64 * 8.0 / 1048576.0
+                    );
+                }
+                crate::rss_trace("bce: topo edges built");
+                let mut succ_offsets = vec![0u32; n_nodes + 1];
+                for &(a, _) in &edges {
+                    succ_offsets[a as usize + 1] += 1;
+                }
+                for i in 1..succ_offsets.len() {
+                    succ_offsets[i] += succ_offsets[i - 1];
+                }
+                let mut succ_entries = vec![0u32; edges.len()];
+                let mut succ_cursor = succ_offsets[..n_nodes].to_vec();
+                if Profile::<COUNT>::enabled() {
+                    Profile::<COUNT>::storage(
+                        5,
+                        Usage::vector(&indeg)
+                            .plus(Usage::vector(&succ_offsets))
+                            .plus(Usage::vector(&succ_entries))
+                            .plus(Usage::vector(&succ_cursor)),
+                    );
+                    Profile::<COUNT>::count(|c| {
+                        c.graph_nodes = n_nodes as u64;
+                        c.graph_edges = edges.len() as u64;
+                        c.join_nodes = (n_nodes - n) as u64;
+                        // Stored edges equal logical relations only for a
+                        // direct CSR: a join carries W + R edges for a W x R
+                        // relation, and a net above MAX_WRITERS_PER_NET drops
+                        // its edges entirely. Report the logical count where it
+                        // is exact and leave it zero where the legacy route
+                        // cannot state it, rather than emitting a stored-edge
+                        // count under a logical-relation name.
+                        if single_writer_graph || ((n_nodes - n) == 0 && !capped_warned) {
+                            c.logical_nonself_relations = edges.len() as u64;
+                        }
+                    });
+                }
+                for (a, b) in edges {
+                    let pos = succ_cursor[a as usize] as usize;
+                    succ_entries[pos] = b;
+                    succ_cursor[a as usize] += 1;
+                }
+                (indeg, succ_offsets, succ_entries)
+            }
+        };
+        let n_nodes = indeg.len();
+        // Kahn's topological sort with a degree-bucketed selector. Always
+        // emits a ready (indegree 0) node while one is left; when none is,
+        // the remaining graph is cyclic and `CombCycleCutter` picks the
+        // node that breaks it.
+        //
+        // The previous version scanned all n entries for the min on every
+        // stall (O(n) per cycle break → O(n²) on designs with many small
+        // combinational loops). Buckets give the same min-indegree choice
+        // in O(V+E): `buckets[d]` holds candidates believed to have indegree
+        // `d`; entries are lazily invalidated (a node placed, or whose
+        // indegree has since dropped, is skipped on pop). `min_d` tracks the
+        // lowest bucket that may hold a live node and only moves down when a
+        // decrement creates a lower-degree node.
+        let mut new_order: Vec<usize> = Vec::with_capacity(n);
+        let mut placed = vec![false; n_nodes];
+        let max_d = indeg.iter().copied().max().unwrap_or(0);
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); max_d + 1];
+        for i in 0..n_nodes {
+            buckets[indeg[i]].push(i as u32);
+        }
+        let mut min_d = 0usize;
+        let mut n_placed = 0usize;
+        // §4.7 leaves the order of a cycle open. A stall used to place
+        // the lowest-indegree, highest-index node, often an instance
+        // that reads the cycle's driver (children are elaborated before
+        // their parent), or an entry downstream of the cycle, which then
+        // ran once on the driver's previous value. The cutter, built at
+        // the first stall, picks the driver of a cycle every outside
+        // writer of which is placed (`CombCycleCutter`).
+        let mut cutter: Option<CombCycleCutter> = None;
+        while n_placed < n_nodes {
+            // Advance to the lowest bucket holding a live (unplaced,
+            // current-indegree-matches) node, discarding stale entries.
+            let mut a = usize::MAX;
+            while min_d <= max_d {
+                while let Some(&top) = buckets[min_d].last() {
+                    let t = top as usize;
+                    if placed[t] || indeg[t] != min_d {
+                        buckets[min_d].pop();
+                    } else {
+                        a = t;
+                        break;
+                    }
+                }
+                if a != usize::MAX {
+                    break;
+                }
+                min_d += 1;
+            }
+            if a == usize::MAX {
+                break;
+            }
+            let bucket_top = a;
+            if min_d > 0 {
+                // A stall: no ready node is left.
+                let cut = cutter.get_or_insert_with(|| {
+                    // Reads no combinational entry writes: the inputs
+                    // through which a change enters a cycle.
+                    let outside_reads: Vec<u32> = entries
+                        .iter()
+                        .map(|e| {
+                            let read = &e.cold.read_signal_ids;
+                            read.iter()
+                                .filter(|&&sid| {
+                                    let sid = sid as usize;
+                                    sid < num_signals
+                                        && writers_by_sig.get(&Key(sid)).is_none_or(|w| {
+                                            !precise_graph && w.len() > MAX_WRITERS_PER_NET
+                                        })
+                                })
+                                .count() as u32
+                        })
+                        .collect();
+                    CombCycleCutter::new(n, &succ_offsets, &succ_entries, &placed, &outside_reads)
+                });
+                if let Some(t) = cut.pick(&placed) {
+                    a = t;
+                }
+            }
+            if a == bucket_top {
+                buckets[min_d].pop();
+            }
+            placed[a] = true;
+            n_placed += 1;
+            if a < n {
+                new_order.push(a);
+            }
+            let lo = succ_offsets[a] as usize;
+            let hi = succ_offsets[a + 1] as usize;
+            if let Some(cut) = cutter.as_mut() {
+                cut.placed(a, &succ_entries[lo..hi]);
+            }
+            for &b_u32 in &succ_entries[lo..hi] {
+                let b = b_u32 as usize;
+                if placed[b] {
+                    continue;
+                }
+                if indeg[b] > 0 {
+                    indeg[b] -= 1;
+                    let nb = indeg[b];
+                    buckets[nb].push(b as u32);
+                    if nb < min_d {
+                        min_d = nb;
+                    }
+                }
+            }
+        }
+        if COUNT {
+            let h = new_order.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &i| {
+                (h ^ i as u64).wrapping_mul(0x0100_0000_01b3)
+            });
+            eprintln!("[COMPILE-PHASE]   topo-order hash: {h:016x}");
+        }
+        // Apply permutation only if we got a real full permutation.
+        let valid_permutation = if new_order.len() == n {
+            let mut seen = vec![false; n];
+            let mut ok = true;
+            for &i in &new_order {
+                if i >= n || seen[i] {
+                    ok = false;
+                    break;
+                }
+                seen[i] = true;
+            }
+            ok
+        } else {
+            false
+        };
+        if Profile::<COUNT>::enabled() {
+            Profile::<COUNT>::count(|c| {
+                c.permutation_valid = u64::from(valid_permutation);
+                c.emitted_entries = new_order.len() as u64;
+            });
+            Profile::<COUNT>::finish(if precise_graph {
+                "precise"
+            } else if single_writer_graph {
+                "single-writer"
+            } else {
+                "legacy-incomplete"
+            });
+        }
+        if valid_permutation {
+            let mut permuted: Vec<CombEntry> = Vec::with_capacity(n);
+            // Take entries out via swap_remove would mangle indices; rebuild by index.
+            // Use an Option<CombEntry> trick.
+            let mut slots: Vec<Option<CombEntry>> = entries.into_iter().map(Some).collect();
+            for &i in &new_order {
+                permuted.push(slots[i].take().unwrap());
+            }
+            entries = permuted;
+        } else if !new_order.is_empty() && n > 0 {
+            eprintln!(
+                "[xezim][comb] skipping invalid reorder permutation: len={} entries={}",
+                new_order.len(),
+                n
+            );
+        }
+        entries
+    }
+
     fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
             return false;
@@ -3627,371 +4148,11 @@ impl Simulator {
         // where possible. This collapses feedforward chains to 1 settle iter.
         // Cycles are broken arbitrarily; feedback still needs multi-iter.
         let num_signals = self.signal_table.len();
-        {
-            let n = entries.len();
-            // writers_by_sig was previously `Vec<Vec<usize>>` sized to
-            // num_signals — a HashMap is cheaper here because at most
-            // a few percent of signal_ids are ever written by a comb
-            // entry (most are pure inputs / clock / RAM cells).
-            // 36 M × 24 B Vec<usize> headers = 864 MB transient on c910;
-            // HashMap drops to a few hundred MB at most.
-            let mut writers_by_sig: HashMap<usize, Vec<usize>> = HashMap::default();
-            for (idx, entry) in entries.iter().enumerate() {
-                for &sig_id in &entry.cold.write_signal_ids {
-                    let sig_id = sig_id as usize;
-                    if sig_id < num_signals {
-                        writers_by_sig.entry(sig_id).or_default().push(idx);
-                    }
-                }
-            }
-            // §20.14 (#1839): retain per-net combinational writer counts for
-            // `$countdrivers` before `writers_by_sig` is dropped.
-            self.comb_writer_counts = writers_by_sig
-                .iter()
-                .map(|(&sid, ws)| (sid, ws.len() as u32))
-                .collect();
-            // Build forward graph: for each entry B, predecessors = writers of its read signals.
-            // Store successors as a compact CSR adjacency list. The previous
-            // `Vec<Vec<usize>>` paid a Vec header for every comb entry and
-            // produced many small allocations on large flattened designs.
-            // A single net with thousands of combinational writers is never real
-            // RTL (one driver per net is the norm). It arises when a parameter
-            // underflows so a `for i: assign bus[i] = …` generate-loop's index
-            // select collapses — `bus` clamped to 1 bit makes every `bus[i]`
-            // alias the SAME signal id, yielding W writers on one net and a
-            // W × R dependency-edge explosion (black-parrot's lru_decode.mask_o:
-            // 10000 × 20000 = 200 M edges → 1.6 GB → OOM). Cap the predecessor
-            // fan-in from any such degenerate net; its entries still converge via
-            // the unresolved-read re-fire path, just without precise topo order.
-            const MAX_WRITERS_PER_NET: usize = 1024;
-            // A net with W writers and R readers contributes W × R
-            // writer -> reader edges. A vector written bit by bit and read
-            // whole by many entries makes that product explode (a DRAM mat's
-            // 128 per-row `rs[r]` drivers × 4,480 readers: 27 M edges at 64k
-            // cells, most of the compile's peak memory). Such a net gets ONE
-            // join node instead: writers -> join -> readers, W + R edges that
-            // carry exactly the same ordering constraints transitively. Join
-            // nodes are ordered like entries but never emitted. A reader that
-            // is itself one of the net's writers keeps its direct edges (a
-            // join edge back to it would close a false cycle). Nets below the
-            // product threshold keep the plain edges, so ordinary graphs, and
-            // their tie-breaks in cyclic regions, are unchanged.
-            const TOPO_JOIN_MIN_EDGES: usize = 1 << 14;
-            let topo_join_on = !matches!(std::env::var("XEZIM_TOPO_JOIN").as_deref(), Ok("0"));
-            // Keyed by a type of its own: sharing the monomorphized maps the
-            // run-time paths use (`HashMap<usize, u32>` is the NBA index)
-            // moved their inlining and cost the simulation ~1% on c906.
-            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-            struct NetKey(usize);
-            // A multi-writer net's (writers, readers), then its join node:
-            // u32::MAX until the first reader creates it.
-            let mut join_of: HashMap<NetKey, u32> = HashMap::default();
-            if topo_join_on {
-                let mut counts: HashMap<NetKey, (usize, usize)> = HashMap::default();
-                for entry in entries.iter() {
-                    for &sid in &entry.cold.write_signal_ids {
-                        let sid = sid as usize;
-                        if sid < num_signals {
-                            counts.entry(NetKey(sid)).or_insert((0, 0)).0 += 1;
-                        }
-                    }
-                }
-                for entry in entries.iter() {
-                    for &sid in &entry.cold.read_signal_ids {
-                        if let Some(c) = counts.get_mut(&NetKey(sid as usize)) {
-                            c.1 += 1;
-                        }
-                    }
-                }
-                for (key, (w, r)) in counts {
-                    if (2..=MAX_WRITERS_PER_NET).contains(&w)
-                        && w.saturating_mul(r) >= TOPO_JOIN_MIN_EDGES
-                    {
-                        join_of.insert(key, u32::MAX);
-                    }
-                }
-            }
-            // `writers` is ascending (pushed in entry order).
-            fn is_writer(writers: &[usize], b: usize) -> bool {
-                let (mut lo, mut hi) = (0usize, writers.len());
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    if writers[mid] < b {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                lo < writers.len() && writers[lo] == b
-            }
-            let has_sig_ranges = entries.iter().any(|e| !e.cold.read_sig_ranges.is_empty());
-            let sorted_writers: Vec<(usize, u32)> = if has_sig_ranges {
-                let mut sw: Vec<(usize, u32)> = writers_by_sig
-                    .iter()
-                    .flat_map(|(&sid, ws)| ws.iter().map(move |&w| (sid, w as u32)))
-                    .collect();
-                sw.sort_unstable();
-                sw
-            } else {
-                Vec::new()
-            };
-            let mut indeg = vec![0usize; n];
-            // Use a temporary visited matrix row-by-row to avoid double-counting edges.
-            let mut seen_pred: Vec<u32> = vec![u32::MAX; n];
-            let mut edges: Vec<(u32, u32)> = Vec::new();
-            let mut capped_warned = false;
-            for b in 0..n {
-                for &sid in &entries[b].cold.read_signal_ids {
-                    let sid = sid as usize;
-                    if sid >= num_signals {
-                        continue;
-                    }
-                    if let Some(writers) = writers_by_sig.get(&sid) {
-                        if writers.len() > MAX_WRITERS_PER_NET {
-                            if !capped_warned {
-                                capped_warned = true;
-                                std::eprintln!(
-                                    "[xezim][warning] net sid={} has {} combinational \
-                                    writers (> {}); skipping its dependency edges — likely a \
-                                    parameter-underflow generate-loop artifact",
-                                    sid,
-                                    writers.len(),
-                                    MAX_WRITERS_PER_NET
-                                );
-                            }
-                            continue;
-                        }
-                        if let Some(slot) = join_of.get_mut(&NetKey(sid)) {
-                            if !is_writer(writers, b) {
-                                if *slot == u32::MAX {
-                                    let j = indeg.len();
-                                    *slot = j as u32;
-                                    indeg.push(0);
-                                    seen_pred.push(u32::MAX);
-                                    let mut prev = usize::MAX;
-                                    for &a in writers {
-                                        if a != prev {
-                                            edges.push((a as u32, j as u32));
-                                            indeg[j] += 1;
-                                            prev = a;
-                                        }
-                                    }
-                                }
-                                let j = *slot as usize;
-                                if seen_pred[j] != b as u32 {
-                                    seen_pred[j] = b as u32;
-                                    edges.push((j as u32, b as u32));
-                                    indeg[b] += 1;
-                                }
-                                continue;
-                            }
-                        }
-                        for &a in writers {
-                            if a == b {
-                                continue;
-                            }
-                            if seen_pred[a] == b as u32 {
-                                continue;
-                            }
-                            seen_pred[a] = b as u32;
-                            edges.push((a as u32, b as u32));
-                            indeg[b] += 1;
-                        }
-                    }
-                }
-                for &(lo, hi) in &entries[b].cold.read_sig_ranges {
-                    let start = sorted_writers.partition_point(|&(sid, _)| sid < lo);
-                    for &(sid, a_u32) in &sorted_writers[start..] {
-                        if sid >= hi {
-                            break;
-                        }
-                        let a = a_u32 as usize;
-                        if a != b && seen_pred[a] != b as u32 {
-                            seen_pred[a] = b as u32;
-                            edges.push((a_u32, b as u32));
-                            indeg[b] += 1;
-                        }
-                    }
-                }
-            }
-            drop(join_of);
-            drop(seen_pred);
-            let n_nodes = indeg.len();
-            if std::env::var_os("XEZIM_COMPILE_PHASES").is_some() {
-                eprintln!(
-                    "[COMPILE-PHASE]   topo-order graph: {} entries, {} join nodes, {} edges ({:.1} MB)",
-                    n,
-                    n_nodes - n,
-                    edges.len(),
-                    edges.capacity() as f64 * 8.0 / 1048576.0
-                );
-            }
-            crate::rss_trace("bce: topo edges built");
-            let mut succ_offsets = vec![0u32; n_nodes + 1];
-            for &(a, _) in &edges {
-                succ_offsets[a as usize + 1] += 1;
-            }
-            for i in 1..succ_offsets.len() {
-                succ_offsets[i] += succ_offsets[i - 1];
-            }
-            let mut succ_entries = vec![0u32; edges.len()];
-            let mut succ_cursor = succ_offsets[..n_nodes].to_vec();
-            for (a, b) in edges {
-                let pos = succ_cursor[a as usize] as usize;
-                succ_entries[pos] = b;
-                succ_cursor[a as usize] += 1;
-            }
-            // Kahn's topological sort with a degree-bucketed selector. Always
-            // emits a ready (indegree 0) node while one is left; when none is,
-            // the remaining graph is cyclic and `CombCycleCutter` picks the
-            // node that breaks it.
-            //
-            // The previous version scanned all n entries for the min on every
-            // stall (O(n) per cycle break → O(n²) on designs with many small
-            // combinational loops). Buckets give the same min-indegree choice
-            // in O(V+E): `buckets[d]` holds candidates believed to have indegree
-            // `d`; entries are lazily invalidated (a node placed, or whose
-            // indegree has since dropped, is skipped on pop). `min_d` tracks the
-            // lowest bucket that may hold a live node and only moves down when a
-            // decrement creates a lower-degree node.
-            let mut new_order: Vec<usize> = Vec::with_capacity(n);
-            let mut placed = vec![false; n_nodes];
-            let max_d = indeg.iter().copied().max().unwrap_or(0);
-            let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); max_d + 1];
-            for i in 0..n_nodes {
-                buckets[indeg[i]].push(i as u32);
-            }
-            let mut min_d = 0usize;
-            let mut n_placed = 0usize;
-            // §4.7 leaves the order of a cycle open. A stall used to place
-            // the lowest-indegree, highest-index node, often an instance
-            // that reads the cycle's driver (children are elaborated before
-            // their parent), or an entry downstream of the cycle, which then
-            // ran once on the driver's previous value. The cutter, built at
-            // the first stall, picks the driver of a cycle every outside
-            // writer of which is placed (`CombCycleCutter`).
-            let mut cutter: Option<CombCycleCutter> = None;
-            while n_placed < n_nodes {
-                // Advance to the lowest bucket holding a live (unplaced,
-                // current-indegree-matches) node, discarding stale entries.
-                let mut a = usize::MAX;
-                while min_d <= max_d {
-                    while let Some(&top) = buckets[min_d].last() {
-                        let t = top as usize;
-                        if placed[t] || indeg[t] != min_d {
-                            buckets[min_d].pop();
-                        } else {
-                            a = t;
-                            break;
-                        }
-                    }
-                    if a != usize::MAX {
-                        break;
-                    }
-                    min_d += 1;
-                }
-                if a == usize::MAX {
-                    break;
-                }
-                let bucket_top = a;
-                if min_d > 0 {
-                    // A stall: no ready node is left.
-                    let cut = cutter.get_or_insert_with(|| {
-                        // Reads no combinational entry writes: the inputs
-                        // through which a change enters a cycle.
-                        let outside_reads: Vec<u32> = entries
-                            .iter()
-                            .map(|e| {
-                                let read = &e.cold.read_signal_ids;
-                                read.iter()
-                                    .filter(|&&sid| {
-                                        let sid = sid as usize;
-                                        sid < num_signals
-                                            && writers_by_sig
-                                                .get(&sid)
-                                                .is_none_or(|w| w.len() > MAX_WRITERS_PER_NET)
-                                    })
-                                    .count() as u32
-                            })
-                            .collect();
-                        CombCycleCutter::new(
-                            n,
-                            &succ_offsets,
-                            &succ_entries,
-                            &placed,
-                            &outside_reads,
-                        )
-                    });
-                    if let Some(t) = cut.pick(&placed) {
-                        a = t;
-                    }
-                }
-                if a == bucket_top {
-                    buckets[min_d].pop();
-                }
-                placed[a] = true;
-                n_placed += 1;
-                if a < n {
-                    new_order.push(a);
-                }
-                let lo = succ_offsets[a] as usize;
-                let hi = succ_offsets[a + 1] as usize;
-                if let Some(cut) = cutter.as_mut() {
-                    cut.placed(a, &succ_entries[lo..hi]);
-                }
-                for &b_u32 in &succ_entries[lo..hi] {
-                    let b = b_u32 as usize;
-                    if placed[b] {
-                        continue;
-                    }
-                    if indeg[b] > 0 {
-                        indeg[b] -= 1;
-                        let nb = indeg[b];
-                        buckets[nb].push(b as u32);
-                        if nb < min_d {
-                            min_d = nb;
-                        }
-                    }
-                }
-            }
-            if std::env::var_os("XEZIM_COMPILE_PHASES").is_some() {
-                let h = new_order.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &i| {
-                    (h ^ i as u64).wrapping_mul(0x0100_0000_01b3)
-                });
-                eprintln!("[COMPILE-PHASE]   topo-order hash: {h:016x}");
-            }
-            // Apply permutation only if we got a real full permutation.
-            let valid_permutation = if new_order.len() == n {
-                let mut seen = vec![false; n];
-                let mut ok = true;
-                for &i in &new_order {
-                    if i >= n || seen[i] {
-                        ok = false;
-                        break;
-                    }
-                    seen[i] = true;
-                }
-                ok
-            } else {
-                false
-            };
-            if valid_permutation {
-                let mut permuted: Vec<CombEntry> = Vec::with_capacity(n);
-                // Take entries out via swap_remove would mangle indices; rebuild by index.
-                // Use an Option<CombEntry> trick.
-                let mut slots: Vec<Option<CombEntry>> = entries.into_iter().map(Some).collect();
-                for &i in &new_order {
-                    permuted.push(slots[i].take().unwrap());
-                }
-                entries = permuted;
-            } else if !new_order.is_empty() && n > 0 {
-                eprintln!(
-                    "[xezim][comb] skipping invalid reorder permutation: len={} entries={}",
-                    new_order.len(),
-                    n
-                );
-            }
-        }
+        entries = if std::env::var_os("XEZIM_COMPILE_PHASES").is_some() {
+            self.order_comb_entries::<true>(entries, num_signals)
+        } else {
+            self.order_comb_entries::<false>(entries, num_signals)
+        };
         entries.extend(deferred_udp_entries);
 
         // Collapse replicated exact-width copies with a common source into a

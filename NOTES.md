@@ -15,10 +15,26 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Select static construction-counter dispatch once so normal combinational topology building avoids diagnostic TLS hooks.
+- Report fixed-bit topology construction work and overlapping live storage via
+  the existing `XEZIM_COMPILE_PHASES` diagnostics, including the single-writer
+  shortcut and permutation validation.
+- Reduce temporary fixed-bit ordering storage by consuming write facts once and
+  retaining compact centered-index nodes and endpoint projections.
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
 
 **Correctness**
 
+- Order supported zero-delay fixed-bit continuous-assignment chains by actual
+  packed-bit dependencies, including chains wider than the default settle budget
+  (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of
+  unreviewed procedural, delayed and opaque paths; invalidate prepared ordering caches.
+- Resolve each index parameter of a fixed-bit continuous assignment in the
+  entry's own scope outwards, and stop tracking constant index facts after any
+  branch in an analysed entry (§10.3, §11.5.1).
+- Keep a bus that is written bit by bit and read whole by many entries on the
+  legacy join instead of expanding it into the writer x reader product
+  (§10.3, §11.5.1); invalidate prepared ordering caches again.
 - Evaluate Accellera UVM 2020.3.2 through its SystemVerilog functions,
   factories, sequence methods and enumerations. Resolve package-qualified
   typedefs and forward class references in virtual method signatures.
