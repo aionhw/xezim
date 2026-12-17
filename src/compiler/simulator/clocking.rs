@@ -1333,17 +1333,14 @@ impl Simulator {
             }
             let Some(action) = d.action else {
                 // §16.3: a failure without an `else` clause calls `$error`.
-                // A report OWNED BY A COMB ENTRY — a static module-level
-                // deferred assertion (#1997) or one inside an always_comb —
-                // prints no user message: the reference's plain flow
-                // reports a no-else failure through its own diagnostic
-                // alone, so such a site stays message-silent (the mwe's
-                // B10). Process-owned reports keep the codified default
-                // wording (lrm_audit_sva's no_else_kinds).
-                if let Some(scope) = d
-                    .default_error_scope
-                    .filter(|_| d.comb_activation.is_none())
-                {
+                // That default applies to EVERY deferred assertion failure —
+                // procedural ones and reports owned by a comb entry alike: a
+                // static module-level deferred assertion (#1997, §16.4.3's
+                // module_common_item form, lowered to an always_comb-kinded
+                // block) and one executed from an always_comb / always @*.
+                // try7's xrun reference prints the default report for all of
+                // them, per activation (the mwe's B10 and N sections).
+                if let Some(scope) = d.default_error_scope {
                     self.emit_severity_text_in("Error", ASSERT_DEFAULT_ERROR, &scope);
                 }
                 continue;
