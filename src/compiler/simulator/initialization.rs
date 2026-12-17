@@ -6478,6 +6478,7 @@ impl Simulator {
             next_qref_id: 1,
             sampled_watches: Vec::new(),
             sampled_defaults: HashMap::default(),
+            start_of_simulation_writes: None,
             time0_settled: false,
             sampled_watch_site: HashMap::default(),
             sampled_site_clock: HashMap::default(),

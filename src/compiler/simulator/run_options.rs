@@ -42,6 +42,23 @@ pub(super) fn sim_debug_enabled() -> bool {
     SIM_DEBUG_ENABLED.load(Ordering::Relaxed)
 }
 
+/// `--vpi-start-sampled-defaults`: a value a VPI routine writes from
+/// cbStartOfSimulation is a default sampled value (§16.5.1).
+static VPI_START_SAMPLED_DEFAULTS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_vpi_start_sampled_defaults(enabled: bool) {
+    VPI_START_SAMPLED_DEFAULTS.store(enabled, Ordering::Relaxed);
+}
+
+/// `--vpi-start-sampled-defaults` or `XEZIM_VPI_START_SAMPLED_DEFAULTS=1`.
+pub(super) fn vpi_start_sampled_defaults() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    VPI_START_SAMPLED_DEFAULTS.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_VPI_START_SAMPLED_DEFAULTS").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

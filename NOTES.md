@@ -12,6 +12,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Accept version aliases, uncapped runs, compatibility defaults, and additional coverage and preprocessor options (#2055, #2056, #2058).
 - Add an experimental VUnit adapter for Verilog and SystemVerilog (#2073).
+- `--vpi-start-sampled-defaults` (`XEZIM_VPI_START_SAMPLED_DEFAULTS=1`) makes
+  a value a VPI routine writes from `cbStartOfSimulation`, such as cocotb's
+  `Immediate` write, the default sampled value of the bits it wrote, so an
+  assertion attempt at a time-0 clock edge reads it (§16.5.1). Off by default.
 
 **Performance**
 

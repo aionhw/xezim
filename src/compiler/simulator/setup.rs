@@ -263,9 +263,23 @@ impl Simulator {
         // fire: xezim has no `$reset`.)
         let mut start = false;
         if self.vpi_cb_mask != 0 {
+            // `--vpi-start-sampled-defaults`: note what the routines write,
+            // and the values from before they run.
+            let mut before = Vec::new();
+            if vpi_start_sampled_defaults() && !self.sampled_defaults.is_empty() {
+                before = self
+                    .sampled_defaults
+                    .keys()
+                    .filter_map(|&id| Some((id, self.signal_table.get(id)?.clone())))
+                    .collect();
+                self.start_of_simulation_writes = Some(Vec::new());
+            }
             self.vpi_start_of_simulation();
             // A value a routine wrote there left work for the time-0 slot.
             start = self.dirty_any;
+            if let Some(wrote) = self.start_of_simulation_writes.take() {
+                self.adopt_start_of_simulation_writes(before, &wrote);
+            }
         }
         if !self.wake_rank_built {
             self.build_sig_wake_rank();

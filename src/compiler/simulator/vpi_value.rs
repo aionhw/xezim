@@ -761,6 +761,10 @@ pub unsafe extern "C" fn vpi_put_value(
                 sim.signal_inline_bits[sig_id] = [v, x];
             }
             sim.after_signal_write(sig_id);
+            // `--vpi-start-sampled-defaults`: a write before the time-0 slot.
+            if let Some(w) = sim.start_of_simulation_writes.as_mut() {
+                w.push((sig_id, target.slice));
+            }
         }
         sim.ctl_note_external_write(sig_id);
         // §38.36.1 cbForce.
@@ -831,6 +835,10 @@ fn deposit_target(sim: &mut Simulator, target: PutTarget, value: Value, sticky: 
             sim.dirty_signals[id] = true;
             sim.dirty_list.push(id);
         }
+    }
+    // `--vpi-start-sampled-defaults`: a write before the time-0 slot.
+    if let Some(w) = sim.start_of_simulation_writes.as_mut() {
+        w.extend(targets.iter().map(|&id| (id, target.slice)));
     }
     sim.dirty_any = true;
     if let Some(callbacks) = callbacks {
