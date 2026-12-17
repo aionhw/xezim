@@ -71,7 +71,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
-// §15.4.6, §15.4.8: Simulator::mbx_msg_kinds, the type class of each queued mailbox message.
+// §15.4: Types of queued messages and the messages of parked mailbox producers.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\x37";
 
 #[derive(Default)]

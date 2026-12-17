@@ -1970,3 +1970,33 @@ pub unsafe extern "C" fn xezim_vpi_control(operation: c_int, _arg: c_int, handle
         }
     }
 }
+
+#[cfg(test)]
+mod pending_one_shot_tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_callback_handle_is_released_with_its_simulator() {
+        unsafe extern "C" fn callback(_: *mut s_cb_data) -> c_int { 0 }
+
+        let handle = {
+            let mut sim = crate::simulate("module top; endmodule", 0).expect("elaborate");
+            let _active = ActiveSimGuard::enter(&mut sim as *mut Simulator);
+            let mut time = s_vpi_time { type_: vpi::SIM_TIME, low: 100, high: 0, real: 0.0 };
+            let mut registration = s_cb_data {
+                reason: CB_AFTER_DELAY,
+                cb_rtn: callback as *const () as *mut c_void,
+                obj: std::ptr::null_mut(),
+                time: &mut time,
+                value: std::ptr::null_mut(),
+                index: 0,
+                user_data: std::ptr::null_mut(),
+            };
+            let handle = unsafe { vpi_register_cb(&mut registration) };
+            assert!(vpi_lookup(handle).is_some());
+            handle
+        };
+        assert!(vpi_lookup(handle).is_none());
+        assert_eq!(vpi_free_object(handle), 1);
+    }
+}

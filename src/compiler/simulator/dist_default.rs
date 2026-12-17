@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::ast::decl::{ConstraintItem, ConstraintRange, DistWeight};
+use super::elaborate::{ParamEnv, const_eval_i64_with_params_env, eval_const_expr_val_env};
 
 /// Fixed-point scale of the rewritten weights: a gap's share of `w` is
 /// kept to 1/SCALE of the default item's weight.
@@ -78,7 +79,7 @@ impl Simulator {
                 } else {
                     static WARNED: std::sync::Once = std::sync::Once::new();
                     WARNED.call_once(|| {
-                        eprintln!("[xezim][warning] dist default needs an integral property up to 64 bits and constant bounds and weights");
+                        eprintln!("[xezim][warning] dist default needs an integral property up to 64 bits and bounds and weights independent of random variables");
                     });
                     *item = ConstraintItem::Expr(Self::dist_literal(0, expr.span));
                 }
@@ -142,13 +143,25 @@ impl Simulator {
         weights: &[Option<DistWeight>],
     ) -> Option<(Vec<ConstraintRange>, Vec<Option<DistWeight>>)> {
         let (dlo, dhi) = self.dist_property_domain(handle, expr)?;
-        let params = &self.module.parameters;
+        let instance = self.heap.get(handle)?.as_ref()?;
+        let mut state = HashMap::default();
+        for (name, value) in instance.iter_props() {
+            let value = if self.prop_is_rand(handle, name) {
+                // A rand property also shadows a module parameter of the
+                // same name, but is unavailable before solving.
+                Value::all_x(32)
+            } else {
+                value.clone()
+            };
+            state.insert(name.to_owned(), value);
+        }
+        let params = ParamEnv::Overlay { base: &self.module.parameters, top: &state };
         let bound = |e: &Expression, dollar: i128| -> Option<i128> {
             if matches!(e.kind, ExprKind::Dollar) {
                 return Some(dollar);
             }
-            super::elaborate::const_eval_i64_with_params(e, Some(params))?;
-            let value = super::elaborate::eval_const_expr_val_env(e, params);
+            const_eval_i64_with_params_env(e, Some(&params))?;
+            let value = eval_const_expr_val_env(e, &params);
             if value.is_signed {
                 value.to_i64().map(i128::from)
             } else {
