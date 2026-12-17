@@ -17,9 +17,11 @@ pub(super) struct DeferredReport {
     /// §16.3: a failed assertion with no `else` clause reports the default
     /// `$error`, naming this scope (`%m` where the assertion executed).
     pub(super) default_error_scope: Option<String>,
-    /// The scope of the comb-entry `always_comb` that queued the report
-    /// (`pid` is then `usize::MAX`).
-    pub(super) comb_scope: Option<String>,
+    /// §16.4.2 (#1997): the comb entry that queued the report (its always
+    /// process id; `pid` is then `usize::MAX`) and the activation — one
+    /// execution of that entry. Reports of one activation accumulate; a
+    /// later activation of the same entry supersedes them.
+    pub(super) comb_activation: Option<(usize, u64)>,
     pub(super) this_handle: Option<usize>,
     pub(super) class_context: Option<String>,
     /// §20.12: what an assertion control selects the assertion by.

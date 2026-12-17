@@ -1277,6 +1277,22 @@ impl Simulator {
     /// the normal write path. `entry` borrows the caller's clone, not `self`.
     pub(super) fn eval_comb_entry_full(&mut self, entry: &CombEntry) {
         self.set_m_block_scope(entry.cold.scope_hint.as_deref());
+        // §16.4.2 (#1997): this evaluation is one ACTIVATION of this comb
+        // entry. A deferred report queued while it runs keys on (entry,
+        // activation): reports of one activation accumulate (a task called
+        // twice from one entry reports twice) and a later activation of the
+        // same entry supersedes the earlier ones (an `always_comb`
+        // re-evaluated in one slot contributes its last outcome). Saved and
+        // restored so a nested settle cannot re-key the outer entry's
+        // remaining statements.
+        let saved_comb_entry_pid = self.comb_entry_pid;
+        self.comb_activation = self.comb_activation.wrapping_add(1);
+        self.comb_entry_pid = entry.cold.always_pid;
+        self.eval_comb_entry_inner(entry);
+        self.comb_entry_pid = saved_comb_entry_pid;
+    }
+
+    fn eval_comb_entry_inner(&mut self, entry: &CombEntry) {
         match &entry.item {
             CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => {
                 self.eval_ast_comb_entry(entry);
@@ -2559,7 +2575,6 @@ impl Simulator {
                 &mut inject_bits[..words],
                 &mut inject_sum[..sum_words],
             );
-
             // Hot loop: >90% of iterations hit DC / CompiledContAssign /
             // CompiledAlwaysBlock — avoid scope_hint.clone() and Instant::now()
             // on those paths. Only the AST fallback arms pay that cost.
@@ -3317,6 +3332,10 @@ impl Simulator {
                             // edge-block fix in exec_bytecode.
                             *self.name_resolve_hint.borrow_mut() =
                                 entries[eidx].cold.scope_hint.clone();
+                            // §16.4.2 (#1997): one activation per entry
+                            // evaluation — see `eval_comb_entry_full`.
+                            self.comb_activation = self.comb_activation.wrapping_add(1);
+                            self.comb_entry_pid = entries[eidx].cold.always_pid;
                             self.eval_ast_comb_entry(&entries[eidx]);
                             if self.proc_depth > 0
                                 && matches!(entries[eidx].item, CombItem::AlwaysBlock { .. })
@@ -3338,6 +3357,16 @@ impl Simulator {
                             {
                                 continue;
                             }
+                            // §16.4.2 (#1997): one activation per entry
+                            // evaluation — see `eval_comb_entry_full`. A
+                            // deferred assertion in the block re-enters the
+                            // interpreter through a StmtFallback (deferred
+                            // forms never lower to AssertImm), where
+                            // queue_deferred_assert reads these fields to key
+                            // the report on this entry, so a later evaluation
+                            // of the same entry supersedes it.
+                            self.comb_activation = self.comb_activation.wrapping_add(1);
+                            self.comb_entry_pid = entries[eidx].cold.always_pid;
                             // §20.3.1, §20.3.3: native statements can also fall
                             // back to the interpreter. Only top needs an override
                             // before native dispatch; the VM and two-state hooks

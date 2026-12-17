@@ -6500,6 +6500,8 @@ impl Simulator {
             in_pre_process_settle: false,
             in_pre_time0_init: false,
             comb_direct_eval: false,
+            comb_entry_pid: None,
+            comb_activation: 0,
         };
         sim.unpacked_struct_leaves = sim.build_unpacked_struct_leaves();
         sim.string_member_names = sim.build_string_member_names();

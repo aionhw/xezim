@@ -5321,6 +5321,16 @@ pub struct Simulator {
     /// (`release_time0_held`): its deferred assertion reports are the
     /// block's, as in the settle (`queue_deferred_assert`).
     comb_direct_eval: bool,
+    /// §16.4.2 (#1997): the always-block comb entry currently executing
+    /// (`eval_comb_entry_full`) and a monotonic counter — one execution of
+    /// one entry is one ACTIVATION. A deferred report queued from an entry
+    /// keys on both: reports of one activation accumulate (a task called
+    /// twice from one `always_comb` reports twice), while a later
+    /// activation of the same entry in the same time slot supersedes the
+    /// earlier one's reports (the re-evaluated `always_comb`'s last
+    /// outcome is the attempt).
+    comb_entry_pid: Option<usize>,
+    comb_activation: u64,
     /// Call-site (expression span start) → per activation scope (see
     /// `sampled_scope`) → index into `sampled_watches`. Every instance of a
     /// child module shares the call's span, so the scope tells them apart.

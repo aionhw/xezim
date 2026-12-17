@@ -1149,3 +1149,218 @@ fn issue_1991_assert_scope_followups() {
         bad.join("\n")
     );
 }
+
+/// Issue #1997: the consolidated deferred-assertion MWE, run verbatim —
+/// stimulus-only, every probe prints one self-describing line tagged by its
+/// section ("B12 FLUSH FAIL a=1 b=0 t=9"). The checks below are the Rust
+/// twin of the issue's run.bash checker: each message is normalised exactly
+/// like the checker's sed (a leading `** Error: ` / `** Warning: ` /
+/// `** Info: ` prefix stripped, so an `$error` action block and a bare
+/// `$display` expose the same text), then counted by leading tag against
+/// the reference simulator's transcript:
+///
+/// * Bug 1 — a static (module-scope) deferred assertion re-evaluates
+///   whenever an element of its expression changes (§16.4.3), not once at
+///   t=0: sections A/B/E/F/L/M — per-instance state L4..L6, re-evaluated
+///   operands M1/M16/M23, the B12 flush and B11 queue-capture semantics.
+/// * Bug 2 — every execution of one deferred-assertion statement reports
+///   (§16.4.2): loop iterations H1..H7, separate initials H8*, one report
+///   per comb entry N1..N4 — while a fail-then-pass inside ONE entry's
+///   slot is still superseded (N10 forbidden below).
+/// * The §4.7 net-lag race shapes (an immediate assertion in always_comb
+///   observing a driving net that has not recomputed yet) are deliberately
+///   NOT probed: the LRM leaves that order unspecified and conforming
+///   simulators legitimately differ (the #1496 interplay), so no
+///   expectation here depends on it.
+/// * Sections C/G/I/J are positive controls that delimit the bugs and
+///   guard the fixes against over-reporting (L13 forbidden below:
+///   $assertoff without $asserton stays silent).
+#[test]
+fn issue_1997_deferred_assertion_scheduling() {
+    let msgs = outputs(
+        include_str!("../issue_cases/deferred_assertion_scheduling_1997.sv"),
+        100_000,
+    );
+    let norm: Vec<&str> = msgs
+        .iter()
+        .map(|m| {
+            m.strip_prefix("** Error: ")
+                .or_else(|| m.strip_prefix("** Warning: "))
+                .or_else(|| m.strip_prefix("** Info: "))
+                .unwrap_or(m)
+        })
+        .collect();
+    let count =
+        |tag: &str| norm.iter().filter(|m| m.starts_with(&format!("{tag} "))).count();
+
+    // (tag, report count) — one row per probe, as the reference simulator
+    // produces it (the issue's golden transcript).
+    const EXPECTED: &[(&str, usize)] = &[
+        ("sub", 1),
+        ("top", 1),
+        ("B1", 1),
+        ("B2", 1),
+        ("B3", 2),
+        ("B4", 1),
+        ("B5", 1),
+        ("B6", 1),
+        ("B7", 1),
+        ("B8", 1),
+        ("B9", 1),
+        ("B10", 2),
+        ("B11", 1),
+        ("B12", 1),
+        ("B13", 2),
+        ("B14", 1),
+        ("B15", 1),
+        ("C1", 1),
+        ("C2", 1),
+        ("C3", 1),
+        ("E1", 1),
+        ("E2", 1),
+        ("E6", 2),
+        ("E7", 1),
+        ("E7P", 1),
+        ("F2", 1),
+        ("F3", 1),
+        ("F4", 2),
+        ("F5", 1),
+        ("F6", 1),
+        ("F6B", 1),
+        ("F6C", 1),
+        ("F7", 1),
+        ("F8", 1),
+        ("F9", 1),
+        ("F10", 1),
+        ("F11", 1),
+        ("F12", 1),
+        ("F13", 1),
+        ("F14", 1),
+        ("F15", 1),
+        ("F16A", 1),
+        ("F16B", 1),
+        ("F17", 1),
+        ("F18", 1),
+        ("F19", 1),
+        ("G3", 1),
+        ("G4", 5),
+        ("G5", 1),
+        ("H1", 3),
+        ("H2", 3),
+        ("H3", 3),
+        ("H4", 3),
+        ("H5", 3),
+        ("H6A", 1),
+        ("H6B", 1),
+        ("H6C", 1),
+        ("H7", 4),
+        ("H8A", 1),
+        ("H8B", 1),
+        ("H8C", 1),
+        ("I1", 1),
+        ("I2", 1),
+        ("I3", 1),
+        ("I4", 2),
+        ("I5", 1),
+        ("I6", 1),
+        ("I8", 1),
+        ("I9B", 1),
+        ("I-TASKCALL", 1),
+        ("J1", 5),
+        ("J2", 5),
+        ("J3", 5),
+        ("J4", 5),
+        ("J5", 4),
+        ("J6", 4),
+        ("J7", 5),
+        ("J8", 3),
+        ("J9", 5),
+        ("J10", 2),
+        ("J12", 5),
+        ("J14", 5),
+        ("J15", 5),
+        ("J-OFF", 2),
+        ("L1", 1),
+        ("L2", 1),
+        ("L3", 1),
+        ("L4", 2),
+        ("L5", 2),
+        ("L6", 2),
+        ("L7", 1),
+        ("L8", 1),
+        ("L9", 1),
+        ("L10", 1),
+        ("L11", 1),
+        ("L12", 1),
+        ("L14", 1),
+        ("M1", 1),
+        ("M2", 1),
+        ("M3", 1),
+        ("M4", 1),
+        ("M5", 1),
+        ("M6", 1),
+        ("M7", 1),
+        ("M8", 1),
+        ("M9", 1),
+        ("M10", 1),
+        ("M11", 1),
+        ("M12", 1),
+        ("M13", 1),
+        ("M14", 1),
+        ("M15", 1),
+        ("M16", 1),
+        ("M17", 1),
+        ("M18", 1),
+        ("M19", 1),
+        ("M20", 1),
+        ("M21", 1),
+        ("M22", 1),
+        ("M23", 1),
+        ("N1", 12),
+        ("N2", 6),
+        ("N3", 2),
+        ("N4", 2),
+        ("N9", 2),
+    ];
+
+    let mut bad = Vec::new();
+    let mut total = 0;
+    for &(tag, want) in EXPECTED {
+        let got = count(tag);
+        total += got;
+        if got != want {
+            bad.push(format!("{tag}: expected {want} report(s), got {got}"));
+        }
+    }
+    // The checker's `total`: every probe line accounted for.
+    if total != 216 {
+        bad.push(format!("total probe lines: expected 216, got {total}"));
+    }
+    // …and nothing beyond the table: apart from the `   Time: …  Scope: …`
+    // context lines every severity message carries, each line must be one
+    // of the probes (this is the diff half of the issue's run.bash — it is
+    // what catches an un-gated cover action or a default `$error` wording
+    // the reference does not print).
+    for m in &norm {
+        if m.starts_with("   Time: ") {
+            continue;
+        }
+        if !EXPECTED.iter().any(|&(t, _)| m.starts_with(&format!("{t} "))) {
+            bad.push(format!("unexpected message line: {m:?}"));
+        }
+    }
+    // N10: fail-then-pass inside one comb entry's slot is superseded (§16.4.2).
+    if count("N10") != 0 {
+        bad.push("N10: a fail-then-pass in one slot must be superseded".to_string());
+    }
+    // L13: $assertoff without a matching $asserton must stay silent.
+    if count("L13") != 0 {
+        bad.push("L13: $assertoff without $asserton must stay silent".to_string());
+    }
+    assert!(
+        bad.is_empty(),
+        "#1997 deferred-assertion MWE regressions ({}):\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}

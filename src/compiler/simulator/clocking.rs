@@ -1135,18 +1135,35 @@ impl Simulator {
         // An `always_comb` / `always @*` the settle runs as a comb entry is
         // not the process that happens to be current (whose resumption, a
         // §16.4.2 flush point, would drop the report): its reports belong to
-        // no process, keyed by the scope `%m` names instead. The copies of a
-        // generate loop share the statement, and can share the settle's
-        // name hint, but each has its own `%m` path.
-        let (pid, comb_scope) = if self.settling || self.comb_direct_eval {
-            (usize::MAX, Some(self.m_path()))
+        // no process. They key on the ENTRY (its always process id) and the
+        // activation — one execution of that entry — so two entries in one
+        // scope, and one task called from two entries, each keep their own
+        // reports (#1997 Bug 2(b)); the copies of a generate loop are
+        // distinct entries and stay distinct.
+        let (pid, comb_activation) = if self.settling || self.comb_direct_eval {
+            (
+                usize::MAX,
+                Some((
+                    self.comb_entry_pid.unwrap_or(usize::MAX),
+                    self.comb_activation,
+                )),
+            )
         } else {
             (self.current_pid, None)
         };
-        // A re-executed assertion of the same activation (an always_comb
-        // evaluated twice in one slot) supersedes its earlier report.
-        self.deferred_asserts
-            .retain(|d| !(d.pid == pid && d.span == a.span && d.comb_scope == comb_scope));
+        // §16.4.2 (#1997 Bug 2): only a comb entry's LATER activation
+        // supersedes its earlier reports (an `always_comb` re-evaluated in
+        // one slot contributes its last outcome). Reports of the SAME
+        // activation accumulate — a task called twice from one entry
+        // reports twice — and a procedural re-execution of one statement
+        // never supersedes: §16.4.2's real flush, the process resuming, is
+        // `flush_deferred_asserts`.
+        if let Some((entry_pid, activation)) = comb_activation {
+            self.deferred_asserts.retain(|d| {
+                !(d.span == a.span
+                    && matches!(d.comb_activation, Some((p, act)) if p == entry_pid && act < activation))
+            });
+        }
         let action = if passed { &a.action } else { &a.else_action };
         let action = action.as_deref().map(|st| self.capture_deferred_action(st));
         // §16.3: a failure without an `else` clause calls `$error` (a cover
@@ -1162,13 +1179,13 @@ impl Simulator {
             passed,
             action,
             default_error_scope,
-            comb_scope,
             this_handle: self.this_stack.last().copied().flatten(),
             class_context: self.class_context_stack.last().cloned().flatten(),
             ctl,
             stat_key,
             stat_kind: kind_tag,
             stat_loc: (src, a.span.start as usize),
+            comb_activation,
         });
     }
 
@@ -1303,8 +1320,30 @@ impl Simulator {
                     continue;
                 }
             }
+            // §16.4.3 (#1997): a deferred cover's action block runs only
+            // when the run asked for coverage (`-coverage` / `+cover` /
+            // `--code-coverage`), as in the reference simulator's plain
+            // flow, where `cover #0 (..) $display(..)` stays silent; the
+            // cover itself is still evaluated and tallied above. Immediate
+            // and concurrent covers keep running their actions
+            // unconditionally — xezim's codified choice (c16_imm,
+            // sva_action_firing).
+            if d.stat_kind == 2 && super::code_cov::code_coverage().is_none() {
+                continue;
+            }
             let Some(action) = d.action else {
-                if let Some(scope) = d.default_error_scope {
+                // §16.3: a failure without an `else` clause calls `$error`.
+                // A report OWNED BY A COMB ENTRY — a static module-level
+                // deferred assertion (#1997) or one inside an always_comb —
+                // prints no user message: the reference's plain flow
+                // reports a no-else failure through its own diagnostic
+                // alone, so such a site stays message-silent (the mwe's
+                // B10). Process-owned reports keep the codified default
+                // wording (lrm_audit_sva's no_else_kinds).
+                if let Some(scope) = d
+                    .default_error_scope
+                    .filter(|_| d.comb_activation.is_none())
+                {
                     self.emit_severity_text_in("Error", ASSERT_DEFAULT_ERROR, &scope);
                 }
                 continue;
