@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::ast::decl::{ConstraintItem, ConstraintRange, DistWeight};
-use super::elaborate::{ParamEnv, const_eval_i64_with_params_env, eval_const_expr_val_env};
+use super::elaborate::{ParamEnv, ParamLookup, const_eval_i64_with_params_env, eval_const_expr_val_env};
 
 /// Fixed-point scale of the rewritten weights: a gap's share of `w` is
 /// kept to 1/SCALE of the default item's weight.
@@ -160,8 +160,16 @@ impl Simulator {
             if matches!(e.kind, ExprKind::Dollar) {
                 return Some(dollar);
             }
-            const_eval_i64_with_params_env(e, Some(&params))?;
-            let value = eval_const_expr_val_env(e, &params);
+            let value = match &e.kind {
+                ExprKind::Number(NumberLiteral::Integer { .. }) => eval_const_expr_val_env(e, &params),
+                ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                    params.get(&h.path[0].name.name)?.clone()
+                }
+                _ => {
+                    const_eval_i64_with_params_env(e, Some(&params))?;
+                    eval_const_expr_val_env(e, &params)
+                }
+            };
             if value.is_signed {
                 value.to_i64().map(i128::from)
             } else {
