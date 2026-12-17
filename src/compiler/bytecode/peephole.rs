@@ -1658,10 +1658,15 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
-                Insn::MoveResize(d, s, _) => {
+                Insn::MoveResize(d, s, w) => {
+                    // Move+Resize: the source is known, so this is a resize of
+                    // a known constant. Must apply the resize width `w` (the
+                    // plain Move fold is width-idempotent, but a resize is
+                    // not — ignoring it would widen/narrow the constant and
+                    // diverge on e.g. a signed post-index rescaling).
                     if d != s {
                         if let Some(sv) = known.get(s) {
-                            let r = sv.clone();
+                            let r = sv.resize_for_assign(*w);
                             let d = *d;
                             insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
                             known.insert(d, r);
@@ -1721,8 +1726,18 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // Constant Concat: every element known, concatenate once exactly
                 // as the VM's `Value::concat` does (same width = sum of parts).
+                // An x/z or fill part is skipped: concatenating it folds to a
+                // wide LoadConst whose x-fill shape the two-state admission
+                // gates (it must keep the RangeFillXW path for things like
+                // `q = {W{1'bx}}`). Leave those to the type-lowering (always
+                // correct, just not pre-folded).
                 Insn::Concat(d, parts) => {
-                    if parts.iter().all(|&p| known.contains_key(&p)) {
+                    if parts.iter().all(|&p| known.contains_key(&p))
+                        && parts.iter().all(|&p| {
+                            let v = &known[&p];
+                            !v.is_fill && !v.has_xz()
+                        })
+                    {
                         let vals: Vec<Value> = parts.iter().map(|&p| known[&p].clone()).collect();
                         let d = *d;
                         let r = Value::concat(&vals);
@@ -1733,15 +1748,21 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 }
                 // Constant Replicate: src known, replicate n times exactly as
-                // the VM's `Value::replicate` (width = n * src.width).
+                // the VM's `Value::replicate` (width = n * src.width). Skipped
+                // for an x/z or fill source: the wide x-fill (e.g. `{W{1'bx}}`)
+                // folds to a LoadConst the two-state admission gates, whereas
+                // leaving the Replicate lets it lower to RangeFillXW (see the
+                // Concat arm above).
                 Insn::Replicate(d, s, n) => {
                     if let Some(sv) = known.get(s) {
-                        let d = *d;
-                        let r = sv.replicate(*n as usize);
-                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
-                        known.insert(d, r);
-                        folded += 1;
-                        continue;
+                        if !sv.is_fill && !sv.has_xz() {
+                            let d = *d;
+                            let r = sv.replicate(*n as usize);
+                            insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                            known.insert(d, r);
+                            folded += 1;
+                            continue;
+                        }
                     }
                 }
                 Insn::BlockingAssignBitDyn(sig, idx, val) => {

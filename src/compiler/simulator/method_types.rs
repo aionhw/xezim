@@ -577,6 +577,21 @@ impl Simulator {
                 {
                     return count.saturating_mul(ew);
                 }
+                // §7.4: an element-range slice of a WHOLE fixed-size unpacked
+                // array (`d_arr[l:r]` select `count` consecutive elements,
+                // each elem_w bits wide). A `bit[7:0] d_arr[3:0]` slice
+                // `[2:1]` is 2*8 = 16 bits, not the raw label count 2; the
+                // streaming-concat width check below depends on this to ask
+                // `{>> {d_arr with [2:1]}}` target width vs a 16-bit RHS.
+                if let ExprKind::Ident(h) = &rs_base.kind {
+                    let nm = self.resolve_hier_name(h);
+                    if let Some((_, _, ew)) = self
+                        .array_bounds_opt(&*nm)
+                        .filter(|&(_, _, ew)| ew > 1)
+                    {
+                        return count.saturating_mul(ew);
+                    }
+                }
                 count
             }
             ExprKind::Index { expr: e, index: _ } => {
