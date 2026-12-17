@@ -16,6 +16,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 **Performance**
 
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
+- Answer common VPI queries about directly declared integral signals from
+  elaborated metadata without building the whole-design object model (#1723).
 
 **Correctness**
 

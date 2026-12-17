@@ -1246,14 +1246,23 @@ pub extern "C" fn vpi_handle(type_: libc::c_int, refh: *mut libc::c_void) -> *mu
         return vpi_api::user_systf_of_call(refh);
     }
     try_active_sim("vpi_handle", |sim| {
+        let reference = vpi_lookup(refh);
+        if type_ == vpi::SCOPE
+            && !sim.root_is_multi_top()
+            && let Some(h) = reference.as_deref()
+            && let Some(name) = vpi_model::flat_integral(sim, h)
+            && !name.contains(['.', ':'])
+        {
+            return vpi_module_handle(sim, -1);
+        }
         // VPI object model (vpi_model.rs): the one-to-one relations.
-        if let Some(r) = vpi_model::handle(sim, type_, vpi_lookup(refh).as_deref()) {
+        if let Some(r) = vpi_model::handle(sim, type_, reference.as_deref()) {
             return r;
         }
         if type_ != vpi::SCOPE {
             return std::ptr::null_mut();
         }
-        let Some(h) = vpi_lookup(refh) else {
+        let Some(h) = reference else {
             return vpi_module_handle(sim, -1);
         };
         let h = h.as_ref();

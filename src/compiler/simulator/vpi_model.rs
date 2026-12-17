@@ -6260,7 +6260,40 @@ pub(super) fn get_static(prop: c_int, h: &VpiHandle) -> Option<c_int> {
     None
 }
 
+/// Use elaborated metadata for a handle to a directly declared integral
+/// signal. Array, enum, struct, and typedef handles still use the model.
+pub(super) fn flat_integral<'a>(sim: &Simulator, h: &'a VpiHandle) -> Option<&'a str> {
+    if h.kind != VpiKind::Signal {
+        return None;
+    }
+    let name = vpi_strip_top(sim, &h.full_name);
+    let module = &sim.module;
+    if sim.signal_name_to_id.get(name).copied() != Some(h.signal_id)
+        || module.parameters.contains_key(name)
+        || module.unpacked_decl_dims.contains_key(name)
+        || module.arrays.contains_key(name)
+        || module.arrays_nd.contains_key(name)
+        || module.dynamic_arrays.contains(name)
+        || module.associative_arrays.contains_key(name)
+    {
+        return None;
+    }
+    match module.var_decl_types.get(name)? {
+        DataType::Implicit { .. } | DataType::IntegerVector { .. } => Some(name),
+        DataType::IntegerAtom { .. } if !module.nets.contains(name) => Some(name),
+        _ => None,
+    }
+}
+
 pub(super) fn get(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option<c_int> {
+    if matches!(prop, c::TYPE | c::SIZE | c::SIGNED) && flat_integral(sim, h).is_some() {
+        match prop {
+            c::TYPE => return Some(h.type_code),
+            c::SIZE => return sim.signal_widths.get(h.signal_id).map(|&width| width as c_int),
+            c::SIGNED => return sim.signal_signed.get(h.signal_id).copied().map(i32::from),
+            _ => unreachable!(),
+        }
+    }
     // A constant made on the fly.
     if h.kind == VpiKind::Obj && h.signal_id == usize::MAX && h.type_code == c::RANGE {
         let (l, r) = (h.lsb as i32 as i64, h.width as i32 as i64);
@@ -6716,6 +6749,21 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
     }
     if h.kind == VpiKind::Obj && h.signal_id == usize::MAX {
         return Some(None);
+    }
+    if h.kind == VpiKind::Module
+        && h.inst_idx == -1
+        && !sim.root_is_multi_top()
+        && prop == c::DEF_NAME
+    {
+        return Some(Some(h.def_name.clone()));
+    }
+    if matches!(prop, c::NAME | c::FULL_NAME | c::TYPE) && flat_integral(sim, h).is_some() {
+        return Some(match prop {
+            c::NAME => Some(h.name.clone()),
+            c::FULL_NAME => Some(h.full_name.clone()),
+            c::TYPE => type_name(h.type_code).map(str::to_string),
+            _ => unreachable!(),
+        });
     }
     if prop == c::TYPE {
         // The declared type the model knows, else the handle's own.
