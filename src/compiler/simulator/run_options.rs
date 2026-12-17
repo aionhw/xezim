@@ -235,7 +235,12 @@ fn dpi_lib_paths() -> &'static Mutex<Vec<String>> {
     DPI_LIB_PATHS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub fn set_dpi_libs(paths: &[String]) {
+/// Register the native libraries loaded for DPI imports.
+///
+/// # Safety
+/// Each path must identify a trusted native library. Its constructors and
+/// imported functions must obey the DPI ABI, including pointer lifetimes.
+pub unsafe fn set_dpi_libs(paths: &[String]) {
     if let Ok(mut guard) = dpi_lib_paths().lock() {
         *guard = paths.to_vec();
     }

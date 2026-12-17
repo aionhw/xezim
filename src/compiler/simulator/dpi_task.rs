@@ -739,13 +739,14 @@ mod fiber {
     /// `GUARD` of them inaccessible.
     struct MappedStack {
         map: usize,
+        len: usize,
     }
 
-    // SAFETY: the mapping is `stack_len()` bytes with a guard region at the
+    // SAFETY: the mapping is `len` bytes with a guard region at the
     // bottom; both ends are page-aligned, so 16-byte aligned.
     unsafe impl Stack for MappedStack {
         fn base(&self) -> StackPointer {
-            StackPointer::new(self.map + stack_len()).expect("stack mapping")
+            StackPointer::new(self.map + self.len).expect("stack mapping")
         }
         fn limit(&self) -> StackPointer {
             StackPointer::new(self.map).expect("stack mapping")
@@ -847,15 +848,24 @@ mod fiber {
     }
 
     fn alloc_stack() -> MappedStack {
-        if let Some(p) = POOL.with(|p| p.borrow_mut().pop()) {
-            return MappedStack { map: p };
-        }
         let len = stack_len();
+        if let Some(map) = POOL.with(|p| p.borrow_mut().pop()) {
+            return MappedStack { map, len };
+        }
+        map_stack(len).unwrap_or_else(|err| {
+            panic!(
+                "cannot map a {} MiB stack for an imported DPI task: {err}",
+                len >> 20
+            );
+        })
+    }
+
+    fn map_stack(len: usize) -> std::io::Result<MappedStack> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_STACK;
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-        // SAFETY: a fresh anonymous mapping.
+        // SAFETY: a fresh anonymous mapping with a protected guard region.
         unsafe {
             let p = libc::mmap(
                 std::ptr::null_mut(),
@@ -866,14 +876,36 @@ mod fiber {
                 0,
             );
             if p == libc::MAP_FAILED {
-                panic!(
-                    "cannot map a {} MiB stack for an imported DPI task (XEZIM_DPI_STACK_MB)",
-                    len >> 20
-                );
+                return Err(std::io::Error::last_os_error());
             }
-            libc::mprotect(p, GUARD, libc::PROT_NONE);
-            MappedStack { map: p as usize }
+            let stack = MappedStack {
+                map: p as usize,
+                len,
+            };
+            if libc::mprotect(p, GUARD, libc::PROT_NONE) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(stack)
         }
+    }
+
+    impl Drop for MappedStack {
+        fn drop(&mut self) {
+            unsafe { libc::munmap(self.map as *mut libc::c_void, self.len) };
+        }
+    }
+
+    pub(super) fn run_on_stack<R>(mb: usize, run: impl FnOnce() -> R) -> Result<R, String> {
+        let len = mb
+            .checked_mul(1024 * 1024)
+            .and_then(|n| n.checked_add(GUARD))
+            .ok_or_else(|| "XEZIM_STACK_MB is too large".to_owned())?;
+        let stack = map_stack(len)
+            .map_err(|err| format!("cannot reserve a {mb} MiB simulation stack: {err}"))?;
+        corosensei::on_stack(stack, || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        })
+        .map_err(|_| "simulation panicked".to_owned())
     }
 
     impl Drop for Fiber {
@@ -909,10 +941,8 @@ mod fiber {
                     p.push(stack.map);
                     true
                 });
-            if !kept {
-                unsafe {
-                    libc::munmap(stack.map as *mut libc::c_void, len);
-                }
+            if kept {
+                std::mem::forget(stack); // owned by the pool until reuse
             }
         }
     }
@@ -944,5 +974,16 @@ mod fiber {
         }
         pub(in super::super) unsafe fn resume(_this: *mut Fiber) {}
         pub(in super::super) unsafe fn suspend(_this: *mut Fiber) {}
+    }
+}
+
+/// Run the library simulation on a large stack on the calling thread.
+pub(crate) fn run_on_simulation_stack<R>(mb: usize, run: impl FnOnce() -> R) -> Result<R, String> {
+    #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return fiber::run_on_stack(mb, run);
+    #[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    {
+        let _ = mb;
+        Ok(run())
     }
 }

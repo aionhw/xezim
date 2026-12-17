@@ -1,76 +1,156 @@
-//! IEEE 1800-2023 §15.4.6, §15.4.8: a typeless mailbox keeps the type of
-//! each message `put` placed in it, and `try_get` / `try_peek` return a
-//! negative integer, leaving the message in the box, when the message
-//! variable's type is not equivalent to it.
-//!
-//! The type is kept as a coarse class: integral, real, string or class
-//! handle. A message or variable whose class cannot be told statically is
-//! `Unknown` and matches anything, so only a plain mismatch between two
-//! known classes is refused (an `int` message into a `string`, a `string`
-//! into an `int`, a handle into either). Integral types of different widths
-//! or signedness are not told apart.
+//! IEEE 1800-2023 §15.4.6, §15.4.8: preserve the type of a mailbox
+//! message until it is delivered. A type mismatch leaves the front intact.
 
 use super::*;
-use crate::ast::expr::NumberLiteral;
+use crate::ast::{
+    Span,
+    expr::NumberLiteral,
+    types::{RealType, SimpleType},
+};
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum MbxMsgKind {
     Unknown,
-    Integral,
-    Real,
+    Integral {
+        width: u32,
+        signed: bool,
+        four_state: bool,
+    },
+    Real {
+        short: bool,
+    },
     String,
-    Handle,
+    Class(Option<String>),
+    Chandle,
+    Event,
+    Enum(Span, Vec<String>),
+    UnpackedRecord(Span, Vec<String>),
+    VirtualInterface(String, Option<String>),
 }
 
 impl Simulator {
-    /// The type class of a message `put` argument or a message variable.
+    /// Resolve the declared type first: an enum or class handle is not
+    /// an integer just because its runtime representation is integral.
     pub(super) fn mbx_msg_kind(&mut self, e: &Expression) -> MbxMsgKind {
+        let e = Self::unparen(e);
         match &e.kind {
-            ExprKind::Paren(inner) => return self.mbx_msg_kind(inner),
-            // A string literal is put as a string message.
             ExprKind::StringLiteral(_) => return MbxMsgKind::String,
             ExprKind::Number(NumberLiteral::Real(_) | NumberLiteral::Time(_)) => {
-                return MbxMsgKind::Real;
+                return MbxMsgKind::Real { short: false };
             }
-            ExprKind::Number(NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_)) => {
-                return MbxMsgKind::Integral;
+            ExprKind::Null => return MbxMsgKind::Class(None),
+            _ => {}
+        }
+        // Use the declaration walkers, which avoid evaluating operand
+        // selectors while determining their type. Packed bit/part selects
+        // fall through to the expression geometry.
+        let declared = match &e.kind {
+            ExprKind::TypedPattern { ty, .. } => Some((**ty).clone()),
+            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" => {
+                match args.first().map(|arg| &arg.kind) {
+                    Some(ExprKind::TypeLiteral(dt)) => Some((**dt).clone()),
+                    _ => None,
+                }
             }
-            ExprKind::Ident(_) => {}
-            _ => return MbxMsgKind::Unknown,
+            _ => self.typename_scalar_decl(e).or_else(|| {
+                self.receiver_decl_type(e, 0)
+                    .filter(|(_, rank)| rank.is_element())
+                    .map(|(dt, _)| dt)
+            }),
+        };
+        if let Some(dt) = declared
+            && let Some(kind) = self.mbx_decl_kind(&dt)
+        {
+            return kind;
         }
         if self.expr_is_class_handle(e) {
-            MbxMsgKind::Handle
-        } else if self.expr_is_string_valued(e) {
-            MbxMsgKind::String
-        } else if self.expr_is_real_static(e) {
-            MbxMsgKind::Real
-        } else if self.mbx_ident_is_integral(e) {
-            MbxMsgKind::Integral
-        } else {
-            MbxMsgKind::Unknown
+            return MbxMsgKind::Class(self.cast_dest_declared_type(e));
         }
+        if self.expr_is_string_valued(e) {
+            return MbxMsgKind::String;
+        }
+        if self.expr_is_real_static(e) {
+            return MbxMsgKind::Real { short: false };
+        }
+        self.typename_integral_expr(e)
+            .and_then(|ty| ty.integral_geometry())
+            .map(|(width, signed, four_state)| MbxMsgKind::Integral {
+                width,
+                signed,
+                four_state,
+            })
+            .unwrap_or(MbxMsgKind::Unknown)
     }
 
-    /// A plain variable whose declared type is a built-in integral type
-    /// (`int`, `logic [7:0]`, ...). Typedefs, enums and structs are left out.
-    fn mbx_ident_is_integral(&self, e: &Expression) -> bool {
-        let ExprKind::Ident(h) = &e.kind else {
-            return false;
-        };
-        if h.path.iter().any(|s| !s.selects.is_empty()) {
-            return false;
-        }
-        let name = self.resolve_hier_name(h);
-        let dt = self
-            .hint_scoped(&name)
-            .as_deref()
-            .and_then(|s| self.module.var_decl_types.get(s))
-            .or_else(|| self.module.var_decl_types.get(name.as_ref()));
-        matches!(
-            dt,
-            Some(DataType::IntegerAtom { .. } | DataType::IntegerVector { .. })
-        )
+    fn mbx_decl_kind(&self, declared: &DataType) -> Option<MbxMsgKind> {
+        let dt = self.resolve_dt_ref(declared);
+        Some(match dt {
+            DataType::Real { kind, .. } => MbxMsgKind::Real {
+                short: *kind == RealType::ShortReal,
+            },
+            DataType::Simple { kind, .. } => match kind {
+                SimpleType::String => MbxMsgKind::String,
+                SimpleType::Chandle => MbxMsgKind::Chandle,
+                SimpleType::Event => MbxMsgKind::Event,
+            },
+            DataType::Enum(ty)
+                if ty.dimensions.is_empty()
+                    && !matches!(
+                        declared,
+                        DataType::TypeReference { dimensions, .. } if !dimensions.is_empty()
+                    ) =>
+            {
+                MbxMsgKind::Enum(
+                    ty.span,
+                    ty.members
+                        .iter()
+                        .map(|member| member.name.name.clone())
+                        .collect(),
+                )
+            }
+            DataType::Struct(ty) if !ty.packed => MbxMsgKind::UnpackedRecord(
+                ty.span,
+                ty.members
+                    .iter()
+                    .flat_map(|member| &member.declarators)
+                    .map(|decl| decl.name.name.clone())
+                    .collect(),
+            ),
+            DataType::TypeReference { name, .. } => {
+                let name = name.qualified();
+                MbxMsgKind::Class(Some(
+                    self.class_through_typedefs(&name)
+                        .or_else(|| self.resolve_type_param_binding(&name))
+                        .or_else(|| Self::container_base(&name).map(str::to_owned))?,
+                ))
+            }
+            DataType::Interface { name, modport, .. } => MbxMsgKind::VirtualInterface(
+                name.name.clone(),
+                modport.as_ref().map(|identifier| identifier.name.clone()),
+            ),
+            DataType::IntegerAtom { .. }
+            | DataType::IntegerVector { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_)
+            | DataType::Struct(_) => {
+                let width = super::elaborate::resolve_type_width(
+                    declared,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                );
+                let types = &self.module.typedef_types;
+                if width == 0 {
+                    return None;
+                }
+                MbxMsgKind::Integral {
+                    width,
+                    signed: super::elaborate::is_type_signed_resolved(declared, types),
+                    four_state: !super::elaborate::is_type_two_state_resolved(declared, types),
+                }
+            }
+            DataType::Void(_) => return None,
+        })
     }
 
     pub(super) fn mbx_enqueue(&mut self, handle: usize, value: Value, kind: MbxMsgKind) {
@@ -97,16 +177,52 @@ impl Simulator {
     /// §15.4.6, §15.4.8: whether the front message of `handle`'s box is of
     /// a type `dest` cannot take.
     pub(super) fn mbx_front_mismatch(&mut self, handle: usize, dest: &Expression) -> bool {
-        let len = self.mailboxes.get(&handle).map_or(0, VecDeque::len);
-        let front = match self.mbx_msg_kinds.get(&handle) {
-            Some(k) if k.len() == len => k.front().copied().unwrap_or(MbxMsgKind::Unknown),
-            _ => MbxMsgKind::Unknown,
-        };
-        if front == MbxMsgKind::Unknown {
+        let Some(queue) = self.mailboxes.get(&handle) else {
             return false;
-        }
+        };
+        let Some(front) = self
+            .mbx_msg_kinds
+            .get(&handle)
+            .filter(|kinds| kinds.len() == queue.len())
+            .and_then(VecDeque::front)
+            .filter(|kind| **kind != MbxMsgKind::Unknown)
+            .cloned()
+        else {
+            return false;
+        };
+        let value = matches!(front, MbxMsgKind::Class(_))
+            .then(|| queue.front().cloned())
+            .flatten();
         let want = self.mbx_msg_kind(dest);
-        want != MbxMsgKind::Unknown && want != front
+        // A parameterized mailbox's put argument is assignment-converted
+        // to T. Its source expression need not already have T's exact type.
+        if self.typed_mailboxes.contains(&handle) {
+            return match (&front, &want) {
+                (_, MbxMsgKind::Unknown)
+                | (MbxMsgKind::Integral { .. }, MbxMsgKind::Integral { .. })
+                | (MbxMsgKind::Real { .. }, MbxMsgKind::Real { .. })
+                | (MbxMsgKind::Class(_), MbxMsgKind::Class(_)) => false,
+                _ => std::mem::discriminant(&front) != std::mem::discriminant(&want),
+            };
+        }
+        match (&front, &want) {
+            (_, MbxMsgKind::Unknown) => false,
+            (MbxMsgKind::Class(source), MbxMsgKind::Class(target)) => {
+                let Some(value) = value else { return false };
+                // Mailboxes can hold a live subclass through a base-typed
+                // message. Use the same runtime compatibility and
+                // specialization checks as other class-handle transfers.
+                if value.to_u64() == Some(0) {
+                    if let (Some(source), Some(target)) = (source, target) {
+                        return !self.class_is_a(source, target)
+                            && !self.class_is_a(target, source);
+                    }
+                    return false;
+                }
+                !self.cast_type_ok_ex(dest, None, &value, target.as_deref(), None)
+            }
+            _ => want != front,
+        }
     }
 
     /// The negative value `try_get` / `try_peek` return for a type mismatch.

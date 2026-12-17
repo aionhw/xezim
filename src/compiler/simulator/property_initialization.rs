@@ -211,7 +211,11 @@ impl Simulator {
             if let (Some(kind), true) = (cont_kind, is_new) {
                 // `semaphore s = new(1);`: the argument is the initial
                 // key count (§15.3.1) or the mailbox bound (§15.4.1).
-                let ch = self.alloc_builtin_container(kind, ctor_args);
+                let typed = cdef
+                    .property_types
+                    .get(&pname)
+                    .is_some_and(|dt| self.mailbox_decl_is_typed(dt));
+                let ch = self.alloc_typed_container(kind, ctor_args, typed);
                 if let Some(Some(inst)) = self.heap.get_mut(handle) {
                     inst.write_prop(&slot, Value::from_u64(ch as u64, 32));
                 }

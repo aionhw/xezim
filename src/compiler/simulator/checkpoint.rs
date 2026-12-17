@@ -71,8 +71,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
-// §15.4: Types of queued messages and the messages of parked mailbox producers.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x37";
+// §15.4: Expanded type records for queued and parked mailbox messages.
+// §38.34: PendingPut retains zero-delay inertial batch membership.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x38";
 
 #[derive(Default)]
 struct Session {
@@ -594,12 +595,106 @@ fn build_id() -> String {
     format!("{} {}", env!("CARGO_PKG_VERSION"), env!("XEZIM_GIT_HASH"))
 }
 
+/// Resolve existing paths (including links) before confining writable output
+/// to the simulation directory. A missing leaf may be created there.
+fn open_checkpoint_output(path: &std::path::Path, read: bool) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+    use std::path::Path;
+    let root = std::env::current_dir()?.canonicalize()?;
+    let target = match path.canonicalize() {
+        Ok(target) => target,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            let leaf = path.file_name().ok_or(err)?;
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            parent.canonicalize()?.join(leaf)
+        }
+        Err(err) => return Err(err),
+    };
+    let relative = target.strip_prefix(&root).map_err(|_| {
+        Error::new(ErrorKind::PermissionDenied, "checkpoint output is outside the simulation directory (XEZIM_RESTORE_EXTERNAL_WRITES=1 opts in)")
+    })?;
+    let file = open_checkpoint_output_under(&root, relative, read)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "checkpoint output is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_checkpoint_output_under(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    read: bool,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    use std::path::Component;
+
+    // Follow the canonical components using directory descriptors. A link
+    // exchanged after canonicalization must not redirect a writable open.
+    let mut directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let mut parts = relative.components().peekable();
+    while let Some(Component::Normal(name)) = parts.next() {
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        let leaf = parts.peek().is_none();
+        let flags = if leaf {
+            (if read { libc::O_RDWR } else { libc::O_WRONLY }) | libc::O_CREAT | libc::O_NONBLOCK
+        } else {
+            libc::O_RDONLY | libc::O_DIRECTORY
+        };
+        // SAFETY: `directory` owns the descriptor, and `name` is NUL-terminated.
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o666 as libc::mode_t,
+            )
+        };
+        if fd == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `openat` returned a fresh owned descriptor.
+        let opened = unsafe { std::fs::File::from_raw_fd(fd) };
+        if leaf {
+            return Ok(opened);
+        }
+        directory = opened;
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "invalid checkpoint output path",
+    ))
+}
+
+#[cfg(not(unix))]
+fn open_checkpoint_output_under(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    read: bool,
+) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(read)
+        .write(true)
+        .create(true)
+        .open(root.join(relative))
+}
+
 fn enc<T: serde::Serialize + ?Sized>(v: &T) -> Result<Vec<u8>, String> {
     bincode::serde::encode_to_vec(v, xezim_core::xez_bincode_config()).map_err(|e| e.to_string())
 }
 
 fn dec<T: serde::de::DeserializeOwned>(b: &[u8]) -> Result<T, String> {
-    bincode::serde::decode_from_slice(b, xezim_core::xez_bincode_config())
+    bincode::serde::decode_from_slice(b, xezim_core::xez_bincode_decode_config())
         .map(|(v, _)| v)
         .map_err(|e| e.to_string())
 }
@@ -994,7 +1089,12 @@ impl Simulator {
         };
         // Written beside the target and renamed over it, so a failed save
         // leaves an earlier checkpoint of the same name intact.
-        let tmp = format!("{}.tmp{}", path, std::process::id());
+        let stage = crate::compiler::temp_build_dir::TempBuildDir::beside(
+            std::path::Path::new(path),
+            ".xezim-checkpoint",
+        )
+        .map_err(|e| e.to_string())?;
+        let tmp = stage.path().join("checkpoint");
         let write = || -> std::io::Result<()> {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             w.write_all(MAGIC)?;
@@ -1004,10 +1104,7 @@ impl Simulator {
             z.finish()?.flush()?;
             std::fs::rename(&tmp, path)
         };
-        write().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })?;
+        write().map_err(|e| e.to_string())?;
         audit::write_digests(self, &format!("{path}.save"));
         Ok(())
     }
@@ -1027,8 +1124,12 @@ impl Simulator {
             return Err("written in another checkpoint format".into());
         }
         let mut z = zstd::stream::Decoder::new(f).map_err(|e| e.to_string())?;
-        let file: CheckpointFile =
-            bincode::serde::decode_from_std_read(&mut z, xezim_core::xez_bincode_config())
+        z.window_log_max(xezim_core::XEZIM_ZSTD_WINDOW_LOG_MAX)
+            .map_err(|e| e.to_string())?;
+        let file: CheckpointFile = bincode::serde::decode_from_std_read(
+            &mut z.take(xezim_core::XEZIM_DECODE_LIMIT as u64),
+            xezim_core::xez_bincode_decode_config(),
+        )
                 .map_err(|e| format!("unreadable: {e}"))?;
         if file.build != build_id() {
             return Err(format!(
@@ -1199,6 +1300,7 @@ impl Simulator {
     /// simulation that never ran past it would not have written it.
     fn reopen_files(&mut self, files: Vec<OpenFile>) -> Result<(), String> {
         use std::io::{Seek as _, SeekFrom};
+        let allow_external = std::env::var("XEZIM_RESTORE_EXTERNAL_WRITES").as_deref() == Ok("1");
         for of in files {
             let mut opts = std::fs::OpenOptions::new();
             let writes = of.mode.contains('w') || of.mode.contains('a') || of.mode.contains('+');
@@ -1206,9 +1308,12 @@ impl Simulator {
             if writes {
                 opts.write(true).create(true);
             }
-            let file = opts
-                .open(&of.path)
-                .map_err(|e| format!("cannot open '{}' again: {}", of.path, e))?;
+            let file = if writes && !allow_external {
+                open_checkpoint_output(std::path::Path::new(&of.path), of.mode.contains('+'))
+            } else {
+                opts.open(&of.path)
+            }
+            .map_err(|e| format!("cannot open '{}' again: {}", of.path, e))?;
             if writes && !of.mode.contains('r') {
                 file.set_len(of.pos)
                     .map_err(|e| format!("'{}': {}", of.path, e))?;
@@ -1622,6 +1727,7 @@ checkpoint_state!(
     max_settle_iters,
     mbx_free_ids,
     mbx_msg_seq,
+    typed_mailboxes,
     mbx_msg_kinds,
     mbx_patterns,
     member_coll_cache,

@@ -2158,6 +2158,17 @@ impl Simulator {
     #[cold]
     #[inline(never)]
     pub(super) fn assoc_row_operand(&mut self, e: &Expression) -> Option<String> {
+        let name = self.assoc_subcollection_operand(e, |dim| matches!(dim, Dim::Assoc(_)))?;
+        self.is_associative_array(&name).then_some(name)
+    }
+
+    /// Resolve an indexed associative operand only after its declaration
+    /// shows a collection of the requested kind at that depth.
+    pub(super) fn assoc_subcollection_operand(
+        &mut self,
+        e: &Expression,
+        kind: impl FnOnce(&Dim) -> bool,
+    ) -> Option<String> {
         let ExprKind::Index { expr: base, .. } = &e.kind else {
             return None;
         };
@@ -2197,11 +2208,10 @@ impl Simulator {
             _ => return None,
         };
         let shape = self.root_coll_shape(&root_name)?;
-        if !matches!(shape.dims.get(depth), Some(Dim::Assoc(_))) {
+        if !shape.dims.get(depth).is_some_and(kind) {
             return None;
         }
-        let name = self.nested_index_name(e)?;
-        self.is_associative_array(&name).then_some(name)
+        self.nested_index_name(e)
     }
 
     /// §7.9.9: `a = m[k]`, `m[k] = a`, `m[j] = m[k]` — a whole associative
@@ -5477,7 +5487,8 @@ impl Simulator {
             return None;
         }
         if let Some(kind) = self.builtin_container_kind(prefix) {
-            let h = self.alloc_builtin_container(kind, args);
+            let typed = prefix.contains('#');
+            let h = self.alloc_typed_container(kind, args, typed);
             return Some(Value::from_u64(h as u64, 32));
         }
         let (cls, spec) = self.resolve_class_scope_prefix(prefix)?;

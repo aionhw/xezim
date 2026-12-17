@@ -147,7 +147,7 @@ impl DpiCScalar {
 
     /// A value as this scalar's 64-bit slot. A string is kept in `keep`,
     /// which the caller holds until the next call of the export.
-    fn value_to_slot(self, v: &Value, keep: &mut Vec<CString>) -> i64 {
+    fn value_to_slot(self, v: &Value, keep: &mut Vec<Vec<u8>>) -> i64 {
         // §35.5.6 / §6.12.2: a real value bound for an integral C type
         // converts by value (rounding), never as its f64 bit pattern.
         let rounded;
@@ -162,9 +162,10 @@ impl DpiCScalar {
             DpiCScalar::F32 | DpiCScalar::F64 => v.to_f64().to_bits() as i64,
             DpiCScalar::Str => {
                 let c = CString::new(v.to_sv_string().replace('\0', "")).unwrap_or_default();
-                let p = c.as_ptr() as usize as i64;
-                keep.push(c);
-                p
+                // The byte allocation stays put when this vector moves into
+                // the simulator or when more string outputs are appended.
+                keep.push(c.into_bytes_with_nul());
+                keep.last().unwrap().as_ptr() as usize as i64
             }
             DpiCScalar::Logic => match v.get_bit(0) {
                 LogicBit::Zero => 0,
@@ -874,7 +875,7 @@ impl Simulator {
         p: *mut u8,
         sfx: &str,
         get: &mut dyn FnMut(&str) -> Option<Value>,
-        keep: &mut Vec<CString>,
+        keep: &mut Vec<Vec<u8>>,
     ) {
         unsafe {
             match ty {
@@ -1102,7 +1103,7 @@ impl Simulator {
             self.timescale_scope_override = ts;
         }
         // Strings handed to C live until the next call of this export.
-        let mut keep: Vec<CString> = Vec::new();
+        let mut keep: Vec<Vec<u8>> = Vec::new();
         let frame = if has_frame {
             self.pop_local_frame_take().unwrap_or_default()
         } else {

@@ -55,7 +55,7 @@ impl Simulator {
             // assoc-of-queue element (`assoc[key]`) —
             // contributes each of its elements in order.
             let qn = self.array_operand_name(expr).or_else(|| {
-                self.nested_index_name(expr)
+                self.assoc_subcollection_operand(expr, |dim| matches!(dim, Dim::Queue | Dim::Dyn))
                     .filter(|cn| self.has_dynamic_array(cn))
             });
             if let Some(ename) = qn {
@@ -120,9 +120,29 @@ impl Simulator {
             if self.append_member_array_concat_values(expr, &mut all_vals) {
                 continue;
             }
+            // §10.10.3: inner braces form a packed or string operand.
+            // An unpacked array within them cannot participate in that
+            // operation. Report the invalid operand before packed evaluation.
+            if let ExprKind::Concatenation(parts) = &Self::unparen(expr).kind
+                && self.nested_concat_reads_unpacked(parts)
+            {
+                crate::log_eprintln(
+                    "[xezim][warning] unpacked operand in a nested concatenation (IEEE 1800-2023 §10.10.3)",
+                );
+            }
             all_vals.push(self.eval_expr(expr));
         }
         all_vals
+    }
+
+    fn nested_concat_reads_unpacked(&mut self, parts: &[Expression]) -> bool {
+        parts.iter().any(|part| match &Self::unparen(part).kind {
+            ExprKind::Concatenation(items) => self.nested_concat_reads_unpacked(items),
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => self
+                .receiver_decl_type(part, 0)
+                .is_some_and(|(_, rank)| !rank.is_element()),
+            _ => false,
+        })
     }
 
     /// The array operand that a conditional or an unpacked-array cast item

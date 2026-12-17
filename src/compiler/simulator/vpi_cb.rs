@@ -1106,6 +1106,15 @@ impl Simulator {
         fired
     }
 
+    pub(super) fn vpi_vc_after_put_batch(&mut self) {
+        if !self.dpi_value_change_cbs.is_empty()
+            && CB_DEPTH.with(|depth| depth.get()) == 0
+            && vpi_is_active(self)
+        {
+            self.vpi_vc_poll();
+        }
+    }
+
     /// Report watched word `k` of callback `id` if it changed.
     fn vpi_vc_check(&mut self, id: u64, k: usize) -> bool {
         let (cur, index, type_code) = {
@@ -1505,11 +1514,10 @@ pub(super) fn vpi_flush_pli_error() {
 /// another one runs aborts cocotb 1.x ("calling up again").
 #[cold]
 #[inline(never)]
-pub(super) fn vpi_vc_written(sp: *mut Simulator, sig: usize) {
-    if sp.is_null() || CB_DEPTH.with(|d| d.get()) > 0 {
+pub(super) fn vpi_vc_written(sim: &mut Simulator, sig: usize) {
+    if sim.vpi_committing_put_batch || CB_DEPTH.with(|d| d.get()) > 0 || !vpi_is_active(sim) {
         return;
     }
-    let sim = unsafe { &mut *sp };
     let ids = sim
         .dpi_value_change_cbs
         .get(&sig)
@@ -1529,7 +1537,7 @@ pub(super) fn vpi_vc_written(sp: *mut Simulator, sig: usize) {
             _ => continue,
         };
         for k in ks {
-            unsafe { &mut *sp }.vpi_vc_check(id, k);
+            sim.vpi_vc_check(id, k);
         }
     }
 }

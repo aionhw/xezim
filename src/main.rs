@@ -3898,7 +3898,8 @@ suppressed but the explicit SDF annotation still applies."
                         let total_start = xezim::WallTimer::now();
                         xezim::compiler::simulator::set_sim_debug(sim_debug);
                         xezim::compiler::simulator::set_dump_timescales(dump_timescales);
-                        xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
+                        // SAFETY: the CLI operator supplies the native libraries to load.
+                        unsafe { xezim::compiler::simulator::set_dpi_libs(&dpi_libs) };
                         // SAFETY: The caller explicitly selected these native VPI libraries.
                         unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
                         // The exclusion list applies to a compiled artifact's
@@ -4371,7 +4372,8 @@ suppressed but the explicit SDF annotation still applies."
     }
     xezim::compiler::simulator::set_sim_debug(sim_debug);
     xezim::compiler::simulator::set_dump_timescales(dump_timescales);
-    xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
+    // SAFETY: the CLI operator supplies the native libraries to load.
+    unsafe { xezim::compiler::simulator::set_dpi_libs(&dpi_libs) };
     // SAFETY: The caller explicitly selected these native VPI libraries.
     unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
 

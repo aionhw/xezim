@@ -1533,7 +1533,7 @@ impl Simulator {
         port: &crate::ast::decl::FunctionPort,
         arg: &Expression,
         p: *mut u8,
-        keep: &mut Vec<CString>,
+        keep: &mut Vec<Vec<u8>>,
     ) -> Option<String> {
         // A plain variable (`s`, `o.inner`) has its leaves under its flat
         // name; a leaf found nowhere else (a class property) is read as a
@@ -1679,14 +1679,14 @@ impl Simulator {
         let mut arg_refs = Vec::with_capacity(arg_kinds.len());
         let mut i32_vals: Vec<Box<i32>> = Vec::with_capacity(arg_kinds.len());
         let mut u8_vals: Vec<Box<u8>> = Vec::with_capacity(arg_kinds.len());
-        let mut u16_vals: Vec<Box<u16>> = Vec::new();
+        let mut u16_vals: Vec<Box<u16>> = Vec::with_capacity(arg_kinds.len());
         let mut i64_vals: Vec<Box<i64>> = Vec::with_capacity(arg_kinds.len());
         let mut f32_vals: Vec<Box<f32>> = Vec::with_capacity(arg_kinds.len());
         let mut f64_vals: Vec<Box<f64>> = Vec::with_capacity(arg_kinds.len());
-        // CRITICAL: ptr_vals, logic_aval must never reallocate
-        // after the loop, because arg_refs holds references into their Box
-        // contents. Pre-allocate capacity to prevent mid-loop reallocation.
-        let mut ptr_vals: Vec<Box<*mut c_void>> = Vec::with_capacity(arg_kinds.len());
+        // libffi argument cells and output pointers remain live through the
+        // call. Reserve their storage before taking addresses. A chandle
+        // output needs both the chandle cell and a pointer to that cell.
+        let mut ptr_vals: Vec<Box<*mut c_void>> = Vec::with_capacity(2 * arg_kinds.len());
         let mut string_ptr_cells: Vec<Box<*const std::ffi::c_char>> =
             Vec::with_capacity(arg_kinds.len());
         let mut open_arrays: Vec<(DpiOpenArrayArg, Option<(Vec<Option<String>>, u32)>)> =
@@ -1696,8 +1696,8 @@ impl Simulator {
         // Unpacked-struct arguments: the C object and its type; strings
         // stored in them stay alive for the call.
         let mut struct_bufs: Vec<(Vec<u64>, Option<dpi_export::DpiCType>, Option<String>)> =
-            Vec::new();
-        let mut struct_keep: Vec<CString> = Vec::new();
+            Vec::with_capacity(arg_kinds.len());
+        let mut struct_keep: Vec<Vec<u8>> = Vec::new();
         let mut writebacks: Vec<(usize, DpiArgKind, Expression)> = Vec::new();
         // The formal each input actual is assigned to (see `dpi_int_actual_w`).
         let ports: &[crate::ast::decl::FunctionPort] = match &spec.proto {
@@ -1774,10 +1774,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| Self::dpi_svlogic_code(&self.eval_expr(e)))
                         .unwrap_or(0);
-                    let b = Box::new(i32::from_ne_bytes([code, 0, 0, 0]));
-                    let p = Box::new((&*b as *const i32 as *mut i32).cast::<c_void>());
-                    i32_vals.push(b);
-                    ptr_vals.push(p);
+                    i32_vals.push(Box::new(i32::from_ne_bytes([code, 0, 0, 0])));
+                    let slot = i32_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((i32_vals.len() - 1, *kind, expr.clone()));
@@ -1807,10 +1806,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| (self.dpi_int_actual(None, e).get_bit(0) == LogicBit::One) as u8)
                         .unwrap_or(0);
-                    let b = Box::new(i32::from_ne_bytes([bit, 0, 0, 0]));
-                    let p = Box::new((&*b as *const i32 as *mut i32).cast::<c_void>());
-                    i32_vals.push(b);
-                    ptr_vals.push(p);
+                    i32_vals.push(Box::new(i32::from_ne_bytes([bit, 0, 0, 0])));
+                    let slot = i32_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((i32_vals.len() - 1, *kind, expr.clone()));
@@ -1866,9 +1864,14 @@ impl Simulator {
                         })
                         .unwrap_or_default();
                     let c = CString::new(s).unwrap_or_else(|_| CString::new("").unwrap());
-                    let p = Box::new(c.as_ptr() as *mut c_void);
                     cstrings.push(c);
-                    ptr_vals.push(p);
+                    let ptr = cstrings
+                        .last()
+                        .unwrap()
+                        .as_ptr()
+                        .cast_mut()
+                        .cast::<c_void>();
+                    ptr_vals.push(Box::new(ptr));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                 }
                 DpiArgKind::StringOut => {
@@ -1886,17 +1889,12 @@ impl Simulator {
                         std::ptr::null()
                     } else {
                         let c = CString::new(init_s).unwrap_or_else(|_| CString::new("").unwrap());
-                        let p = c.as_ptr();
                         cstrings.push(c);
-                        p
+                        cstrings.last().unwrap().as_ptr()
                     };
-                    let cell = Box::new(init_ptr);
-                    let p = Box::new(
-                        (&*cell as *const *const std::ffi::c_char as *mut *const std::ffi::c_char)
-                            .cast::<c_void>(),
-                    );
-                    string_ptr_cells.push(cell);
-                    ptr_vals.push(p);
+                    string_ptr_cells.push(Box::new(init_ptr));
+                    let cell = string_ptr_cells.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(cell).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((string_ptr_cells.len() - 1, *kind, expr.clone()));
@@ -1921,9 +1919,9 @@ impl Simulator {
                         };
                         values.iter_mut().for_each(|v| *v = zero.clone());
                     }
-                    let mut oa = DpiOpenArrayArg::new(*elem, &values, &shape);
-                    let p = Box::new(oa.handle());
+                    let oa = DpiOpenArrayArg::new(*elem, &values, &shape);
                     open_arrays.push((oa, captured));
+                    let p = Box::new(open_arrays.last_mut().unwrap().0.handle());
                     ptr_vals.push(p);
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if matches!(kind, DpiArgKind::OpenArrayOut(_)) {
@@ -2031,10 +2029,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| self.dpi_int_actual(None, e).to_i64().unwrap_or(0) as i32)
                         .unwrap_or(0);
-                    let b = Box::new(init);
-                    let p = Box::new((&*b as *const i32 as *mut i32).cast::<c_void>());
-                    i32_vals.push(b);
-                    ptr_vals.push(p);
+                    i32_vals.push(Box::new(init));
+                    let slot = i32_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((i32_vals.len() - 1, *kind, expr.clone()));
@@ -2045,10 +2042,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| self.dpi_int_actual(None, e).to_i64().unwrap_or(0))
                         .unwrap_or(0);
-                    let b = Box::new(init);
-                    let p = Box::new((&*b as *const i64 as *mut i64).cast::<c_void>());
-                    i64_vals.push(b);
-                    ptr_vals.push(p);
+                    i64_vals.push(Box::new(init));
+                    let slot = i64_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((i64_vals.len() - 1, *kind, expr.clone()));
@@ -2059,10 +2055,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| self.eval_expr(e).to_f64() as f32)
                         .unwrap_or(0.0);
-                    let b = Box::new(init);
-                    let p = Box::new((&*b as *const f32 as *mut f32).cast::<c_void>());
-                    f32_vals.push(b);
-                    ptr_vals.push(p);
+                    f32_vals.push(Box::new(init));
+                    let slot = f32_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((f32_vals.len() - 1, *kind, expr.clone()));
@@ -2073,10 +2068,9 @@ impl Simulator {
                         .get(i)
                         .map(|e| self.eval_expr(e).to_f64())
                         .unwrap_or(0.0);
-                    let b = Box::new(init);
-                    let p = Box::new((&*b as *const f64 as *mut f64).cast::<c_void>());
-                    f64_vals.push(b);
-                    ptr_vals.push(p);
+                    f64_vals.push(Box::new(init));
+                    let slot = f64_vals.last_mut().unwrap().as_mut();
+                    ptr_vals.push(Box::new(std::ptr::from_mut(slot).cast::<c_void>()));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((f64_vals.len() - 1, *kind, expr.clone()));
@@ -2087,11 +2081,10 @@ impl Simulator {
                         .get(i)
                         .map(|e| self.eval_expr(e).to_u64().unwrap_or(0) as usize as *mut c_void)
                         .unwrap_or(std::ptr::null_mut());
-                    let b = Box::new(init);
-                    let p =
-                        Box::new((&*b as *const *mut c_void as *mut *mut c_void).cast::<c_void>());
-                    ptr_vals.push(b);
-                    ptr_vals.push(p);
+                    ptr_vals.push(Box::new(init));
+                    let cell = ptr_vals.last_mut().unwrap().as_mut();
+                    let slot = std::ptr::from_mut(cell).cast::<c_void>();
+                    ptr_vals.push(Box::new(slot));
                     arg_refs.push(Arg::new(ptr_vals.last().unwrap().as_ref()));
                     if let Some(expr) = args.get(i) {
                         writebacks.push((ptr_vals.len() - 2, *kind, expr.clone()));

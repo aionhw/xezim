@@ -274,6 +274,12 @@ libraries is not saved; a save waits for a slot in which no DPI task is
 suspended in C. A checkpoint of another design or written by another xezim
 build is refused.
 
+Writable files from a checkpoint are reopened inside the simulation's
+working directory. Set `XEZIM_RESTORE_EXTERNAL_WRITES=1` to allow a trusted
+checkpoint to reopen output files elsewhere. Checkpoints and compiled design
+artifacts are limited to 8 GiB of decoded data on 64-bit targets and 1 GiB on
+32-bit targets.
+
 Native compilation (`XEZIM_JIT`, `XEZIM_AOT`) may differ between the saving
 and the restoring run, except that a process state machine saved while running
 natively (`XEZIM_PROC_FSM=1` with `XEZIM_AOT=1`) needs `XEZIM_AOT=1` again.

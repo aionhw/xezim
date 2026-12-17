@@ -1184,6 +1184,9 @@ impl Simulator {
                 true
             }
             ExprKind::Concatenation(exprs) if !is_assoc => {
+                if self.assign_fixed_rows_concat(name, exprs) {
+                    return true;
+                }
                 if self.assign_struct_concat(name, exprs.iter().collect()) {
                     return true;
                 }
@@ -5174,6 +5177,11 @@ impl Simulator {
         w: u32,
         expand_rows: bool,
     ) {
+        if let ExprKind::Concatenation(parts) = &Self::unparen(init).kind
+            && self.assign_fixed_rows_concat(scoped_q, parts)
+        {
+            return;
+        }
         // §7.10.1: both the pattern form `'{1,2,3}` and the queue
         // concatenation form `{1,2,3}` initialize element-wise.
         let vals: Vec<Value> = match (&self.unpacked_pattern(init).kind, elem_type) {
@@ -7806,6 +7814,93 @@ impl Simulator {
             _ => vec![false; dims.len()],
         };
         Some((dims, descending))
+    }
+
+    /// §10.10, §7.10.4: a fixed array matching the destination's element is
+    /// one row. A collection of such rows contributes each row in order.
+    /// Snapshot all cells before changing the destination, including for
+    /// `q = {q, row}`.
+    pub(super) fn assign_fixed_rows_concat(&mut self, dest: &str, parts: &[Expression]) -> bool {
+        let Some((shape, descending)) = self.coll_fixed_row_dims(dest) else {
+            return false;
+        };
+        if self.is_associative_array(dest)
+            || self.queue_elem_struct(dest).is_some()
+            || parts.iter().any(|p| {
+                !matches!(
+                    Self::unparen(p).kind,
+                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                )
+            })
+        {
+            return false;
+        }
+        let dest_suffix = Self::fixed_row_suffixes(&shape, &descending);
+        let cells = dest_suffix.len();
+        let mut rows = Vec::new();
+        for part in parts {
+            let part = Self::unparen(part);
+            let part_rows = if let Some(source) = self.array_operand_name(part)
+                && self.has_dynamic_array(&source)
+                && let Some((dims, desc)) = self.coll_fixed_row_dims(&source)
+                && dims.len() == shape.len()
+                && dims
+                    .iter()
+                    .zip(&shape)
+                    .all(|(&(a, b), &(c, d))| b - a == d - c)
+            {
+                let suffixes = Self::fixed_row_suffixes(&dims, &desc);
+                let mut result = Vec::new();
+                for i in 0..self.get_queue_size(&source) {
+                    let base = format!("{source}[{i}]");
+                    result.push(self.concat_fixed_row_values(&base, &suffixes));
+                }
+                Some(result)
+            } else if let Some((source, suffixes, _)) = self.nd_array_operand(part)
+                && let Some(rank) = suffixes.first().and_then(|s| Self::select_count(s))
+                && ((rank == shape.len() && suffixes.len() == cells)
+                    || (rank == shape.len() + 1 && suffixes.len() % cells == 0))
+            {
+                Some(
+                    suffixes
+                        .chunks_exact(cells)
+                        .map(|row| self.concat_fixed_row_values(&source, row))
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            let Some(part_rows) = part_rows else {
+                crate::log_eprintln(
+                    "[xezim][warning] array concatenation operand does not match the collection's row type (IEEE 1800-2023 §10.10)",
+                );
+                return true;
+            };
+            rows.extend(part_rows);
+        }
+        let count = self.bounded_write_len(dest, rows.len());
+        self.set_queue_size(dest, count as u64);
+        for (i, row) in rows.into_iter().take(count).enumerate() {
+            for (suffix, value) in dest_suffix.iter().zip(row) {
+                let fitted = self.fit_queue_push_elem(dest, value);
+                let key = format!("{dest}[{i}]{suffix}");
+                self.write_pattern_leaf(&key, fitted);
+            }
+        }
+        true
+    }
+
+    fn concat_fixed_row_values(&self, source: &str, suffixes: &[String]) -> Vec<Value> {
+        let width = self
+            .array_bounds_opt(source)
+            .map_or(32, |(_, _, width)| width);
+        suffixes
+            .iter()
+            .map(|suffix| {
+                self.get_local_or_signal(&format!("{source}{suffix}"))
+                    .unwrap_or_else(|| Value::new(width))
+            })
+            .collect()
     }
 
     /// §7.4.5, §10.9.1: one item of a pattern written to a whole queue,
