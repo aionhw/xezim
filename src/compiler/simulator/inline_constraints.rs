@@ -1176,7 +1176,7 @@ impl Simulator {
     /// dynamic row takes an element index, and an unregistered level (a row
     /// a whole copy made) is keyed like the root. §7.4.4: a declared level
     /// is keyed as declared, whether or not it is registered yet.
-    fn nested_level_key(&self, level: &str, root: &str, kv: &Value) -> String {
+    pub(super) fn nested_level_key(&self, level: &str, root: &str, kv: &Value) -> String {
         match self.declared_dim(level) {
             Some(Dim::Assoc(_)) => self.assoc_key_str(level, kv),
             Some(_) => kv.to_i64().unwrap_or(0).to_string(),

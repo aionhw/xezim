@@ -2169,16 +2169,14 @@ impl Simulator {
         e: &Expression,
         kind: impl FnOnce(&Dim) -> bool,
     ) -> Option<String> {
-        let ExprKind::Index { expr: base, .. } = &e.kind else {
-            return None;
-        };
-        if !self.has_coll_rows {
+        if !self.has_coll_rows || !matches!(e.kind, ExprKind::Index { .. }) {
             return None;
         }
-        let (mut root, mut depth) = (base.as_ref(), 1);
-        while let ExprKind::Index { expr, .. } = &root.kind {
+        let mut selectors = Vec::new();
+        let mut root = e;
+        while let ExprKind::Index { expr, index } = &root.kind {
+            selectors.push(index.as_ref());
             root = expr;
-            depth += 1;
         }
         let root_name = match &root.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
@@ -2207,11 +2205,32 @@ impl Simulator {
             }
             _ => return None,
         };
-        let shape = self.root_coll_shape(&root_name)?;
-        if !shape.dims.get(depth).is_some_and(kind) {
+        // A unique class static uses its bare storage name. Its declaration
+        // shape still belongs to the class, including each index's key type.
+        let shape = self
+            .root_coll_shape(&root_name)
+            .or_else(|| match &root.kind {
+                ExprKind::MemberAccess { expr, member } => match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                        self.class_prop_shape(&h.path[0].name.name, &member.name)
+                    }
+                    _ => None,
+                },
+                ExprKind::Ident(h) if h.path.len() == 2 && h.path[0].selects.is_empty() => {
+                    self.class_prop_shape(&h.path[0].name.name, &h.path[1].name.name)
+                }
+                _ => None,
+            })?;
+        if !shape.dims.get(selectors.len()).is_some_and(kind) {
             return None;
         }
-        self.nested_index_name(e)
+        let mut name = root_name.clone();
+        for index in selectors.into_iter().rev() {
+            let value = self.eval_expr(index);
+            let key = self.nested_level_key(&name, &root_name, &value);
+            name = Self::name_with_key(&name, &key);
+        }
+        Some(name)
     }
 
     /// §7.9.9: `a = m[k]`, `m[k] = a`, `m[j] = m[k]` — a whole associative
