@@ -202,8 +202,11 @@ fn every_labelled_assertion_form_carries_name() {
             .any(|l| l.starts_with(&head) && l.ends_with(&tail))
     };
     assert!(has("c_hit", 5, "cover", 1, 0), "{json}");
-    assert!(has("a_def", 6, "assert", 1, 0), "{json}");
-    assert!(has("a_fin", 7, "assert", 1, 0), "{json}");
+    // §16.4.3: module-level deferred assertions behave like always_comb and
+    // re-evaluate at every change of `s` (7 sampling points here), unlike a
+    // concurrent `assert property` (a_nck) which fires once per clock site.
+    assert!(has("a_def", 6, "assert", 7, 0), "{json}");
+    assert!(has("a_fin", 7, "assert", 7, 0), "{json}");
     assert!(has("a_nck", 8, "assert", 1, 0), "{json}");
     assert!(has("a_imm", 10, "assert", 6, 0), "{json}");
     assert!(has("c_imm", 11, "cover", 2, 4), "{json}");
