@@ -576,7 +576,6 @@ impl Simulator {
             queue_save_pool,
             ctor_class_stack,
             obj_rng_stack,
-            factory_reg_in_progress,
             var_type_args,
             sampled_watches,
             sampled_defaults,

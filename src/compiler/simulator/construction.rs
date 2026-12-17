@@ -1866,9 +1866,6 @@ impl Simulator {
                             .filter(|a| Self::spec_projection(a).is_none())
                         {
                             let arg = arg.trim();
-                            if arg == "this_type" || arg == "this" {
-                                return Some(format!("{}#({})", base, sig));
-                            }
                             // Check if arg is a type param of the ORIGINAL
                             // spec base class
                             if let Some(bidx) = cd.type_param_names.iter().position(|p| p == arg) {
@@ -2878,45 +2875,6 @@ impl Simulator {
         args: &[Expression],
     ) -> Value {
         self.instantiate_class_with_type_args(class_def, args, None)
-    }
-
-    /// Resolve a factory-requested type name to the concrete
-    /// elaborated class. A class registration macro registers C under name "C", so
-    /// the requested name usually IS the class name; also reverse-resolve via
-    /// `type_id` typedef targets (`registry#(C,"N")` -> N) for the rare
-    /// case the registered name differs. Returns the class def to construct.
-    pub(super) fn pure_factory_lookup(
-        &self,
-        requested: &str,
-    ) -> Option<std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>> {
-        use crate::ast::types::DataType;
-        if let Some(cd) = self.module.classes.get(requested) {
-            return Some(cd.clone());
-        }
-        for cd in self.module.classes.values() {
-            // A specialization's class entry repeats its origin's `type_id`.
-            if self.spec_clone_origin.contains_key(&cd.name) {
-                continue;
-            }
-            if let Some(DataType::TypeReference {
-                name, type_args, ..
-            }) = cd.typedef_targets.get("type_id")
-            {
-                if name.name.name.contains("registry") && type_args.len() >= 2 {
-                    if let ExprKind::StringLiteral(n) = &type_args[1].kind {
-                        if n == requested {
-                            // type_args[0] is the registered class.
-                            if let Some(tc) = Self::leaf_ident_name(&type_args[0]) {
-                                if let Some(c) = self.module.classes.get(&tc) {
-                                    return Some(c.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// Resolve a class PROPERTY's declared `#(...)` specialization args by
@@ -5113,13 +5071,8 @@ impl Simulator {
                     );
                 }
             } else if active_targets_leaf {
-                // No explicit type_args carried this param, but the active
-                // specialization (`current_spec`) targets THIS class —
-                // resolve the type param from it. This covers
-                // `C#(int)::type_id::create()` where the factory intercept
-                // constructs `C` without forwarding the `#(int)` args: the
-                // outer `eval_call` already set `current_spec = (C, "int")`,
-                // so `resolve_type_param_binding("T")` yields `int`.
+                // A bare constructor in this specialization inherits its
+                // type arguments from the active class (§8.25).
                 bound = self.resolve_type_param_binding(tp_name);
             }
             // Only when the specialization SUPPLIED nothing for this parameter.

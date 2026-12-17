@@ -547,7 +547,7 @@ impl Simulator {
     /// `h.m(args)`: `h` a name `plain_ident_read` resolves to a live object
     /// and `m` a method some class declares, none declares static, and no
     /// interceptor of the call dispatch names (the builtin collection, enum,
-    /// string, mailbox, randomization, process, factory and coverage
+    /// string, mailbox, randomization, process and coverage
     /// methods). The dispatch's other arms key on such a method name or on a
     /// receiver that is a package, class, type parameter, typedef,
     /// collection, interface alias or subroutine scope; `h` is none of those,
@@ -603,10 +603,6 @@ impl Simulator {
                     | "try_put"
                     | "peek"
                     | "try_peek"
-                    | "get_next_item"
-                    | "create"
-                    | "create_component_by_name"
-                    | "create_object_by_name"
                     | "get_coverage"
                     | "get_inst_coverage"
                     | "start"

@@ -1,10 +1,7 @@
 //! config_db scope-matching regression tests (pure in-process).
 //!
-//! These exercise xezim's `uvm_config_db#(T)::set/get` interception (scope-aware
-//! instance-name matching, wildcards, and misses) by running the real 1800.2
-//! UVM library *in-process* via `simulate_multi` — no subprocess, no hardcoded
-//! binary path, no reference simulator. Reference comparison belongs in the dev
-//! workflow, not in the committed suite.
+//! These exercise instance-name matching, wildcards, and misses by running
+//! `uvm_config_db#(T)::set/get` from the 1800.2 UVM sources in `simulate_multi`.
 
 use xezim::simulate_multi;
 

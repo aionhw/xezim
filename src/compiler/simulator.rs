@@ -279,7 +279,11 @@ thread_local! {}
 // §6.20.2: class parameters can resolve to fixed unpacked arrays.
 // §11.5.1, §11.6.1: widen signed select labels and conditional arms.
 // §11.6.1: use the element width after all unpacked dimensions are indexed.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ac;
+// §9.4: classify user task suspension from the declared body.
+// §6.19, §8.25: resolve declared enum members and class specializations.
+// §8.25, §13.5: honor typedef targets and evaluate arguments once.
+// §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -2152,11 +2156,6 @@ pub struct Simulator {
     /// `static_cell_width` per static cell key (class tables are fixed at
     /// run time, and a key names one specialization).
     static_cell_width_cache: std::cell::RefCell<HashMap<String, Option<(u32, bool)>>>,
-    /// Tracks class names currently being constructed via the `type_id::create()`
-    /// shortcut, to prevent infinite recursion when a parameterized
-    /// class's constructor or static initializers re-enter `type_id::create()`
-    /// for the same class.
-    type_id_create_in_progress: HashSet<String>,
     /// Tracks which `(base, sig)` specializations have already had their
     /// static-call initializers run. Per §8.25/§6.21, each parameterized-class
     /// specialization has its own set of static properties, and side-effecting
@@ -2167,15 +2166,6 @@ pub struct Simulator {
     /// Concrete module/package typedef references, excluding aliases hoisted
     /// from generic class definitions without an active specialization.
     referenced_class_typedefs: Vec<DataType>,
-    /// Object handles currently mid-`register()` in a factory. Guards
-    /// against RE-ENTRANT registration: a factory `register(obj)` whose
-    /// first statement `obj.get_type_name()` triggers a parameterized
-    /// class specialization's lazy static init, which itself calls
-    /// `factory.register(obj)` for the SAME object. The re-entrant call is
-    /// skipped so the OUTER call performs the single registration — without
-    /// it, the outer call resumes and finds the type already stored, emitting
-    /// a spurious UVM `TPRGED` warning.
-    factory_reg_in_progress: std::collections::HashSet<usize>,
     /// (handle, class) whose constructor body is currently executing —
     /// unqualified calls on `this` bind within that class's chain (§8.7).
     ctor_class_stack: Vec<(usize, String)>,

@@ -696,6 +696,9 @@ impl SvaNfaBuilder {
                     let s = self.state();
                     return (s, s);
                 }
+                if let Some(split) = Self::split_empty_match(items) {
+                    return self.frag(&split);
+                }
                 let (s0, mut prev_end) = self.frag(&items[0]);
                 let mut i = 1;
                 while i < items.len() {
@@ -780,6 +783,88 @@ impl SvaNfaBuilder {
                 (s, t)
             }
         }
+    }
+
+    /// §16.9.2: an empty match next to a `##` delay. `empty ##n s` is
+    /// `##(n-1) s` and `s ##n empty` is `s ##(n-1) 1`, while `##0` next to
+    /// an empty match never matches. A repetition that can match empty
+    /// (`a[*0]`, `a[*0:2]`, `b[->0:1]`) beside a delay becomes its empty case
+    /// with the delay shortened by one cycle, or'ed with its non-empty case;
+    /// `None` when `items` has no such repetition.
+    fn split_empty_match(items: &[SvaSeq]) -> Option<SvaSeq> {
+        for (i, it) in items.iter().enumerate() {
+            let non_empty = match it {
+                SvaSeq::Rep { seq, min: 0, max } => (*max > 0).then(|| SvaSeq::Rep {
+                    seq: seq.clone(),
+                    min: 1,
+                    max: *max,
+                }),
+                SvaSeq::Goto { cond, min: 0, max } => (*max > 0).then(|| SvaSeq::Goto {
+                    cond: cond.clone(),
+                    min: 1,
+                    max: *max,
+                }),
+                _ => continue,
+            };
+            let shorten = |lo: u64, hi: u64| -> Option<SvaSeq> {
+                (hi > 0).then(|| {
+                    let hi = if hi == u64::MAX { hi } else { hi - 1 };
+                    SvaSeq::Delay(lo.max(1) - 1, hi)
+                })
+            };
+            // A preceding delay must also permit a nonzero cycle count.
+            // Earlier empty alternatives can leave consecutive delay terms;
+            // those terms contribute one combined interval to this boundary.
+            let mut left = i;
+            let (mut left_min, mut left_max) = (0u64, 0u64);
+            while let Some(SvaSeq::Delay(lo, hi)) = left.checked_sub(1).and_then(|j| items.get(j)) {
+                left -= 1;
+                left_min = left_min.saturating_add(*lo);
+                left_max = left_max.saturating_add(*hi);
+            }
+            let has_left_delay = left < i && left > 0;
+            let empty: Option<Vec<SvaSeq>> = match items.get(i + 1) {
+                Some(SvaSeq::Delay(lo, hi)) => shorten(*lo, *hi)
+                    .filter(|_| !has_left_delay || left_max > 0)
+                    .map(|d| {
+                        let mut v = items[..if has_left_delay { left } else { i }].to_vec();
+                        if has_left_delay {
+                            v.push(SvaSeq::Delay(left_min.max(1), left_max));
+                        }
+                        v.push(d);
+                        v.extend_from_slice(&items[i + 2..]);
+                        v
+                    }),
+                None if has_left_delay => shorten(left_min, left_max).map(|d| {
+                    let mut v = items[..left].to_vec();
+                    v.push(d);
+                    v.push(SvaSeq::Bool(Self::true_lit(crate::ast::Span::dummy())));
+                    v
+                }),
+                _ => continue,
+            };
+            let non_empty = non_empty.map(|ne| {
+                let mut v = items.to_vec();
+                v[i] = ne;
+                SvaSeq::Concat(v)
+            });
+            let empty = empty.map(SvaSeq::Concat);
+            return Some(match (empty, non_empty) {
+                (Some(e), Some(n)) => SvaSeq::Or(Box::new(e), Box::new(n)),
+                (Some(e), None) => e,
+                (None, Some(n)) => n,
+                (None, None) => SvaSeq::Bool(Self::false_lit(crate::ast::Span::dummy())),
+            });
+        }
+        None
+    }
+
+    fn false_lit(span: crate::ast::Span) -> Expression {
+        let mut e = Self::true_lit(span);
+        if let ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { value, .. }) = &mut e.kind {
+            *value = "0".to_string();
+        }
+        e
     }
 
     pub(super) fn sub(&mut self, c: SvaCompound) -> (usize, usize) {

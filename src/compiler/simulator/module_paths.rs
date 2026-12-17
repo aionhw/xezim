@@ -185,9 +185,67 @@ fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay
 }
 
 impl Simulator {
+    /// §30.4: delay a procedurally written output variable at its output
+    /// connection, preserving immediate reads of the variable inside the
+    /// driving module. A plain output connection can drive a net or a
+    /// variable in the parent.
+    fn path_output_connections(&self, dsts: &[&String]) -> Vec<(String, String)> {
+        let vars: HashMap<&str, usize> = dsts
+            .iter()
+            .filter(|d| !self.module.nets.contains(d.as_str()))
+            .enumerate()
+            .map(|(i, d)| (d.as_str(), i))
+            .collect();
+        if vars.is_empty() {
+            return Vec::new();
+        }
+        // Per variable: (continuously driven, its whole-output connections).
+        let mut seen: Vec<(bool, Vec<String>)> = vec![(false, Vec::new()); vars.len()];
+        for ca in &self.module.continuous_assigns {
+            if let Some(lhs) = ca.lhs_ident_name()
+                && let Some(&i) = vars.get(lhs.as_ref())
+            {
+                seen[i].0 = true;
+            }
+            // Elaboration emits PlainLink with rhs_parent_scoped=false
+            // for a whole-signal output port connection.
+            if let Some((lhs, rhs, false)) = ca.as_plain_link()
+                && let Some(&i) = vars.get(rhs.as_str())
+            {
+                seen[i].1.push(lhs.to_string());
+            }
+        }
+        let mut moved = Vec::new();
+        for (dst, i) in vars {
+            let (driven, readers) = &seen[i];
+            if !driven
+                && let [parent] = readers.as_slice()
+            {
+                moved.push((dst.to_string(), parent.clone()));
+            }
+        }
+        moved
+    }
+
     /// Resolve specify module paths to their runtime nets and watches.
     pub(super) fn build_module_paths(&mut self, map_delay: impl Fn(u64) -> u64) {
-        let paths = std::mem::take(&mut self.module.module_paths);
+        let dsts: Vec<&String> = self.module.module_paths.keys().collect();
+        let moved = self.path_output_connections(&dsts);
+        let mut paths = std::mem::take(&mut self.module.module_paths);
+        for (dst, parent) in moved {
+            if let Some(p) = paths.remove(&dst) {
+                paths.entry(parent.clone()).or_default().extend(p);
+            }
+            if let (Some(&from), Some(&to)) = (
+                self.signal_name_to_id.get(dst.as_str()),
+                self.signal_name_to_id.get(parent.as_str()),
+            ) && from < self.sdf_delays.len()
+                && to < self.sdf_delays.len()
+            {
+                self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
+                self.sdf_delays[from] = 0;
+            }
+        }
         let mut names: Vec<&String> = paths.keys().collect();
         names.sort();
         let mut mp = ModulePaths {

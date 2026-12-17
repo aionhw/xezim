@@ -221,7 +221,7 @@ pub(super) fn user_systf_handle(name: &str) -> VpiHandle {
 
 /// `vpi_handle(vpiUserSystf, call)`: the registration behind a call handle.
 pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(refh) }) else {
+    let Some(h) = vpi_lookup(refh) else {
         vpi_error(
             vpi::ERROR,
             "vpi_handle(vpiUserSystf): the reference must be a system task or function call handle"
@@ -229,6 +229,7 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
         );
         return std::ptr::null_mut();
     };
+    let h = h.as_ref();
     if h.kind != VpiKind::SysTfCall
         || !try_active_sim("vpi_handle(vpiUserSystf)", |sim| {
             sim.vpi_systf_registered(&h.name)
@@ -245,7 +246,7 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
 }
 
 fn systf_call_site(obj: *mut c_void, who: &str) -> Option<usize> {
-    match unsafe { vpi_deref(obj) } {
+    match vpi_lookup(obj) {
         Some(h) if h.kind == VpiKind::SysTfCall => Some(h.signal_id),
         Some(_) => {
             vpi_error(
@@ -298,8 +299,12 @@ pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
 }
 
 /// §38.12: fill `data` from a `vpiUserSystf` handle.
+///
+/// # Safety
+/// `obj` must be NULL or a live `VpiHandle` pointer, and `data` must be NULL
+/// or point to a writable `s_vpi_systf_data`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
+pub unsafe extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
     if data.is_null() {
         vpi_error(
             vpi::ERROR,
@@ -307,7 +312,7 @@ pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_da
         );
         return;
     }
-    let name = match unsafe { vpi_deref(obj) } {
+    let name = match vpi_lookup(obj) {
         Some(h) if h.kind == VpiKind::UserSystf => h.name.clone(),
         _ => {
             vpi_error(
@@ -377,9 +382,10 @@ pub(super) fn iterate_extra(type_: c_int, refh: *mut c_void) -> Option<*mut c_vo
 
 /// The module paths / timing checks of one module instance.
 fn iterate_timing_objects(type_: c_int, refh: *mut c_void) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(refh) }) else {
+    let Some(h) = vpi_lookup(refh) else {
         return std::ptr::null_mut();
     };
+    let h = h.as_ref();
     if h.kind != VpiKind::Module {
         return std::ptr::null_mut();
     }
@@ -429,7 +435,8 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     const MODULE: c_int = 32;
     const EXPR: c_int = 102;
     const MOD_PATH_OUT: c_int = 96;
-    let h = unsafe { vpi_deref(obj) }?;
+    let h = vpi_lookup(obj)?;
+    let h = h.as_ref();
     if h.kind != VpiKind::Obj || (h.type_code != vc::MOD_PATH && h.type_code != vc::TCHK) {
         return None;
     }
@@ -438,6 +445,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
         let mut v = Vec::new();
         if !it.is_null() {
             loop {
+                // SAFETY: `it` is a live iterator handle from `vpi_iterate`.
                 let x = super::vpi_scan(it);
                 if x.is_null() {
                     break;
@@ -454,7 +462,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     let model_list = scan(super::vpi_iterate(type_, module));
     let k = model_list
         .iter()
-        .position(|&x| unsafe { vpi_deref(x) }.is_some_and(|y| y.signal_id == model_idx))?;
+        .position(|&x| vpi_lookup(x).is_some_and(|y| y.signal_id == model_idx))?;
     let native_list = scan(iterate_timing_objects(type_, module));
     if type_ == vc::TCHK {
         return native_list.get(k).copied();
@@ -462,7 +470,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     let out_net = |p: *mut c_void| -> Option<usize> {
         let terms = scan(super::vpi_iterate(MOD_PATH_OUT, p));
         let e = super::vpi_handle(EXPR, *terms.first()?);
-        unsafe { vpi_deref(e) }.map(|eh| eh.signal_id)
+        vpi_lookup(e).map(|eh| eh.signal_id)
     };
     let net = out_net(model_list[k])?;
     let ordinal = model_list[..k]
@@ -470,7 +478,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
         .filter(|&&p| out_net(p) == Some(net))
         .count();
     native_list.into_iter().find(|&p| {
-        unsafe { vpi_deref(p) }.is_some_and(|n| n.signal_id == net && n.lsb as usize == ordinal)
+        vpi_lookup(p).is_some_and(|n| n.signal_id == net && n.lsb as usize == ordinal)
     })
 }
 
@@ -743,7 +751,7 @@ pub(super) fn set_strength_hint_for_obj(
     if format != vc::STRENGTH_VAL {
         return;
     }
-    let id = unsafe { super::vpi_deref(obj) }.map(|h| h.signal_id);
+    let id = super::vpi_lookup(obj).map(|h| h.signal_id);
     STRENGTH_HINT.with(|c| {
         c.set(match (id, type_code) {
             (Some(id), Some(t)) => signal_strengths(sim, id, t),
@@ -1461,10 +1469,11 @@ pub extern "C" fn vpi_handle_by_multi_index(
     num_index: c_int,
     index_array: *mut c_int,
 ) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(obj) }) else {
+    let Some(h) = vpi_lookup(obj) else {
         vpi_error(vpi::ERROR, "vpi_handle_by_multi_index: null handle".into());
         return std::ptr::null_mut();
     };
+    let h = h.as_ref();
     if num_index <= 0 || index_array.is_null() {
         vpi_error(
             vpi::ERROR,
@@ -1661,7 +1670,8 @@ pub extern "C" fn vpi_get_value_array(
     }
     let av = unsafe { &mut *arrayvalue_p };
     let result = (|| -> Result<(), String> {
-        let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
+        let h = vpi_lookup(obj).ok_or_else(|| "null handle".to_string())?;
+        let h = h.as_ref();
         let format = av.format as c_int;
         let user_alloc = av.flags & vc::USER_ALLOC_FLAG != 0;
         if user_alloc && av.value.is_null() {
@@ -1798,7 +1808,8 @@ pub extern "C" fn vpi_put_value_array(
             return Err("null s_vpi_arrayvalue pointer".into());
         }
         let av = unsafe { &*arrayvalue_p };
-        let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
+        let h = vpi_lookup(obj).ok_or_else(|| "null handle".to_string())?;
+        let h = h.as_ref();
         let allowed = vc::PROPAGATE_OFF | vc::ONE_VALUE | vc::NO_DELAY;
         if av.flags & !allowed != 0 {
             return Err(format!(
@@ -1902,7 +1913,7 @@ pub extern "C" fn xezim_vpi_handle_multi(
         );
         return std::ptr::null_mut();
     }
-    let (Some(a), Some(b)) = (unsafe { vpi_deref(ref1) }, unsafe { vpi_deref(ref2) }) else {
+    let (Some(a), Some(b)) = (vpi_lookup(ref1), vpi_lookup(ref2)) else {
         vpi_error(
             vpi::ERROR,
             "vpi_handle_multi(vpiInterModPath): needs two port handles".into(),
@@ -1910,8 +1921,8 @@ pub extern "C" fn xezim_vpi_handle_multi(
         return std::ptr::null_mut();
     };
     let made = try_active_sim("vpi_handle_multi", |sim| -> Result<VpiHandle, String> {
-        let pa = port_ref(sim, a).ok_or("the first reference is not a port")?;
-        let pb = port_ref(sim, b).ok_or("the second reference is not a port")?;
+        let pa = port_ref(sim, &a).ok_or("the first reference is not a port")?;
+        let pb = port_ref(sim, &b).ok_or("the second reference is not a port")?;
         let drives = |d: c_int| d == vpi::OUTPUT || d == vpi::INOUT;
         let loads = |d: c_int| d == vpi::INPUT || d == vpi::INOUT;
         // Output port first, as §38.22 lists them; accept the pair either way.
@@ -2275,7 +2286,8 @@ fn delay_call(
     obj: *mut c_void,
     d: &s_vpi_delay,
 ) -> Result<(DelayObj, i32, f64), String> {
-    let h = unsafe { vpi_deref(obj) }.ok_or("null handle")?;
+    let h = vpi_lookup(obj).ok_or("null handle")?;
+    let h = h.as_ref();
     let o = delay_obj(h)?;
     if d.da.is_null() {
         return Err("null da array".into());

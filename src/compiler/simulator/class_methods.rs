@@ -409,8 +409,6 @@ impl Simulator {
                     }
                 }
             }
-            ident_slow.insert("UVM_ACTIVE".to_string());
-            ident_slow.insert("UVM_PASSIVE".to_string());
             let mut param_first = [false; 256];
             for n in &params {
                 if let Some(&b) = n.as_bytes().first() {
@@ -2323,40 +2321,6 @@ impl Simulator {
             }
             return value;
         }
-        // Re-entrant registration guard: a factory `register(obj)` whose
-        // body calls `obj.get_type_name()` can trigger a parameterized class
-        // specialization's lazy static init, which re-enters
-        // `factory.register(obj)` for the SAME object. Skip the re-entrant
-        // call so the outer one performs the single registration (else the
-        // outer call resumes to find the type already stored -> UVM TPRGED).
-        // `register`'s argument is a handle; `insert` returns false when the
-        // handle is already mid-registration.
-        let reg_guard_obj: Option<usize> = if method_name == "register" {
-            if let Some(vals) = vm_val_args.as_ref() {
-                vals.first()
-                    .and_then(|v| v.to_u64())
-                    .map(|h| h as usize)
-                    .filter(|&h| h != 0)
-            } else {
-                args.first()
-                    .and_then(|a| self.eval_expr(a).to_u64())
-                    .map(|h| h as usize)
-                    .filter(|&h| h != 0)
-            }
-        } else {
-            None
-        };
-        if let Some(h) = reg_guard_obj {
-            if !self.factory_reg_in_progress.insert(h) {
-                if let Some(mut buf) = vm_val_args.take() {
-                    buf.clear();
-                    if self.vm_val_args_pool.len() < 32 {
-                        self.vm_val_args_pool.push(buf);
-                    }
-                }
-                return Value::zero(32);
-            }
-        }
         // Find the DEFINING class by borrow before doing any work: the old
         // form allocated `start_class.to_string()` plus one `extends.clone()`
         // per ancestor level on every method call, and UVM dispatch is the
@@ -4237,14 +4201,8 @@ impl Simulator {
                         self.formal_parts_pool.push(formal_parts);
                     }
                 }
-                if let Some(h) = reg_guard_obj {
-                    self.factory_reg_in_progress.remove(&h);
-                }
                 return ret;
             }
-        }
-        if let Some(h) = reg_guard_obj {
-            self.factory_reg_in_progress.remove(&h);
         }
         Value::zero(32)
     }

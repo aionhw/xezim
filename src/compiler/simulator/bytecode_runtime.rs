@@ -1926,14 +1926,10 @@ impl Simulator {
                 }
             }
         }
-        let (insns_ptr, insns_len, num_regs) = match &self.compiled_edge_blocks[block_idx] {
-            Some(cb) => (
-                cb.instructions.as_ptr(),
-                cb.instructions.len(),
-                cb.num_regs as usize,
-            ),
-            None => return false,
+        let Some(block) = self.compiled_edge_blocks[block_idx].take() else {
+            return false;
         };
+        let num_regs = block.num_regs as usize;
         // The block runs in the CURRENT register window, resized up to its
         // register count. Restore the window length afterwards: a length
         // left behind makes the next `push_vec_frame` (a process-FSM wake)
@@ -1946,20 +1942,18 @@ impl Simulator {
         if saved_len < num_regs {
             self.vm_regs.resize(num_regs, Value::zero(1));
         }
-        let insns = unsafe { std::slice::from_raw_parts(insns_ptr, insns_len) };
+        let at = self.prof_insns_executed;
+        self.exec_insns(&block.instructions);
+        self.vm_regs.restore_len(saved_len);
+        self.compiled_edge_blocks[block_idx] = Some(block);
+
         if self.trace_comb_paths {
-            let at = self.prof_insns_executed;
-            self.exec_insns(insns);
-            self.vm_regs.restore_len(saved_len);
             if block_idx >= self.edge_path_counts.len() {
                 self.edge_path_counts.resize(block_idx + 1, [0; 2]);
             }
             self.edge_path_counts[block_idx][0] += 1;
             self.edge_path_counts[block_idx][1] += self.prof_insns_executed - at;
-            return true;
         }
-        self.exec_insns(insns);
-        self.vm_regs.restore_len(saved_len);
         true
     }
 

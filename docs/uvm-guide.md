@@ -1,7 +1,6 @@
 # Running UVM testbenches on xezim
 
-xezim runs **UVM 1800.2-2017 and 1800.2-2020.3.1** testbenches end-to-end on its
-event-driven 4-state core:
+xezim runs Accellera UVM testbenches on its event-driven 4-state core:
 build → connect → topology → `run_phase` stimulus → sequencer↔driver TLM handshake →
 packet collection → objection-driven termination → report summary.
 
@@ -89,13 +88,24 @@ If you give only one `-s`, behavior is exactly as before (no wrapper synthesized
 
 ## UVM library versions
 
-Both Accellera reference libraries work with the same invocation — just point the
-include dir and `uvm_pkg.sv` at the version you want:
+[IEEE 1800.2-2020](https://standards.ieee.org/ieee/1800.2/7567/) defines the
+current UVM standard. Accellera's [2020.3.2 reference library](https://accellera.org/downloads/standards/uvm)
+is a SystemVerilog implementation of that API. Use the release's own
+`uvm_pkg.sv`, headers and classes with the same invocation:
 
 | Library | Status |
 |---|---|
 | **1800.2-2017** | Reference target. 32/35 sv-tests examples; Verilator parity on the worked example (76/76 packets). |
 | **1800.2-2020.3.1** | Green on the worked example — in/out monitors agree (77/77 packets), `UVM_ERROR`/`UVM_FATAL` = 0. (The library's phasing collects one extra packet vs 2017; both runs are internally consistent.) |
+| **1800.2-2020.3.2** | Verified on the upstream sources with named subroutine arguments, phase and core-state callbacks, sequence-library registration, parameterized factory overrides, register-tree lookups, and virtual calls through the optional compatibility packer. |
+
+To run the 2020.3.2 source regression, point `XEZIM_UVM_DIR` at the unpacked
+release directory:
+
+```bash
+XEZIM_UVM_DIR=/path/to/1800.2-2020.3.2 \
+  cargo test --release --test misc accellera_2020_3_2_runs_its_systemverilog -- --ignored
+```
 
 Two version-specific notes:
 

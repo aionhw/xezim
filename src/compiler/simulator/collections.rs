@@ -2478,13 +2478,23 @@ impl Simulator {
     /// the middle segment names a typedef alias, not a class, so the static-call
     /// dispatcher must follow the alias to the real specialization.
     pub(super) fn resolve_class_member_typedef_spec(
-        &self,
+        &mut self,
         class_name: &str,
         member: &str,
     ) -> Option<(String, String)> {
-        let cd = self.module.classes.get(class_name)?;
-        let dt = cd.typedef_targets.get(member)?;
-        self.spec_from_typedef_dt(dt)
+        let target = self
+            .module
+            .classes
+            .get(class_name)?
+            .typedef_targets
+            .get(member)?
+            .clone();
+        // §6.18, §8.25: names in the target belong to the declaring
+        // class, including aliases used as specialization arguments.
+        self.class_context_stack.push(Some(class_name.to_string()));
+        let spec = self.spec_from_typedef_dt(&target);
+        self.class_context_stack.pop();
+        spec
     }
 
     /// Build a specialization `(base_class, signature)` from a typedef's
@@ -2526,30 +2536,10 @@ impl Simulator {
             if !self.module.classes.contains_key(&base) {
                 return None;
             }
-            // Defer to the pre-supported framework machinery for framework
-            // infrastructure classes (registry, callbacks, config_db,
-            // typed_callbacks, ...). Their static methods (`get`,
-            // `get_type`, `create`) are serviced by dedicated singleton /
-            // factory / callback handling that builds correctly-wired
-            // objects; dispatching them through the generic static-method
-            // path constructs unwired instances and the later lookups
-            // resolve to null ("get_type not implemented", "Null callback",
-            // factory type-mismatch). User classes (the §8.25.1 / factory-
-            // delegation pattern under test) are still dispatched here.
-            // The `uvm_` prefix is the well-defined boundary between user
-            // code and the pre-supported library classes.
             let frag_of = |e: &Expression| -> Option<String> {
-                // Check for `this_type` BEFORE expr_to_spec_fragment
-                // resolves it to just the base class name (without the
-                // specialization suffix).
                 if let ExprKind::Ident(h) = &e.kind {
                     if h.path.len() == 1 {
                         let nm = &h.path[0].name.name;
-                        if nm == "this_type" || nm == "this" {
-                            if let Some((b, s)) = &self.current_spec {
-                                return Some(format!("{}#({})", b, s));
-                            }
-                        }
                         // A type arg that is a TYPEDEF of a parameterized
                         // class (`cb_type cb_q[$]` where `typedef
                         // uvm_event_callback#(T) cb_type;`): expand it via
@@ -2576,14 +2566,6 @@ impl Simulator {
                     Some(f) => f,
                     None => self.fold_enclosing_param_expr(e)?,
                 };
-                // Resolve bare type-param names (e.g. `T`, `this_type`)
-                // through the active specialization so the typedef's
-                // specialization carries concrete values.
-                if frag == "this_type" || frag == "this" {
-                    if let Some((b, s)) = &self.current_spec {
-                        return Some(format!("{}#({})", b, s));
-                    }
-                }
                 let frag = self.substitute_spec_params(&frag);
                 // Check if frag is a type/value param of the spec base
                 if let Some((b, s)) = &self.current_spec {

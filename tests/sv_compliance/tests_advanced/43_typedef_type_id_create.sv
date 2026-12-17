@@ -1,10 +1,4 @@
-// Compliance test: typedef alias of a parameterised class as factory target.
-//
-// `my_sqr::type_id::create(...)` must instantiate the typedef's concrete type
-// (`base_seq#(payload)`) when `my_sqr` is declared as a typedef alias rather
-// than a top-level class.  Without the typedef-resolution fallback in
-// `resolve_type_id_target_class`, the class-name lookup finds no entry for
-// `my_sqr` and returns null, failing the not-null assertion below.
+// Resolve a class-scoped typedef through an alias of a specialization.
 module top;
 
   class payload;
@@ -14,10 +8,20 @@ module top;
     endfunction
   endclass
 
+  class constructor_proxy #(type C = payload);
+    static function C create(string name, int parent = 0);
+      C obj = new(name, parent);
+      return obj;
+    endfunction
+  endclass
+
   class base_seq #(type T = payload);
+    typedef constructor_proxy #(base_seq #(T)) type_id;
     T item;
+    int parent;
     function new(string n = "base_seq", int p = 0);
       item = null;
+      parent = p;
     endfunction
     function string get_name();
       return "base_seq";
@@ -28,9 +32,9 @@ module top;
 
   initial begin
     automatic my_sqr s;
-    s = my_sqr::type_id::create("sqr", null);
-    if (s == null) begin
-      $display("TEST_FAIL: typedef type_id::create returned null");
+    s = my_sqr::type_id::create(.parent(37), .name("sqr"));
+    if (s == null || s.parent != 37) begin
+      $display("TEST_FAIL: typedef did not resolve to the declared static method");
     end else begin
       $display("TEST_PASS");
     end
