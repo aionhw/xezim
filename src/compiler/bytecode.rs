@@ -2007,6 +2007,7 @@ impl<'a> BytecodeCompiler<'a> {
         // is what most often separates a `LoadConst` from its consumer. Its
         // pattern is disjoint from `fuse_array_read_nba`'s, so the order
         // between the two does not matter.
+        Self::strength_reduce_shift(&mut self.insns, signal_widths);
         Self::fuse_binop_const(&mut self.insns);
         {
             use std::sync::OnceLock;

@@ -926,6 +926,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "XEZIM_STALL_LIMIT",
         "Scheduling: zero-delay activations per process before the stall guard trips; unset: progress-aware (trips only when a window changes no state), set: hard cap, 0 disables",
     ),
+    (
+        "XEZIM_STRENGTH_SHIFT",
+        "Bytecode: strength-reduce x*2^k->shl, unsigned x/2^k->shr, x%%2^k->and (0 disables)",
+    ),
     ("XEZIM_STUCK_CLOCK", "Stuck-clock detector: enable (0/1)"),
     (
         "XEZIM_STUCK_CLOCK_EDGES",

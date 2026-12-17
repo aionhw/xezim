@@ -1206,6 +1206,70 @@ fn identity_strength_reductions() {
     assert!(matches!(w[2], Insn::Add(2, 0, 1)), "{:?}", w[2]);
 }
 
+// Strength reduction of a variable against a constant power-of-two, on the
+// two-register Mul/Div/Mod forms BEFORE fuse_binop_const absorbs them
+// (`issue-2025` item-2 register-width work). `x/a/b` are 8-bit unsigned
+// signals (signal 0); signal 1 is signed and must NOT be reduced (its Div
+// rounds toward zero, a `>>` would floor).
+#[test]
+fn strength_reduce_shift_unsigned() {
+    let sw: &[u32] = &[8, 8]; // signals 0,1 both 8-bit
+    let red = |insns: &mut Vec<Insn>| BytecodeCompiler::strength_reduce_shift(insns, sw);
+    // x * 8 -> x << 3
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(8, 8))),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut a);
+    assert!(matches!(a[2], Insn::Shl(2, 0, 1)), "{:?}", a[2]);
+    assert!(matches!(&a[1], Insn::LoadConst(_, k) if k.to_u64() == Some(3)), "{:?}", a[1]);
+    // unsigned a / 4 -> a >> 2
+    let mut d = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut d);
+    assert!(matches!(d[2], Insn::Shr(2, 0, 1)), "{:?}", d[2]);
+    assert!(matches!(&d[1], Insn::LoadConst(_, k) if k.to_u64() == Some(2)), "{:?}", d[1]);
+    // unsigned y % 16 -> y & 15
+    let mut m = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(16, 8))),
+        Insn::Mod(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut m);
+    assert!(matches!(m[2], Insn::BitAnd(2, 0, 1)), "{:?}", m[2]);
+    assert!(matches!(&m[1], Insn::LoadConst(_, k) if k.to_u64() == Some(15)), "{:?}", m[1]);
+    // Signed DIV must NOT reduce: x is LoadSignalSigned (signal 1).
+    let mut s = vec![
+        Insn::LoadSignalSigned(0, 1),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut s);
+    assert!(matches!(s[2], Insn::Div(2, 0, 1)), "{:?}", s[2]);
+    assert!(matches!(&s[1], Insn::LoadConst(_, k) if k.to_u64() == Some(4)), "{:?}", s[1]);
+    // `signed_t x; x = unsigned_signal; x / 4` (a Move then Div): the copy
+    // severs sign provenance, so the SIGNED magnitude must not reduce even
+    // though the source signal is unsigned.
+    let mut mv = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::Move(3, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 3, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut mv);
+    assert!(matches!(mv[3], Insn::Div(2, 3, 1)), "{:?}", mv[3]);
+    assert!(matches!(&mv[2], Insn::LoadConst(_, k) if k.to_u64() == Some(4)), "{:?}", mv[2]);
+}
+
 // class-perf: an all-or-nothing method-body compile lowers `this.<member>`
 // reads and writes to LoadClassMember/StoreClassMember, never an AST
 // fallback, for a body the compiler fully understands.

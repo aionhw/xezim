@@ -2214,6 +2214,198 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// Strength-reduce a variable multiplied/divided/modulo'd by a constant
+    /// power-of-two into a cheaper shift / AND (issue-2025 item-2 deferred
+    /// register-width work). Runs BEFORE `fuse_binop_const` so the two-
+    /// register `Mul(t, x, Kreg); LoadConst(Kreg, K)` shape is still intact
+    /// (fusion absorbs it afterwards); `Div`/`Mod` are never fused, so their
+    /// two-register shape lives here regardless.
+    ///
+    /// A shift cannot be expressed as a constant — `Shl`/`Shr`/`AShr` all take
+    /// a shift-amount REGISTER — and the in-place fold pass may not insert
+    /// instructions, so this reuses the constant's OWN LoadConst slot: its
+    /// value is rewritten from the multiplier/divisor/modulus `2^k` to the
+    /// exponent `k` (or mask `2^k - 1`), and the consuming op is rewritten
+    /// in its own slot. That is safe only when `c` is read by no other
+    /// instruction (repurposing would corrupt a shared constant), which is
+    /// proven exactly as `fuse_binop_const` proves it. Signedness is the
+    /// reason every reduction here is restricted to an UNSIGNED magnitude:
+    /// `Value::shift_left/right` inherits the left operand's sign, while the
+    /// matching op results are `signed == left&&right`; only with an unsigned
+    /// left do both agree (and a signed `x/2^k` != `x>>k` anyway).
+    ///
+    ///   x * 2^k  ->  x << k        (x unsigned, K.width <= x.width)
+    ///   x / 2^k  ->  x >> k        (x unsigned, K.width <= x.width)
+    ///   x % 2^k  ->  x & (2^k - 1) (x unsigned, K.width <= x.width)
+    pub(super) fn strength_reduce_shift(insns: &mut Vec<Insn>, signal_widths: &[u32]) {
+        use std::sync::OnceLock;
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| !matches!(std::env::var("XEZIM_STRENGTH_SHIFT").as_deref(), Ok("0")))
+            || insns.len() < 2
+        {
+            return;
+        }
+        let n = insns.len();
+        let mut is_target = vec![false; n + 1];
+        for insn in insns.iter() {
+            match insn {
+                Insn::CaseJump(_, cj) => {
+                    for &t in cj.table.iter().chain(std::iter::once(&cj.default)) {
+                        if (t as usize) < is_target.len() {
+                            is_target[t as usize] = true;
+                        }
+                    }
+                }
+                Insn::CaseMaskJump(_, mj) => {
+                    for &t in mj.table.iter().chain(std::iter::once(&mj.xz_path)) {
+                        if (t as usize) < is_target.len() {
+                            is_target[t as usize] = true;
+                        }
+                    }
+                }
+                Insn::BranchIfFalse(_, t)
+                | Insn::BranchUnlessZero(_, t)
+                | Insn::BranchIfSignalFalse(_, t, _)
+                | Insn::CmpBranch(_, _, _, _, t)
+                | Insn::CmpBranchConst(_, _, _, _, t)
+                | Insn::Jump(t)
+                    if (*t as usize) < is_target.len() =>
+                {
+                    is_target[*t as usize] = true;
+                }
+                _ => {}
+            }
+        }
+        let mut rr = RegReaders::new(insns);
+        let mut liveness = RegLiveness::new(insns.len());
+        // Forward width/signedness of every taking register, so the magnitude
+        // operand's width (must be >= the constant's so the result does not
+        // narrow) and unsignedness are proven exactly before rewriting.
+        let mut ws: HashMap<RegId, u32> = HashMap::default();
+        let mut sg: HashMap<RegId, bool> = HashMap::default();
+        // Constant may be `Mul`/`Div`/`Mod`'s register RHS, sitting directly
+        // after its LoadConst (stepping over `Nop`/`ClearSigned` scrubs).
+        for i in 0..n {
+            if is_target[i] {
+                ws.clear();
+                sg.clear();
+            }
+            // Track this definition's width/sign (mirrors `measure_ws`).
+            if let Some(d) = BytecodeCompiler::dest_reg(&insns[i]) {
+                // A `Move`/`MoveResize` copies a value but the DESTINATION's
+                // declared type — not the source's value-sign — governs later
+                // arithmetic signedness, and that declaration is invisible
+                // here (`sint_t x; x = unsigned_signal; x / 4` is a SIGNED
+                // division, not `x >> 2`). So across any copy the sign is
+                // versioned UNKNOWN: we cannot reduce once a copy sits between
+                // a definitively-unsigned producer and the op. Width stays
+                // exact (safe for the `K.width <= xw` gate) because a copy
+                // never changes a value's width.
+                let moves = matches!(insns[i], Insn::Move(..) | Insn::MoveResize(..));
+                if let Some((w, s)) = measure_ws(&insns[i], &ws, &sg, signal_widths) {
+                    ws.insert(d, w);
+                    if !moves {
+                        sg.insert(d, s);
+                    } else {
+                        // Sign is UNKNOWN (not unsigned) across a copy.
+                        sg.remove(&d);
+                    }
+                } else {
+                    ws.remove(&d);
+                    sg.remove(&d);
+                }
+            }
+            // Only a LoadConst of a clean unsigned power-of-two is eligible.
+            let Insn::LoadConst(c, _) = &insns[i] else {
+                continue;
+            };
+            let c = *c;
+            let k = match &insns[i] {
+                // K may be emitted signed (`32'd8`); with an unsigned magnitude
+                // `x` the op result signs to unsigned either way, so K's own
+                // sign flag is irrelevant to the reduction's correctness. The
+                // magnitude's width/sign checks below are what keep it safe.
+                Insn::LoadConst(_, kv) if !kv.has_xz() && !kv.is_real => {
+                    let v = kv.to_u64();
+                    if v.map_or(true, |x| x < 1 || !x.is_power_of_two()) {
+                        continue;
+                    }
+                    v.unwrap().trailing_zeros()
+                }
+                _ => continue,
+            };
+            // Locate the consuming op right after the load (stepping scrubs).
+            let mut j = i + 1;
+            loop {
+                if j >= n {
+                    break;
+                }
+                match insns[j] {
+                    Insn::Nop => j += 1,
+                    Insn::ClearSigned(r) if r == c => j += 1,
+                    _ => break,
+                }
+            }
+            if j >= n {
+                continue;
+            }
+            let (repl, d, x) = match insns[j] {
+                Insn::Mul(d, l, r) if r == c => (2u8, d, l),
+                Insn::Div(d, l, r) if r == c => (1u8, d, l),
+                Insn::Mod(d, l, r) if r == c => (0u8, d, l),
+                _ => {
+                    continue;
+                }
+            };
+            if d == c || x == c {
+                continue;
+            }
+            // Control must fall through i -> j (no entry between), and `j`
+            // must not be a direct target that would bypass the load.
+            if (i + 1..=j).any(|q| is_target[q]) || is_target[j] {
+                continue;
+            }
+            // Magnitude must be proven unsigned and wide enough.
+            let Some(xw) = ws.get(&x).copied() else { continue };
+            if sg.get(&x) != Some(&false) {
+                continue;
+            }
+            let kw = match &insns[i] {
+                Insn::LoadConst(_, kv) => kv.width,
+                _ => unreachable!(),
+            };
+            if kw > xw {
+                continue;
+            }
+            // The constant register must be used only by this op.
+            let consumed = rr.read_outside(insns, c, &[i, j]);
+            if consumed && liveness.read_before_write(insns, &[j + 1], c) {
+                continue;
+            }
+            rr.remove(&insns[j]);
+            // Rewrite the constant slot's value to the exponent / mask, and
+            // the op to the shift / AND. `c`'s width is unchanged, so every
+            // width-typed consumer (and the two-state lowering) sees the same
+            // register width.
+            let newval = if repl == 0 {
+                // x % 2^k -> x & (2^k - 1)
+                (1u64 << k).wrapping_sub(1)
+            } else {
+                k as u64
+            };
+            if let Insn::LoadConst(_, slot) = &mut insns[i] {
+                let w = slot.width;
+                **slot = Value::from_u64(newval, w);
+            }
+            insns[j] = match repl {
+                2 => Insn::Shl(d, x, c),
+                1 => Insn::Shr(d, x, c),
+                _ => Insn::BitAnd(d, x, c),
+            };
+            rr.add(&insns[j]);
+        }
+    }
+
     pub(super) fn fuse_binop_const(insns: &mut [Insn]) {
         use std::sync::OnceLock;
         static ON: OnceLock<bool> = OnceLock::new();
