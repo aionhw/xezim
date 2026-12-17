@@ -26,6 +26,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate each operand of an unpacked array concatenation assigned to a queue
+  once in a design with associative arrays: `{m[i++]}` advanced `i` twice and
+  `{get().ql}` called `get` twice. Splice the elements of a queue operand in
+  braces (`{0, {q, 9}}`), which were dropped (§10.10, §10.10.3, #2107).
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).
 - Apply pull strength to strong values passed by resistive MOS switches
